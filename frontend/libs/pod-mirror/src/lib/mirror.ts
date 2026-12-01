@@ -14,7 +14,7 @@ import {
 } from '@jeswr/pod-media-store';
 import { thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
-import { type Baseline, canonicalUrl, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
+import { type Baseline, canonicalUrl, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
 import type {
   FailureReason,
@@ -987,6 +987,8 @@ export class PodMirror {
   }
 
   private async beginRemoval(record: JournalRecord): Promise<void> {
+    // An import twin points at the person's own pod item, which was never this mirror's to delete.
+    if (record.twin) return this.dropTwin(record);
     // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
     const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
     if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
@@ -1098,7 +1100,7 @@ export class PodMirror {
     if (state?.libraryMissing) return 'library-missing';
     const probe = await store.probeLibrary(signal).catch(() => 'unknown' as const);
     if (probe === 'unknown') return 'pod-unavailable';
-    const saved = [...this.records.values()].filter((record) => record.state === 'saved').map((record) => record.token).sort();
+    const saved = [...this.records.values()].filter((record) => record.state === 'saved' && !record.twin).map((record) => record.token).sort();
     const resumed = state?.podCheck;
     const missing = new Set<string>(resumed?.missing ?? []);
     let checked = resumed?.checked ?? 0;
@@ -1327,6 +1329,8 @@ export class PodMirror {
     await this.patch(token, { attempts: attempt, nextAttemptAt: this.o.now() + this.retryDelay(attempt) });
     const hint = this.hints.get(token);
     this.hints.delete(token);
+    // An item the person imported FROM their pod is already saved there: never copy it back.
+    if (await this.adoptTwin(token, (imports) => imports.find((entry) => entry.token === token))) return;
     let file = hint;
     if (!file) {
       const got = await this.o.hosted.getMediaFile(token, signal);
@@ -1366,6 +1370,8 @@ export class PodMirror {
       return this.failTask(token, 'copy', 'bytes-unavailable', signal, 'transient');
     }
     this.noteByteSuccess();
+    // An import that died between the hosted upload and the token being recorded left only the bytes' hash.
+    if (await this.adoptTwin(token, async (imports) => this.matchByHash(imports, bytes))) return;
     const sniffed = this.o.sniff(await blobHead(bytes), { extension: declaredExtension(file) });
     if (!sniffed) return this.skip(token, 'unsupported-type');
     if (sniffed.contentType.startsWith('audio/')) return this.skip(token, 'audio-unsupported');
@@ -1438,6 +1444,53 @@ export class PodMirror {
     } finally {
       release();
     }
+  }
+
+  /**
+   * Adopts the item as the import twin of a pod item when the journal's import entries say it is:
+   * by its token, or (for an entry whose upload had not reported its token) by the SHA-256 of the
+   * bytes. Nothing is written to the pod.
+   */
+  private async adoptTwin(token: string, find: (imports: ImportTwin[]) => ImportTwin | undefined | Promise<ImportTwin | undefined>): Promise<boolean> {
+    let found: ImportTwin | undefined;
+    try {
+      found = await find(await this.o.journal.listImports(this.o.account));
+    } catch {
+      return false;
+    }
+    if (!found) return false;
+    await this.patch(
+      token,
+      {
+        state: 'saved',
+        twin: true,
+        descriptionUrl: found.descriptionUrl,
+        sha256: found.sha256,
+        thumbnail: 'none',
+        thumbnailTemplate: undefined,
+        lastError: undefined,
+        attempts: 0,
+        repeats: undefined,
+        nextAttemptAt: undefined,
+      },
+      true,
+    );
+    if (found.token !== token) await this.o.journal.putImport({ ...found, state: 'done', token, updatedAt: this.o.now() });
+    return true;
+  }
+
+  private async matchByHash(imports: ImportTwin[], bytes: Blob): Promise<ImportTwin | undefined> {
+    const open = imports.filter((entry) => entry.state === 'uploading' && entry.token === undefined);
+    if (open.length === 0) return undefined; // nothing in flight: no reason to hash
+    const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());
+    const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return open.find((entry) => entry.sha256 === hex);
+  }
+
+  /** The hosted twin is gone: its record and import entry go, the pod item stays. */
+  private async dropTwin(record: JournalRecord): Promise<void> {
+    if (record.sha256) await this.o.journal.removeImport(this.o.account, record.sha256);
+    await this.dropRecord(record.token);
   }
 
   private async recordSaved(

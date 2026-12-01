@@ -33,11 +33,35 @@ export interface JournalRecord {
   lastDescriptionUrl?: string;
   /** Lowercase hex SHA-256 of the stored bytes. */
   sha256?: string;
+  /**
+   * An import twin: this hosted item was made FROM the pod item at `descriptionUrl` (the pod
+   * gallery's "Add to ArtCraft library"). The pod copy already exists and is the person's own: the
+   * mirror never copies the hosted item back, and never deletes the pod item when the hosted one goes.
+   */
+  twin?: true;
   /** The hosted thumbnail address with `{WIDTH}` still in it, kept for the backfill. */
   thumbnailTemplate?: string;
   thumbnail?: 'attached' | 'waiting' | 'none';
   thumbnailAttempts?: number;
   thumbnailNextAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * One pod item brought into the hosted library, keyed by the SHA-256 of its bytes. `uploading` is
+ * written BEFORE the upload starts and has no token: if the app dies between the hosted upload and
+ * the token being recorded, the mirror still recognises the new hosted item by its bytes and adopts
+ * it as the twin instead of copying it back. `done` carries the hosted token.
+ */
+export interface ImportTwin {
+  webId: string;
+  username: string;
+  sha256: string;
+  /** The pod description the bytes came from, as the store returned it. */
+  descriptionUrl: string;
+  state: 'uploading' | 'done';
+  token?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -110,6 +134,11 @@ export interface MirrorJournal {
    * anything at all pairs with the copy. It cannot see other devices.
    */
   isPairedElsewhere(descriptionUrl: string, except?: MirrorAccount & { token: string }): Promise<boolean>;
+  getImport(account: MirrorAccount, sha256: string): Promise<ImportTwin | undefined>;
+  /** Inserts or replaces the import entry for (account, sha256). */
+  putImport(twin: ImportTwin): Promise<void>;
+  listImports(account: MirrorAccount): Promise<ImportTwin[]>;
+  removeImport(account: MirrorAccount, sha256: string): Promise<void>;
   getAccountState(account: MirrorAccount): Promise<AccountState | undefined>;
   /** Sets the baseline once per account; returns the stored one. */
   ensureBaseline(account: MirrorAccount, baseline: Baseline): Promise<Baseline>;
@@ -138,7 +167,7 @@ export class JournalError extends Error {
 }
 
 export const DB_NAME = 'artcraft-pod-mirror';
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 /**
  * A pod address in the one form the store keys its own journal and locks by (`new URL(url).href`).
@@ -165,6 +194,7 @@ const LEAVING: ReadonlySet<string> = new Set(['removing', 'remove-failed']);
 const ITEMS = 'items';
 const ACCOUNTS = 'accounts';
 const DELETES = 'deletes';
+const IMPORTS = 'imports';
 
 type StoredDelete = DeleteJournalEntry & { scope: string; webId: string };
 const scopeOf = (webId: string, storage: string) => JSON.stringify([webId, storage]);
@@ -206,6 +236,9 @@ export function upgradeJournal(db: IDBDatabase, oldVersion: number, tx?: IDBTran
     // descriptionUrl are simply not in the index.
     const items = tx.objectStore(ITEMS);
     if (!items.indexNames.contains(BY_DESCRIPTION)) items.createIndex(BY_DESCRIPTION, 'descriptionUrl');
+  }
+  if (oldVersion < 5 && !db.objectStoreNames.contains(IMPORTS)) {
+    db.createObjectStore(IMPORTS, { keyPath: ['webId', 'username', 'sha256'] });
   }
   if (oldVersion < 4 && oldVersion >= 1 && tx) {
     // Addresses were stored as the pod listed them; the store compares them in canonical form.
@@ -340,6 +373,24 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
       )) as JournalRecord[];
       return rows.some((row) => pairsWith(row, descriptionUrl, except));
     },
+    async getImport(account, sha256) {
+      const tx = db.transaction(IMPORTS, 'readonly');
+      return (await request(tx.objectStore(IMPORTS).get([account.webId, account.username, sha256]))) as ImportTwin | undefined;
+    },
+    async putImport(twin) {
+      const tx = db.transaction(IMPORTS, 'readwrite');
+      tx.objectStore(IMPORTS).put({ ...twin, descriptionUrl: canonicalUrl(twin.descriptionUrl) });
+      await done(tx);
+    },
+    async listImports(account) {
+      const tx = db.transaction(IMPORTS, 'readonly');
+      return (await request(tx.objectStore(IMPORTS).getAll(accountRange(KR, account)))) as ImportTwin[];
+    },
+    async removeImport(account, sha256) {
+      const tx = db.transaction(IMPORTS, 'readwrite');
+      tx.objectStore(IMPORTS).delete([account.webId, account.username, sha256]);
+      await done(tx);
+    },
     getAccountState: readState,
     async ensureBaseline(account, baseline) {
       const tx = db.transaction(ACCOUNTS, 'readwrite');
@@ -360,8 +411,9 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
       await done(tx);
     },
     async forgetAccount(account) {
-      const tx = db.transaction([ITEMS, ACCOUNTS, DELETES], 'readwrite');
+      const tx = db.transaction([ITEMS, ACCOUNTS, DELETES, IMPORTS], 'readwrite');
       tx.objectStore(ITEMS).delete(accountRange(KR, account));
+      tx.objectStore(IMPORTS).delete(accountRange(KR, account));
       tx.objectStore(ACCOUNTS).delete(stateKey(account));
       const deletes = tx.objectStore(DELETES);
       const cursor = deletes.openCursor();
@@ -393,6 +445,8 @@ export function createMemoryMirrorJournal(): MirrorJournal {
   const items = new Map<string, JournalRecord>();
   const states = new Map<string, AccountState>();
   const pending = new Map<string, StoredDelete>();
+  const imports = new Map<string, ImportTwin>();
+  const importKey = (a: MirrorAccount, sha: string) => JSON.stringify([a.webId, a.username, sha]);
   const key = (a: MirrorAccount, token: string) => JSON.stringify([a.webId, a.username, token]);
   const accountKey = (a: MirrorAccount) => JSON.stringify([a.webId, a.username]);
   return {
@@ -439,6 +493,19 @@ export function createMemoryMirrorJournal(): MirrorJournal {
     async isPairedElsewhere(descriptionUrl, except) {
       return [...items.values()].some((row) => pairsWith(row, descriptionUrl, except));
     },
+    async getImport(a, sha) {
+      const found = imports.get(importKey(a, sha));
+      return found && { ...found };
+    },
+    async putImport(twin) {
+      imports.set(importKey(twin, twin.sha256), { ...twin, descriptionUrl: canonicalUrl(twin.descriptionUrl) });
+    },
+    async listImports(a) {
+      return [...imports.values()].filter((t) => t.webId === a.webId && t.username === a.username).map((t) => ({ ...t }));
+    },
+    async removeImport(a, sha) {
+      imports.delete(importKey(a, sha));
+    },
     async getAccountState(a) {
       const found = states.get(accountKey(a));
       return found && structuredClone(found);
@@ -457,8 +524,64 @@ export function createMemoryMirrorJournal(): MirrorJournal {
     async forgetAccount(a) {
       for (const [k, r] of [...items]) if (r.webId === a.webId && r.username === a.username) items.delete(k);
       states.delete(accountKey(a));
+      for (const [k, t] of [...imports]) if (t.webId === a.webId && t.username === a.username) imports.delete(k);
       for (const [k, entry] of [...pending]) if (entry.webId === a.webId) pending.delete(k);
     },
     close() {},
   };
+}
+
+/**
+ * Records that the hosted item `token` is the twin of the pod item at `descriptionUrl`, so the
+ * mirror treats it as already saved there. The import entry (carrying the token) is written first;
+ * the token's own record second, replacing whatever the mirror may already have journalled for it.
+ * Either half alone is enough for the mirror to adopt the item (it finds the entry by token).
+ */
+export async function recordImportTwin(
+  journal: MirrorJournal,
+  account: MirrorAccount,
+  twin: { token: string; descriptionUrl: string; sha256: string },
+  now: number,
+): Promise<void> {
+  const existing = await journal.getImport(account, twin.sha256);
+  await journal.putImport({
+    ...account,
+    sha256: twin.sha256,
+    descriptionUrl: twin.descriptionUrl,
+    state: 'done',
+    token: twin.token,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  });
+  const fresh: JournalRecord = {
+    ...account,
+    token: twin.token,
+    state: 'saved',
+    attempts: 0,
+    descriptionUrl: twin.descriptionUrl,
+    sha256: twin.sha256,
+    thumbnail: 'none',
+    twin: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const { created } = await journal.create(fresh);
+  if (created) return;
+  await journal.update(
+    account,
+    twin.token,
+    {
+      state: 'saved',
+      descriptionUrl: twin.descriptionUrl,
+      sha256: twin.sha256,
+      thumbnail: 'none',
+      twin: true,
+      attempts: 0,
+      lastError: undefined,
+      nextAttemptAt: undefined,
+      repeats: undefined,
+      thumbnailTemplate: undefined,
+    },
+    now,
+  );
 }

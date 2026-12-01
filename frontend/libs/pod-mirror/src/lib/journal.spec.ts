@@ -76,6 +76,22 @@ describe.each([
     expect(await journal.isPairedElsewhere(url, { ...ACCOUNT, token: 'm_1' })).toBe(false);
   });
 
+  it('keeps import entries per account, replaces by hash, and forgets them with the account', async () => {
+    const journal = await fresh();
+    const entry = (account = ACCOUNT, sha256 = 'aa') => ({ ...account, sha256, descriptionUrl: 'https://pod/lib/2026/06/a', state: 'uploading' as const, createdAt: 1, updatedAt: 1 });
+    await journal.putImport(entry());
+    await journal.putImport(entry(OTHER_USER));
+    await journal.putImport({ ...entry(), state: 'done', token: 'm_1', updatedAt: 2 });
+    expect(await journal.getImport(ACCOUNT, 'aa')).toMatchObject({ state: 'done', token: 'm_1' });
+    expect(await journal.listImports(ACCOUNT)).toHaveLength(1);
+    expect(await journal.getImport(OTHER_USER, 'aa')).toMatchObject({ state: 'uploading' });
+    await journal.forgetAccount(ACCOUNT);
+    expect(await journal.listImports(ACCOUNT)).toEqual([]);
+    expect(await journal.listImports(OTHER_USER)).toHaveLength(1);
+    await journal.removeImport(OTHER_USER, 'aa');
+    expect(await journal.getImport(OTHER_USER, 'aa')).toBeUndefined();
+  });
+
   it('creates only when absent and never overwrites', async () => {
     const journal = await fresh();
     expect((await journal.create(record())).created).toBe(true);
@@ -178,7 +194,7 @@ describe('indexeddb journal durability', () => {
     });
     prior.close();
     const upgraded = await openRaw(factory, 2, (db) => upgradeJournal(db, 1));
-    expect(Array.from(upgraded.objectStoreNames).sort()).toEqual(['accounts', 'deletes', 'items']);
+    expect(Array.from(upgraded.objectStoreNames).sort()).toEqual(['accounts', 'deletes', 'imports', 'items']);
     const rows = await new Promise<unknown[]>((resolve) => {
       const req = upgraded.transaction('items').objectStore('items').getAll();
       req.onsuccess = () => resolve(req.result);
