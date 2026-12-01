@@ -424,8 +424,8 @@ export class PodMirror {
       this.records.set(record.token, record);
       this.states.set(record.token, stateFromRecord(record));
       this.index(record);
-      // An update that ended for want of an editor is tried again once this build has one.
-      if (record.edit?.failed === 'unsupported' && this.o.editDescription) {
+      // An update that ended for want of an editor, or because a copy was shared, is tried again.
+      if ((record.edit?.failed === 'unsupported' || record.edit?.failed === 'shared-copy') && this.o.editDescription) {
         const fresh = { ...record, edit: { ...(record.edit.gen !== undefined ? { gen: record.edit.gen } : {}), attempts: 0 } };
         this.records.set(record.token, fresh);
         this.states.set(record.token, stateFromRecord(fresh));
@@ -1302,15 +1302,16 @@ export class PodMirror {
     this.pump();
   }
 
-  /** A record from before write-back: what the pod holds now is the starting point, and a hosted name that differs is owed to it. */
+  /** A record from before write-back: the hosted name is the starting point; a pod name that differs is left alone. */
   private async resolveLegacyName(token: string, podName: string): Promise<void> {
     const record = this.records.get(token);
     const hostedName = this.legacyNames.get(token);
     if (record?.state !== 'saved' || record.writtenName !== undefined || record.edit || hostedName === undefined) return;
     this.legacyNames.delete(token);
-    if (hostedName === podName) return this.patch(token, { writtenName: podName });
-    await this.patch(token, { writtenName: podName, edit: this.freshEdit(token) });
-    this.pump();
+    // When the two differ, a hosted rename from before the upgrade cannot be told from another app's
+    // rename on the pod, and overwriting the person's pod data on a guess is the worse mistake: the
+    // pod is left alone, and only a later hosted rename is written.
+    await this.patch(token, { writtenName: hostedName });
   }
 
   /** The marker of a new announcement: one generation after the one it replaces. */
@@ -1390,10 +1391,10 @@ export class PodMirror {
     await this.patch(token, current && (current.gen ?? 0) === gen ? { ...extra, edit: undefined } : extra);
   }
 
-  /** Not the right hosted account right now: nothing was learned or written, so wait, a little longer each time. */
+  /** Not the right hosted account right now: nothing was learned or written, so wait, a little longer each time (counted apart from failed attempts, so waiting does not slow a later retry). */
   private async deferEdit(token: string): Promise<void> {
     const edit = this.records.get(token)?.edit;
-    if (edit) await this.patch(token, { edit: { ...edit, attempts: edit.attempts + 1, nextAt: this.o.now() + this.retryDelay(edit.attempts + 1) } });
+    if (edit) await this.patch(token, { edit: { ...edit, defers: (edit.defers ?? 0) + 1, nextAt: this.o.now() + this.retryDelay((edit.defers ?? 0) + 1) } });
   }
 
   /** Counts a failed update. A transient one backs off for ever; a terminal one waits for the person's retry. */
@@ -1802,12 +1803,18 @@ export class PodMirror {
   private async dropRecord(token: string): Promise<void> {
     await this.o.journal.remove(this.o.account, token);
     const record = this.records.get(token);
+    const shared = record?.descriptionUrl ? [...(this.pairings.get(canonicalUrl(record.descriptionUrl)) ?? [])].filter((other) => other !== token) : [];
     if (record) this.unindex(record);
     this.records.delete(token);
     this.states.delete(token);
     this.work.delete(token);
     this.hints.delete(token);
     this.changed();
+    // A title that was left alone because another item shared the copy is owed again once it no longer does.
+    for (const other of shared) {
+      if (this.records.get(other)?.edit?.failed === 'shared-copy') await this.patch(other, { edit: this.freshEdit(other) });
+    }
+    if (shared.length > 0) this.pump();
   }
 
   private index(record: JournalRecord): void {

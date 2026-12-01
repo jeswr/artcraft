@@ -100,14 +100,17 @@ confirmed the update or the stored description already says it; the last written
 - The verification pass compares each hosted item's name with `writtenName` (no extra request) and
   marks differences, which catches edits made while ArtCraft was closed or on another device. A
   record from before this existed has no `writtenName`: the pod check, which already reads every
-  description, compares the name the pod holds with the hosted one (still no extra request) and
-  marks a difference. Until a pod check has run it, such a record is left alone. A name another app
-  changed on the pod before the first check is overwritten by the hosted title in that case.
+  description, finds it, and the hosted name becomes its starting point. When the pod's name differs
+  from the hosted one, the pod is left alone (a hosted rename from before the upgrade cannot be told
+  from another app's rename on the pod, and overwriting the person's pod data on a guess is the worse
+  mistake); only a later hosted rename is written. Until a pod check has run it, such a record is
+  left alone.
 - The marker carries a generation: an attempt clears only the marker it started from, so a rename
   made while another is being written is written next. An editor's "nothing to change" is believed
   only when the description already carries the target name. An editor that refuses or throws ends
   the update (`edit-refused`, `unexpected`); `unsupported` and `shared-copy` are shown as "not
-  copied" and are not retried.
+  copied" and have no retry button; they are tried again when ArtCraft starts with an editor, and a
+  `shared-copy` one when the item it shared the copy with is removed.
 - A description shared by several hosted items is never renamed (`shared-copy`). A 404 on the
   update is retried a few times, then shown as `description-gone`; nothing is recreated or deleted
   (only the pod check, with its second opinion, ever queues a copy again).

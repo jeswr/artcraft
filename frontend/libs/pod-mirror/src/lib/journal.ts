@@ -62,6 +62,8 @@ export interface EditMarker {
    */
   gen?: number;
   attempts: number;
+  /** Times the update waited because another hosted account was signed in; counted apart from failed attempts. */
+  defers?: number;
   /** Earliest time (ms) the next automatic attempt may run. */
   nextAt?: number;
   /** The last failure kind, and how many attempts in a row had it. */

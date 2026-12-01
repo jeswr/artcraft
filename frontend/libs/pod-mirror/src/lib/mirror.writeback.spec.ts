@@ -546,18 +546,63 @@ describe('review fixes: an edit is only called done when the pod says it is', ()
     expect((await stuck.journal.get(JOURNAL_ACCOUNT, three.token))?.edit?.attempts).toBe(marker?.attempts);
   });
 
-  it('writes a rename a legacy record missed, found by the pod check that already reads the description', async () => {
+  it('leaves the pod alone for a legacy record whose names differ, and writes only a later hosted rename', async () => {
     const file = hostedFile(1, { maybe_title: 'Fox' });
     const t = await saved([file]);
     await t.journal.update(JOURNAL_ACCOUNT, file.token, { writtenName: undefined }, 1);
     await t.mirror.stop();
-    rename(t.hosted, file, 'Renamed before the upgrade');
-    const again = new PodMirror({ account: ACCOUNT, journal: t.journal, hosted: t.hosted, openStore: openFake(t.store), fetchPublicBytes: fakeBytes(t.hosted).fetch, session: fakeSession(), editDescription: fakePreservingEdit, random: () => 0.5 });
+    // The hosted title and the pod's differ, and nothing says which side changed (another app, or a rename before the upgrade).
+    rename(t.hosted, file, 'Hosted title');
+    const again = new PodMirror({ account: ACCOUNT, journal: t.journal, hosted: t.hosted, openStore: openFake(t.store), fetchPublicBytes: fakeBytes(t.hosted).fetch, session: fakeSession(), events: t.events, editDescription: fakePreservingEdit, random: () => 0.5 });
     await again.start();
     await again.verify(true);
     await vi.advanceTimersByTimeAsync(60_000);
     await settle(again);
-    expect(nameOnPod(t, file.token, again)).toContain('Renamed before the upgrade');
+    expect(t.store.updates).toHaveLength(0);
+    expect(nameOnPod(t, file.token, again)).toContain('"Fox"');
+    expect((await t.journal.get(JOURNAL_ACCOUNT, file.token))?.writtenName).toBe('Hosted title');
+
+    rename(t.hosted, file, 'Later rename');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(again);
+    expect(nameOnPod(t, file.token, again)).toContain('"Later rename"');
     await again.stop();
+  });
+
+  it('writes a rename that was held back because the copy was shared, once the other item is gone', async () => {
+    const files = [hostedFile(1, { maybe_title: 'A' }), hostedFile(2, { maybe_title: 'B' })];
+    const t = setup(files);
+    t.store.fixedUrl = 'https://pod.example/alice/creative-assets/2026/06/same';
+    await t.mirror.start();
+    for (const file of files) await t.mirror.enqueue(file.token);
+    await settle(t.mirror);
+    rename(t.hosted, files[0], 'A, renamed');
+    t.events.emit({ type: 'edited', token: files[0].token });
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(files[0].token)).toMatchObject({ updateFailed: 'shared-copy' });
+
+    t.hosted.files.delete(files[1].token);
+    t.events.emit({ type: 'deleted', token: files[1].token });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(t.store.descriptions.get('https://pod.example/alice/creative-assets/2026/06/same')).toContain('"A, renamed"');
+    expect(t.mirror.stateOf(files[0].token)).not.toHaveProperty('updateFailed');
+  });
+
+  it('does not let waiting for the right hosted account slow the retry of a later failure', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file]);
+    t.network.set(false);
+    rename(t.hosted, file, 'Changed');
+    t.events.emit({ type: 'edited', token: file.token });
+    t.hosted.user = 'someone_else';
+    t.network.set(true);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
+    t.hosted.user = ACCOUNT.username;
+    t.store.updateFailures.push({ kind: 'failed', reason: 'storage' });
+    // A day's wait (what 31 inflated attempts would mean) would leave the pod stale for hours.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await settle(t.mirror);
+    expect(nameOnPod(t, file.token, t.mirror)).toContain('"Changed"');
   });
 });
