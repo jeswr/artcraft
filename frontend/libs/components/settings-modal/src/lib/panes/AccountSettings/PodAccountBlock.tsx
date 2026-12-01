@@ -1,6 +1,9 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   ERROR_TEXT,
+  type OriginApproval,
+  originApprovalText,
+  originBlockedText,
   type PodSession,
   type PodSessionErrorKind,
   type PodSessionState,
@@ -58,7 +61,7 @@ const PodAccountBlockInner = ({ session }: { session: PodSession }) => {
       <div role="status" aria-live="polite" className="text-sm text-base-fg/80">
         <StatusText state={state} podWindow={session.inPodMode()} finishing={finishing} />
       </div>
-      {state.kind === "connected" && <PodMirrorStatus storageUnknown={state.storageUnknown} />}
+      {state.kind === "connected" && <PodMirrorStatus storageUnknown={state.storageUnknown} approval={state.approval} />}
       <PodControls session={session} state={state} />
       {!finishing && (
         <>
@@ -197,6 +200,11 @@ const StatusText = ({
               {STORAGE_UNKNOWN_TEXT[state.storageUnknown]}
             </span>
           )}
+          {state.approval && (
+            <span className="text-sm text-amber-300" data-testid="pod-origin-approval">
+              {originApprovalText(state.approval)}
+            </span>
+          )}
         </div>
       );
     case "ready-to-sign-in":
@@ -319,7 +327,15 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
         </div>
       );
     case "connected":
-      return <LeaveButton session={session} />;
+      return (
+        <div className="flex gap-2">
+          {/* Only this click asks about an address a background read needed; no read asks on its own. */}
+          {state.approval && canAllow(state.approval) && (
+            <Button onClick={() => void session.allowBlockedOrigin()}>Allow {state.approval.origin}</Button>
+          )}
+          <LeaveButton session={session} />
+        </div>
+      );
     default:
       // A pod window offers leaving, from every state, and signing in again at its own address when
       // the session is gone; an ordinary window offers connecting.
@@ -342,6 +358,10 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
       );
   }
 };
+
+/** Whether pressing Allow can still help: not while the dialog is open or after a final answer. */
+const canAllow = (approval: OriginApproval): boolean =>
+  approval.answer !== "asking" && approval.answer !== "declined" && approval.answer !== "limit";
 
 /** Errors that left the stored session alone, so the restore can simply run again. */
 const RETRYABLE: ReadonlySet<PodSessionErrorKind> = new Set(["origin-declined", "restore-failed"]);
@@ -433,7 +453,7 @@ const LeaveButton = ({ session, label }: { session: PodSession; label?: string }
 const STORAGE_UNKNOWN_PAUSE =
   "Copying to your pod is paused: ArtCraft cannot make requests to your pod as you, for the reason given above. Checking again here does not help; do what it says, then close and reopen ArtCraft.";
 
-const PodMirrorStatus = ({ storageUnknown }: { storageUnknown?: StorageUnknownReason }) => {
+const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: StorageUnknownReason; approval?: OriginApproval }) => {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const [confirming, setConfirming] = useState(false);
@@ -457,6 +477,9 @@ const PodMirrorStatus = ({ storageUnknown }: { storageUnknown?: StorageUnknownRe
     );
   }
   const { saved, pending, failed, skipped, removing } = summary.counts;
+  // The mirror waits for its store when a read it needed was refused for an address this window may
+  // not contact: say that rather than "waiting for your pod", which retrying would not change.
+  const blockedPause = summary.paused === "store-unavailable" && approval?.readers.includes("mirror") ? originBlockedText(approval, "mirror") : null;
   const exposurePause =
     summary.paused === "exposed" || summary.paused === "exposure-unknown" || summary.paused === "storage-unsafe" || summary.paused === "storage-refused";
   const forget = async () => {
@@ -477,7 +500,7 @@ const PodMirrorStatus = ({ storageUnknown }: { storageUnknown?: StorageUnknownRe
       <div role="status" aria-live="polite" className="flex flex-col gap-1 text-sm text-base-fg/80">
         {summary.paused && summary.paused !== "stopped" && (
           <span data-testid="pod-mirror-paused">
-            {describePause(summary.paused)}
+            {blockedPause ?? describePause(summary.paused)}
           </span>
         )}
         {summary.paused === "exposure-unknown" && summary.exposureTarget && (

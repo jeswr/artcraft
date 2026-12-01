@@ -4,6 +4,7 @@ import { act } from "react";
 import {
   type ConfigCheck,
   ERROR_TEXT,
+  originBlockedText,
   type PodSession,
   PodSessionProvider,
   type PodSessionErrorKind,
@@ -471,6 +472,42 @@ it("still says copying is paused while no storage is known, though no mirror run
   );
   expect(screen.getByTestId("pod-mirror-paused").textContent).toMatch(/cannot make requests to your pod as you/);
   expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+});
+
+it("says a pod address a background read needed is waiting, and asks the app only when Allow is clicked", async () => {
+  const user = userEvent.setup();
+  const { session } = renderBlock({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"] } });
+  const text = screen.getByTestId("pod-origin-approval").textContent ?? "";
+  expect(text).toContain("https://files.example");
+  expect(text).toMatch(/not allowed to contact yet/);
+  expect(text).toMatch(/does not ask about it on its own/);
+  // It sits in the live status region, so the person hears it appear.
+  expect(within(screen.getAllByRole("status")[0]).getByTestId("pod-origin-approval")).toBeTruthy();
+  expect(session.allowBlockedOrigin).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Allow https://files.example" }));
+  expect(session.allowBlockedOrigin).toHaveBeenCalledTimes(1);
+});
+
+it("offers no Allow while the dialog is open or after a final answer, and says what came of it", () => {
+  const fake = renderBlock({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "asking" } });
+  expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull();
+  fake.set({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "declined" } });
+  expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull();
+  expect(screen.getByTestId("pod-origin-approval").textContent).toMatch(/was not allowed to contact it/);
+  fake.set({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "too-fast" } });
+  expect(screen.getByRole("button", { name: "Allow https://files.example" })).toBeTruthy();
+  expect(screen.getByTestId("pod-origin-approval").textContent).toMatch(/Press Allow again/);
+});
+
+it("says the copy waits for the address, in the gallery's words, only when the mirror's own read was refused", () => {
+  const approval = { origin: "https://files.example", readers: ["mirror"] as const };
+  renderWithMirror({ ...SUMMARY, paused: "store-unavailable" }, {}, { kind: "connected", webId: WEBID, approval });
+  const paused = screen.getByTestId("pod-mirror-paused").textContent ?? "";
+  expect(paused).toBe(originBlockedText(approval, "mirror"));
+  expect(paused).not.toMatch(/waiting for your pod/);
+  cleanup();
+  renderWithMirror({ ...SUMMARY, paused: "store-unavailable" }, {}, { kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"] } });
+  expect(screen.getByTestId("pod-mirror-paused").textContent).toMatch(/waiting for your pod/);
 });
 
 it("moves focus into the import confirmation and back to the status line when it closes", async () => {
