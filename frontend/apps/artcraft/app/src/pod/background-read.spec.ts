@@ -29,7 +29,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function connected() {
+/** `listed`: the window has the app's origin gate, listing the sign-in server, ArtCraft's identity document, the profile and the pod (as a real pod window would after approval). */
+async function connected({ listed = false }: { listed?: boolean } = {}) {
   const op = createMockOp({ requireInteraction: true, refreshTokens: true });
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -56,13 +57,18 @@ async function connected() {
   // Page storage, which outlives a window rebuild.
   const pending = memoryPending({ hint: { kind: "issuer", issuer: op.issuer } });
   const lastSignIn = memoryHint();
+  const modes: ReturnType<typeof fakePodMode>[] = [];
   /** A pod window as the app builds it; `fresh` is the one-shot grant a dialog in this process left. */
   const podWindow = (fresh: string | null) =>
     createPodSession({
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => "wiped",
-      podMode: fakePodMode({ podWindow: true, issuer, fresh }),
+      podMode: (() => {
+        const mode = fakePodMode({ podWindow: true, issuer, fresh, ...(listed ? { listed: [issuer, new URL(config.clientId ?? "").origin, new URL(op.root).origin, new URL(op.webId ?? "").origin] } : {}) });
+        modes.push(mode);
+        return mode;
+      })(),
       marker: memoryMarker(),
       pending,
       signedIn: lastSignIn,
@@ -77,7 +83,7 @@ async function connected() {
   await signedIn;
   expect(session.getState().kind).toBe("connected");
   expect(opened).toHaveLength(1); // the person's own sign-in
-  return { op, session, opened, podWindow, issuer, podFetch: session.getBackgroundFetch()! };
+  return { op, session, opened, podWindow, issuer, modes, podFetch: session.getBackgroundFetch()! };
 }
 
 /** Five minutes is the mock token's lifetime: a day later the cached access token is expired. */
@@ -146,5 +152,32 @@ describe("a background read through the session's fetch", () => {
     expect(rebuilt.getState().kind).toBe("connected");
     expect(opened).toHaveLength(2);
     expect((await rebuilt.getFetch()!(`${op.root}private`)).status).toBe(200);
+  });
+
+  // L3 of the round-4 review: a background read to an address the window's policy does not list used
+  // to ask the app, whose native "allow this address" dialog then opened with nobody having pressed
+  // anything. Now it is refused at once, and Settings offers to allow it.
+  it("to an address the window does not list, asks the app nothing and opens nothing, and the session says which", async () => {
+    const { op, session, opened, modes } = await connected({ listed: true });
+    const mode = modes[0]!;
+    const sent: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(new Request(input, init).url);
+      return inner(input, init);
+    });
+    const error = await session.getBackgroundFetch("mirror")!("https://files.example/alice/settings/publicTypeIndex.ttl").catch((e: unknown) => e);
+    expect((error as { reason?: string }).reason).toBe("needs-approval");
+    expect(mode.requested).toEqual([]);
+    expect(mode.log).not.toContain("add-origin");
+    expect(sent).toEqual([]);
+    expect(opened).toHaveLength(1);
+    expect(session.getState()).toEqual({ kind: "connected", webId: op.webId, approval: { origin: "https://files.example", readers: ["mirror"] } });
+    // The listed pod still reads as before.
+    expect((await session.getBackgroundFetch("gallery")!(`${op.root}private`)).status).toBe(200);
+    // Only the person's click asks the app.
+    await session.allowBlockedOrigin();
+    expect(mode.requested).toEqual(["https://files.example"]);
+    expect(mode.purposes).toEqual(["storage"]);
   });
 });

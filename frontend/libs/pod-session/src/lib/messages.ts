@@ -1,4 +1,4 @@
-import type { PodSessionErrorKind, PodSessionState, StorageUnknownReason, UnsupportedReason } from './state.js';
+import type { BackgroundReader, OriginApproval, PodSessionErrorKind, PodSessionState, StorageUnknownReason, UnsupportedReason } from './state.js';
 
 /** One sentence for each closed reason. No message carries a host's text, token or URL. */
 export const UNSUPPORTED_TEXT: Record<UnsupportedReason, string> = {
@@ -56,6 +56,50 @@ export const STORAGE_UNKNOWN_TEXT: Record<StorageUnknownReason, string> = {
   'storage-ineligible':
     "ArtCraft cannot make requests to your pod as you: the pod your profile names is not one ArtCraft sends your sign-in to (for example, it does not use HTTPS). Your pod sees ArtCraft's requests as coming from nobody. Check the storage address in your profile, then close and reopen ArtCraft.",
 };
+
+/**
+ * Settings, while a background read is waiting for an address (`OriginApproval`): what happened,
+ * what Allow does, and what came of the last press. The one source of these sentences; the gallery
+ * and the copy to the pod say the short form, `originBlockedText`.
+ */
+export function originApprovalText(approval: OriginApproval): string {
+  const { origin } = approval;
+  switch (approval.answer) {
+    case 'declined':
+      return `Part of your pod is at ${origin}, and ArtCraft was not allowed to contact it, so it is not read. Leave pod mode and connect again to be asked again.`;
+    case 'limit':
+      return `Part of your pod is at ${origin}, but ArtCraft has already asked about as many addresses as one pod-mode session allows, so it is not read. Leave pod mode and connect again to start over.`;
+    case 'asking':
+      return `Waiting for you to answer ArtCraft's dialog about ${origin}.`;
+    default: {
+      const intro = `Part of your pod is at ${origin}, which this window is not allowed to contact yet, so ArtCraft did not read it and nothing was sent there. ArtCraft does not ask about it on its own. If you allow it, ArtCraft asks you to confirm in a separate dialog and reloads this window. Only allow it if you recognise ${origin} as part of your pod.`;
+      return approval.answer ? `${intro} ${APPROVAL_RETRY_TEXT[approval.answer]}` : intro;
+    }
+  }
+}
+
+const APPROVAL_RETRY_TEXT = {
+  'too-fast': 'That answer came too quickly to count as yours, so nothing changed. Press Allow again.',
+  busy: 'ArtCraft is not ready to ask yet (a dialog is open, or it is waiting after a refusal). Wait a few seconds and press Allow again.',
+  failed: 'ArtCraft could not ask about it. Press Allow to try again.',
+} as const;
+
+/**
+ * What "My pod" (`gallery`) or the copy to the pod (`mirror`) says while one of its reads was
+ * refused for an address this window may not contact. Short form of `originApprovalText`.
+ */
+export function originBlockedText(approval: OriginApproval, reader: BackgroundReader): string {
+  const what = reader === 'gallery' ? 'Part of your pod could not be read' : 'Copying to your pod is waiting';
+  const { origin } = approval;
+  switch (approval.answer) {
+    case 'declined':
+      return `${what}: ArtCraft was not allowed to contact ${origin}. Leave pod mode and connect again to be asked again.`;
+    case 'limit':
+      return `${what}: it needs ${origin}, and ArtCraft has already asked about as many addresses as one pod-mode session allows.`;
+    default:
+      return `${what}: it needs ${origin}, which this window is not allowed to contact yet. Settings, under Solid pod, says what it is and lets you allow it.`;
+  }
+}
 
 export type Notice = { level: 'success' | 'error'; message: string };
 

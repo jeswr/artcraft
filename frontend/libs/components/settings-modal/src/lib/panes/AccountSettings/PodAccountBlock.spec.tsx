@@ -42,6 +42,7 @@ function fakeSession(initial: PodSessionState, options: FakeOptions = {}) {
     leave: vi.fn(async () => undefined),
     getFetch: () => null,
     getBackgroundFetch: () => null,
+    allowBlockedOrigin: vi.fn(async () => undefined),
     inPodMode: () => options.podWindow ?? false,
     configCheck: () => options.config ?? "ok",
   } satisfies PodSession;

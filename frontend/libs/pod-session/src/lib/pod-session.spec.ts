@@ -1377,3 +1377,119 @@ describe('signing in again in a pod window', () => {
     expect(t.signedIn.value).toBeNull();
   });
 });
+
+describe('a background read to an address the window does not list', () => {
+  const FILES = 'https://files.example';
+
+  async function connected(options: Parameters<typeof setup>[0] = {}) {
+    const auth = fakeAuth();
+    const inner = vi.fn(async () => new Response('ok'));
+    auth.nonInteractiveFetch = inner as unknown as typeof fetch;
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, listed: [ISSUER], auth, ...options });
+    await t.session.start();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await started;
+    expect(t.session.getState().kind).toBe('connected');
+    return { ...t, inner };
+  }
+
+  it('is refused at once without asking the app, so no dialog opens, and the session records the address', async () => {
+    const t = await connected();
+    const read = t.session.getBackgroundFetch('gallery')!;
+    const error = await read(`${FILES}/alice/library/`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(StorageOriginRefused);
+    expect((error as StorageOriginRefused).reason).toBe('needs-approval');
+    // No request to the app means no native dialog: nobody pressed anything.
+    expect(t.podMode.requested).toEqual([]);
+    expect(t.podMode.log).not.toContain('add-origin');
+    expect(t.inner).not.toHaveBeenCalled();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'] } });
+  });
+
+  it('still reads a listed address as before', async () => {
+    const t = await connected();
+    const response = await t.session.getBackgroundFetch('mirror')!(`${ISSUER}/alice/`);
+    expect(response.status).toBe(200);
+    expect(t.inner).toHaveBeenCalledTimes(1);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('names every reader that was refused for the same address, and asks nothing for any of them', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/b`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/c`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['mirror', 'gallery'] } });
+    expect(t.podMode.requested).toEqual([]);
+  });
+
+  it('asks the app only on the Allow click, for the storage, and drops the approval when it is allowed', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES]);
+    expect(t.podMode.purposes).toEqual(['storage']);
+    // The app reloads the window; one that is still here can reach the address now.
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+    expect((await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`)).status).toBe(200);
+    expect(t.podMode.requested).toEqual([FILES]);
+  });
+
+  it('says asking while the dialog is open', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    const answers: unknown[] = [];
+    t.session.subscribe((s) => answers.push(s.kind === 'connected' ? s.approval?.answer : null));
+    await t.session.allowBlockedOrigin();
+    expect(answers[0]).toBe('asking');
+  });
+
+  it('after a decline asks no more, and later reads are refused without asking', async () => {
+    const t = await connected({ addAnswer: 'declined' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'], answer: 'declined' } });
+    await t.session.allowBlockedOrigin();
+    const error = await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch((e: unknown) => e);
+    expect((error as StorageOriginRefused).reason).toBe('declined');
+    expect(t.podMode.requested).toEqual([FILES]);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery', 'mirror'], answer: 'declined' } });
+  });
+
+  it('lets the person press again after an answer that came too fast, and stops at the app limit', async () => {
+    const t = await connected({ addAnswer: 'too-fast' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'too-fast' } });
+    t.podMode.addAnswer = new Error('too_many_prompts');
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES, FILES]);
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'limit' } });
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES, FILES]);
+  });
+
+  it('keeps a busy app answer open for another press', async () => {
+    const t = await connected({ addAnswer: new Error('busy') });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'busy' } });
+    t.podMode.addAnswer = 'requested';
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('asks nothing when no background read was refused', async () => {
+    const t = await connected();
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([]);
+  });
+
+  it('leaves the interactive fetch as it was: a request the person made still asks', async () => {
+    const t = await connected();
+    await t.session.getFetch()!(`${FILES}/a`);
+    expect(t.podMode.requested).toEqual([FILES]);
+  });
+});

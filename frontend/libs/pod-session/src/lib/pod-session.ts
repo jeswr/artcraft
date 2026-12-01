@@ -19,7 +19,7 @@ import { parseSignInInput } from './issuer.js';
 import { type HintStore, localStoragePending, localStorageSignedIn, originOfHint, type PendingStore, type SignInHint } from './pending.js';
 import { runSelfTest, type SelfTestResult } from './self-test.js';
 import { type SignInGate, SignInNotInProgressError } from './sign-in-gate.js';
-import type { PodSessionErrorKind, PodSessionState, StorageUnknownReason } from './state.js';
+import type { BackgroundReader, OriginApproval, OriginApprovalAnswer, PodSessionErrorKind, PodSessionState, StorageUnknownReason } from './state.js';
 import { createOriginGate, gateFetch, isInvalidInjectedResponse, type OriginAdmission, refusalOf } from './storage-origins.js';
 import type { WipeOutcome } from './wipe.js';
 
@@ -197,15 +197,25 @@ export interface PodSession {
    */
   getFetch(): typeof fetch | null;
   /**
-   * `getFetch()` for background reads and writes (the gallery, the mirror): it never starts a
-   * sign-in or opens the browser, so a request that would need a new sign-in answers 401 instead.
-   * It is not silent in every case: the origin gate still applies with its prompt, so a request
-   * to an origin the window's policy does not list still asks the app, whose native dialog asks
-   * the person (within the app's limits). `authorizeSignIn` still applies. Null unless connected.
-   * The port's type requires the non-interactive fetch; a port built without types that lacks it
-   * still gets null here, never the interactive fetch in its place.
+   * `getFetch()` for background reads and writes (the gallery, the mirror): it never asks for the
+   * person. It never starts a sign-in or opens the browser, so a request that would need a new
+   * sign-in answers 401 instead. A request to an origin the window's policy does not list is
+   * refused at once with `StorageOriginRefused` (`needs-approval`, or `declined` / `limit` when the
+   * window may no longer ask about it) and never reaches the app's dialog: the session records it
+   * as the connected state's `approval`, naming `reader`, and Settings offers to allow it
+   * (`allowBlockedOrigin`). `authorizeSignIn` still applies. Null unless connected. The port's type
+   * requires the non-interactive fetch; a port built without types that lacks it still gets null
+   * here, never the interactive fetch in its place.
    */
-  getBackgroundFetch(): typeof fetch | null;
+  getBackgroundFetch(reader?: BackgroundReader): typeof fetch | null;
+  /**
+   * The click on "Allow <origin>" in Settings, for the address a background read was refused
+   * (the connected state's `approval`): asks the app through the same origin gate and limits as
+   * every other request, and the app's dialog asks the person. When they allow it the app reloads
+   * the window. Does nothing unless an approval is waiting and can still be asked about. Never
+   * called by anything but that click.
+   */
+  allowBlockedOrigin(): Promise<void>;
   /** Whether this window is a pod window, as the app recorded it. */
   inPodMode(): boolean;
   /** Whether this build can sign in at all; Connect stays disabled unless this is `ok`. */
@@ -239,7 +249,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   let leaving: Promise<void> | null = null;
   const originGate = podMode.admission ? createOriginGate(podMode.admission, deps.config.allowLoopbackHttp) : null;
   let gated: { source: typeof fetch; fetch: typeof fetch } | null = null;
-  let gatedBackground: { source: typeof fetch; fetch: typeof fetch } | null = null;
+  // One gated background fetch per reader, so a refusal names the reader it came from.
+  const gatedBackground = new Map<BackgroundReader | '', { source: typeof fetch; fetch: typeof fetch }>();
   // pod-auth's own reads: an unlisted origin is refused at once so the page can explain first.
   const authFetch: typeof fetch | undefined = originGate ? gateFetch((input, init) => globalThis.fetch(input, init), originGate, { prompt: false }) : undefined;
   // What the displayed `ready-to-sign-in` offered: used by the click, never re-read from storage.
@@ -424,6 +435,33 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       confirming = null;
       signingFor = null;
     }
+  }
+
+  /**
+   * A background read the origin gate refused: recorded on the connected state so Settings can
+   * offer to allow the address and the reader can say why it stopped. One address at a time; a
+   * different one replaces it only after the person declined the first.
+   */
+  function noteBlocked(error: unknown, reader: BackgroundReader | undefined): void {
+    const refusal = refusalOf(error);
+    if (!refusal?.origin || state.kind !== 'connected') return;
+    // Only an address the person could be asked about, or no longer may be: not a malformed one.
+    if (refusal.reason !== 'needs-approval' && refusal.reason !== 'declined' && refusal.reason !== 'limit') return;
+    const initial: OriginApprovalAnswer | undefined = refusal.reason === 'needs-approval' ? undefined : refusal.reason;
+    const current = state.approval;
+    const readers = reader ? [reader] : [];
+    if (!current || (current.origin !== refusal.origin && current.answer === 'declined' && refusal.reason === 'needs-approval')) {
+      set({ ...state, approval: { origin: refusal.origin, readers, ...(initial ? { answer: initial } : {}) } });
+      return;
+    }
+    if (current.origin !== refusal.origin || !reader || current.readers.includes(reader)) return;
+    set({ ...state, approval: { ...current, readers: [...current.readers, reader] } });
+  }
+
+  /** Updates the waiting approval, if the session and the address are still the ones it was for. */
+  function setApproval(webId: string, origin: string, update: (current: OriginApproval) => OriginApproval): void {
+    if (state.kind !== 'connected' || state.webId !== webId || state.approval?.origin !== origin) return;
+    set({ ...state, approval: update(state.approval) });
   }
 
   /**
@@ -793,15 +831,51 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       return gated.fetch;
     },
 
-    getBackgroundFetch() {
+    getBackgroundFetch(reader) {
       if (state.kind !== 'connected' || !auth) return null;
       // The type requires it; an untyped port without it still fails closed rather than falling
       // back to the interactive fetch, which could reach a new sign-in.
       const source = auth.nonInteractiveFetch;
       if (!source) return null;
       if (!originGate) return source;
-      if (gatedBackground?.source !== source) gatedBackground = { source, fetch: gateFetch(source, originGate) };
-      return gatedBackground.fetch;
+      const key = reader ?? '';
+      let entry = gatedBackground.get(key);
+      if (entry?.source !== source) {
+        // Never the prompting gate: a read nobody pressed anything for must not open a dialog.
+        const gated = gateFetch(source, originGate, { prompt: false });
+        const fetchFor: typeof fetch = async (input, init) => {
+          try {
+            return await gated(input, init);
+          } catch (error) {
+            noteBlocked(error, reader);
+            throw error;
+          }
+        };
+        entry = { source, fetch: fetchFor };
+        gatedBackground.set(key, entry);
+      }
+      return entry.fetch;
+    },
+
+    async allowBlockedOrigin() {
+      if (state.kind !== 'connected' || !state.approval || !originGate) return;
+      const waiting = state.approval;
+      if (waiting.answer === 'asking' || waiting.answer === 'declined' || waiting.answer === 'limit') return;
+      const { webId } = state;
+      setApproval(webId, waiting.origin, (current) => ({ ...current, answer: 'asking' }));
+      try {
+        // The prompting path every other request uses: the gate's memory and the app's limits apply.
+        await originGate.allow(waiting.origin, undefined, { purpose: 'storage' });
+      } catch (error) {
+        const answer = answerFor(error);
+        setApproval(webId, waiting.origin, (current) => ({ ...current, answer }));
+        return;
+      }
+      // Allowed: the app rebuilds this window. One that is still here can already reach it.
+      if (state.kind === 'connected' && state.webId === webId && state.approval?.origin === waiting.origin) {
+        const { approval: _done, ...rest } = state;
+        set(rest);
+      }
     },
     inPodMode: () => podMode.isPodMode(),
     configCheck: () => checkConfig(deps.config),
@@ -851,6 +925,22 @@ function connectedAs(webId: string, identity: SignedInIdentity): PodSessionState
     ? (reason as StorageUnknownReason)
     : 'no-storage-declared';
   return { kind: 'connected', webId, storageUnknown };
+}
+
+/** What came of a press of Allow for a background read's address, from the gate's refusal. */
+function answerFor(error: unknown): OriginApprovalAnswer {
+  switch (refusalOf(error)?.reason) {
+    case 'declined':
+      return 'declined';
+    case 'limit':
+      return 'limit';
+    case 'too-fast':
+      return 'too-fast';
+    case 'busy':
+      return 'busy';
+    default:
+      return 'failed';
+  }
 }
 
 /** Maps a failure to a closed kind. Reads only `code`; never the message or any URL. */
