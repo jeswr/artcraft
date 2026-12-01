@@ -98,16 +98,22 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [],
   );
+  const listed =
+    ready && ready.items.length === 0
+      ? EMPTY_TITLE
+      : ready
+        ? `${ready.items.length} ${ready.items.length === 1 ? "item" : "items"} loaded${ready.hasMore ? ", more available" : ""}`
+        : "";
+  // The refusal is spoken through this one region, which exists from the start: a status line that
+  // mounts already filled is often not announced.
   const announcement =
     state.status === "loading"
       ? "Loading your pod library"
       : state.status === "error"
         ? (blocked ?? describeListError(state.error).title)
-        : ready && ready.items.length === 0
-          ? EMPTY_TITLE
-          : ready
-            ? `${ready.items.length} ${ready.items.length === 1 ? "item" : "items"} loaded${ready.hasMore ? ", more available" : ""}`
-            : "";
+        : blocked && listed
+          ? `${listed}. ${blocked}`
+          : listed;
 
   const controls = (
     <>
@@ -151,7 +157,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           {VIEW_ONLY_NOTE}
         </p>
         {blocked && state.status !== "error" && (
-          <p role="status" className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
+          <p className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
             {blocked}
           </p>
         )}

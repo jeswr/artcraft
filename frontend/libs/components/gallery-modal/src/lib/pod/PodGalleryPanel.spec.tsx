@@ -343,12 +343,14 @@ describe("the My pod panel: the real loader and the real useMedia hook", () => {
 describe("the My pod panel: a read refused for an address the window may not contact", () => {
   const BLOCKED = "Part of your pod could not be read: it needs https://files.example, which this window is not allowed to contact yet. Settings, under Solid pod, says what it is and lets you allow it.";
 
-  it("says so above what could be listed, in a live region", async () => {
+  it("says so above what could be listed, and speaks it through the live region that was already there", async () => {
     mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { blocked: BLOCKED });
     await screen.findByRole("button", { name: "Item 1" });
-    const line = screen.getByTestId("pod-blocked");
-    expect(line.textContent).toBe(BLOCKED);
-    expect(line.getAttribute("role")).toBe("status");
+    expect(screen.getByTestId("pod-blocked").textContent).toBe(BLOCKED);
+    // A status line that mounts already filled is not reliably announced, so it is not one.
+    expect(screen.getByTestId("pod-blocked").getAttribute("role")).toBeNull();
+    expect(screen.getByTestId("pod-announcement").textContent).toContain(BLOCKED);
+    expect(screen.getByTestId("pod-announcement").getAttribute("role")).toBe("status");
   });
 
   it("gives it as the reason a listing failed, not a generic failure", async () => {
