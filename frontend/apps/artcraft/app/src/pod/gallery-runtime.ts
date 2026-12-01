@@ -3,7 +3,7 @@ import { createMemoryJournal } from "@jeswr/pod-media-store";
 import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient, type StorageClient } from "@jeswr/storage-client";
 import { createPodLibrarySource, MAX_MOUNTED_TILES, PodLibraryOpenError, type PodLibrary, type PodLibrarySource } from "@storyteller/pod-gallery";
-import { openCreativeAssetStore } from "@storyteller/pod-mirror";
+import { DEFAULT_MAX_BYTES, openCreativeAssetStore } from "@storyteller/pod-mirror";
 import { profileDocumentOf } from "./mirror-store";
 
 /**
@@ -39,6 +39,20 @@ export const VIEWER_LIMITS = {
   assumedBytes: 1024 * 1024,
   maxPixels: 64_000_000,
   maxConcurrent: 2,
+  budgetWaitMs: 30_000,
+} as const;
+
+/**
+ * Limits for reading one whole file to import it into the hosted library: the mirror's own size
+ * ceiling (`DEFAULT_MAX_BYTES`), one read at a time, nothing kept after the read.
+ */
+export const IMPORT_LIMITS = {
+  maxBytes: DEFAULT_MAX_BYTES,
+  maxTotalBytes: DEFAULT_MAX_BYTES * 2,
+  maxEntries: 2,
+  assumedBytes: 1024 * 1024,
+  maxPixels: 64_000_000,
+  maxConcurrent: 1,
   budgetWaitMs: 30_000,
 } as const;
 
@@ -85,8 +99,10 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
   const scope = (url: string) => store.isInsideLibrary(url);
   const tileLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...TILE_LIMITS, allow: [...TILE_LIMITS.allow] });
   const viewerLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...VIEWER_LIMITS });
+  const importLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...IMPORT_LIMITS });
   return {
     source: sessionAware(createPodLibrarySource(store), problem),
+    importLoader,
     sessionEnded: () => problem.rejected,
     tileLoader,
     viewerLoader,

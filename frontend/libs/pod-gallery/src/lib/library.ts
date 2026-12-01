@@ -13,6 +13,11 @@ export interface PodLibrary {
   /** Originals, for the one item the viewer shows: a larger per-file limit, very few at once. */
   readonly viewerLoader: MediaLoader;
   /**
+   * Whole-file reads for importing one item into the hosted library: the mirror's size ceiling,
+   * one read at a time. Optional: a library without it cannot be imported from.
+   */
+  readonly importLoader?: MediaLoader;
+  /**
    * True while the pod session is known to have ended or been refused (a 401, an expired or changed
    * session): a failed read is then "sign in again", not "offline" or "refused". Tiles and the
    * viewer ask it when a loader reports a failure.
@@ -128,6 +133,7 @@ function release(library: PodLibrary): void {
   try {
     library.tileLoader.purge();
     library.viewerLoader.purge();
+    library.importLoader?.purge();
   } finally {
     library.close?.();
   }
