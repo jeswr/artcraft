@@ -1458,6 +1458,16 @@ describe('a background read to an address the window does not list', () => {
     expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery', 'mirror'], answer: 'declined' } });
   });
 
+  it('takes a later final refusal for the same address as the answer, so Allow is not offered on stale wording', async () => {
+    const t = await connected({ addAnswer: 'declined' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'] } });
+    // The gate learns the answer through the interactive fetch, not through the Allow click.
+    await t.session.getFetch()!(`${FILES}/a`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'], answer: 'declined' } });
+  });
+
   it('lets the person press again after an answer that came too fast, and stops at the app limit', async () => {
     const t = await connected({ addAnswer: 'too-fast' });
     await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);

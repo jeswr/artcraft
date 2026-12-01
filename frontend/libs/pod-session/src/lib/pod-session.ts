@@ -454,8 +454,13 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       set({ ...state, approval: { origin: refusal.origin, readers, ...(initial ? { answer: initial } : {}) } });
       return;
     }
-    if (current.origin !== refusal.origin || !reader || current.readers.includes(reader)) return;
-    set({ ...state, approval: { ...current, readers: [...current.readers, reader] } });
+    if (current.origin !== refusal.origin) return;
+    // A later refusal can be final where the first was not (the interactive fetch was declined, or
+    // the limit was reached): Settings must not keep offering Allow with the older wording.
+    const answer = initial && current.answer !== 'declined' && current.answer !== 'limit' && current.answer !== initial ? initial : current.answer;
+    const addReader = !!reader && !current.readers.includes(reader);
+    if (answer === current.answer && !addReader) return;
+    set({ ...state, approval: { ...current, readers: addReader ? [...current.readers, reader] : current.readers, ...(answer ? { answer } : {}) } });
   }
 
   /** Updates the waiting approval, if the session and the address are still the ones it was for. */
