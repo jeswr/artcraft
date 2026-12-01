@@ -49,6 +49,9 @@
       "path": "../../pod-gallery/tsconfig.lib.json"
     },
     {
+      "path": "../../pod-relay/tsconfig.lib.json"
+    },
+    {
       "path": "../../pod-mirror-ui/tsconfig.lib.json"
     },
     {
