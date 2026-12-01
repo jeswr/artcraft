@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MirrorSourceEvent } from "@storyteller/pod-mirror";
-import { HOSTED_LIBRARY_CHANGED_EVENT } from "@storyteller/api";
+import { HOSTED_LIBRARY_CHANGED_EVENT, HOSTED_MEDIA_RENAMED_EVENT } from "@storyteller/api";
 import { createTauriMirrorEvents, TASK_QUEUE_UPDATE_EVENT } from "./mirror-events";
 
 /** A stand-in for Tauri's `listen`: remembers the handlers so a test can fire an event. */
@@ -67,11 +67,20 @@ describe("the app's events as the mirror's source", () => {
     expect(t.events).toEqual([{ type: "changed" }, { type: "changed" }]);
   });
 
+  it("hears an accepted rename and names its item, and ignores one that names nothing", () => {
+    const t = setup();
+    t.target.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT, { detail: { token: "m_renamed" } }));
+    t.target.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT, { detail: {} }));
+    t.target.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT));
+    expect(t.events).toEqual([{ type: "edited", token: "m_renamed" }]);
+  });
+
   it("stops listening everywhere when unsubscribed, and ignores what arrives late", async () => {
     const t = setup();
     t.unsubscribe();
     t.target.dispatchEvent(new Event(HOSTED_LIBRARY_CHANGED_EVENT));
     t.target.dispatchEvent(new Event(TASK_QUEUE_UPDATE_EVENT));
+    t.target.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT, { detail: { token: "m_x" } }));
     t.fire("media_file_deleted_event", { media_file_token: "m_x" });
     await Promise.resolve();
     await Promise.resolve();
