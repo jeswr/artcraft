@@ -120,7 +120,7 @@ it("explains why the feature is off and offers no form in an ordinary window", (
 it("offers leaving even when the browser is unsupported, if the window is already in pod mode", async () => {
   const user = userEvent.setup();
   const { session } = renderBlock({ kind: "unsupported", reason: "web-locks-missing" }, { podWindow: true });
-  await user.click(screen.getByRole("button", { name: /^(Leave pod mode|Disconnect)$/ }));
+  await user.click(screen.getByRole("button", { name: "Leave pod mode" }));
   expect(session.leave).toHaveBeenCalledTimes(1);
 });
 
@@ -145,7 +145,7 @@ it("lets the person cancel the wait for the browser or leave", async () => {
   const { session } = renderBlock({ kind: "signing-in", issuer: "https://login.example" }, { podWindow: true });
   await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
   expect(session.cancel).toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: /^(Leave pod mode|Disconnect)$/ }));
+  await user.click(screen.getByRole("button", { name: "Leave pod mode" }));
   expect(session.leave).toHaveBeenCalledTimes(1);
 });
 
@@ -153,7 +153,7 @@ it("shows the WebID once connected and leaves", async () => {
   const user = userEvent.setup();
   const fake = renderBlock({ kind: "connected", webId: WEBID }, { podWindow: true });
   expect(screen.getByRole("status").textContent).toContain(WEBID);
-  await user.click(screen.getByRole("button", { name: /^(Leave pod mode|Disconnect)$/ }));
+  await user.click(screen.getByRole("button", { name: "Leave pod mode" }));
   expect(fake.session.leave).toHaveBeenCalledTimes(1);
 });
 
@@ -169,7 +169,7 @@ it.each([
   if (state.kind === "error") {
     expect(screen.getByRole("alert").textContent).toBe(ERROR_TEXT[state.error as PodSessionErrorKind]);
   }
-  await user.click(screen.getByRole("button", { name: /^(Leave pod mode|Disconnect)$/ }));
+  await user.click(screen.getByRole("button", { name: "Leave pod mode" }));
   expect(fake.session.leave).toHaveBeenCalledTimes(1);
 });
 
@@ -488,31 +488,72 @@ it("says a pod address a background read needed is waiting, and asks the app onl
   expect(session.allowBlockedOrigin).toHaveBeenCalledTimes(1);
 });
 
-it("keeps Allow disabled while the dialog is open, removes it after a final answer, and says what came of it", () => {
+it("keeps Allow marked disabled while the dialog is open, removes it after a final answer, and says what came of it", () => {
   const fake = renderBlock({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "asking" } });
-  expect((screen.getByRole("button", { name: "Allow https://files.example" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Allow https://files.example" }).getAttribute("aria-disabled")).toBe("true");
   fake.set({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "declined" } });
   expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull();
   expect(screen.getByTestId("pod-origin-approval").textContent).toMatch(/was not allowed to contact it/);
   fake.set({ kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"], answer: "too-fast" } });
-  expect(screen.getByRole("button", { name: "Allow https://files.example" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Allow https://files.example" }).hasAttribute("aria-disabled")).toBe(false);
   expect(screen.getByTestId("pod-origin-approval").textContent).toMatch(/Press Allow again/);
 });
 
-it("does not drop keyboard focus to the page when Allow is pressed, and moves it to Leave when the answer is final", async () => {
+const APPROVAL = { origin: "https://files.example", readers: ["gallery"] as const };
+
+/** A pod window whose Allow press sets `asking` at once, as the real session does before the dialog opens. */
+function renderAsking() {
+  const fake = renderBlock({ kind: "connected", webId: WEBID, approval: APPROVAL }, { podWindow: true });
+  fake.session.allowBlockedOrigin.mockImplementation(async () => {
+    fake.set({ kind: "connected", webId: WEBID, approval: { ...APPROVAL, answer: "asking" } });
+  });
+  return fake;
+}
+
+it("keeps focus on Allow while the dialog is being opened", async () => {
   const user = userEvent.setup();
-  const approval = { origin: "https://files.example", readers: ["gallery"] as const };
-  const fake = renderBlock({ kind: "connected", webId: WEBID, approval });
+  renderAsking();
   const allow = screen.getByRole("button", { name: "Allow https://files.example" });
-  await user.click(allow);
-  expect(document.activeElement).toBe(allow);
-  act(() => fake.set({ kind: "connected", webId: WEBID, approval: { ...approval, answer: "asking" } }));
-  // Still rendered, so it keeps its place in the page, and not the body.
+  allow.focus();
+  await user.keyboard("{Enter}");
   expect(screen.getByRole("button", { name: "Allow https://files.example" })).toBe(allow);
-  expect(document.activeElement).not.toBe(document.body);
-  act(() => fake.set({ kind: "connected", webId: WEBID, approval: { ...approval, answer: "limit" } }));
+  expect(allow.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(allow);
+});
+
+it("does nothing on a second Enter while the dialog is being opened", async () => {
+  const user = userEvent.setup();
+  const fake = renderAsking();
+  screen.getByRole("button", { name: "Allow https://files.example" }).focus();
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Enter}");
+  expect(fake.session.allowBlockedOrigin).toHaveBeenCalledTimes(1);
+  expect(fake.session.leave).not.toHaveBeenCalled();
+});
+
+it.each(["declined", "limit"] as const)("moves focus from Allow to the answer in the status region, not to Leave, when it is %s", async (answer) => {
+  const user = userEvent.setup();
+  const fake = renderAsking();
+  screen.getByRole("button", { name: "Allow https://files.example" }).focus();
+  await user.keyboard("{Enter}");
+  fake.set({ kind: "connected", webId: WEBID, approval: { ...APPROVAL, answer } });
   expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: /^(Leave pod mode|Disconnect)$/ }));
+  const text = screen.getByTestId("pod-origin-approval");
+  expect(document.activeElement).toBe(text);
+  expect(within(screen.getAllByRole("status")[0]).getByTestId("pod-origin-approval")).toBe(text);
+  expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Leave pod mode" }));
+});
+
+it.each([
+  ["the page body", () => (document.activeElement as HTMLElement | null)?.blur()],
+  ["Leave", () => screen.getByRole("button", { name: "Leave pod mode" }).focus()],
+] as const)("leaves focus on %s when a final answer arrives from a background read", (_where, place) => {
+  const fake = renderBlock({ kind: "connected", webId: WEBID, approval: APPROVAL }, { podWindow: true });
+  place();
+  const before = document.activeElement;
+  fake.set({ kind: "connected", webId: WEBID, approval: { ...APPROVAL, answer: "limit" } });
+  expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull();
+  expect(document.activeElement).toBe(before);
 });
 
 it("says the copy waits for the address, in the gallery's words, only when the mirror's own read was refused", () => {

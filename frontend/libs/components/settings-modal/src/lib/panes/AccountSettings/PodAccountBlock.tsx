@@ -201,7 +201,12 @@ const StatusText = ({
             </span>
           )}
           {state.approval && (
-            <span className="text-sm text-amber-300" data-testid="pod-origin-approval">
+            <span
+              className="text-sm text-amber-300"
+              data-testid="pod-origin-approval"
+              data-pod-approval-text=""
+              tabIndex={-1}
+            >
               {originApprovalText(state.approval)}
             </span>
           )}
@@ -357,24 +362,37 @@ const showsAllow = (approval: OriginApproval | undefined): approval is OriginApp
 
 /**
  * Connected: Allow for an address a background read needed, and Leave. Only the Allow click asks
- * about the address; no read asks on its own. Allow stays rendered but disabled while the dialog is
- * open, and when the answer is final focus moves to Leave, so a keyboard user is never dropped on
- * the page body. The answer itself is announced by the status region above.
+ * about the address; no read asks on its own. While the dialog is being opened Allow keeps focus
+ * and its place, marked aria-disabled, and pressing it again does nothing, so a double or held
+ * Enter never reaches another control. A final answer removes Allow; if focus was on it, focus
+ * moves to the answer in the status region, never to Leave, which acts without confirmation.
+ * Focus that was anywhere else is left alone.
  */
 const ConnectedActions = ({ session, approval }: { session: PodSession; approval?: OriginApproval }) => {
   const box = useRef<HTMLDivElement>(null);
-  const answered = approval?.answer === "asking" || approval?.answer === "declined" || approval?.answer === "limit";
+  const asking = approval?.answer === "asking";
+  const final = approval?.answer === "declined" || approval?.answer === "limit";
+  // Read while rendering, before this commit removes Allow and the browser drops its focus.
+  const allowFocused =
+    typeof document !== "undefined" &&
+    !!box.current &&
+    document.activeElement === box.current.querySelector("[data-pod-allow]");
   useEffect(() => {
-    if (!answered) return;
-    const active = document.activeElement;
-    const allow = box.current?.querySelector<HTMLElement>("[data-pod-allow]");
-    if (active && active !== document.body && active !== allow) return;
-    box.current?.querySelector<HTMLElement>("[data-pod-leave]")?.focus();
-  }, [answered, approval?.answer]);
+    if (!final || !allowFocused) return;
+    box.current?.closest("section")?.querySelector<HTMLElement>("[data-pod-approval-text]")?.focus();
+  }, [final, allowFocused]);
   return (
     <div ref={box} className="flex gap-2">
       {showsAllow(approval) && (
-        <Button data-pod-allow="" disabled={approval.answer === "asking"} onClick={() => void session.allowBlockedOrigin()}>
+        <Button
+          data-pod-allow=""
+          aria-disabled={asking || undefined}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          onClick={() => {
+            if (asking) return;
+            void session.allowBlockedOrigin();
+          }}
+        >
           Allow {approval.origin}
         </Button>
       )}
