@@ -457,7 +457,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     if (current.origin !== refusal.origin) return;
     // A later refusal can be final where the first was not (the interactive fetch was declined, or
     // the limit was reached): Settings must not keep offering Allow with the older wording.
-    const answer = initial && current.answer !== 'declined' && current.answer !== 'limit' && current.answer !== initial ? initial : current.answer;
+    const settled: OriginApprovalAnswer | undefined = current.answer;
+    const answer = initial && settled !== 'declined' && settled !== 'limit' ? initial : settled;
     const addReader = !!reader && !current.readers.includes(reader);
     if (answer === current.answer && !addReader) return;
     set({ ...state, approval: { ...current, readers: addReader ? [...current.readers, reader] : current.readers, ...(answer ? { answer } : {}) } });
