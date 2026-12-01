@@ -11,7 +11,7 @@ afterEach(cleanup);
 function fakeView(states: Record<string, ItemState>, paused: MirrorSummary['paused'] = null) {
   const listeners = new Set<() => void>();
   const retry = vi.fn(async () => undefined);
-  const summary: MirrorSummary = { version: 1, running: true, paused, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
+  const summary: MirrorSummary = { version: 1, running: true, paused, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
   const view: PodMirrorView = {
     stateOf: (token) => states[token],
     summary: () => summary,
@@ -54,6 +54,27 @@ describe('PodItemBadge', () => {
     expect(screen.getByRole('img', { name: 'Saved to pod' })).toBeTruthy();
     act(() => fake.set('m_1', { kind: 'skipped', reason: 'audio-unsupported' }));
     expect(screen.getByRole('img', { name: 'Not saved to pod: audio is not supported yet' })).toBeTruthy();
+  });
+
+  it('says a saved item has a change on its way, and offers a retry only when that change failed', () => {
+    const fake = fakeView({ m_1: { kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', update: 'updating' } });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <PodItemBadge token="m_1" />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('img', { name: 'Saved to pod, updating the change' })).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    act(() => fake.set('m_1', { kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', updateFailed: 'forbidden' }));
+    const button = screen.getByRole('button', { name: /^Saved to pod, but the change was not: your pod refused the write\. Retry$/ });
+    fireEvent.click(button);
+    expect(fake.retry).toHaveBeenCalledWith('m_1');
+  });
+
+  it('does not call a waiting change "updating" while the mirror is paused', () => {
+    const state: ItemState = { kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', update: 'updating' };
+    expect(describePodState(state, 'offline')).toMatchObject({ tone: 'muted', retryable: false, label: expect.stringContaining('waiting for a connection') });
+    expect(describePodState(state).label).not.toBe(describePodState(state, 'offline').label);
   });
 
   it('offers a retry button for a failed item, and only for those', () => {

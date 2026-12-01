@@ -22,6 +22,17 @@ const FAILURES: Record<FailureReason, string> = {
   offline: 'you are offline',
   store: 'your pod could not save it',
   unexpected: 'something went wrong',
+  'description-gone': 'the copy in your pod could not be found',
+  'shared-copy': 'other items share this copy',
+};
+
+/** Reasons an update of a saved copy can end for, where the sentence for a first save would mislead. */
+const UPDATE_FAILURES: Record<FailureReason, string> = {
+  ...FAILURES,
+  conflict: 'the copy in your pod kept changing',
+  unsupported: 'this version of ArtCraft cannot change it yet',
+  'invalid-description': 'the copy in your pod could not be read',
+  'shared-copy': 'other items share this copy, so its title is left as it is',
 };
 
 const SKIPS: Record<SkipReason, string> = {
@@ -54,6 +65,9 @@ const PAUSES: Record<PauseReason, string> = {
 export function describePodState(state: ItemState, paused: PauseReason | null = null): PodStateText {
   switch (state.kind) {
     case 'saved':
+      if (state.updateFailed) return { label: `Saved to pod, but the change was not: ${UPDATE_FAILURES[state.updateFailed]}`, tone: 'problem', retryable: true };
+      if (state.update && paused) return { label: `Saved to pod, change waiting: ${PAUSES[paused]}`, tone: 'muted', retryable: false };
+      if (state.update) return { label: 'Saved to pod, updating the change', tone: 'busy', retryable: false };
       return { label: 'Saved to pod', tone: 'ok', retryable: false };
     case 'pending':
       if (paused) return { label: `Paused, not yet saved to pod: ${PAUSES[paused]}`, tone: 'muted', retryable: false };
