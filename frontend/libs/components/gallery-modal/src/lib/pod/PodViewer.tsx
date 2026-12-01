@@ -1,7 +1,9 @@
 import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
 import { usePodMedia, usePodOriginal } from "@storyteller/pod-gallery/media";
+import { usePodImport } from "@storyteller/pod-relay";
 import { BoxIcon, ImageOffIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { PodImportAction } from "./PodImportAction";
 import { assetLabel, noDrag } from "./PodTile";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
 
@@ -37,8 +39,28 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * It is a modal dialog: focus moves in, Tab stays inside, Escape closes only this view (it is
  * caught before the gallery's own Escape handling), and focus goes back to the tile that opened it.
  */
-export function PodViewer({ library, asset, opener, onClose }: { library: PodLibrary; asset: PodAsset; opener: HTMLElement | null; onClose: () => void }) {
+export function PodViewer({
+  library,
+  asset,
+  opener,
+  onClose,
+  onImported,
+  announce = () => undefined,
+}: {
+  library: PodLibrary;
+  asset: PodAsset;
+  opener: HTMLElement | null;
+  onClose: () => void;
+  /** An item was just added to the ArtCraft library (something new was uploaded). */
+  onImported?: () => void;
+  /** Speaks through the panel's live region. */
+  announce?: (text: string) => void;
+}) {
   const [detail, setDetail] = useState(asset);
+  const importer = usePodImport(detail, onImported);
+  // Escape answers a question being asked ("no") before it closes the view.
+  const importerRef = useRef(importer);
+  importerRef.current = importer;
   const root = useRef<HTMLDivElement>(null);
   const rootRef = root;
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -68,7 +90,8 @@ export function PodViewer({ library, asset, opener, onClose }: { library: PodLib
       if (event.key !== "Escape" && event.key !== "Esc") return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      onCloseRef.current();
+      if (importerRef.current.state.status === "confirming") importerRef.current.answer(false);
+      else onCloseRef.current();
     };
     window.addEventListener("keydown", onKey, true);
     return () => {
@@ -105,6 +128,7 @@ export function PodViewer({ library, asset, opener, onClose }: { library: PodLib
         <p className="text-xs text-base-fg/70" id="pod-view-only-note">
           {VIEW_ONLY_NOTE}
         </p>
+        {importer.available && <PodImportAction importer={importer} announce={announce} />}
         <div className="flex flex-col gap-2">
           {DISABLED_ACTIONS.map((action) => (
             // aria-disabled, not disabled: still reachable by keyboard, so the reason is too.

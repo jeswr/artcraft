@@ -23,6 +23,8 @@ export interface PodGalleryPanelProps {
   maxColumns: number;
   gridColumns: number;
   imageFit: "cover" | "contain";
+  /** Something was added to the ArtCraft library from here: the hosted view refreshes when it is shown again. */
+  onImported?: () => void;
 }
 
 /** How close to the end of the list (in pixels) the next page is asked for. */
@@ -37,7 +39,7 @@ const FALLBACK_HEIGHT = 600;
  * than the tile loader has room for). View only. Mounted only while the gallery is open on this
  * source and a pod is connected; unmounting releases every picture it holds.
  */
-export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit }: PodGalleryPanelProps) {
+export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit, onImported }: PodGalleryPanelProps) {
   const { state, loadMore, refresh } = usePodAssets(access);
   // A read was refused for an address this window may not contact yet: said here, allowed in Settings.
   const blocked = usePodGalleryBlocked();
@@ -77,7 +79,12 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     if (ready?.hasMore && !ready.loadingMore && !ready.loadMoreFailed && (ready.items.length === 0 || layout.total - view.height < LOAD_MORE_DISTANCE)) loadMore();
   }, [ready, layout.total, view.height, loadMore]);
 
-  const closeViewer = useCallback(() => setOpen(null), []);
+  // What an import says (progress, the question, the result), spoken through the one live region below.
+  const [importNotice, setImportNotice] = useState("");
+  const closeViewer = useCallback(() => {
+    setOpen(null);
+    setImportNotice("");
+  }, []);
   // A reload starts a new list: the item that was open belongs to the old one.
   useEffect(() => {
     if (state.status !== "ready") setOpen(null);
@@ -106,8 +113,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         : "";
   // The refusal is spoken through this one region, which exists from the start: a status line that
   // mounts already filled is often not announced.
-  const announcement =
-    state.status === "loading"
+  const announcement = importNotice
+    ? importNotice
+    : state.status === "loading"
       ? "Loading your pod library"
       : state.status === "error"
         ? (blocked ?? describeListError(state.error).title)
@@ -225,7 +233,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} />}
+      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} onImported={onImported} announce={setImportNotice} />}
     </PodPanelFrame>
   );
 }

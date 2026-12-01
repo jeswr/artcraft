@@ -85,6 +85,9 @@
       "path": "../../libs/pod-gallery"
     },
     {
+      "path": "../../libs/pod-relay"
+    },
+    {
       "path": "../../libs/pod-mirror-ui"
     },
     {

@@ -1310,6 +1310,17 @@ export const GalleryModal = React.memo(
     // Keep the ref pointed at the latest refreshGallery so the session-fetch
     // effect can call it without taking it as a dep (avoids tearing).
     refreshGalleryRef.current = refreshGallery;
+    // An item added to the ArtCraft library from "My pod" shows in the ArtCraft view the next time it is
+    // shown (the upload itself does not refresh a view that is not on screen).
+    const importedFromPodRef = useRef(false);
+    const noteImportedFromPod = useCallback(() => {
+      importedFromPodRef.current = true;
+    }, []);
+    useEffect(() => {
+      if (source !== "hosted" || !importedFromPodRef.current) return;
+      importedFromPodRef.current = false;
+      refreshGalleryRef.current();
+    }, [source]);
 
     // Refresh on username change (new user logged in via the session-fetch
     // effect) or on activeFilter change. This effect deliberately does NOT
@@ -2690,6 +2701,7 @@ export const GalleryModal = React.memo(
                       maxColumns={maxColumns}
                       gridColumns={gridColumns}
                       imageFit={imageFit}
+                      onImported={noteImportedFromPod}
                     />
                   </Suspense>
                 </PodPanelBoundary>
