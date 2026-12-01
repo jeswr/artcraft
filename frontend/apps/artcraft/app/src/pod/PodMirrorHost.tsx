@@ -95,7 +95,7 @@ const UNAVAILABLE_SUMMARY = {
   running: false,
   paused: "stopped",
   exposureTarget: null,
-  counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0 },
+  counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 },
   goneFromArtcraft: 0,
   mediaHostBlocked: false,
   import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },

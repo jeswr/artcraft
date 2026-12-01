@@ -258,7 +258,7 @@ function renderWithMirror(summary: MirrorSummary, overrides: Partial<PodMirrorVi
   return view;
 }
 
-const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
+const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
 const POD_LIBRARY = "https://pod.example/alice/creative-assets/";
 
 it("shows how the copy is going, in words", () => {
@@ -283,6 +283,23 @@ it("retries every failed item from one button", async () => {
 
 it("offers no retry-all when nothing failed", () => {
   renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0 } });
+  expect(screen.queryByRole("button", { name: "Retry all failed" })).toBeNull();
+});
+
+it("announces a change that is being saved, or that could not be, and offers the retry for the latter only", async () => {
+  const user = userEvent.setup();
+  const first = renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0, updating: 1 } });
+  const live = () => within(screen.getByTestId("pod-mirror-status")).getAllByRole("status")[0];
+  expect(live().textContent).toMatch(/1 change is being saved to your pod/);
+  expect(screen.queryByRole("button", { name: "Retry all failed" })).toBeNull();
+  cleanup();
+  const second = renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0, updateFailed: 2 } });
+  expect(live().textContent).toMatch(/2 changes were not saved to your pod/);
+  await user.click(screen.getByRole("button", { name: "Retry all failed" }));
+  expect(second.retryAllFailed).toHaveBeenCalledTimes(1);
+  cleanup();
+  renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0, updateNotCopied: 1 } });
+  expect(live().textContent).toMatch(/1 change was not copied/);
   expect(screen.queryByRole("button", { name: "Retry all failed" })).toBeNull();
 });
 

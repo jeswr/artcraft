@@ -1,5 +1,5 @@
 import { CloudAlertIcon, CloudCheckIcon, CloudOffIcon, CloudUploadIcon, LoaderCircleIcon, PauseIcon } from 'lucide-react';
-import type { ItemState } from '@storyteller/pod-mirror';
+import { type ItemState, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
 import type { ReactNode } from 'react';
 import { describePodState, type Tone } from './messages.js';
 import { usePodItemState, usePodMirrorSummary, usePodMirrorView } from './view.js';
@@ -51,7 +51,7 @@ export function PodItemBadge({ token, className }: { token: string; className?: 
 function iconFor(state: ItemState, tone: Tone): ReactNode {
   const cls = 'text-[10px]';
   // A saved item with a change on its way, or one that could not be written, shows that instead of the plain tick.
-  if (state.kind === 'saved' && state.updateFailed) return <CloudAlertIcon className={cls} aria-hidden="true" />;
+  if (state.kind === 'saved' && state.updateFailed && !UPDATE_LEFT_ALONE.has(state.updateFailed)) return <CloudAlertIcon className={cls} aria-hidden="true" />;
   if (state.kind === 'saved' && state.update) {
     return tone === 'muted' ? <PauseIcon className={cls} aria-hidden="true" /> : <LoaderCircleIcon className={`${cls} motion-safe:animate-spin`} aria-hidden="true" />;
   }

@@ -1,4 +1,4 @@
-import type { FailureReason, ItemState, PauseReason, SkipReason } from '@storyteller/pod-mirror';
+import { type FailureReason, type ItemState, type PauseReason, type SkipReason, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
 
 export type Tone = 'ok' | 'busy' | 'problem' | 'muted';
 
@@ -24,6 +24,7 @@ const FAILURES: Record<FailureReason, string> = {
   unexpected: 'something went wrong',
   'description-gone': 'the copy in your pod could not be found',
   'shared-copy': 'other items share this copy',
+  'edit-refused': "this item's pod description cannot be changed safely, so it was left as it is",
 };
 
 /** Reasons an update of a saved copy can end for, where the sentence for a first save would mislead. */
@@ -65,6 +66,8 @@ const PAUSES: Record<PauseReason, string> = {
 export function describePodState(state: ItemState, paused: PauseReason | null = null): PodStateText {
   switch (state.kind) {
     case 'saved':
+      // A change that was deliberately not copied is information, not a problem, and a retry changes nothing.
+      if (state.updateFailed && UPDATE_LEFT_ALONE.has(state.updateFailed)) return { label: `Saved to pod; the change was not copied: ${UPDATE_FAILURES[state.updateFailed]}`, tone: 'muted', retryable: false };
       if (state.updateFailed) return { label: `Saved to pod, but the change was not: ${UPDATE_FAILURES[state.updateFailed]}`, tone: 'problem', retryable: true };
       if (state.update && paused) return { label: `Saved to pod, change waiting: ${PAUSES[paused]}`, tone: 'muted', retryable: false };
       if (state.update) return { label: 'Saved to pod, updating the change', tone: 'busy', retryable: false };

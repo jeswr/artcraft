@@ -71,6 +71,14 @@ describe('PodItemBadge', () => {
     expect(fake.retry).toHaveBeenCalledWith('m_1');
   });
 
+  it('describes a change that was left alone as information, with no retry', () => {
+    for (const reason of ['unsupported', 'shared-copy'] as const) {
+      const text = describePodState({ kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', updateFailed: reason });
+      expect(text).toMatchObject({ tone: 'muted', retryable: false });
+    }
+    expect(describePodState({ kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', updateFailed: 'edit-refused' }).label).toMatch(/cannot be changed safely/);
+  });
+
   it('does not call a waiting change "updating" while the mirror is paused', () => {
     const state: ItemState = { kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', update: 'updating' };
     expect(describePodState(state, 'offline')).toMatchObject({ tone: 'muted', retryable: false, label: expect.stringContaining('waiting for a connection') });
