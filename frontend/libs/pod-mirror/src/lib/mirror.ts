@@ -14,7 +14,7 @@ import {
   type Sniffer,
   type WithdrawResult,
 } from '@jeswr/pod-media-store';
-import { type EditDescription, type NameEditOutcome, nameMutation, thumbnailMutation } from './assets-store.js';
+import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
 import { type Baseline, canonicalUrl, type EditMarker, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
@@ -1647,12 +1647,9 @@ export class PodMirror {
     let thumbnail: 'attached' | 'waiting' | 'none' = kind === 'model3d' || !thumbnailUrl(template) ? 'none' : 'waiting';
     if (value.thumbnailUrl !== undefined) thumbnail = 'attached';
     else if (thumb && value.thumbnailMissing) {
-      const attached = await store.attachThumbnail(value.descriptionUrl, {
-        bytes: thumb.bytes,
-        mutate: thumbnailMutation(thumb.contentType),
-        signal,
-      });
+      const attached = await this.attachThumb(store, value.descriptionUrl, thumb, signal);
       if (attached.ok) thumbnail = 'attached';
+      else if (attached.refused) thumbnail = 'none';
     }
     // A delete of this copy that was interrupted earlier was withdrawn by the store's put; if it
     // could not be (a journal that was down), the veto of the next `resumePending` stops it.
@@ -1695,16 +1692,36 @@ export class PodMirror {
     }
   }
 
+  /**
+   * Links a thumbnail to a saved description with the preserving editor. `refused`: the description
+   * cannot be edited (or no editor exists), which is final: the item stays saved with no thumbnail
+   * and nothing is tried again. The thumbnail the store had already written then stays unlinked,
+   * reported by the store as an orphan and left for its `sweepOrphans`, as for any failed attach.
+   * With no editor nothing is uploaded at all.
+   */
+  private async attachThumb(
+    store: PodStorePort,
+    descriptionUrl: string,
+    thumb: { bytes: Blob; contentType: string },
+    signal: AbortSignal,
+  ): Promise<{ ok: true } | { ok: false; refused: boolean; error: MediaStoreError }> {
+    const { editDescription } = this.o;
+    if (!editDescription) return { ok: false, refused: true, error: { kind: 'unsupported', reason: 'no-validator' } };
+    const outcome: ThumbnailEditOutcome = {};
+    const attached = await store.attachThumbnail(descriptionUrl, { bytes: thumb.bytes, mutate: thumbnailMutation(editDescription, thumb.contentType, outcome), signal });
+    return attached.ok ? { ok: true } : { ok: false, refused: outcome.problem !== undefined, error: attached.error };
+  }
+
   private async backfillThumbnail(token: string, signal: AbortSignal): Promise<void> {
     const store = this.store;
     const record = this.records.get(token);
     if (!store || !record?.descriptionUrl || record.thumbnail !== 'waiting') return;
     const thumb = await this.fetchThumbnail(record.thumbnailTemplate, signal);
     if (thumb) {
-      const attached = await store.attachThumbnail(record.descriptionUrl, { bytes: thumb.bytes, mutate: thumbnailMutation(thumb.contentType), signal });
+      const attached = await this.attachThumb(store, record.descriptionUrl, thumb, signal);
       if (attached.ok) return this.patch(token, { thumbnail: 'attached', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
+      if (attached.refused || attached.error.kind === 'not-found') return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
       if (attached.error.kind === 'exposed') return this.storeFailure(token, 'thumb', attached.error, signal);
-      if (attached.error.kind === 'not-found') return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
     }
     if (signal.aborted) return;
     const attempts = (record.thumbnailAttempts ?? 0) + 1;

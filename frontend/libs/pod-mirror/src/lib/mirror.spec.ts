@@ -10,6 +10,7 @@ import {
   fakeEvents,
   fakeHosted,
   fakeNetwork,
+  fakePreservingEdit,
   fakeSession,
   fakeStore,
   glb,
@@ -52,6 +53,7 @@ function setup(files: HostedMediaFile[] = [], overrides: Partial<PodMirrorOption
     network,
     events,
     random: () => 0.5,
+    editDescription: fakePreservingEdit,
     ...overrides,
   });
   return { hosted, store, bytes, session, network, events, open, mirror, journal };

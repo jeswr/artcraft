@@ -67,18 +67,44 @@ export function creativeAssetStoreOptions(): AssetStoreOptions {
   };
 }
 
-/** The edit `attachThumbnail` needs: the same description with its thumbnail linked. */
+/**
+ * What a thumbnail edit found. Set when the description could not be edited: `refused` (the editor
+ * said it cannot be changed safely), `unchanged` (the editor answered "nothing to change", which a
+ * new thumbnail address can never be: the document is not one of ours) or `error` (it threw).
+ * Each is final for the item: asking the same editor again answers the same.
+ */
+export interface ThumbnailEditOutcome {
+  problem?: 'refused' | 'unchanged' | 'error';
+}
+
+/**
+ * The edit `attachThumbnail` needs: the same description with its thumbnail linked, by the
+ * preserving `edit`, so statements other apps wrote are kept. On any problem it records the kind on
+ * `outcome` and throws, so the store reports the failure (and the thumbnail it had already stored)
+ * instead of calling an unlinked thumbnail attached. A refusal is recognised by the error's name,
+ * so this library needs no import of the model's error class.
+ */
 export function thumbnailMutation(
-  encodingFormat?: string,
+  edit: EditDescription,
+  encodingFormat: string | undefined,
+  outcome: ThumbnailEditOutcome,
 ): (current: Current, thumbnailUrl: string) => Promise<SerializedDescription | undefined> {
   return async (current, thumbnailUrl) => {
-    const parsed = await parseAssetDocumentTtl(current.url, current.body, current.contentType);
-    if (!parsed) return undefined;
-    const next: AssetDescription = {
-      ...parsed,
-      thumbnail: { contentUrl: thumbnailUrl, ...(encodingFormat !== undefined ? { encodingFormat } : {}) },
-    };
-    return { body: await serializeAssetDocument(documentUrl(current.url), next), contentType: 'text/turtle' };
+    delete outcome.problem;
+    let body: string | undefined;
+    try {
+      body = await edit(current.url, current.body, current.contentType, {
+        thumbnail: { contentUrl: thumbnailUrl, ...(encodingFormat !== undefined ? { encodingFormat } : {}) },
+      });
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+      throw error;
+    }
+    if (body === undefined) {
+      outcome.problem = 'unchanged';
+      throw new Error('thumbnail edit unchanged');
+    }
+    return { body, contentType: 'text/turtle' };
   };
 }
 
