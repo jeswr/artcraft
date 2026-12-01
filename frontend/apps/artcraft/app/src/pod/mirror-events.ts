@@ -1,4 +1,4 @@
-import { HOSTED_LIBRARY_CHANGED_EVENT } from "@storyteller/api";
+import { HOSTED_LIBRARY_CHANGED_EVENT, HOSTED_MEDIA_RENAMED_EVENT } from "@storyteller/api";
 import type { MirrorEventSource, MirrorSourceEvent } from "@storyteller/pod-mirror";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -62,8 +62,16 @@ export function createTauriMirrorEvents(listenFn: typeof listen = listen, target
         if (!stopped) handler({ type: "changed" });
       };
       for (const name of WINDOW_CHANGE_EVENTS) target.addEventListener(name, onWindowEvent);
+      // A rename the hosted side accepted names its item; one that does not is ignored (the
+      // mirror's next check of the library compares titles anyway).
+      const onRenamed = (event: Event) => {
+        const token = (event as CustomEvent<{ token?: unknown } | undefined>).detail?.token;
+        if (!stopped && typeof token === "string") handler({ type: "edited", token });
+      };
+      target.addEventListener(HOSTED_MEDIA_RENAMED_EVENT, onRenamed);
       return () => {
         stopped = true;
+        target.removeEventListener(HOSTED_MEDIA_RENAMED_EVENT, onRenamed);
         for (const name of WINDOW_CHANGE_EVENTS) target.removeEventListener(name, onWindowEvent);
         for (const pending of unlisteners) void pending.then((off) => off()).catch(() => undefined);
       };

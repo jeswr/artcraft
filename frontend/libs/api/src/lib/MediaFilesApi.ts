@@ -1,6 +1,6 @@
 import { MediaFile } from "./models/MediaFile.js";
 import { Pagination, PaginationInfinite } from "./models/Pagination.js";
-import { ApiManager, ApiResponse } from "./ApiManager.js";
+import { ApiManager, ApiResponse, notifyHostedMediaRenamed } from "./ApiManager.js";
 import { Visibility } from "./enums/Visibility.js";
 
 import {
@@ -401,10 +401,11 @@ export class MediaFilesApi extends ApiManager {
         BadInput?: string;
       }
     >({ endpoint, body })
-      .then((response) => ({
-        success: response.success ?? false,
-        errorMessage: response.BadInput,
-      }))
+      .then((response) => {
+        const success = response.success ?? false;
+        if (success) notifyHostedMediaRenamed(mediaToken);
+        return { success, errorMessage: response.BadInput };
+      })
       .catch((err) => {
         return { success: false, errorMessage: err.message };
       });

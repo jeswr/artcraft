@@ -22,6 +22,21 @@ export function notifyHostedLibraryChanged(): void {
   }
 }
 
+/** The window event that says a hosted media file was renamed; its `detail` is `{ token }`, the renamed file's token. */
+export const HOSTED_MEDIA_RENAMED_EVENT = "hosted-media-renamed";
+
+/**
+ * Called when the hosted side accepted a rename, so anything that mirrors the library (a connected
+ * pod) can bring its copy's title up to date. Nothing else announces a rename.
+ */
+export function notifyHostedMediaRenamed(token: string): void {
+  try {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT, { detail: { token } }));
+  } catch {
+    // a listener's failure is never a rename's failure
+  }
+}
+
 const isMediaUpload = (endpoint: string) => endpoint.includes("/v1/media_files/upload/");
 
 /** Store a signed session JWT for use as a header fallback (mobile browsers block 3rd-party cookies). */

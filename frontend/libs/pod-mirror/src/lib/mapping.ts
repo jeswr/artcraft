@@ -137,10 +137,15 @@ export interface MappingContext {
   referencedAssets?: readonly string[];
 }
 
+/** The name a pod description carries for a hosted item: its title, else its original filename. */
+export function nameOf(file: HostedMediaFile): string | undefined {
+  return clean(file.maybe_title, MAX_NAME) ?? clean(file.maybe_original_filename, MAX_NAME);
+}
+
 /** Pure: hosted media file plus its prompt (when it has one) to the description input. */
 export function toAssetInput(file: HostedMediaFile, prompt: HostedPrompt | undefined, context: MappingContext): AssetInput {
   const input: AssetInput = { kind: context.kind };
-  const name = clean(file.maybe_title, MAX_NAME) ?? clean(file.maybe_original_filename, MAX_NAME);
+  const name = nameOf(file);
   if (name !== undefined) input.name = name;
   const dateCreated = parseDate(file.created_at);
   if (dateCreated) input.dateCreated = dateCreated;

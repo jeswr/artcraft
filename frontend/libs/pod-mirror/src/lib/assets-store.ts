@@ -67,18 +67,120 @@ export function creativeAssetStoreOptions(): AssetStoreOptions {
   };
 }
 
-/** The edit `attachThumbnail` needs: the same description with its thumbnail linked. */
+/**
+ * What a thumbnail edit found. Set when the description could not be edited: `refused` (the editor
+ * said it cannot be changed safely), `unchanged` (the editor answered "nothing to change", which a
+ * new thumbnail address can never be: the document is not one of ours) or `error` (it threw).
+ * Each is final for the item: asking the same editor again answers the same.
+ */
+export interface ThumbnailEditOutcome {
+  problem?: 'refused' | 'unchanged' | 'error';
+}
+
+/**
+ * A check of whether a thumbnail could be linked to the description as stored, for `update`: it
+ * asks the editor with a stand-in thumbnail address and never returns a body, so nothing is written.
+ * The kind of problem, if any, is recorded on `outcome`.
+ */
+export function thumbnailDryRun(edit: EditDescription, outcome: ThumbnailEditOutcome): (current: Current) => Promise<undefined> {
+  return async (current) => {
+    delete outcome.problem;
+    try {
+      const body = await edit(current.url, current.body, current.contentType, { thumbnail: { contentUrl: new URL(`${current.url}-thumb`).href } });
+      if (body === undefined) outcome.problem = 'unchanged';
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+    }
+    return undefined;
+  };
+}
+
+/**
+ * The edit `attachThumbnail` needs: the same description with its thumbnail linked, by the
+ * preserving `edit`, so statements other apps wrote are kept. On any problem it records the kind on
+ * `outcome` and throws, so the store reports the failure (and the thumbnail it had already stored)
+ * instead of calling an unlinked thumbnail attached. A refusal is recognised by the error's name,
+ * so this library needs no import of the model's error class.
+ */
 export function thumbnailMutation(
-  encodingFormat?: string,
+  edit: EditDescription,
+  encodingFormat: string | undefined,
+  outcome: ThumbnailEditOutcome,
 ): (current: Current, thumbnailUrl: string) => Promise<SerializedDescription | undefined> {
   return async (current, thumbnailUrl) => {
-    const parsed = await parseAssetDocumentTtl(current.url, current.body, current.contentType);
-    if (!parsed) return undefined;
-    const next: AssetDescription = {
-      ...parsed,
-      thumbnail: { contentUrl: thumbnailUrl, ...(encodingFormat !== undefined ? { encodingFormat } : {}) },
-    };
-    return { body: await serializeAssetDocument(documentUrl(current.url), next), contentType: 'text/turtle' };
+    delete outcome.problem;
+    let body: string | undefined;
+    try {
+      body = await edit(current.url, current.body, current.contentType, {
+        thumbnail: { contentUrl: thumbnailUrl, ...(encodingFormat !== undefined ? { encodingFormat } : {}) },
+      });
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+      throw error;
+    }
+    if (body === undefined) {
+      outcome.problem = 'unchanged';
+      throw new Error('thumbnail edit unchanged');
+    }
+    return { body, contentType: 'text/turtle' };
+  };
+}
+
+/**
+ * A preserving edit of a stored description, with the signature of the model package's
+ * `editAssetDocument`: it applies `patch` to the document in place and returns the new Turtle with
+ * every other statement untouched, or `undefined` when the document is not one of ours or the
+ * patch changes nothing. The mirror never rebuilds a description from hosted data alone, so
+ * without one it cannot update a description at all.
+ */
+export type EditDescription = (
+  url: string,
+  body: string,
+  contentType: string,
+  patch: { name?: string | null; thumbnail?: { contentUrl: string; encodingFormat?: string } | null },
+) => Promise<string | undefined>;
+
+/**
+ * What a name edit found, for the caller to tell a done edit from one that must be reported.
+ * `unparseable`: not an asset description. `unconfirmed`: the editor answered "nothing to change"
+ * but the description does not carry the target name. `refused` / `error`: the editor threw.
+ * Unset: the edit was written, or the description already carries the target name.
+ */
+export interface NameEditOutcome {
+  problem?: 'unparseable' | 'unconfirmed' | 'refused' | 'error';
+}
+
+/**
+ * The edit `PodStorePort.update` needs for a changed name. The description is parsed first: a
+ * document the model does not read is a failure, and the parsed name is what an editor's
+ * `undefined` answer is checked against (it is "already matches" only when the name really is the
+ * target; otherwise it is the editor's "not one of ours", which must not be called done). A throw
+ * from the editor is recorded and never escapes `mutate`; the editor refusing (recognised by its
+ * error's name, so this library needs no import of the model's error class) is told apart from
+ * any other throw.
+ */
+export function nameMutation(
+  edit: EditDescription,
+  name: string | null,
+  outcome: NameEditOutcome,
+): (current: Current) => Promise<SerializedDescription | undefined> {
+  return async (current) => {
+    delete outcome.problem;
+    const parsed = await parseAssetDocumentTtl(current.url, current.body, current.contentType).catch(() => undefined);
+    if (!parsed) {
+      outcome.problem = 'unparseable';
+      return undefined;
+    }
+    let body: string | undefined;
+    try {
+      body = await edit(current.url, current.body, current.contentType, { name });
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+      return undefined;
+    }
+    if (body !== undefined) return { body, contentType: 'text/turtle' };
+    if ((parsed.asset.name ?? '') !== (name ?? '')) outcome.problem = 'unconfirmed';
+    return undefined;
   };
 }
 
@@ -121,6 +223,7 @@ export function asPodStorePort(store: CreativeAssetStore, storageRoot: string): 
   return {
     put: (input) => store.put(input),
     attachThumbnail: (url, input) => store.attachThumbnail(url, input),
+    update: (url, mutate, options) => store.update(url, mutate, options),
     remove: (url, signal) => store.remove(url, signal),
     withdrawPending: (url, signal) => store.withdrawPending(url, signal),
     probeLibrary: async (signal) => {
