@@ -4,6 +4,7 @@ import { createHostedClient } from "./mirror-hosted";
 import { createTauriMirrorEvents } from "./mirror-events";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
 import { createStoreOpener } from "./mirror-store";
+import { editAssetDescription } from "./mirror-description-edit";
 
 /** Wait between two pod lookups when the pod copies are checked, so a large library is asked gently. */
 export const POD_CHECK_PACE_MS = 25;
@@ -44,6 +45,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
     session: sessionPortFor(session, webId),
     network: browserNetworkPort(),
     events: createTauriMirrorEvents(),
+    editDescription: editAssetDescription,
     reconcileIntervalMs: RECONCILE_INTERVAL_MS,
     podCheckPaceMs: POD_CHECK_PACE_MS,
   });

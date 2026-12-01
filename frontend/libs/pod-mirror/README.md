@@ -85,6 +85,36 @@ cursor and continues after an interruption. A missing copy is requeued and writt
 deleted; the check costs one description read per saved item per pass, paced by `podCheckPaceMs`.
 A copy deleted elsewhere is found at the next pass, not at once.
 
+## Edits of a saved item (write-back)
+
+A rename in ArtCraft is announced as the source event `{ type: 'edited', token }`. The mirror puts a
+durable `edit` marker on the item's journal record (so it survives a restart, going offline, signing
+out of the pod and an exposure pause), re-reads the hosted item when it runs, and writes the
+changed name with the store's conditional `update`. The marker is removed only once the pod
+confirmed the update or the stored description already says it; the last written name
+(`writtenName`) is kept so an unchanged title costs no pod request.
+
+- The description is edited in place by an injected `editDescription` (the model package's
+  `editAssetDocument` signature), so statements other apps wrote are kept and a lost race re-runs on
+  the fresh body. Without one nothing is written: the item shows "update failed" (`unsupported`).
+- The verification pass compares each hosted item's name with `writtenName` (no extra request) and
+  marks differences, which catches edits made while ArtCraft was closed or on another device. A
+  record from before this existed has no `writtenName`: the pod check, which already reads every
+  description, compares the name the pod holds with the hosted one (still no extra request) and
+  marks a difference. Until a pod check has run it, such a record is left alone. A name another app
+  changed on the pod before the first check is overwritten by the hosted title in that case.
+- The marker carries a generation: an attempt clears only the marker it started from, so a rename
+  made while another is being written is written next. An editor's "nothing to change" is believed
+  only when the description already carries the target name. An editor that refuses or throws ends
+  the update (`edit-refused`, `unexpected`); `unsupported` and `shared-copy` are shown as "not
+  copied" and are not retried.
+- A description shared by several hosted items is never renamed (`shared-copy`). A 404 on the
+  update is retried a few times, then shown as `description-gone`; nothing is recreated or deleted
+  (only the pod check, with its second opinion, ever queues a copy again).
+- Only the title is written. Visibility is not (the app never writes access rules).
+- Journal: new optional fields on the item record, no IndexedDB version change; older records
+  simply lack them.
+
 ## Copy my existing library
 
 Pause stops the walk and every import item that has not started uploading: those wait as `pending`

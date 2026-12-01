@@ -1,4 +1,6 @@
 import type { MediaStoreError, PendingDelete, PutInput, PutOutcome, ResumeEntryResult, Result } from '@jeswr/pod-media-store';
+import { serializeAssetDocument } from '@jeswr/solid-creative-assets';
+import type { EditDescription } from './assets-store.js';
 import { BytesError, type FetchPublicBytes } from './bytes.js';
 import { journalAccount, type LibraryReport, type OpenStore, type PodStorePort } from './mirror.js';
 import type {
@@ -182,6 +184,11 @@ export interface FakeStore extends PodStorePort {
   putFailures: MediaStoreError[];
   removeFailures: MediaStoreError[];
   attachFails: boolean;
+  /** Descriptions this fake holds, by URL, for `update` (a test seeds them). */
+  descriptions: Map<string, string>;
+  /** Failures to hand out for the next updates, in order. */
+  updateFailures: MediaStoreError[];
+  updates: string[];
   /** Returned by `put` as `existed`. */
   existed: boolean;
   /** Link the thumbnail on put, as the real store does when it creates the description. */
@@ -221,6 +228,9 @@ export function fakeStore(): FakeStore {
     putFailures: [],
     removeFailures: [],
     attachFails: false,
+    descriptions: new Map(),
+    updateFailures: [],
+    updates: [],
     existed: false,
     linkThumbnail: true,
     resumed: 0,
@@ -247,6 +257,14 @@ export function fakeStore(): FakeStore {
         sha256: 'ab'.repeat(32),
         existed: store.existed,
       };
+      const name = (input.description as { name?: string } | undefined)?.name;
+      store.descriptions.set(
+        outcome.descriptionUrl,
+        await serializeAssetDocument(outcome.descriptionUrl, {
+          kind: 'image',
+          asset: { contentUrl: outcome.binaryUrl, encodingFormat: 'image/png', ...(name !== undefined ? { name } : {}) },
+        }),
+      );
       // A put that reports it adopted a copy written earlier writes nothing: it cannot bring back a deleted one.
       if (!store.existed) store.missing.delete(outcome.descriptionUrl);
       return { ok: true, value: outcome };
@@ -257,6 +275,16 @@ export function fakeStore(): FakeStore {
       void input;
       if (store.attachFails) return { ok: false, error: { kind: 'failed', reason: 'storage' } };
       return { ok: true, value: undefined };
+    },
+    async update(url, mutate) {
+      store.updates.push(url);
+      const failure = store.updateFailures.shift();
+      if (failure) return { ok: false, error: failure };
+      if (store.missing.has(url)) return { ok: false, error: { kind: 'not-found', reason: 'storage' } };
+      const body = store.descriptions.get(url) ?? '';
+      const next = await mutate({ url, body, contentType: 'text/turtle' });
+      if (next !== undefined) store.descriptions.set(url, typeof next === 'string' ? next : next.body);
+      return { ok: true, value: {} };
     },
     async remove(url) {
       store.seen.push(JSON.stringify({ remove: url }));
@@ -277,7 +305,8 @@ export function fakeStore(): FakeStore {
       store.gets.push(url);
       if (store.getFailure) return { ok: false, error: store.getFailure };
       if (store.missing.has(url)) return { ok: false, error: { kind: 'not-found', reason: 'storage' } };
-      return { ok: true, value: {} };
+      const name = /schema:name "((?:[^"\\]|\\.)*)"/.exec(store.descriptions.get(url) ?? '')?.[1];
+      return { ok: true, value: { value: { asset: name !== undefined ? { name: JSON.parse(`"${name}"`) as string } : {} } } };
     },
     exposureTarget: () => store.target,
     refusedSignIn: () => store.refused,
@@ -307,7 +336,7 @@ export function fakeStore(): FakeStore {
       return { ok: true, value: { url, created: false, exposure: store.exposure, probed: url ?? 'https://pod.example/alice/' } };
     },
   };
-  for (const name of ['put', 'attachThumbnail', 'remove', 'withdrawPending', 'get'] as const) {
+  for (const name of ['put', 'attachThumbnail', 'update', 'remove', 'withdrawPending', 'get'] as const) {
     const real = store[name] as (...args: unknown[]) => Promise<unknown>;
     (store as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
       if (!store.vetoOpen) return real.apply(store, args);
@@ -428,3 +457,23 @@ export function openFake(store: PodStorePort | (() => PodStorePort)): FakeOpen {
   open.fail = null;
   return open;
 }
+
+/**
+ * A stand-in for the model package's preserving `editAssetDocument`, for tests only: a narrow
+ * text-level substitution of the `schema:name` literal in the serialised Turtle, so every other
+ * line of the description is left exactly as it was. It answers `undefined` when the name is
+ * already that value, as the real function does.
+ */
+export const fakePreservingEdit: EditDescription = async (_url, body, _contentType, patch) => {
+  if (patch.name === undefined) return undefined;
+  const literal = /(schema:name )"((?:[^"\\]|\\.)*)"/;
+  const found = literal.exec(body);
+  if (!found) return undefined;
+  if (patch.name === null) {
+    // The name is the last statement of the node (`; schema:name "x".`) or sits between two.
+    const last = body.replace(/;\s*schema:name "(?:[^"\\]|\\.)*"\./, '.');
+    return last !== body ? last : body.replace(/\s*schema:name "(?:[^"\\]|\\.)*";/, '');
+  }
+  const next = JSON.stringify(patch.name);
+  return found[2] === next.slice(1, -1) ? undefined : body.replace(literal, `$1${next}`);
+};

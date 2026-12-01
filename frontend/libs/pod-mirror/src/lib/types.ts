@@ -97,7 +97,13 @@ export type FailureReason =
   | 'hosted-unavailable'
   | 'offline'
   | 'store'
-  | 'unexpected';
+  | 'unexpected'
+  /** An edit only: the pod says the description it was to change is not there (a 404 is not recreated or deleted). */
+  | 'description-gone'
+  /** An edit only: other items share this pod copy, so changing its title would change theirs too. */
+  | 'shared-copy'
+  /** An edit only: the editor said the description cannot be changed safely, so it was left as it is. */
+  | 'edit-refused';
 
 /** Why an item is deliberately not copied. */
 export type SkipReason =
@@ -118,7 +124,15 @@ export type SkipReason =
 export type ItemState =
   /** `lastError` is set while the item is backing off after a transient failure. */
   | { kind: 'pending'; attempts: number; lastError?: FailureReason }
-  | { kind: 'saved'; descriptionUrl: string; thumbnail: 'attached' | 'waiting' | 'none' }
+  | {
+      kind: 'saved';
+      descriptionUrl: string;
+      thumbnail: 'attached' | 'waiting' | 'none';
+      /** A change made in ArtCraft after the copy that the pod description does not carry yet. */
+      update?: 'updating';
+      /** The change could not be written and waits for the person (`retry`). `update` is then unset. */
+      updateFailed?: FailureReason;
+    }
   | { kind: 'failed'; reason: FailureReason; attempts: number }
   | { kind: 'skipped'; reason: SkipReason }
   /** The hosted copy is deleted and the pod copy is being removed. */
@@ -148,6 +162,12 @@ export interface MirrorCounts {
   failed: number;
   skipped: number;
   removing: number;
+  /** Saved items whose pod description is being brought up to date (also counted in `saved`). */
+  updating: number;
+  /** Saved items whose pod description could not be brought up to date, and a retry may help (also counted in `saved`). */
+  updateFailed: number;
+  /** Saved items whose change was deliberately not copied (an editor is missing, a copy is shared): a retry changes nothing (also counted in `saved`). */
+  updateNotCopied: number;
 }
 
 export type ImportState = 'idle' | 'running' | 'paused' | 'cancelled' | 'done';
@@ -201,7 +221,9 @@ export type MirrorSourceEvent =
   | { type: 'added'; tokens: readonly string[] }
   /** Something was added but the event does not say what: walk the listing. */
   | { type: 'changed' }
-  | { type: 'deleted'; token: string };
+  | { type: 'deleted'; token: string }
+  /** The hosted side accepted a change to this item (its title). The mirror re-reads it and updates the pod description. */
+  | { type: 'edited'; token: string };
 
 export interface MirrorEventSource {
   subscribe(handler: (event: MirrorSourceEvent) => void): () => void;
@@ -226,3 +248,9 @@ export interface VerifyResult {
   /** `pod-unavailable`: the hosted side was checked but the pod could not be asked, so the pass is not recorded as done. */
   stoppedBy: 'done' | 'too-soon' | 'hosted-unavailable' | 'pod-unavailable' | 'library-missing' | 'not-running';
 }
+
+/**
+ * Reasons an update ended for that a retry cannot change: the item is shown as informational, not as
+ * a problem to retry. (An editor this build does not have; a copy other items share.)
+ */
+export const UPDATE_LEFT_ALONE: ReadonlySet<FailureReason> = new Set<FailureReason>(['unsupported', 'shared-copy']);

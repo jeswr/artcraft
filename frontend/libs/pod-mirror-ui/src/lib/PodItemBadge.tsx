@@ -1,4 +1,5 @@
 import { CloudAlertIcon, CloudCheckIcon, CloudOffIcon, CloudUploadIcon, LoaderCircleIcon, PauseIcon } from 'lucide-react';
+import { type ItemState, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
 import type { ReactNode } from 'react';
 import { describePodState, type Tone } from './messages.js';
 import { usePodItemState, usePodMirrorSummary, usePodMirrorView } from './view.js';
@@ -21,7 +22,7 @@ export function PodItemBadge({ token, className }: { token: string; className?: 
   const summary = usePodMirrorSummary();
   if (!view || !state) return null;
   const text = describePodState(state, summary?.paused ?? null);
-  const icon = iconFor(state.kind, text.tone);
+  const icon = iconFor(state, text.tone);
   const box = `flex h-6 w-6 items-center justify-center bg-black/50 backdrop-blur-lg ${TONE_CLASS[text.tone]} ${className ?? ''}`;
   if (text.retryable) {
     return (
@@ -47,8 +48,14 @@ export function PodItemBadge({ token, className }: { token: string; className?: 
   );
 }
 
-function iconFor(kind: string, tone: Tone): ReactNode {
+function iconFor(state: ItemState, tone: Tone): ReactNode {
   const cls = 'text-[10px]';
+  // A saved item with a change on its way, or one that could not be written, shows that instead of the plain tick.
+  if (state.kind === 'saved' && state.updateFailed && !UPDATE_LEFT_ALONE.has(state.updateFailed)) return <CloudAlertIcon className={cls} aria-hidden="true" />;
+  if (state.kind === 'saved' && state.update) {
+    return tone === 'muted' ? <PauseIcon className={cls} aria-hidden="true" /> : <LoaderCircleIcon className={`${cls} motion-safe:animate-spin`} aria-hidden="true" />;
+  }
+  const kind = state.kind;
   if (kind === 'saved') return <CloudCheckIcon className={cls} aria-hidden="true" />;
   // A waiting item is not in progress: a still icon, not a spinner.
   if ((kind === 'pending' || kind === 'removing') && tone === 'muted') return <PauseIcon className={cls} aria-hidden="true" />;
@@ -69,7 +76,7 @@ export function PodItemStatusRow({ token }: { token: string | undefined }) {
   const text = describePodState(state, summary?.paused ?? null);
   return (
     <div className="mt-3 flex items-center gap-2 text-sm text-white/80" data-testid="pod-item-status">
-      <span className={TONE_CLASS[text.tone]}>{iconFor(state.kind, text.tone)}</span>
+      <span className={TONE_CLASS[text.tone]}>{iconFor(state, text.tone)}</span>
       <span>{text.label}</span>
       {text.retryable && (
         <button

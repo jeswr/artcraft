@@ -514,7 +514,7 @@ const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: Storag
       </p>
     );
   }
-  const { saved, pending, failed, skipped, removing } = summary.counts;
+  const { saved, pending, failed, skipped, removing, updating, updateFailed, updateNotCopied } = summary.counts;
   // The mirror waits for its store when a read it needed was refused for an address this window may
   // not contact: say that rather than "waiting for your pod", which retrying would not change.
   const blockedPause = summary.paused === "store-unavailable" && approval?.readers.includes("mirror") ? originBlockedText(approval, "mirror") : null;
@@ -549,6 +549,9 @@ const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: Storag
         )}
         {(summary.paused === "exposed" || summary.paused === "storage-unsafe") && summary.exposureTarget && <span>Checked: {summary.exposureTarget}</span>}
         {failed > 0 && <span data-testid="pod-mirror-failed">{failed} {failed === 1 ? "item was" : "items were"} not saved or removed.</span>}
+        {updating > 0 && <span data-testid="pod-mirror-updating">{updating} {updating === 1 ? "change is" : "changes are"} being saved to your pod.</span>}
+        {updateFailed > 0 && <span data-testid="pod-mirror-update-failed">{updateFailed} {updateFailed === 1 ? "change was" : "changes were"} not saved to your pod.</span>}
+        {updateNotCopied > 0 && <span data-testid="pod-mirror-update-left">{updateNotCopied} {updateNotCopied === 1 ? "change was" : "changes were"} not copied: the copy in your pod was left as it is.</span>}
       </div>
       <div className="flex flex-wrap gap-2">
         {exposurePause && (
@@ -561,7 +564,7 @@ const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: Storag
             Confirm this container is private
           </Button>
         )}
-        {failed > 0 && (
+        {failed + updateFailed > 0 && (
           <Button variant="secondary" onClick={() => void view.retryAllFailed()}>
             Retry all failed
           </Button>
