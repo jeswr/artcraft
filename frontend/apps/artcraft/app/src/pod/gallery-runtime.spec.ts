@@ -9,10 +9,10 @@ const sdk = vi.hoisted(() => ({
 vi.mock("@jeswr/storage-client", () => ({ createPodClient: sdk.createPodClient }));
 vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }));
 vi.mock("@jeswr/pod-media-loader", () => ({ createMediaLoader: sdk.createMediaLoader }));
-vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore }));
+vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore, DEFAULT_MAX_BYTES: 50 * 1024 * 1024 }));
 
 import { MAX_MOUNTED_TILES } from "@storyteller/pod-gallery";
-import { buildPodLibrary, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
+import { buildPodLibrary, IMPORT_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
 
 const WEB_ID = "https://alice.example/profile/card#me";
 const ROOT = "https://alice.example/";
@@ -57,8 +57,8 @@ describe("opening the pod library for viewing", () => {
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: fakeStore() });
     const library = await build(() => someFetch());
     const calls = sdk.createMediaLoader.mock.calls as unknown as [Record<string, unknown>][];
-    expect(calls).toHaveLength(2);
-    const [tile, viewer] = [calls[0]![0], calls[1]![0]];
+    expect(calls).toHaveLength(3);
+    const [tile, viewer, reader] = [calls[0]![0], calls[1]![0], calls[2]![0]];
     expect(library.tileLoader).toBeDefined();
     expect(library.viewerLoader).not.toBe(library.tileLoader);
     // The grid: image types only, thumbnail-sized reads, entries bounded by the mounted-tile cap.
@@ -70,7 +70,12 @@ describe("opening the pod library for viewing", () => {
     expect(viewer).not.toHaveProperty("allow");
     expect(viewer).not.toHaveProperty("sniff");
     expect(VIEWER_LIMITS.maxEntries).toBeLessThanOrEqual(4);
-    for (const options of [tile, viewer]) {
+    // The import's reader: the mirror's own size ceiling, one read at a time, scoped like the others.
+    expect(reader).toMatchObject(IMPORT_LIMITS);
+    expect(IMPORT_LIMITS.maxBytes).toBeGreaterThan(VIEWER_LIMITS.maxBytes);
+    expect(IMPORT_LIMITS.maxConcurrent).toBe(1);
+    expect(library.importLoader).toBeDefined();
+    for (const options of [tile, viewer, reader]) {
       expect(options).not.toHaveProperty("sniff");
       const scope = options!.scope as (url: string) => boolean;
       expect(scope(`${ROOT}creative-assets/2026/06/a.png`)).toBe(true);
