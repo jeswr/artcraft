@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { PodLibraryOpenError, usePodGalleryAccess, usePodGallerySignedOut, type PodLibrary } from "@storyteller/pod-gallery";
+import { PodLibraryOpenError, usePodGalleryAccess, usePodGalleryBlocked, usePodGallerySignedOut, type PodLibrary } from "@storyteller/pod-gallery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const world = vi.hoisted(() => ({
@@ -20,12 +20,14 @@ vi.mock("./gallery-runtime", () => {
   };
 });
 
-import { ERROR_TEXT, STORAGE_UNKNOWN_TEXT, type PodSession, type PodSessionState } from "@storyteller/pod-session";
+import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, type OriginApproval, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { PodGalleryHost } from "./PodGalleryHost";
 
 const ALICE = "https://alice.example/profile/card#me";
 const BOB = "https://bob.example/profile/card#me";
 const FETCH = vi.fn() as unknown as typeof fetch;
+/** The readers the host asked the session's background fetch for. */
+const READERS: unknown[] = [];
 const INTERACTIVE_FETCH = vi.fn() as unknown as typeof fetch;
 
 function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (state: PodSessionState) => boolean; podWindow?: boolean } = {}) {
@@ -42,7 +44,10 @@ function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (s
     subscribe: (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener)),
     // The gallery reads in the background: it must get the fetch that never asks for the person.
     getFetch: () => (state.kind === "connected" ? INTERACTIVE_FETCH : null),
-    getBackgroundFetch: () => (state.kind === "connected" ? FETCH : null),
+    getBackgroundFetch: (reader?: unknown) => {
+      READERS.push(reader);
+      return state.kind === "connected" ? FETCH : null;
+    },
     canSignInAgain: () => options.canSignInAgain?.(state) ?? false,
     signInAgain,
   } as unknown as PodSession;
@@ -68,6 +73,7 @@ function Probe() {
 }
 
 beforeEach(() => {
+  READERS.length = 0;
   world.built.length = 0;
   world.fail = false;
   access = null;
@@ -228,6 +234,30 @@ describe("the host that offers the pod library to the gallery", () => {
     pod.set(connected(ALICE));
     expect(access!.storageUnknown).toBeUndefined();
     expect(world.built).toEqual([]);
+  });
+
+  it("reads as the gallery, so a refused read is said in My pod, without reloading the library", async () => {
+    let blocked: string | null = null;
+    function BlockedProbe() {
+      blocked = usePodGalleryBlocked();
+      return null;
+    }
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodGalleryHost session={pod.session}><Probe /><BlockedProbe /></PodGalleryHost>);
+    await access!.open();
+    world.built[0]!.getFetch();
+    expect(READERS.length).toBeGreaterThan(0);
+    expect(READERS.every((reader) => reader === "gallery")).toBe(true);
+    const before = access;
+    expect(blocked).toBeNull();
+    // Only the mirror's read was refused: My pod has nothing to say about it.
+    pod.set({ kind: "connected", webId: ALICE, approval: { origin: "https://files.example", readers: ["mirror"] } } as PodSessionState);
+    expect(blocked).toBeNull();
+    const approval: OriginApproval = { origin: "https://files.example", readers: ["mirror", "gallery"] };
+    pod.set({ kind: "connected", webId: ALICE, approval } as PodSessionState);
+    expect(blocked).toBe(originBlockedText(approval, "gallery"));
+    expect(access).toBe(before);
+    expect(world.built).toHaveLength(1);
   });
 
   it("purges both loaders when the pod is disconnected", async () => {

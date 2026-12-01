@@ -1,5 +1,5 @@
 import { PodGalleryProvider, PodLibraryOpenError, createPodLibraryController, type PodGalleryAccess, type PodGallerySignedOut, type PodGallerySignInStep } from "@storyteller/pod-gallery";
-import { ERROR_TEXT, STORAGE_UNKNOWN_TEXT, usePodSessionState, type PodSession, type PodSessionState } from "@storyteller/pod-session";
+import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, usePodSessionState, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 const DECLINED_TEXT = "You declined in ArtCraft's dialog. Choose Sign in again to be asked again.";
@@ -30,10 +30,10 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
           return current.kind === "connected" ? current.webId : null;
         },
         build: async (key, signal) => {
-          if (!session.getBackgroundFetch()) throw new PodLibraryOpenError("not-connected");
+          if (!session.getBackgroundFetch("gallery")) throw new PodLibraryOpenError("not-connected");
           const { buildPodLibrary } = await import("./gallery-runtime");
           // The fetch is read per request, so an ended session stops reads instead of reusing it.
-          return buildPodLibrary({ getFetch: () => session.getBackgroundFetch(), getSessionKey: currentKey, webId: key, signal });
+          return buildPodLibrary({ getFetch: () => session.getBackgroundFetch("gallery"), getSessionKey: currentKey, webId: key, signal });
         },
       }),
     [session, currentKey],
@@ -50,6 +50,11 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
     () => (webId ? { sessionKey: webId, open: () => controller.open(), ...(storageUnknown ? { storageUnknown } : {}) } : null),
     [controller, webId, storageUnknown],
   );
+
+  // A read of "My pod" was refused for an address this window may not contact yet: the gallery says so
+  // (Settings offers to allow it). Kept out of `access`, so it appearing does not reload the library.
+  const approval = state.kind === "connected" ? state.approval : undefined;
+  const blocked = approval?.readers.includes("gallery") ? originBlockedText(approval, "gallery") : null;
 
   // Set by a press of "Sign in again" here: from then on "My pod" stays while the app asks and after
   // its answer, which the gallery shows, instead of switching to the ArtCraft library.
@@ -84,7 +89,7 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
   );
 
   return (
-    <PodGalleryProvider access={access} signedOut={signedOut}>
+    <PodGalleryProvider access={access} signedOut={signedOut} blocked={blocked}>
       {children}
     </PodGalleryProvider>
   );

@@ -339,3 +339,29 @@ describe("the My pod panel: the real loader and the real useMedia hook", () => {
     expect(pod.tileCounts.released).toBe(2);
   });
 });
+
+describe("the My pod panel: a read refused for an address the window may not contact", () => {
+  const BLOCKED = "Part of your pod could not be read: it needs https://files.example, which this window is not allowed to contact yet. Settings, under Solid pod, says what it is and lets you allow it.";
+
+  it("says so above what could be listed, in a live region", async () => {
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { blocked: BLOCKED });
+    await screen.findByRole("button", { name: "Item 1" });
+    const line = screen.getByTestId("pod-blocked");
+    expect(line.textContent).toBe(BLOCKED);
+    expect(line.getAttribute("role")).toBe("status");
+  });
+
+  it("gives it as the reason a listing failed, not a generic failure", async () => {
+    mount(testPod([{ ok: false, error: "failed" }]), { blocked: BLOCKED });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(BLOCKED));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Couldn't read your pod library/);
+    expect(screen.getByTestId("pod-announcement").textContent).toBe(BLOCKED);
+    expect(screen.getAllByTestId("pod-blocked")).toHaveLength(1);
+  });
+
+  it("says nothing of it when no read was refused", async () => {
+    mount(testPod([{ ok: false, error: "failed" }]));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Couldn't read your pod library/));
+    expect(screen.queryByTestId("pod-blocked")).toBeNull();
+  });
+});

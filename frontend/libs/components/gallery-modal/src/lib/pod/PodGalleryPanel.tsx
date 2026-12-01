@@ -2,7 +2,7 @@ import { Button } from "@storyteller/ui-button";
 import { LoadingSpinner } from "@storyteller/ui-loading-spinner";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
-import { podAssetKey, usePodAssets, type PodAsset, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
+import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
 import { RefreshCwIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
@@ -39,6 +39,8 @@ const FALLBACK_HEIGHT = 600;
  */
 export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit }: PodGalleryPanelProps) {
   const { state, loadMore, refresh } = usePodAssets(access);
+  // A read was refused for an address this window may not contact yet: said here, allowed in Settings.
+  const blocked = usePodGalleryBlocked();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ scrollTop: 0, width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT });
   const [open, setOpen] = useState<{ asset: PodAsset; opener: HTMLElement } | null>(null);
@@ -100,7 +102,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     state.status === "loading"
       ? "Loading your pod library"
       : state.status === "error"
-        ? describeListError(state.error).title
+        ? (blocked ?? describeListError(state.error).title)
         : ready && ready.items.length === 0
           ? EMPTY_TITLE
           : ready
@@ -148,8 +150,13 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         <p className="px-4 pt-3 text-xs text-base-fg/70" data-testid="pod-view-only">
           {VIEW_ONLY_NOTE}
         </p>
+        {blocked && state.status !== "error" && (
+          <p role="status" className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
+            {blocked}
+          </p>
+        )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
-        {state.status === "error" && <ListError kind={state.error} onRetry={refresh} />}
+        {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
         {ready && ready.items.length === 0 && ready.hasMore && (
           <div className="flex justify-center py-12">
             <LoadingSpinner className="h-8 w-8" />
@@ -217,13 +224,22 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   );
 }
 
-function ListError({ kind, onRetry }: { kind: Parameters<typeof describeListError>[0]; onRetry: () => void }) {
+/** A failed listing. While a read was refused for an address, that is the reason given, not a generic one. */
+function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describeListError>[0]; blocked: string | null; onRetry: () => void }) {
   const { title, detail } = describeListError(kind);
   return (
     <div className="flex h-64 items-center justify-center px-6" role="alert">
       <div className="flex max-w-xs flex-col items-center gap-3 text-center text-sm">
-        <div className="text-base-fg/70">{title}</div>
-        <div className="text-xs text-base-fg/60">{detail}</div>
+        {blocked ? (
+          <div className="text-base-fg/70" data-testid="pod-blocked">
+            {blocked}
+          </div>
+        ) : (
+          <>
+            <div className="text-base-fg/70">{title}</div>
+            <div className="text-xs text-base-fg/60">{detail}</div>
+          </>
+        )}
         <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={onRetry}>
           Retry
         </button>

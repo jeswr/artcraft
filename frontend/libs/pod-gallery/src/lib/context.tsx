@@ -44,25 +44,38 @@ export interface PodGallerySignInStep {
 
 const PodGalleryContext = createContext<PodGalleryAccess | null>(null);
 const PodGallerySignedOutContext = createContext<PodGallerySignedOut | null>(null);
+const PodGalleryBlockedContext = createContext<string | null>(null);
 
 /**
  * Offers "My pod" below it. Without a connected pod `access` is null; `signedOut` is set when the
  * session ended and can be signed in to again. With neither, nothing pod-related renders.
+ * `blocked` is the sentence "My pod" shows while one of its reads was refused because this window
+ * may not contact the address it needed yet; it is kept apart from `access` so that it appearing
+ * does not reload the library.
  */
 export function PodGalleryProvider({
   access,
   signedOut = null,
+  blocked = null,
   children,
 }: {
   access: PodGalleryAccess | null;
   signedOut?: PodGallerySignedOut | null;
+  blocked?: string | null;
   children: ReactNode;
 }) {
   return (
     <PodGalleryContext.Provider value={access}>
-      <PodGallerySignedOutContext.Provider value={access ? null : signedOut}>{children}</PodGallerySignedOutContext.Provider>
+      <PodGallerySignedOutContext.Provider value={access ? null : signedOut}>
+        <PodGalleryBlockedContext.Provider value={access ? blocked : null}>{children}</PodGalleryBlockedContext.Provider>
+      </PodGallerySignedOutContext.Provider>
     </PodGalleryContext.Provider>
   );
+}
+
+/** Set only while a pod is connected and one of "My pod"'s reads was refused for an address. */
+export function usePodGalleryBlocked(): string | null {
+  return useContext(PodGalleryBlockedContext);
 }
 
 export function usePodGalleryAccess(): PodGalleryAccess | null {
