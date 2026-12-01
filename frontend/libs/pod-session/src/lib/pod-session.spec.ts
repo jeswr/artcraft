@@ -1468,6 +1468,16 @@ describe('a background read to an address the window does not list', () => {
     expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'], answer: 'declined' } });
   });
 
+  it('forgets the refused reader once a read to that address gets through, so a later pause is not blamed on it', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toMatchObject({ approval: { readers: ['mirror'] } });
+    // Allowed some other way (another pod window session, the interactive fetch), then the mirror reads again.
+    await t.session.getFetch()!(`${FILES}/a`);
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
   it('lets the person press again after an answer that came too fast, and stops at the app limit', async () => {
     const t = await connected({ addAnswer: 'too-fast' });
     await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);

@@ -463,6 +463,25 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     set({ ...state, approval: { ...current, readers: addReader ? [...current.readers, reader] : current.readers, ...(answer ? { answer } : {}) } });
   }
 
+  /**
+   * A background read got through to an address: if that is the one an approval waits on, the
+   * address is allowed after all, and no reader is still refused for it. Dropping the approval
+   * keeps a later, unrelated pause from being explained by it.
+   */
+  function noteReached(input: Parameters<typeof fetch>[0], reader: BackgroundReader | undefined): void {
+    if (state.kind !== 'connected' || !state.approval || !reader || !state.approval.readers.includes(reader)) return;
+    if (state.approval.answer === 'asking') return;
+    let origin: string;
+    try {
+      origin = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).origin;
+    } catch {
+      return;
+    }
+    if (origin !== state.approval.origin) return;
+    const { approval: _reached, ...rest } = state;
+    set(rest);
+  }
+
   /** Updates the waiting approval, if the session and the address are still the ones it was for. */
   function setApproval(webId: string, origin: string, update: (current: OriginApproval) => OriginApproval): void {
     if (state.kind !== 'connected' || state.webId !== webId || state.approval?.origin !== origin) return;
@@ -850,7 +869,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         const gated = gateFetch(source, originGate, { prompt: false });
         const fetchFor: typeof fetch = async (input, init) => {
           try {
-            return await gated(input, init);
+            const response = await gated(input, init);
+            noteReached(input, reader);
+            return response;
           } catch (error) {
             noteBlocked(error, reader);
             throw error;
