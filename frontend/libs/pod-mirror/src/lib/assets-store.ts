@@ -82,6 +82,46 @@ export function thumbnailMutation(
   };
 }
 
+/**
+ * A preserving edit of a stored description, with the signature of the model package's
+ * `editAssetDocument`: it applies `patch` to the document in place and returns the new Turtle with
+ * every other statement untouched, or `undefined` when the document is not one of ours or the
+ * patch changes nothing. The mirror never rebuilds a description from hosted data alone, so
+ * without one it cannot update a description at all.
+ */
+export type EditDescription = (
+  url: string,
+  body: string,
+  contentType: string,
+  patch: { name?: string | null; thumbnail?: { contentUrl: string; encodingFormat?: string } | null },
+) => Promise<string | undefined>;
+
+/** What a name edit found, for the caller to tell "already matches" from "not an asset description". */
+export interface NameEditOutcome {
+  unparseable: boolean;
+}
+
+/**
+ * The edit `PodStorePort.update` needs for a changed name. The description is parsed only to tell a
+ * document the model reads from one it does not (that is a failure, not "nothing to change"); the
+ * edit itself is `edit`'s, which keeps every statement it was not asked to change.
+ */
+export function nameMutation(
+  edit: EditDescription,
+  name: string | null,
+  outcome: NameEditOutcome,
+): (current: Current) => Promise<SerializedDescription | undefined> {
+  return async (current) => {
+    outcome.unparseable = false;
+    if (!(await parseAssetDocumentTtl(current.url, current.body, current.contentType).catch(() => undefined))) {
+      outcome.unparseable = true;
+      return undefined;
+    }
+    const body = await edit(current.url, current.body, current.contentType, { name });
+    return body === undefined ? undefined : { body, contentType: 'text/turtle' };
+  };
+}
+
 export type CreativeAssetStore = MediaStore<AssetDescription, AssetInput>;
 
 export interface OpenCreativeAssetStoreDeps {
@@ -121,6 +161,7 @@ export function asPodStorePort(store: CreativeAssetStore, storageRoot: string): 
   return {
     put: (input) => store.put(input),
     attachThumbnail: (url, input) => store.attachThumbnail(url, input),
+    update: (url, mutate, options) => store.update(url, mutate, options),
     remove: (url, signal) => store.remove(url, signal),
     withdrawPending: (url, signal) => store.withdrawPending(url, signal),
     probeLibrary: async (signal) => {

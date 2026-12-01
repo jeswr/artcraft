@@ -207,7 +207,7 @@ describe('what is not copied', () => {
     for (const bad of ['', '../x', 'a b', 'x'.repeat(500), 'm_1?token=1']) await t.mirror.enqueue(bad);
     await settle(t.mirror);
     expect(t.hosted.calls.filter((c) => !c.startsWith('list:'))).toEqual([]);
-    expect(t.mirror.summary().counts).toEqual({ saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0 });
+    expect(t.mirror.summary().counts).toEqual({ saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0 });
   });
 });
 

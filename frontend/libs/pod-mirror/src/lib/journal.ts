@@ -38,8 +38,32 @@ export interface JournalRecord {
   thumbnail?: 'attached' | 'waiting' | 'none';
   thumbnailAttempts?: number;
   thumbnailNextAt?: number;
+  /**
+   * The name (`nameOf`) the pod description was last written with, or confirmed to carry; `''` is
+   * "no name". Absent on records saved before write-back existed: the next check adopts the hosted
+   * name as the starting point instead of writing. Compared with the hosted name, it says whether
+   * an edit has to be written without asking the pod.
+   */
+  writtenName?: string;
+  /**
+   * Present while an edit made in ArtCraft is not on the pod yet: the durable "dirty" marker. It
+   * survives a restart and is removed only once the pod confirmed the update or the stored
+   * description already matched. The value to write is read from the hosted side at write time.
+   */
+  edit?: EditMarker;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface EditMarker {
+  attempts: number;
+  /** Earliest time (ms) the next automatic attempt may run. */
+  nextAt?: number;
+  /** The last failure kind, and how many attempts in a row had it. */
+  last?: FailureReason;
+  repeats?: number;
+  /** Set when the update ended for good until the person retries. */
+  failed?: FailureReason;
 }
 
 export type RecordPatch = Partial<Omit<JournalRecord, 'webId' | 'username' | 'token' | 'createdAt'>>;
