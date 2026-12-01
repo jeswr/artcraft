@@ -22,7 +22,7 @@ export function notifyHostedLibraryChanged(): void {
   }
 }
 
-/** The window event that says a hosted media file was renamed; its `detail` is the file's token. */
+/** The window event that says a hosted media file was renamed; its `detail` is `{ token }`, the renamed file's token. */
 export const HOSTED_MEDIA_RENAMED_EVENT = "hosted-media-renamed";
 
 /**
