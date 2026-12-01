@@ -56,6 +56,11 @@ export interface JournalRecord {
 }
 
 export interface EditMarker {
+  /**
+   * Which announcement this marker stands for: raised by every new edit. An attempt clears only the
+   * marker it started from, so an edit that arrives while one is being written is not lost.
+   */
+  gen?: number;
   attempts: number;
   /** Earliest time (ms) the next automatic attempt may run. */
   nextAt?: number;

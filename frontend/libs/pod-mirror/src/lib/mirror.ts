@@ -16,7 +16,7 @@ import {
 } from '@jeswr/pod-media-store';
 import { type EditDescription, type NameEditOutcome, nameMutation, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
-import { type Baseline, canonicalUrl, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
+import { type Baseline, canonicalUrl, type EditMarker, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
 import type {
   FailureReason,
@@ -37,6 +37,7 @@ import type {
   SkipReason,
   VerifyResult,
 } from './types.js';
+import { UPDATE_LEFT_ALONE } from './types.js';
 
 /** The part of `@jeswr/pod-media-store`'s store the mirror uses. */
 export interface PodStorePort {
@@ -68,7 +69,7 @@ export interface PodStorePort {
    * Reads one description. Used only by the verification pass, to ask whether a pod copy the
    * journal calls `saved` is still there. Nothing is written.
    */
-  get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<unknown>>;
+  get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<{ readonly value: { readonly asset: { readonly name?: string } } }>>;
   /**
    * Finishes the deletes the store journalled. `shouldResume` is asked immediately before each
    * destructive request; while it runs, any other store call on that copy fails `conflict` /
@@ -302,6 +303,13 @@ const POD_CHECK_SAVE_EVERY = 25;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** How a failure is handled: wait and retry for ever, stop at once, or stop after this many attempts. */
+/** What one pod check pass has learned: its answer per copy, and the name each copy carries. */
+interface PodCheck {
+  halted: boolean;
+  answers: Map<string, 'present' | 'missing'>;
+  names: Map<string, string>;
+}
+
 type Policy = 'transient' | 'terminal' | number;
 
 export function backoffDelay(attempts: number, baseMs: number, maxMs: number, random: () => number): number {
@@ -329,6 +337,10 @@ export class PodMirror {
   private readonly work = new Map<string, Work>();
   private readonly inflight = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private readonly hints = new Map<string, HostedMediaFile>();
+  /** The generation of the edit marker each running update started from. */
+  private readonly editGen = new Map<string, number>();
+  /** Hosted names seen for records that predate write-back, until the pod check can compare them with the pod's. */
+  private readonly legacyNames = new Map<string, string>();
   private readonly deleted = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
@@ -407,13 +419,14 @@ export class PodMirror {
     this.records.clear();
     this.states.clear();
     this.pairings.clear();
+    this.legacyNames.clear();
     for (let record of await journal.list(account)) {
       this.records.set(record.token, record);
       this.states.set(record.token, stateFromRecord(record));
       this.index(record);
       // An update that ended for want of an editor is tried again once this build has one.
       if (record.edit?.failed === 'unsupported' && this.o.editDescription) {
-        const fresh = { ...record, edit: { attempts: 0 } };
+        const fresh = { ...record, edit: { ...(record.edit.gen !== undefined ? { gen: record.edit.gen } : {}), attempts: 0 } };
         this.records.set(record.token, fresh);
         this.states.set(record.token, stateFromRecord(fresh));
         void this.o.journal.update(this.o.account, record.token, { edit: fresh.edit }, this.o.now()).catch(() => undefined);
@@ -471,7 +484,7 @@ export class PodMirror {
   async retryAllFailed(): Promise<number> {
     let count = 0;
     for (const record of [...this.records.values()]) {
-      const retryable = record.state === 'failed' || record.state === 'remove-failed' || (record.state === 'saved' && record.edit?.failed !== undefined) || (record.state === 'skipped' && record.lastError === 'bad-date');
+      const retryable = record.state === 'failed' || record.state === 'remove-failed' || (record.state === 'saved' && record.edit?.failed !== undefined && !UPDATE_LEFT_ALONE.has(record.edit.failed)) || (record.state === 'skipped' && record.lastError === 'bad-date');
       if (retryable && (await this.retryOne(record.token))) count++;
     }
     if (count > 0) this.recheck();
@@ -541,14 +554,14 @@ export class PodMirror {
   /** A snapshot that is the same object until something visible changes. */
   summary(): MirrorSummary {
     if (this.cachedSummary?.version === this.version) return this.cachedSummary;
-    const counts: MirrorCounts = { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0 };
+    const counts: MirrorCounts = { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 };
     let gone = 0;
     for (const record of this.records.values()) if (record.state === 'saved' && record.goneFromArtcraft) gone++;
     for (const state of this.states.values()) {
       if (state.kind === 'saved') {
         counts.saved++;
         if (state.update) counts.updating++;
-        if (state.updateFailed) counts.updateFailed++;
+        if (state.updateFailed) counts[UPDATE_LEFT_ALONE.has(state.updateFailed) ? 'updateNotCopied' : 'updateFailed']++;
       }
       else if (state.kind === 'pending') counts.pending++;
       else if (state.kind === 'failed' || state.kind === 'remove-failed') counts.failed++;
@@ -1135,7 +1148,7 @@ export class PodMirror {
     const resumed = state?.podCheck;
     const missing = new Set<string>(resumed?.missing ?? []);
     let checked = resumed?.checked ?? 0;
-    const check = { halted: false, answers: new Map<string, 'present' | 'missing'>() };
+    const check: PodCheck = { halted: false, answers: new Map(), names: new Map() };
     const save = () => journal.updateAccountState(account, { podCheck: { after: last, checked, missing: [...missing] } }).catch(() => undefined);
     let last = resumed?.after ?? '';
     for (const token of saved) {
@@ -1150,7 +1163,10 @@ export class PodMirror {
         // A library the probe could not find makes every copy in it "missing" without a request each.
         const answer = probe === 'missing' ? 'missing' : await this.askPod(url, check, signal);
         if (answer === 'missing') missing.add(token);
-        else if (!answer) {
+        else if (answer === 'present') {
+          const podName = check.names.get(url);
+          if (podName !== undefined) await this.resolveLegacyName(token, podName);
+        } else if (!answer) {
           await save();
           return 'pod-unavailable';
         }
@@ -1168,14 +1184,17 @@ export class PodMirror {
   }
 
   /** Asks the pod once per copy. `undefined`: it could not tell and the pass should stop. */
-  private async askPod(url: string, check: { halted: boolean; answers: Map<string, 'present' | 'missing'> }, signal: AbortSignal | undefined): Promise<'present' | 'missing' | undefined> {
+  private async askPod(url: string, check: PodCheck, signal: AbortSignal | undefined): Promise<'present' | 'missing' | undefined> {
     const known = check.answers.get(url);
     if (known) return known;
     const store = this.store;
     if (!store || check.halted) return undefined;
     const got = await store.get(url, signal).catch(() => undefined);
     let answer: 'present' | 'missing' | undefined;
-    if (got?.ok) answer = 'present';
+    if (got?.ok) {
+      answer = 'present';
+      check.names.set(url, got.value.value.asset.name ?? '');
+    }
     // `not-found` with the reason `storage` is the pod's own 404 or 410. `out-of-scope` is the
     // store saying the address is not in its library, which is not the same as the copy being gone.
     else if (got && got.error.kind === 'not-found' && got.error.reason === 'storage') answer = 'missing';
@@ -1267,16 +1286,36 @@ export class PodMirror {
    * Catch-up for an edit made while ArtCraft was closed or on another device: the hosted item is
    * already in hand (the verification pass reads it), so comparing its name with what the journal
    * last wrote costs no request, of the pod or anyone. A record that predates write-back has no
-   * last-written name and adopts the hosted one as the starting point.
+   * last-written name: the hosted name is kept aside and the pod check, which reads the description
+   * anyway, compares it with the name the pod holds (`resolveLegacyName`).
    */
   private async noteHostedName(token: string, file: HostedMediaFile): Promise<void> {
     const record = this.records.get(token);
     if (record?.state !== 'saved' || record.edit) return;
     const name = nameOf(file) ?? '';
-    if (record.writtenName === undefined) return this.patch(token, { writtenName: name });
+    if (record.writtenName === undefined) {
+      this.legacyNames.set(token, name);
+      return;
+    }
     if (record.writtenName === name) return;
-    await this.patch(token, { edit: { attempts: 0 } });
+    await this.patch(token, { edit: this.freshEdit(token) });
     this.pump();
+  }
+
+  /** A record from before write-back: what the pod holds now is the starting point, and a hosted name that differs is owed to it. */
+  private async resolveLegacyName(token: string, podName: string): Promise<void> {
+    const record = this.records.get(token);
+    const hostedName = this.legacyNames.get(token);
+    if (record?.state !== 'saved' || record.writtenName !== undefined || record.edit || hostedName === undefined) return;
+    this.legacyNames.delete(token);
+    if (hostedName === podName) return this.patch(token, { writtenName: podName });
+    await this.patch(token, { writtenName: podName, edit: this.freshEdit(token) });
+    this.pump();
+  }
+
+  /** The marker of a new announcement: one generation after the one it replaces. */
+  private freshEdit(token: string): EditMarker {
+    return { gen: (this.records.get(token)?.edit?.gen ?? 0) + 1, attempts: 0 };
   }
 
   /** The hosted side accepted a change to an item this mirror holds: owe its pod description an update. */
@@ -1285,71 +1324,93 @@ export class PodMirror {
     // Only an item this account's journal pairs, still wanted on the pod. A copy that has not begun
     // or is in flight may have read the title before the change: the marker waits for `saved`.
     if (!record || (record.state !== 'saved' && record.state !== 'pending')) return;
-    await this.patch(token, { edit: { attempts: 0 } });
+    await this.patch(token, { edit: this.freshEdit(token) });
     this.pump();
   }
 
   /**
    * Brings one saved item's pod description up to date with the hosted title. The marker is removed
-   * only when the pod confirmed the update or the stored description already says it. Never creates
-   * or deletes anything: a description the pod does not have ends the update (see `description-gone`).
+   * only when the pod confirmed the update or the stored description already says it, and only the
+   * marker this attempt started from: an edit announced meanwhile leaves its own marker standing.
+   * Never creates or deletes anything: a description the pod does not have ends the update (see
+   * `description-gone`).
    */
   private async editCopy(token: string, signal: AbortSignal): Promise<void> {
     const store = this.store;
     const first = this.records.get(token);
     if (!store || first?.state !== 'saved' || !first.edit || first.edit.failed || !first.descriptionUrl) return;
     const url = first.descriptionUrl;
-    const { editDescription } = this.o;
-    if (!editDescription) return this.failEdit(token, 'unsupported', signal, 'terminal');
     // Not the signed-in hosted user and origin this journal was made for: write nothing, wait.
     if (!this.sameIdentity()) return this.deferEdit(token);
-    await this.patch(token, { edit: { ...first.edit, nextAt: this.o.now() + this.retryDelay(first.edit.attempts + 1) } });
-    const got = await this.o.hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
-    if (!got.ok) {
-      // The hosted item is gone: nothing to write, and the delete pairing decides about the copy.
-      if (got.kind === 'not-found') return this.patch(token, { edit: undefined });
-      return this.failEdit(token, 'hosted-unavailable', signal, 'transient');
-    }
-    const name = nameOf(got.value) ?? '';
-    if (this.records.get(token)?.writtenName === name) return this.patch(token, { edit: undefined });
-
-    await withCopyLock(url, async () => {
-      const record = this.records.get(token);
-      if (signal.aborted || record?.state !== 'saved' || record.descriptionUrl !== url || !record.edit || record.edit.failed) return;
-      let shared: boolean;
-      try {
-        shared = this.pairedHere(url, token) || (await this.o.journal.isPairedElsewhere(url, { ...this.o.account, token }));
-      } catch {
-        return this.failEdit(token, 'unexpected', signal, 'transient');
+    const gen = first.edit.gen ?? 0;
+    this.editGen.set(token, gen);
+    try {
+      await this.patch(token, { edit: { ...first.edit, nextAt: this.o.now() + this.retryDelay(first.edit.attempts + 1) } });
+      const got = await this.o.hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
+      if (!got.ok) {
+        // The hosted item is gone: nothing to write, and the delete pairing decides about the copy.
+        if (got.kind === 'not-found') return this.finishEdit(token, gen, {});
+        return this.failEdit(token, 'hosted-unavailable', signal, 'transient');
       }
-      // Several hosted items saved the same bytes into one description: its title is not this item's alone.
-      if (shared) return this.failEdit(token, 'shared-copy', signal, 'terminal');
-      const outcome: NameEditOutcome = { unparseable: false };
-      const done = await store.update(url, nameMutation(editDescription, name === '' ? null : name, outcome), { signal });
-      if (!done.ok) return this.storeFailure(token, 'edit', done.error, signal);
-      if (outcome.unparseable) return this.failEdit(token, 'invalid-description', signal, 'terminal');
-      await this.patch(token, { edit: undefined, writtenName: name });
-    });
+      const name = nameOf(got.value) ?? '';
+      // Nothing differs from what was last written: nothing to report, ask or write.
+      if (this.records.get(token)?.writtenName === name) return this.finishEdit(token, gen, {});
+      const { editDescription } = this.o;
+      if (!editDescription) return this.failEdit(token, 'unsupported', signal, 'terminal');
+      await withCopyLock(url, () => this.writeName(token, url, name, editDescription, store, signal, gen));
+    } finally {
+      this.editGen.delete(token);
+    }
   }
 
-  /** Nothing was learned and nothing written: try again later, without counting an attempt. */
+  private async writeName(token: string, url: string, name: string, editDescription: EditDescription, store: PodStorePort, signal: AbortSignal, gen: number): Promise<void> {
+    const record = this.records.get(token);
+    if (signal.aborted || record?.state !== 'saved' || record.descriptionUrl !== url || !record.edit || record.edit.failed) return;
+    let shared: boolean;
+    try {
+      shared = this.pairedHere(url, token) || (await this.o.journal.isPairedElsewhere(url, { ...this.o.account, token }));
+    } catch {
+      return this.failEdit(token, 'unexpected', signal, 'transient');
+    }
+    // Several hosted items saved the same bytes into one description: its title is not this item's alone.
+    if (shared) return this.failEdit(token, 'shared-copy', signal, 'terminal');
+    const outcome: NameEditOutcome = {};
+    const done = await store.update(url, nameMutation(editDescription, name === '' ? null : name, outcome), { signal });
+    if (!done.ok) return this.storeFailure(token, 'edit', done.error, signal);
+    // All of these are final until the person retries: asking the same editor again answers the same.
+    if (outcome.problem === 'refused') return this.failEdit(token, 'edit-refused', signal, 'terminal');
+    if (outcome.problem === 'error') return this.failEdit(token, 'unexpected', signal, 'terminal');
+    if (outcome.problem) return this.failEdit(token, 'invalid-description', signal, 'terminal');
+    await this.finishEdit(token, gen, { writtenName: name });
+  }
+
+  /** Ends the update this attempt started, unless a newer edit has been announced since. */
+  private async finishEdit(token: string, gen: number, extra: RecordPatch): Promise<void> {
+    const current = this.records.get(token)?.edit;
+    await this.patch(token, current && (current.gen ?? 0) === gen ? { ...extra, edit: undefined } : extra);
+  }
+
+  /** Not the right hosted account right now: nothing was learned or written, so wait, a little longer each time. */
   private async deferEdit(token: string): Promise<void> {
     const edit = this.records.get(token)?.edit;
-    if (edit) await this.patch(token, { edit: { ...edit, nextAt: this.o.now() + this.retryDelay(edit.attempts + 1) } });
+    if (edit) await this.patch(token, { edit: { ...edit, attempts: edit.attempts + 1, nextAt: this.o.now() + this.retryDelay(edit.attempts + 1) } });
   }
 
   /** Counts a failed update. A transient one backs off for ever; a terminal one waits for the person's retry. */
   private async failEdit(token: string, reason: FailureReason, signal: AbortSignal, policy: Policy): Promise<void> {
     const edit = this.records.get(token)?.edit;
     if (!edit) return;
+    // A newer edit was announced while this attempt ran: its marker is fresh and runs next.
+    if ((edit.gen ?? 0) !== (this.editGen.get(token) ?? edit.gen ?? 0)) return;
     if (signal.aborted || (this.o.network && !this.o.network.isOnline()) || !this.o.session.isConnected()) return;
     const attempts = edit.attempts + 1;
     const repeats = (edit.last === reason ? edit.repeats ?? 0 : 0) + 1;
+    const marker = { ...(edit.gen !== undefined ? { gen: edit.gen } : {}), attempts, last: reason, repeats };
     if (policy === 'terminal' || (typeof policy === 'number' && repeats >= policy)) {
-      await this.patch(token, { edit: { attempts, last: reason, repeats, failed: reason } });
+      await this.patch(token, { edit: { ...marker, failed: reason } });
       return;
     }
-    await this.patch(token, { edit: { attempts, last: reason, repeats, nextAt: this.o.now() + this.retryDelay(attempts, reason) } });
+    await this.patch(token, { edit: { ...marker, nextAt: this.o.now() + this.retryDelay(attempts, reason) } });
   }
 
   /**
@@ -1378,7 +1439,9 @@ export class PodMirror {
     else if (record.state === 'saved' && record.edit && !record.edit.failed) {
       // An edit goes before a thumbnail backfill; the backfill is scheduled again when it is done.
       const at = restart && record.edit.attempts < 3 ? 0 : record.edit.nextAt ?? 0;
-      this.work.set(record.token, { kind: 'edit', due: at, seq: this.seq++, priority });
+      // An edit that is backing off does not hold a thumbnail backfill that is due sooner.
+      if (record.thumbnail === 'waiting' && (record.thumbnailNextAt ?? 0) < at) this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
+      else this.work.set(record.token, { kind: 'edit', due: at, seq: this.seq++, priority });
     } else if (record.state === 'saved' && record.thumbnail === 'waiting') this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
   }
 
@@ -1754,7 +1817,7 @@ export class PodMirror {
     else if (record.state === 'skipped' && record.lastError === 'bad-date') await this.patch(token, { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
     else if (record.state === 'remove-failed') await this.patch(token, { state: 'removing', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
     else if (record.state === 'pending' || record.state === 'removing') await this.patch(token, { nextAttemptAt: undefined });
-    else if (record.state === 'saved' && record.edit) await this.patch(token, { edit: { attempts: 0 } });
+    else if (record.state === 'saved' && record.edit && !UPDATE_LEFT_ALONE.has(record.edit.failed ?? 'unexpected')) await this.patch(token, { edit: this.freshEdit(token) });
     else if (record.state === 'saved' && record.thumbnail === 'waiting') await this.patch(token, { thumbnailNextAt: undefined, thumbnailAttempts: 0 });
     else return false;
     return true;

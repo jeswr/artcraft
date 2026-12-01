@@ -70,6 +70,13 @@ async function saved(files: HostedMediaFile[], overrides: Partial<PodMirrorOptio
   return t;
 }
 
+/** A saved item with no change on its way and none that failed. */
+function expectPlain(state: unknown) {
+  expect(state).toMatchObject({ kind: 'saved' });
+  expect(state).not.toHaveProperty('update');
+  expect(state).not.toHaveProperty('updateFailed');
+}
+
 const nameOnPod = (t: { store: ReturnType<typeof fakeStore> }, token: string, mirror: PodMirror) => {
   const state = mirror.stateOf(token);
   const url = state?.kind === 'saved' ? state.descriptionUrl : '';
@@ -84,7 +91,7 @@ describe('an edit of a saved item reaches its pod description', () => {
     t.events.emit({ type: 'edited', token: file.token });
     await settle(t.mirror);
     expect(nameOnPod(t, file.token, t.mirror)).toContain('"Red fox"');
-    expect(t.mirror.stateOf(file.token)).toEqual(expect.not.objectContaining({ update: expect.anything() }));
+    expectPlain(t.mirror.stateOf(file.token));
     expect((await t.journal.get(JOURNAL_ACCOUNT, file.token))?.edit).toBeUndefined();
 
     // The same title announced again, and an edit that changed nothing hosted-side: no pod request.
@@ -396,6 +403,161 @@ describe('against the real store and a memory pod', () => {
     expect(raced).toBe(true);
     expect(body).toContain('"Raced"');
     expect(body).toContain('https://other.example/ns#rating');
-    expect(h.mirror.stateOf(h.file.token)).toEqual(expect.not.objectContaining({ update: expect.anything(), updateFailed: expect.anything() }));
+    expectPlain(h.mirror.stateOf(h.file.token));
+  });
+});
+
+describe('review fixes: an edit is only called done when the pod says it is', () => {
+  it('does not call an edit done because the editor answered "nothing to change" for a description that still has the old name', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file], { editDescription: async () => undefined });
+    rename(t.hosted, file, 'One');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    expect(nameOnPod(t, file.token, t.mirror)).toContain('"Fox"');
+    expect(t.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved', updateFailed: 'invalid-description' });
+    expect((await t.journal.get(JOURNAL_ACCOUNT, file.token))?.writtenName).toBe('Fox');
+  });
+
+  it('removes the name from the description when the hosted title and filename are both gone', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file]);
+    rename(t.hosted, file, '');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    expect(nameOnPod(t, file.token, t.mirror)).not.toContain('schema:name');
+    expectPlain(t.mirror.stateOf(file.token));
+  });
+
+  it('writes a second rename that arrives while the first is being written', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    let hooked = false;
+    let t!: Awaited<ReturnType<typeof saved>>;
+    t = await saved([file], {
+      editDescription: async (url, body, contentType, patch) => {
+        const edited = await fakePreservingEdit(url, body, contentType, patch);
+        if (!hooked) {
+          hooked = true;
+          rename(t.hosted, file, 'Two');
+          t.events.emit({ type: 'edited', token: file.token });
+        }
+        return edited;
+      },
+    });
+    rename(t.hosted, file, 'One');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(nameOnPod(t, file.token, t.mirror)).toContain('"Two"');
+    expect(t.mirror.summary().counts.updating).toBe(0);
+  });
+
+  it('writes the original title back when the person renames and then renames back during the write', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    let hooked = false;
+    let t!: Awaited<ReturnType<typeof saved>>;
+    t = await saved([file], {
+      editDescription: async (url, body, contentType, patch) => {
+        const edited = await fakePreservingEdit(url, body, contentType, patch);
+        if (!hooked) {
+          hooked = true;
+          rename(t.hosted, file, 'Fox');
+          t.events.emit({ type: 'edited', token: file.token });
+        }
+        return edited;
+      },
+    });
+    rename(t.hosted, file, 'One');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(nameOnPod(t, file.token, t.mirror)).toContain('"Fox"');
+    expect(t.mirror.summary().counts.updating).toBe(0);
+  });
+
+  it.each([
+    ['an editor that refuses the description', Object.assign(new Error('refused'), { name: 'AssetEditRefusedError', reason: 'ambiguous-name' }), 'edit-refused'],
+    ['an editor that rejects the value', new TypeError('bad patch'), 'unexpected'],
+  ])('ends %s in a visible failure and stops trying', async (_label, thrown, reason) => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file], {
+      editDescription: async () => {
+        throw thrown;
+      },
+    });
+    rename(t.hosted, file, 'One');
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved', updateFailed: reason });
+    const attempts = t.store.updates.length;
+    await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
+    await settle(t.mirror);
+    expect(t.store.updates.length).toBe(attempts);
+    expect(nameOnPod(t, file.token, t.mirror)).toContain('"Fox"');
+  });
+
+  it('shows nothing for an edit announcement when the title did not change, even without an editor', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file], { editDescription: undefined });
+    t.events.emit({ type: 'edited', token: file.token });
+    await settle(t.mirror);
+    expectPlain(t.mirror.stateOf(file.token));
+  });
+
+  it('waits longer and longer while another hosted account is signed in', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file]);
+    t.network.set(false);
+    rename(t.hosted, file, 'Changed');
+    t.events.emit({ type: 'edited', token: file.token });
+    t.hosted.user = 'someone_else';
+    t.network.set(true);
+    await settle(t.mirror);
+    const writes = vi.spyOn(t.journal, 'update');
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(writes.mock.calls.length).toBeLessThan(40);
+  });
+
+  it('keeps a pending marker through a verification pass, and a failed one stays failed', async () => {
+    const files = [hostedFile(1, { maybe_title: 'One' }), hostedFile(2, { maybe_title: 'Two' })];
+    const t = await saved(files);
+    t.store.updateFailures.push({ kind: 'failed', reason: 'storage' });
+    rename(t.hosted, files[0], 'One, renamed');
+    t.events.emit({ type: 'edited', token: files[0].token });
+    await settle(t.mirror);
+    const waiting = (await t.journal.get(JOURNAL_ACCOUNT, files[0].token))?.edit;
+    expect(waiting).toMatchObject({ attempts: 1 });
+    await t.mirror.verify(true);
+    expect((await t.journal.get(JOURNAL_ACCOUNT, files[0].token))?.edit).toEqual(waiting);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(nameOnPod(t, files[0].token, t.mirror)).toContain('One, renamed');
+
+    const stuck = await saved([hostedFile(3, { maybe_title: 'Three' })], { editDescription: undefined });
+    const three = hostedFile(3, { maybe_title: 'Three, renamed' });
+    stuck.hosted.files.set(three.token, three);
+    await stuck.mirror.verify(true);
+    await settle(stuck.mirror);
+    const marker = (await stuck.journal.get(JOURNAL_ACCOUNT, three.token))?.edit;
+    expect(marker?.failed).toBe('unsupported');
+    await stuck.mirror.verify(true);
+    expect((await stuck.journal.get(JOURNAL_ACCOUNT, three.token))?.edit?.attempts).toBe(marker?.attempts);
+  });
+
+  it('writes a rename a legacy record missed, found by the pod check that already reads the description', async () => {
+    const file = hostedFile(1, { maybe_title: 'Fox' });
+    const t = await saved([file]);
+    await t.journal.update(JOURNAL_ACCOUNT, file.token, { writtenName: undefined }, 1);
+    await t.mirror.stop();
+    rename(t.hosted, file, 'Renamed before the upgrade');
+    const again = new PodMirror({ account: ACCOUNT, journal: t.journal, hosted: t.hosted, openStore: openFake(t.store), fetchPublicBytes: fakeBytes(t.hosted).fetch, session: fakeSession(), editDescription: fakePreservingEdit, random: () => 0.5 });
+    await again.start();
+    await again.verify(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(again);
+    expect(nameOnPod(t, file.token, again)).toContain('Renamed before the upgrade');
+    await again.stop();
   });
 });

@@ -96,15 +96,24 @@ export type EditDescription = (
   patch: { name?: string | null; thumbnail?: { contentUrl: string; encodingFormat?: string } | null },
 ) => Promise<string | undefined>;
 
-/** What a name edit found, for the caller to tell "already matches" from "not an asset description". */
+/**
+ * What a name edit found, for the caller to tell a done edit from one that must be reported.
+ * `unparseable`: not an asset description. `unconfirmed`: the editor answered "nothing to change"
+ * but the description does not carry the target name. `refused` / `error`: the editor threw.
+ * Unset: the edit was written, or the description already carries the target name.
+ */
 export interface NameEditOutcome {
-  unparseable: boolean;
+  problem?: 'unparseable' | 'unconfirmed' | 'refused' | 'error';
 }
 
 /**
- * The edit `PodStorePort.update` needs for a changed name. The description is parsed only to tell a
- * document the model reads from one it does not (that is a failure, not "nothing to change"); the
- * edit itself is `edit`'s, which keeps every statement it was not asked to change.
+ * The edit `PodStorePort.update` needs for a changed name. The description is parsed first: a
+ * document the model does not read is a failure, and the parsed name is what an editor's
+ * `undefined` answer is checked against (it is "already matches" only when the name really is the
+ * target; otherwise it is the editor's "not one of ours", which must not be called done). A throw
+ * from the editor is recorded and never escapes `mutate`; the editor refusing (recognised by its
+ * error's name, so this library needs no import of the model's error class) is told apart from
+ * any other throw.
  */
 export function nameMutation(
   edit: EditDescription,
@@ -112,13 +121,22 @@ export function nameMutation(
   outcome: NameEditOutcome,
 ): (current: Current) => Promise<SerializedDescription | undefined> {
   return async (current) => {
-    outcome.unparseable = false;
-    if (!(await parseAssetDocumentTtl(current.url, current.body, current.contentType).catch(() => undefined))) {
-      outcome.unparseable = true;
+    delete outcome.problem;
+    const parsed = await parseAssetDocumentTtl(current.url, current.body, current.contentType).catch(() => undefined);
+    if (!parsed) {
+      outcome.problem = 'unparseable';
       return undefined;
     }
-    const body = await edit(current.url, current.body, current.contentType, { name });
-    return body === undefined ? undefined : { body, contentType: 'text/turtle' };
+    let body: string | undefined;
+    try {
+      body = await edit(current.url, current.body, current.contentType, { name });
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+      return undefined;
+    }
+    if (body !== undefined) return { body, contentType: 'text/turtle' };
+    if ((parsed.asset.name ?? '') !== (name ?? '')) outcome.problem = 'unconfirmed';
+    return undefined;
   };
 }
 

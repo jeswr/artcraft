@@ -305,7 +305,8 @@ export function fakeStore(): FakeStore {
       store.gets.push(url);
       if (store.getFailure) return { ok: false, error: store.getFailure };
       if (store.missing.has(url)) return { ok: false, error: { kind: 'not-found', reason: 'storage' } };
-      return { ok: true, value: {} };
+      const name = /schema:name "((?:[^"\\]|\\.)*)"/.exec(store.descriptions.get(url) ?? '')?.[1];
+      return { ok: true, value: { value: { asset: name !== undefined ? { name: JSON.parse(`"${name}"`) as string } : {} } } };
     },
     exposureTarget: () => store.target,
     refusedSignIn: () => store.refused,
@@ -464,10 +465,15 @@ export function openFake(store: PodStorePort | (() => PodStorePort)): FakeOpen {
  * already that value, as the real function does.
  */
 export const fakePreservingEdit: EditDescription = async (_url, body, _contentType, patch) => {
-  if (patch.name === undefined || patch.name === null) return undefined;
+  if (patch.name === undefined) return undefined;
   const literal = /(schema:name )"((?:[^"\\]|\\.)*)"/;
   const found = literal.exec(body);
+  if (!found) return undefined;
+  if (patch.name === null) {
+    // The name is the last statement of the node (`; schema:name "x".`) or sits between two.
+    const last = body.replace(/;\s*schema:name "(?:[^"\\]|\\.)*"\./, '.');
+    return last !== body ? last : body.replace(/\s*schema:name "(?:[^"\\]|\\.)*";/, '');
+  }
   const next = JSON.stringify(patch.name);
-  if (!found || found[2] === next.slice(1, -1)) return undefined;
-  return body.replace(literal, `$1${next}`);
+  return found[2] === next.slice(1, -1) ? undefined : body.replace(literal, `$1${next}`);
 };
