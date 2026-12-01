@@ -20,7 +20,7 @@
     "@jeswr/pod-media-loader": "file:vendor/solid/jeswr-pod-media-loader-0.1.0-fdf084a.tgz",
     "@jeswr/pod-media-store": "file:vendor/solid/jeswr-pod-media-store-0.1.0.tgz",
     "@jeswr/pod-type-index": "file:vendor/solid/jeswr-pod-type-index-0.1.0.tgz",
-    "@jeswr/solid-creative-assets": "file:vendor/solid/jeswr-solid-creative-assets-0.1.0.tgz",
+    "@jeswr/solid-creative-assets": "file:vendor/solid/jeswr-solid-creative-assets-0.1.0-357ecc6.tgz",
     "@jeswr/storage-client": "file:vendor/solid/jeswr-storage-client-0.1.0-14143e0.tgz",
     "@preact/signals-core": "1.14.2",
     "@preact/signals-react": "^3.0.1",
