@@ -84,7 +84,7 @@ unchanged: its built `dist/` is byte-identical to the one at this commit.
 | Tarball | Role | Licence |
 | --- | --- | --- |
 | `jeswr-pod-media-store-0.1.0.tgz` | content-addressed binary plus description store | MIT |
-| `jeswr-solid-creative-assets-0.1.0.tgz` | the asset description model (build and parse) | MIT |
+| `jeswr-solid-creative-assets-0.1.0-357ecc6.tgz` | the asset description model (build, parse and preserving edit) | MIT |
 | `jeswr-storage-client-0.1.0.tgz` | `createPodClient`, the one pod I/O interface | MIT |
 | `jeswr-storage-capabilities-0.1.0.tgz` | storage discovery under storage-client | MIT |
 | `jeswr-pod-type-index-0.1.0.tgz` | Type Index discovery and registration | MIT |
@@ -132,7 +132,7 @@ cf164e21246efe5c8ef3455df3f604592bf39eaaa8e7e457e27e48d852f71351  jeswr-model-ru
 eaa3464c4d0e752c686b3795fd4a0a75be8d7f7680f90b2e9b939859fa24ab75  jeswr-pod-media-store-0.1.0.tgz
 ecc187de5fc5bfd202da239ada0a957ce69b067cda31b7deec670d833039d3cf  jeswr-pod-type-index-0.1.0.tgz
 f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74  jeswr-rdf-serialize-0.1.0.tgz
-228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34  jeswr-solid-creative-assets-0.1.0.tgz
+228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34  jeswr-solid-creative-assets-0.1.0.tgz  (superseded by `-357ecc6`, see the section at the end)
 1165f1d01c8b021471c374fb446bead14d76a030c6183f74f81f175e5244cea4  jeswr-solid-odrl-0.1.0.tgz
 5bea6ce143ea34ad9c5428d08a29dd42908a1ed18caf81ef24f3ec9bea596b72  jeswr-storage-capabilities-0.1.0.tgz
 4cf3522225827b709c949fc41b17c0815866dc9ac55f6a2623047a71490facfe  jeswr-storage-client-0.1.0.tgz
@@ -232,7 +232,7 @@ One tarball per package. Where a package was re-packed several times in the sect
 | `jeswr-pod-type-index-0.1.0.tgz` | fix/pod-type-index-vite-regex 2f1ece2 | `ecc187de5fc5bfd202da239ada0a957ce69b067cda31b7deec670d833039d3cf` |
 | `jeswr-rdf-serialize-0.1.0.tgz` | feat/pod-media-store ce7d766 | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
 | `jeswr-reactive-authentication-0.1.5-14143e0.tgz` | 14143e09b (draft PR #690) | `6e877ba9633aab98dfd9940705157dd2501a238865d41d09f4079d6336f922fb` |
-| `jeswr-solid-creative-assets-0.1.0.tgz` | feat/creative-assets d6dcc9a | `228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34` |
+| `jeswr-solid-creative-assets-0.1.0-357ecc6.tgz` | claude/project-thread-jqgvf9 357ecc641 (draft PR 772, stacked on 663, unmerged) | `ad0ddb18ceddccb366859dbc9aa12714c78eb9f91095b01c3c701d5579acadb9` |
 | `jeswr-solid-odrl-0.1.0.tgz` | feat/pod-media-store ce7d766 | `1165f1d01c8b021471c374fb446bead14d76a030c6183f74f81f175e5244cea4` |
 | `jeswr-storage-capabilities-0.1.0.tgz` | feat/pod-media-store ce7d766 | `5bea6ce143ea34ad9c5428d08a29dd42908a1ed18caf81ef24f3ec9bea596b72` |
 | `jeswr-storage-client-0.1.0-14143e0.tgz` | 14143e09b (draft PR #690) + fdf084a `contentLength` patch, local commit 324f75d24 | `55c95f6a73f380ad9df09c0a18bf9abed8d68c0f097f9f1984ea3fdced44359c` |
@@ -362,3 +362,17 @@ pnpm install --frozen-lockfile --filter "@jeswr/pod-auth..." --filter "@jeswr/so
 pnpm exec turbo run build --filter "@jeswr/pod-auth..."
 (cd packages/pod-auth && pnpm pack --pack-destination <dir>)   # then rename to jeswr-pod-auth-0.1.0-eb76ddf.tgz
 ```
+
+## Creative-assets re-vendor at `357ecc641` (preserving edit)
+
+`jeswr-solid-creative-assets-0.1.0-357ecc6.tgz` replaces `jeswr-solid-creative-assets-0.1.0.tgz` (its
+hash, `228dc2a6...`, is superseded). It was packed from the SDK branch `claude/project-thread-jqgvf9`
+at `357ecc641` and adds `editAssetDocument` and `AssetEditRefusedError`: a change to a stored
+description's name or thumbnail that keeps every other statement, and refuses (by throwing) a
+description it cannot edit safely. SHA-256
+`ad0ddb18ceddccb366859dbc9aa12714c78eb9f91095b01c3c701d5579acadb9`.
+
+**Caveat.** This commit is on a draft PR (772, stacked on draft PR 663) that is not merged. Pinned
+code is normally merged upstream first (AGENTS rule 10); this one is not yet, and the pod mirror's
+write-back of renames and the late thumbnail backfill depend on it. Replace it with the merged build
+when those land.
