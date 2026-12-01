@@ -1,5 +1,5 @@
 import type { PodAsset, PodMediaAddress } from '@storyteller/pod-gallery';
-import type { PodReadErrorKind } from '@storyteller/pod-gallery/media';
+import type { PodReadErrorKind } from '@storyteller/pod-gallery/relay';
 
 /**
  * Why an import did not produce a hosted item. A closed set: no message, URL, token or server text
@@ -11,7 +11,10 @@ import type { PodReadErrorKind } from '@storyteller/pod-gallery/media';
  * - `account-changed`: the pod account or the ArtCraft account changed while the import ran.
  * - `unsupported-type`: the bytes are not a type the mirror accepts (sniffed from the bytes, not declared).
  * - `no-hosted-path`: a type the pod holds but ArtCraft has no safe upload for (3D files, audio).
- * - `hosted-unavailable`: the hosted side could not be asked, or the item was added but could not be confirmed.
+ * - `hosted-unavailable`: the hosted side could not be asked whether an earlier import still exists.
+ * - `upload-failed`: ArtCraft did not confirm the upload (a refusal or a lost answer); nothing is known to have arrived.
+ * - `upload-may-finish`: the upload was cancelled after it had started; it may still have reached ArtCraft.
+ * - `uploaded-unconfirmed`: the file WAS uploaded, and something after that did not finish.
  */
 export type RelayErrorKind =
   | 'declined'
@@ -28,6 +31,8 @@ export type RelayErrorKind =
   | 'read-failed'
   | 'journal-unavailable'
   | 'upload-failed'
+  | 'upload-may-finish'
+  | 'uploaded-unconfirmed'
   | 'hosted-unavailable';
 
 export type RelayResult<T> = { ok: true; value: T } | { ok: false; error: RelayErrorKind };
@@ -48,7 +53,10 @@ export interface ImportPreview {
   size: number;
   /** The type found in the bytes themselves. */
   contentType: string;
-  /** The item's name from the pod, clipped. Untrusted text: show it as text. */
+  /**
+   * The exact title that will be sent along with the file: the item's name from the pod, with control and
+   * direction characters removed, and clipped. Untrusted text: show it as text.
+   */
   name: string | null;
 }
 
@@ -91,7 +99,12 @@ export interface BytesPort {
 export interface UploadInput {
   blob: Blob;
   fileName: string;
+  /** Sent as the item's title: the clipped, cleaned name the confirmation showed. */
   title: string | null;
+  /** The upload's idempotency token, from the intent: the same for every retry of it. */
+  uuid: string;
+  /** Ends the request. The server may still have received it. */
+  signal?: AbortSignal;
 }
 
 /** The hosted calls. `upload*` answers the new media token or a closed failure. */
@@ -111,8 +124,11 @@ export interface ImportEntry {
 /** The durable record of imports, keyed by the account and the bytes' SHA-256. */
 export interface RelayJournal {
   find(account: RelayAccount, sha256: string): Promise<ImportEntry | undefined>;
-  /** Written BEFORE the upload. A failure to write it stops the import. */
-  begin(account: RelayAccount, entry: { sha256: string; descriptionUrl: string }): Promise<void>;
+  /**
+   * Written BEFORE the upload; a failure to write it stops the import. Answers the intent's idempotency
+   * token (a retry gets the same one). Never replaces an entry that is already `done`.
+   */
+  begin(account: RelayAccount, entry: { sha256: string; descriptionUrl: string }): Promise<{ uuid: string }>;
   /** The upload's token and the pairing with the pod item: after this the mirror treats the item as saved there. */
   complete(account: RelayAccount, entry: { sha256: string; descriptionUrl: string; token: string }): Promise<void>;
   /** Forgets an entry whose hosted item is gone, or whose upload provably never started. */
@@ -133,4 +149,6 @@ export interface RelayPorts {
   sha256?(bytes: Blob): Promise<string>;
   /** Largest file imported. The app passes the mirror's ceiling. */
   maxBytes: number;
+  /** Runs `work` while no other window holds the same key (a Web Lock). Defaults to running it at once. */
+  lock?<T>(key: string, work: () => Promise<T>): Promise<T>;
 }

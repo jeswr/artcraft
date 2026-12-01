@@ -1,5 +1,5 @@
 import type { PodAsset } from '@storyteller/pod-gallery';
-import { podAssetDescriptionUrl } from '@storyteller/pod-gallery/media';
+import { podAssetDescriptionUrl } from '@storyteller/pod-gallery/relay';
 import type {
   HostedItem,
   HostedRelay,
@@ -12,7 +12,7 @@ import type {
   RelayResult,
 } from './types.js';
 
-/** The preview shows at most this much of the item's name. */
+/** The title sent (and shown before it is sent) is at most this long. */
 export const PREVIEW_NAME_LENGTH = 80;
 
 const SNIFF_BYTES = 4096;
@@ -34,6 +34,18 @@ async function webCryptoSha256(bytes: Blob): Promise<string> {
 
 const fail = (error: RelayErrorKind): { ok: false; error: RelayErrorKind } => ({ ok: false, error });
 
+/** Control characters and the characters that reorder or hide text. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
+const UNSAFE_TITLE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁯﻿]/g;
+
+/** The title that is shown and then sent: the pod's name without control or direction characters, clipped. */
+export function cleanTitle(name: string | null): string | null {
+  if (!name) return null;
+  const plain = name.replace(UNSAFE_TITLE_CHARACTERS, '').replace(/\s+/g, ' ').trim();
+  if (!plain) return null;
+  return plain.length > PREVIEW_NAME_LENGTH ? `${plain.slice(0, PREVIEW_NAME_LENGTH)}…` : plain;
+}
+
 /** One import in progress, shared by every caller asking for the same item. */
 interface Shared {
   readonly promise: Promise<RelayResult<HostedItem>>;
@@ -41,6 +53,8 @@ interface Shared {
   waiters: number;
   readonly stageListeners: Set<(stage: ImportStage) => void>;
   stage: ImportStage | null;
+  /** The upload request has been handed to the hosted client: cancelling can no longer promise nothing was sent. */
+  sent: boolean;
 }
 
 /**
@@ -50,10 +64,11 @@ interface Shared {
  * Order of an import, and why:
  *  1. read the item's own file and sniff it (nothing leaves the device);
  *  2. look the bytes' SHA-256 up in the journal: a recorded twin whose hosted item still exists is the answer;
- *  3. ask the person (`confirm`), with what will be sent;
- *  4. write the INTENT (hash + pod description) to the journal, and only then upload. The mirror reads
- *     the intent: a hosted item whose bytes hash to an open intent is adopted as the twin, never copied
- *     to the pod, even when the app dies before the token is recorded;
+ *  3. ask the person (`confirm`), with what will be sent (the type, the size and the exact title);
+ *  4. under a lock shared by every window: look again (another window may have finished it), write the
+ *     INTENT (hash, pod description and the upload's idempotency token) to the journal, and only then upload.
+ *     The mirror reads the intent: a hosted item whose bytes hash to an open intent is adopted as the twin,
+ *     never copied to the pod, even when the app dies before the token is recorded;
  *  5. record the twin (token <-> pod description) and look the hosted item up.
  */
 export function createHostedRelay(ports: RelayPorts): HostedRelay {
@@ -65,7 +80,13 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     const { signal } = shared.controller;
     const stage = (next: ImportStage) => {
       shared.stage = next;
-      for (const listener of [...shared.stageListeners]) listener(next);
+      for (const listener of [...shared.stageListeners]) {
+        try {
+          listener(next);
+        } catch {
+          // a caller's display bug is not an import failure
+        }
+      }
     };
     /** Why the import must stop now, if it must. */
     const halted = (): RelayErrorKind | null => {
@@ -111,17 +132,19 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     const afterHash = stop();
     if (afterHash) return afterHash;
 
-    let known: Awaited<ReturnType<RelayPorts['journal']['find']>>;
-    try {
-      known = await ports.journal.find(account, hash);
-    } catch {
-      return fail('journal-unavailable');
-    }
-    if (known?.state === 'done' && known.token) {
-      const there = await ports.hosted.lookup(known.token, signal);
+    /** The recorded twin of these bytes, if its hosted item still exists. `forgotten` once a gone one was dropped. */
+    const known = async (): Promise<{ ok: true; value: HostedItem } | { ok: false; error: RelayErrorKind } | null> => {
+      let entry: Awaited<ReturnType<RelayPorts['journal']['find']>>;
+      try {
+        entry = await ports.journal.find(account, hash);
+      } catch {
+        return fail('journal-unavailable');
+      }
+      if (entry?.state !== 'done' || !entry.token) return null;
+      const there = await ports.hosted.lookup(entry.token, signal);
       const afterLookup = stop();
       if (afterLookup) return afterLookup;
-      if (there.state === 'found') return { ok: true, value: { mediaToken: known.token, url: there.url } };
+      if (there.state === 'found') return { ok: true, value: { mediaToken: entry.token, url: there.url } };
       if (there.state === 'unknown') return fail('hosted-unavailable');
       // The hosted copy was deleted: the twin is stale, and the person is asked again before it is sent again.
       try {
@@ -129,10 +152,14 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       } catch {
         return fail('journal-unavailable');
       }
-    }
+      return null;
+    };
+    const already = await known();
+    if (already) return already;
 
     stage('confirming');
-    const preview: ImportPreview = { kind, size: bytes.size, contentType: sniffed.contentType, name: clip(asset.name) };
+    const title = cleanTitle(asset.name);
+    const preview: ImportPreview = { kind, size: bytes.size, contentType: sniffed.contentType, name: title };
     let yes: boolean;
     try {
       yes = (await options.confirm(preview)) === true;
@@ -143,39 +170,56 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     if (afterConfirm) return afterConfirm;
     if (!yes) return fail('declined');
 
-    // The intent is on disk before a single byte leaves: no intent, no upload.
-    stage('uploading');
-    try {
-      await ports.journal.begin(account, { sha256: hash, descriptionUrl });
-    } catch {
-      return fail('journal-unavailable');
-    }
-    const beforeSend = halted();
-    if (beforeSend) {
-      // Nothing was sent, so the intent must not linger and make the mirror hash later downloads.
-      await ports.journal.forget(account, hash).catch(() => undefined);
-      return fail(beforeSend);
-    }
-    // No await between the last account check and the call: the upload goes out as `account`.
-    const send = kind === 'image' ? ports.hosted.uploadImage : ports.hosted.uploadVideo;
-    const uploaded = await send.call(ports.hosted, { blob: bytes, fileName: `pod-item${sniffed.extension}`, title: asset.name });
-    // Past this point the file is on ArtCraft's servers: the twin is recorded whatever happens next.
-    if (!uploaded.ok) return fail('upload-failed'); // the intent stays: a half-sent upload is still recognised by its bytes
-
-    stage('recording');
-    
-    try {
-      await ports.journal.complete(account, { sha256: hash, descriptionUrl, token: uploaded.token });
-    } catch {
-      // The intent still protects the pod; only a later import cannot find the twin by token.
-    }
-    const now = ports.account();
-    if (!sameAccount(account, now)) return fail(now === null ? 'not-signed-in' : 'account-changed');
-    const found = await ports.hosted.lookup(uploaded.token);
-    if (!sameAccount(account, ports.account())) return fail('account-changed');
-    if (found.state !== 'found') return fail('hosted-unavailable');
-    for (const listener of [...listeners]) listener();
-    return { ok: true, value: { mediaToken: uploaded.token, url: found.url } };
+    const upload = async (): Promise<RelayResult<HostedItem>> => {
+      // Another window may have finished this while this one waited for the lock.
+      const meanwhile = await known();
+      if (meanwhile) return meanwhile;
+      // The intent is on disk before a single byte leaves: no intent, no upload.
+      stage('uploading');
+      let uuid: string;
+      try {
+        ({ uuid } = await ports.journal.begin(account, { sha256: hash, descriptionUrl }));
+      } catch {
+        return fail('journal-unavailable');
+      }
+      const beforeSend = halted();
+      if (beforeSend) {
+        // Nothing was sent, so the intent must not linger and make the mirror hash later downloads.
+        await ports.journal.forget(account, hash).catch(() => undefined);
+        return fail(beforeSend);
+      }
+      // No await between the last account check and the call: the upload goes out as `account`.
+      const send = kind === 'image' ? ports.hosted.uploadImage : ports.hosted.uploadVideo;
+      shared.sent = true;
+      const uploaded = await send.call(ports.hosted, { blob: bytes, fileName: `pod-item${sniffed.extension}`, title, uuid, signal });
+      // Past this point the file may be on ArtCraft's servers: the twin is recorded whatever happens next.
+      if (!uploaded.ok) return fail(signal.aborted ? 'upload-may-finish' : 'upload-failed'); // the intent stays: a half-sent upload is still recognised by its bytes
+      try {
+        stage('recording');
+        try {
+          await ports.journal.complete(account, { sha256: hash, descriptionUrl, token: uploaded.token });
+        } catch {
+          // The intent still protects the pod; only a later import cannot find the twin by token.
+        }
+        const now = ports.account();
+        if (!sameAccount(account, now)) return fail(now === null ? 'not-signed-in' : 'account-changed');
+        const found = await ports.hosted.lookup(uploaded.token);
+        if (!sameAccount(account, ports.account())) return fail('account-changed');
+        if (found.state !== 'found') return fail('uploaded-unconfirmed');
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            // a subscriber's bug is not an import failure
+          }
+        }
+        return { ok: true, value: { mediaToken: uploaded.token, url: found.url } };
+      } catch {
+        return fail('uploaded-unconfirmed');
+      }
+    };
+    const lockKey = `pod-relay:${JSON.stringify([account.webId, account.username, account.host, hash])}`;
+    return ports.lock ? ports.lock(lockKey, upload) : upload();
   }
 
   return {
@@ -192,11 +236,12 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
           waiters: 0,
           stageListeners: new Set(),
           stage: null,
+          sent: false,
           // Filled just below: `run` needs the object it belongs to.
           promise: undefined as unknown as Promise<RelayResult<HostedItem>>,
         };
         (created as { promise: Promise<RelayResult<HostedItem>> }).promise = run(asset, account, options, created)
-          .catch((): RelayResult<HostedItem> => fail('read-failed'))
+          .catch((): RelayResult<HostedItem> => fail(created.sent ? 'uploaded-unconfirmed' : 'read-failed'))
           .finally(() => {
             if (running.get(key) === created) running.delete(key);
           });
@@ -218,11 +263,15 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
           if (options.onStage) mine.stageListeners.delete(options.onStage);
           resolve(result);
         };
-        // The shared import stops only when every caller has given up on it.
+        // The shared import stops only when every caller has given up on it. A cancelled run is no longer
+        // joined: a new request for the item starts its own.
         const onAbort = () => {
           mine.waiters--;
-          if (mine.waiters <= 0) mine.controller.abort();
-          finish(fail('aborted'));
+          if (mine.waiters <= 0) {
+            mine.controller.abort();
+            if (running.get(key) === mine) running.delete(key);
+          }
+          finish(fail(mine.sent ? 'upload-may-finish' : 'aborted'));
         };
         options.signal?.addEventListener('abort', onAbort, { once: true });
         void mine.promise.then((result) => {
@@ -245,9 +294,4 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       return () => listeners.delete(listener);
     },
   };
-}
-
-function clip(name: string | null): string | null {
-  if (!name) return null;
-  return name.length > PREVIEW_NAME_LENGTH ? `${name.slice(0, PREVIEW_NAME_LENGTH)}…` : name;
 }

@@ -1,4 +1,3 @@
-export { createHostedRelay, PREVIEW_NAME_LENGTH } from './lib/relay.js';
 export type {
   BytesPort,
   HostedItem,

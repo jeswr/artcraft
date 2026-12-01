@@ -6,6 +6,7 @@ import type { StorageClient } from "@jeswr/storage-client";
 import { createMemoryStorage } from "@jeswr/storage-client/memory";
 import { Visibility } from "@storyteller/api";
 import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
+import { podAssetDescriptionUrl } from "@storyteller/pod-gallery/relay";
 import {
   asPodStorePort,
   createMemoryMirrorJournal,
@@ -104,13 +105,13 @@ const hostedFile = (token: string, createdAt: string): HostedMediaFile => ({
 /** What the hosted side holds, as the upload client and the mirror's hosted client both see it. */
 function hostedWorld() {
   const files = new Map<string, HostedMediaFile>();
-  const uploads: { blob: Blob; fileName: string; maybe_title?: string; maybe_visibility?: Visibility; is_intermediate_system_file?: unknown }[] = [];
+  const uploads: { blob: Blob; fileName: string; uuid?: string; signal?: AbortSignal; maybe_title?: string; maybe_visibility?: Visibility; is_intermediate_system_file?: unknown }[] = [];
   let n = 0;
   const upload = {
-    UploadImage: vi.fn(async (input: (typeof uploads)[number]) => {
+    UploadImage: vi.fn(async (input: (typeof uploads)[number]): Promise<{ success: boolean; data?: string }> => {
       uploads.push(input);
       const token = `m_up${++n}`;
-      files.set(token, hostedFile(token, new Date(Date.UTC(2026, 6, 1, 0, n)).toISOString()));
+      files.set(token, hostedFile(token, new Date(Date.now() + n * 1000).toISOString()));
       return { success: true, data: token };
     }),
     UploadNewVideo: vi.fn(async () => ({ success: false })),
@@ -287,5 +288,107 @@ describe("the mirror never copies an imported item back to the pod", () => {
     expect(await everythingOnThePod()).toBe(before);
     expect(mirror.stateOf("m_up1")).toMatchObject({ kind: "saved" });
     await mirror.stop();
+  });
+});
+
+describe("an item the mirror already copied from the hosted library", () => {
+  const account = journalAccount({ webId: WEB_ID, username: "alice_hosted" }, ACCOUNT.host);
+  async function mirroredCopy(journal: MirrorJournal, hosted: ReturnType<typeof hostedWorld>, gone = false) {
+    hosted.files.set("m_orig", hostedFile("m_orig", "2026-05-01T00:00:00.000Z"));
+    const now = Date.now();
+    await journal.create({
+      ...account,
+      token: "m_orig",
+      state: "saved",
+      attempts: 0,
+      descriptionUrl: podAssetDescriptionUrl(byName("Fox").ref),
+      sha256: await sha(png(1)),
+      thumbnail: "none",
+      ...(gone ? { goneFromArtcraft: true as const } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  const sha = async (bytes: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  it("shows as in the library before anything is read, and importing it returns the hosted item without asking or uploading", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted);
+    const { relay } = await relayFor(hosted, journal);
+    expect(await relay.imported(byName("Fox"))).toBe(true);
+    const confirm = vi.fn(() => true);
+    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png" } });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
+  });
+
+  it("is offered again, and imported as a twin, once the hosted copy is gone", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted);
+    hosted.files.delete("m_orig"); // the hosted side no longer has it, but the mirror has not noticed yet
+    const { relay } = await relayFor(hosted, journal);
+    expect((await relay.import(byName("Fox"), yes)).ok).toBe(true);
+    expect(hosted.upload.UploadImage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count a copy the mirror has flagged as gone from ArtCraft", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted, true);
+    const { relay } = await relayFor(hosted, journal);
+    expect(await relay.imported(byName("Fox"))).toBe(false);
+  });
+});
+
+describe("the journal adapter", () => {
+  const account = journalAccount({ webId: WEB_ID, username: "alice_hosted" }, ACCOUNT.host);
+
+  it("gives every retry of an intent the same idempotency token, and the upload carries it", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    // The outcome is never recorded (the app died), so the next attempt starts from the intent alone.
+    const crashing = new Proxy(journal, {
+      get(target, prop, receiver) {
+        if (prop === "putImport") return async (twin: { state: string }) => (twin.state === "done" ? Promise.reject(new JournalError("unavailable")) : target.putImport(twin as never));
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const { relay } = await relayFor(hosted, crashing);
+    await relay.import(byName("Fox"), yes);
+    await relay.import(byName("Fox"), yes);
+    expect(hosted.uploads).toHaveLength(2);
+    expect(hosted.uploads[0]?.uuid).toBeTruthy();
+    expect(hosted.uploads[1]?.uuid).toBe(hosted.uploads[0]?.uuid);
+  });
+
+  it("starts a new idempotency token once an intent has expired", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const { relay } = await relayFor(hosted, journal);
+    hosted.upload.UploadImage.mockImplementationOnce(async (input) => (hosted.uploads.push(input), { success: false }));
+    await relay.import(byName("Fox"), yes);
+    const [entry] = await journal.listImports(account);
+    await journal.putImport({ ...entry!, createdAt: Date.now() - 25 * 60 * 60_000 });
+    await relay.import(byName("Fox"), yes);
+    expect(hosted.uploads[1]?.uuid).not.toBe(hosted.uploads[0]?.uuid);
+  });
+
+  it("passes the upload a signal that the caller's cancel ends", async () => {
+    const hosted = hostedWorld();
+    const { relay } = await relayFor(hosted, createMemoryMirrorJournal());
+    let ended = false;
+    hosted.upload.UploadImage.mockImplementationOnce(async (input) => {
+      hosted.uploads.push(input);
+      await new Promise<void>((resolve) => input.signal?.addEventListener("abort", () => ((ended = true), resolve())));
+      return { success: false };
+    });
+    const controller = new AbortController();
+    const pending = relay.import(byName("Fox"), { ...yes, signal: controller.signal });
+    await vi.waitFor(() => expect(hosted.uploads).toHaveLength(1));
+    controller.abort();
+    expect(await pending).toEqual({ ok: false, error: "upload-may-finish" });
+    expect(ended).toBe(true);
   });
 });

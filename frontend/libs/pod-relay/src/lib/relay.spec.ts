@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHostedRelay } from './relay.js';
+import { describeError } from './messages.js';
 import { ACCOUNT, glb, hex, mp4, png, podItem, textBytes, world } from './testing.js';
 import type { ImportOptions } from './types.js';
 
@@ -214,8 +215,9 @@ describe('importing a pod item into the hosted library', () => {
       const { w, relay } = setup();
       const begin = w.journal.begin.bind(w.journal);
       w.journal.begin = async (account, entry) => {
-        await begin(account, entry);
+        const intent = await begin(account, entry);
         w.account.current = OTHER;
+        return intent;
       };
       expect(await relay.import(podItem(1), yes)).toEqual({ ok: false, error: 'account-changed' });
       expect(w.uploads).toHaveLength(0);
@@ -269,5 +271,96 @@ describe('importing a pod item into the hosted library', () => {
     expect(onImported).toHaveBeenCalledTimes(1);
     w.account.current = OTHER;
     expect(await relay.imported(podItem(1))).toBe(false);
+  });
+
+  describe('after the upload has started', () => {
+    it('hands the upload a signal that ends when the caller cancels, and says the file may still arrive', async () => {
+      const { w, relay } = setup();
+      w.hostedState.hold = new Promise<void>(() => undefined);
+      const controller = new AbortController();
+      const pending = relay.import(podItem(1), { ...yes, signal: controller.signal });
+      await vi.waitFor(() => expect(w.uploads).toHaveLength(1));
+      expect(w.uploads[0]?.input.signal?.aborted).toBe(false);
+      controller.abort();
+      expect(await pending).toEqual({ ok: false, error: 'upload-may-finish' });
+      expect(w.uploads[0]?.input.signal?.aborted).toBe(true);
+      // The intent stays, so the mirror still recognises the file if it did arrive.
+      expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
+    });
+
+    it('starts a fresh run when the person tries again after cancelling, instead of joining the cancelled one', async () => {
+      const { w, relay } = setup();
+      let release!: () => void;
+      w.readHold.gate = new Promise<void>((resolve) => (release = resolve));
+      const controller = new AbortController();
+      const first = relay.import(podItem(1), { ...yes, signal: controller.signal });
+      controller.abort();
+      expect(await first).toEqual({ ok: false, error: 'aborted' });
+      const second = relay.import(podItem(1), yes);
+      release();
+      expect((await second).ok).toBe(true);
+    });
+
+    it('reuses one idempotency token for every attempt of the same intent', async () => {
+      const { w, relay } = setup();
+      w.journal.failComplete = true; // the outcome is not recorded, so the next try finds only the intent
+      await relay.import(podItem(1), yes);
+      w.journal.failComplete = false;
+      await relay.import(podItem(1), yes);
+      expect(w.uploads).toHaveLength(2);
+      expect(w.uploads[0]?.input.uuid).toBeTruthy();
+      expect(w.uploads[1]?.input.uuid).toBe(w.uploads[0]?.input.uuid);
+    });
+
+    it('does not call a lost answer a refusal, nor promise that trying again is free', () => {
+      expect(describeError('upload-failed')).toMatch(/did not confirm/);
+      expect(describeError('upload-failed')).not.toMatch(/accept|twice/);
+      expect(describeError('uploaded-unconfirmed')).toMatch(/was uploaded/);
+      expect(describeError('upload-may-finish')).toMatch(/may/);
+    });
+
+    it('says the file was uploaded when the hosted item cannot be confirmed afterwards, and survives a throwing subscriber', async () => {
+      const { w, relay } = setup();
+      relay.subscribe(() => {
+        throw new Error('listener bug');
+      });
+      const ok = await relay.import(podItem(1), yes);
+      expect(ok.ok).toBe(true);
+      w.files.set(2, png(2));
+      w.hostedState.lookup = 'unknown';
+      expect(await relay.import(podItem(2), yes)).toEqual({ ok: false, error: 'uploaded-unconfirmed' });
+    });
+  });
+
+  it('sends exactly the title the confirmation showed: cleaned of control and direction characters, and clipped', async () => {
+    const { w, relay } = setup();
+    const name = `Fox\u0000\u202Egnp.exe\u200F ${'x'.repeat(200)}`;
+    let shown: string | null | undefined;
+    await relay.import(podItem(1, { name }), {
+      confirm: (preview) => {
+        shown = preview.name;
+        return true;
+      },
+    });
+    expect(shown).toBeTruthy();
+    // eslint-disable-next-line no-control-regex -- the point of the check
+    expect(shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    expect(shown!.length).toBeLessThanOrEqual(81);
+    expect(w.uploads[0]?.input.title).toBe(shown);
+  });
+
+  it('takes the per-bytes lock around the upload, and returns what another window finished while it waited', async () => {
+    const { w, relay } = setup();
+    w.ports.lock = async (key, work) => {
+      w.locks.push(key);
+      // Another window finished the same import while this one waited for its turn.
+      w.hosted.add('m_other');
+      w.journal.entries.set(JSON.stringify([ACCOUNT.webId, ACCOUNT.username, ACCOUNT.host, await hex(png(1))]), { state: 'done', descriptionUrl: 'https://pod.example/alice/library/2026/06/item-1', token: 'm_other' });
+      return work();
+    };
+    const result = await relay.import(podItem(1), yes);
+    expect(w.locks).toHaveLength(1);
+    expect(result).toEqual({ ok: true, value: { mediaToken: 'm_other', url: 'https://cdn.example/m_other' } });
+    expect(w.uploads).toHaveLength(0);
   });
 });

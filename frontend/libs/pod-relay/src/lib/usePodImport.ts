@@ -8,7 +8,8 @@ export type PodImportState =
   | { status: 'working'; stage: Exclude<ImportStage, 'confirming'> }
   /** Waiting for the person's yes or no: nothing has been uploaded. */
   | { status: 'confirming'; preview: ImportPreview }
-  | { status: 'done' }
+  /** `added`: something was uploaded now. False when the item was already in the library and nothing was sent. */
+  | { status: 'done'; added: boolean }
   | { status: 'error'; error: RelayErrorKind };
 
 export interface PodImport {
@@ -21,7 +22,7 @@ export interface PodImport {
   start(): void;
   /** The person's answer to the confirmation. */
   answer(yes: boolean): void;
-  /** Ends an import in progress (before or during the upload request). */
+  /** Asks a running import to stop; the outcome (which says whether the upload may still arrive) follows. */
   cancel(): void;
 }
 
@@ -92,7 +93,8 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
             confirmed = true;
             pending.current = (yes) => {
               pending.current = null;
-              setState({ status: 'working', stage: 'uploading' });
+              // On "no" nothing is said about uploading: the relay answers `declined` next.
+              if (yes) setState({ status: 'working', stage: 'uploading' });
               resolve(yes);
             };
             setState({ status: 'confirming', preview });
@@ -106,7 +108,7 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
       pending.current = null;
       if (result.ok) {
         setImported(true);
-        setState({ status: 'done' });
+        setState({ status: 'done', added: confirmed });
         if (confirmed) onImportedRef.current?.();
       } else {
         setState({ status: 'error', error: result.error });
@@ -115,10 +117,13 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
   }, [access]);
 
   const answer = useCallback((yes: boolean) => pending.current?.(yes), []);
+  // Cancelling asks the relay to stop; what it answers (nothing was sent, or the upload may still arrive)
+  // is what is shown, because only it knows whether the request had started.
   const cancel = useCallback(() => {
-    end();
-    setState({ status: 'error', error: 'aborted' });
-  }, [end]);
+    abort.current?.abort();
+    pending.current?.(false);
+    pending.current = null;
+  }, []);
 
   return { available: access !== null, imported, state, start, answer, cancel };
 }

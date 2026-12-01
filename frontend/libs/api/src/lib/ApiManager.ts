@@ -175,9 +175,11 @@ export class ApiManager {
     {
       method,
       body,
+      signal,
     }: {
       method: string;
       body: FormData;
+      signal?: AbortSignal;
     },
   ): Promise<T> {
     const response = await fetch(endpoint, {
@@ -187,6 +189,7 @@ export class ApiManager {
       }),
       credentials: "include",
       body: body,
+      ...(signal ? { signal } : {}),
     });
     if (response.ok && isMediaUpload(endpoint)) notifyHostedLibraryChanged();
     return response.json();
@@ -289,12 +292,14 @@ export class ApiManager {
     uuid,
     blob,
     blobFileName,
+    signal,
   }: {
     endpoint: string;
     formRecord: Record<string, string>;
     uuid: string;
     blob?: Blob | File;
     blobFileName?: string;
+    signal?: AbortSignal;
   }): Promise<T> {
     const formData = new FormData();
     formData.append("uuid_idempotency_token", uuid);
@@ -311,6 +316,7 @@ export class ApiManager {
     return this.fetchMultipartFormData<T>(endpoint, {
       method: "POST",
       body: formData,
+      ...(signal ? { signal } : {}),
     });
   }
 

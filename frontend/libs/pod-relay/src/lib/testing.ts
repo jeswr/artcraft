@@ -54,6 +54,7 @@ export function memoryJournal() {
   const entries = new Map<string, ImportEntry>();
   const key = (a: RelayAccount, sha: string) => JSON.stringify([a.webId, a.username, a.host, sha]);
   const log: string[] = [];
+  const uuids = new Map<string, string>();
   const journal: RelayJournal & { entries: typeof entries; log: string[]; failBegin: boolean; failComplete: boolean } = {
     entries,
     log,
@@ -65,7 +66,11 @@ export function memoryJournal() {
     async begin(a, entry) {
       log.push('begin');
       if (journal.failBegin) throw new Error('journal down');
-      entries.set(key(a, entry.sha256), { state: 'uploading', descriptionUrl: entry.descriptionUrl });
+      const k = key(a, entry.sha256);
+      // One idempotency token per intent; a done entry is never replaced.
+      if (!uuids.has(k)) uuids.set(k, `uuid-${uuids.size + 1}`);
+      if (entries.get(k)?.state !== 'done') entries.set(k, { state: 'uploading', descriptionUrl: entry.descriptionUrl });
+      return { uuid: uuids.get(k) as string };
     },
     async complete(a, entry) {
       log.push(`complete:${a.username}`);
@@ -89,6 +94,7 @@ export interface World {
   files: Map<number, Uint8Array>;
   journal: ReturnType<typeof memoryJournal>;
   uploads: { kind: 'image' | 'video'; input: UploadInput; account: RelayAccount | null; sawIntent: boolean }[];
+  locks: string[];
   /** Tokens the hosted side has. */
   hosted: Set<string>;
   hostedState: { lookup: 'normal' | 'unknown'; uploadFails: boolean; hold: Promise<void> | null };
@@ -104,13 +110,18 @@ export function world(): World {
   const hosted = new Set<string>();
   const state = { lookup: 'normal' as 'normal' | 'unknown', uploadFails: false, hold: null as Promise<void> | null };
   const uploads: World['uploads'] = [];
-  const w: World = { account, files, journal, uploads, hosted, hostedState: state, reads: 0, readHold: { gate: null }, ports: undefined as unknown as RelayPorts };
+  const locks: string[] = [];
+  const w: World = { account, files, journal, uploads, locks, hosted, hostedState: state, reads: 0, readHold: { gate: null }, ports: undefined as unknown as RelayPorts };
   let counter = 0;
   const upload = (kind: 'image' | 'video'): HostedPort['uploadImage'] =>
     async (input) => {
       const sawIntent = [...journal.entries.values()].some((entry) => entry.state === 'uploading');
       uploads.push({ kind, input, account: account.current, sawIntent });
-      if (state.hold) await state.hold;
+      if (state.hold) {
+        // A request that is cancelled while it waits ends without an answer.
+        const cancelled = new Promise<'cancelled'>((resolve) => input.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true }));
+        if ((await Promise.race([state.hold.then(() => 'answered' as const), cancelled])) === 'cancelled') return { ok: false };
+      }
       if (state.uploadFails) return { ok: false };
       const token = `m_${++counter}`;
       hosted.add(token);
@@ -139,6 +150,10 @@ export function world(): World {
       },
     },
     journal,
+    async lock(key, work) {
+      locks.push(key);
+      return work();
+    },
   };
   return w;
 }

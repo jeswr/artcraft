@@ -1,9 +1,10 @@
 import { defaultSniff } from "@jeswr/pod-media-store";
 import { EIntermediateFile, MediaUploadApi, Visibility } from "@storyteller/api";
 import type { PodLibrary } from "@storyteller/pod-gallery";
-import { readPodOriginal } from "@storyteller/pod-gallery/media";
-import { createHostedRelay, type HostedPort, type HostedRelay, type RelayAccount, type RelayJournal, type RelayPorts } from "@storyteller/pod-relay";
-import { canonicalUrl, DEFAULT_MAX_BYTES, journalAccount, type MirrorJournal, openMirrorJournal, recordImportTwin } from "@storyteller/pod-mirror";
+import { readPodOriginal } from "@storyteller/pod-gallery/relay";
+import type { HostedPort, HostedRelay, RelayAccount, RelayJournal, RelayPorts } from "@storyteller/pod-relay";
+import { createHostedRelay } from "@storyteller/pod-relay/core";
+import { canonicalUrl, DEFAULT_MAX_BYTES, IMPORT_INTENT_MAX_AGE_MS, journalAccount, type MirrorJournal, openMirrorJournal, recordImportTwin } from "@storyteller/pod-mirror";
 import { createHostedClient } from "./mirror-hosted";
 
 export interface RelayDeps {
@@ -31,7 +32,7 @@ const NO_RELAY: HostedRelay = {
   subscribe: () => () => undefined,
 };
 
-/** A random UUID for the upload's idempotency token (one per attempt). */
+/** A random UUID: one per intent, stored in it and reused by every retry. */
 const newUuid = () => crypto.randomUUID();
 
 /**
@@ -52,14 +53,29 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
   const upload = deps.upload ?? new MediaUploadApi();
 
   const mirrorAccount = (account: RelayAccount) => journalAccount({ webId: account.webId, username: account.username }, account.host);
+  /**
+   * A saved copy the mirror made of a hosted item (not an import twin) is already in the hosted library:
+   * importing it would upload a duplicate. Items whose hosted copy is known to be gone are not counted.
+   */
+  const mirrored = async (account: RelayAccount) => (await journal.list(mirrorAccount(account))).filter((row) => row.state === "saved" && !row.twin && !row.goneFromArtcraft && row.descriptionUrl);
+
   const relayJournal: RelayJournal = {
     async find(account, sha256) {
       const entry = await journal.getImport(mirrorAccount(account), sha256);
-      return entry && { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      if (entry) return { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      const copy = (await mirrored(account)).find((row) => row.sha256 === sha256);
+      return copy && { state: "done", descriptionUrl: copy.descriptionUrl as string, token: copy.token };
     },
     async begin(account, { sha256, descriptionUrl }) {
       const now = Date.now();
-      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", createdAt: now, updatedAt: now });
+      const existing = await journal.getImport(mirrorAccount(account), sha256);
+      // A finished import is never replaced by a new intent.
+      if (existing?.state === "done") return { uuid: existing.uuid ?? newUuid() };
+      // A retry of a recent intent reuses its idempotency token, so the server can tell it is the same upload.
+      const reusable = existing?.state === "uploading" && existing.uuid !== undefined && now - existing.createdAt <= IMPORT_INTENT_MAX_AGE_MS;
+      const uuid = reusable ? (existing.uuid as string) : newUuid();
+      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", uuid, createdAt: reusable ? existing.createdAt : now, updatedAt: now });
+      return { uuid };
     },
     async complete(account, { sha256, descriptionUrl, token }) {
       await recordImportTwin(journal, mirrorAccount(account), { token, descriptionUrl, sha256 }, Date.now());
@@ -69,17 +85,20 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
     },
     async importedDescriptions(account) {
       const entries = await journal.listImports(mirrorAccount(account));
-      return new Set(entries.filter((entry) => entry.state === "done").map((entry) => canonicalUrl(entry.descriptionUrl)));
+      const done = entries.filter((entry) => entry.state === "done").map((entry) => canonicalUrl(entry.descriptionUrl));
+      const copies = (await mirrored(account)).map((row) => canonicalUrl(row.descriptionUrl as string));
+      return new Set([...done, ...copies]);
     },
   };
 
-  const send = (call: (input: { blob: Blob; fileName: string; uuid: string; maybe_title?: string; maybe_visibility: Visibility; is_intermediate_system_file: EIntermediateFile }) => Promise<{ success: boolean; data?: string }>): HostedPort["uploadImage"] =>
-    async ({ blob, fileName, title }) => {
+  const send = (call: (input: { blob: Blob; fileName: string; uuid: string; signal?: AbortSignal; maybe_title?: string; maybe_visibility: Visibility; is_intermediate_system_file: EIntermediateFile }) => Promise<{ success: boolean; data?: string }>): HostedPort["uploadImage"] =>
+    async ({ blob, fileName, title, uuid, signal }) => {
       try {
         const response = await call({
           blob,
           fileName,
-          uuid: newUuid(),
+          uuid,
+          ...(signal ? { signal } : {}),
           ...(title ? { maybe_title: title } : {}),
           // A file from the person's own pod is not published: it is asked to be private to their account.
           maybe_visibility: Visibility.Private,
@@ -125,6 +144,8 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
       lookup,
     },
     journal: relayJournal,
+    // One window at a time per file: a second window waits, then finds the first one's result.
+    lock: (key, work) => (typeof navigator !== "undefined" && navigator.locks ? navigator.locks.request(key, work) : work()),
   };
   return { relay: createHostedRelay(ports), dispose: () => (ownsJournal ? journal.close() : undefined) };
 }

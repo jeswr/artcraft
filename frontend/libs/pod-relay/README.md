@@ -16,7 +16,24 @@ open. See `libs/pod-mirror/src/lib/journal.ts` (`ImportTwin`, `recordImportTwin`
 Ports are injected (`RelayPorts`), so the relay runs against fakes. The app wires them in
 `apps/artcraft/app/src/pod/relay-runtime.ts`.
 
-Limits worth knowing: the hosted upload client takes no abort signal, so cancelling during the
-upload request itself cannot stop it (the twin is still recorded, and the caller sees `aborted`);
-a crash after the hosted upload but before the token is recorded leaves an intent only, so the next
-import of the same bytes uploads again (the mirror still never copies either hosted item to the pod).
+Entry points: `@storyteller/pod-relay` (types, messages, the hook and context) is what UI libraries
+import. `@storyteller/pod-relay/core` (`createHostedRelay`) and `@storyteller/pod-gallery/relay` (raw
+description address, whole-file read) are for the relay and the app's runtime only;
+`libs/pod-gallery/src/relay-boundary.spec.ts` fails if a library under `libs/components` imports them.
+
+Limits worth knowing:
+- Private visibility is REQUESTED for the upload and never verified, so the confirmation does not
+  promise it.
+- The upload is given a real `AbortSignal`, but ending the request does not undo a server that already
+  received it: after a cancel that came once the request had started the result is `upload-may-finish`,
+  the intent stays, and the mirror still recognises the file by its bytes if it did arrive.
+- Each intent carries one idempotency UUID that every retry reuses; whether ArtCraft's server dedupes
+  on it is not verified. An intent expires after 24 hours (`IMPORT_INTENT_MAX_AGE_MS`) and adopts only a
+  hosted item created no earlier than it began (5 minutes of clock skew allowed) whose pod original still exists.
+- A lock per (account, bytes) is taken around the upload (Web Locks), so two windows do not upload twice.
+- An item the mirror already copied from the hosted library (a saved, non-twin journal row, by pod
+  address or by hash) counts as in the library: its existing hosted item is returned with no upload,
+  unless the mirror has flagged the hosted copy as gone. A hosted copy deleted since the mirror last
+  checked is only noticed at the next verification pass.
+- Twins are included in the mirror's pod check as flag-only (`twinOriginalMissing`); they are never
+  copied back or deleted.

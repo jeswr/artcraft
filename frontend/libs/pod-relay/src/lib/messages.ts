@@ -14,7 +14,7 @@ export const CANCEL_IMPORT = 'Cancel upload';
  * of words to make the step easy to click through.
  */
 export const CONFIRM_BODY =
-  "This sends a copy of the file to ArtCraft's servers, which are not your pod. ArtCraft will keep it in your ArtCraft library, sent as a private item. Your pod keeps the original, and ArtCraft will not copy it back to your pod.";
+  "This sends a copy of the file, and the name shown below, to ArtCraft's servers, which are not your pod. ArtCraft will keep it in your ArtCraft library. ArtCraft is asked to keep it private to your account, but ArtCraft's servers decide that and ArtCraft does not confirm it. Your pod keeps the original, and ArtCraft will not copy it back to your pod.";
 
 export function describeSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
@@ -38,12 +38,12 @@ export const STAGE_TEXT: Record<ImportStage, string> = {
 };
 
 export const SUCCESS_TEXT = 'Added to your ArtCraft library. It now shows in the ArtCraft gallery.';
-export const ALREADY_TEXT = 'This file is already in your ArtCraft library.';
+export const ALREADY_TEXT = 'This file is already in your ArtCraft library. Nothing was uploaded.';
 
 /** One closed sentence per failure. No pod text, URL, token or server message is ever shown. */
 export const ERROR_TEXT: Record<RelayErrorKind, string> = {
   declined: 'Nothing was uploaded.',
-  aborted: 'Cancelled. Nothing more was uploaded.',
+  aborted: 'Cancelled. Nothing was uploaded.',
   'not-signed-in': 'Sign in to your pod and to ArtCraft, then try again. Nothing was uploaded.',
   'account-changed': 'The account changed while this was running. If the file was uploaded, it went to the account you started with.',
   offline: "Your pod can't be reached, so nothing was uploaded. Check your connection and try again.",
@@ -55,6 +55,10 @@ export const ERROR_TEXT: Record<RelayErrorKind, string> = {
   'no-hosted-path': "ArtCraft can't add this kind of file from your pod yet (3D models and audio are not supported). Nothing was uploaded.",
   'read-failed': "Couldn't read this file from your pod. Nothing was uploaded.",
   'journal-unavailable': "ArtCraft couldn't save its local record of this, so it did not upload anything.",
-  'upload-failed': "ArtCraft's servers did not accept the file. Try again in a moment.",
-  'hosted-unavailable': "ArtCraft's servers could not be reached to finish this. If the file was uploaded, trying again will not upload it twice.",
+  'upload-failed': 'ArtCraft did not confirm the upload. The file may or may not have arrived: if it did, it will show in your ArtCraft library. Trying again sends the same upload request.',
+  'upload-may-finish': 'The upload had already started when it was cancelled, so the file may still arrive. If it does, it will show in your ArtCraft library.',
+  'uploaded-unconfirmed': 'The file was uploaded to ArtCraft, but ArtCraft could not finish confirming it here. It should show in your ArtCraft library.',
+  'hosted-unavailable': "ArtCraft's servers could not be reached to check an earlier upload. Nothing new was uploaded. Try again in a moment.",
 };
+
+export const describeError = (kind: RelayErrorKind): string => ERROR_TEXT[kind];

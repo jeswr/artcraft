@@ -19,6 +19,12 @@
       "types": "./dist/media.d.ts",
       "import": "./dist/media.js",
       "default": "./dist/media.js"
+    },
+    "./relay": {
+      "development": "./src/relay.ts",
+      "types": "./dist/relay.d.ts",
+      "import": "./dist/relay.js",
+      "default": "./dist/relay.js"
     }
   },
   "dependencies": {}

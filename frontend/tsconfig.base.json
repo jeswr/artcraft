@@ -42,8 +42,14 @@
       "@storyteller/pod-gallery/media": [
         "libs/pod-gallery/src/media.ts"
       ],
+      "@storyteller/pod-gallery/relay": [
+        "libs/pod-gallery/src/relay.ts"
+      ],
       "@storyteller/pod-relay": [
         "libs/pod-relay/src/index.ts"
+      ],
+      "@storyteller/pod-relay/core": [
+        "libs/pod-relay/src/core.ts"
       ],
       "@storyteller/pod-mirror-ui": [
         "libs/pod-mirror-ui/src/index.ts"
