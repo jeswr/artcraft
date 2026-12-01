@@ -14,7 +14,7 @@ import {
   type Sniffer,
   type WithdrawResult,
 } from '@jeswr/pod-media-store';
-import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailMutation } from './assets-store.js';
+import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailDryRun, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
 import { type Baseline, canonicalUrl, type EditMarker, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
@@ -1695,9 +1695,9 @@ export class PodMirror {
   /**
    * Links a thumbnail to a saved description with the preserving editor. `refused`: the description
    * cannot be edited (or no editor exists), which is final: the item stays saved with no thumbnail
-   * and nothing is tried again. The thumbnail the store had already written then stays unlinked,
-   * reported by the store as an orphan and left for its `sweepOrphans`, as for any failed attach.
-   * With no editor nothing is uploaded at all.
+   * and nothing is tried again. The editor is asked first, on the description as stored, so a
+   * refused description never gets a thumbnail uploaded that nothing could link or delete. With no
+   * editor nothing is uploaded either.
    */
   private async attachThumb(
     store: PodStorePort,
@@ -1708,6 +1708,11 @@ export class PodMirror {
     const { editDescription } = this.o;
     if (!editDescription) return { ok: false, refused: true, error: { kind: 'unsupported', reason: 'no-validator' } };
     const outcome: ThumbnailEditOutcome = {};
+    // Ask the editor about the description as it is now, before anything is uploaded: a thumbnail the
+    // edit would then refuse to link would be left on the pod unlinked, and nothing would ever delete it.
+    const checked = await store.update(descriptionUrl, thumbnailDryRun(editDescription, outcome), { signal });
+    if (outcome.problem) return { ok: false, refused: true, error: { kind: 'unsupported', reason: 'description-invalid' } };
+    if (!checked.ok) return { ok: false, refused: false, error: checked.error };
     const attached = await store.attachThumbnail(descriptionUrl, { bytes: thumb.bytes, mutate: thumbnailMutation(editDescription, thumb.contentType, outcome), signal });
     return attached.ok ? { ok: true } : { ok: false, refused: outcome.problem !== undefined, error: attached.error };
   }

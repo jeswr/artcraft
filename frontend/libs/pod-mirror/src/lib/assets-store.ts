@@ -78,6 +78,24 @@ export interface ThumbnailEditOutcome {
 }
 
 /**
+ * A check of whether a thumbnail could be linked to the description as stored, for `update`: it
+ * asks the editor with a stand-in thumbnail address and never returns a body, so nothing is written.
+ * The kind of problem, if any, is recorded on `outcome`.
+ */
+export function thumbnailDryRun(edit: EditDescription, outcome: ThumbnailEditOutcome): (current: Current) => Promise<undefined> {
+  return async (current) => {
+    delete outcome.problem;
+    try {
+      const body = await edit(current.url, current.body, current.contentType, { thumbnail: { contentUrl: new URL(`${current.url}-thumb`).href } });
+      if (body === undefined) outcome.problem = 'unchanged';
+    } catch (error) {
+      outcome.problem = (error as { name?: unknown } | null)?.name === 'AssetEditRefusedError' ? 'refused' : 'error';
+    }
+    return undefined;
+  };
+}
+
+/**
  * The edit `attachThumbnail` needs: the same description with its thumbnail linked, by the
  * preserving `edit`, so statements other apps wrote are kept. On any problem it records the kind on
  * `outcome` and throws, so the store reports the failure (and the thumbnail it had already stored)

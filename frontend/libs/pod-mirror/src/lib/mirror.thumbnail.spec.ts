@@ -74,8 +74,19 @@ async function harness() {
   const url = state.descriptionUrl;
   const read = async () => (await storage.read(url)).text();
   const append = async (turtle: string) => storage.write(url, `${await read()}\n${turtle}\n`, { contentType: 'text/turtle', ifMatch: '*' });
+  const podFiles = async () => {
+    let text = '';
+    const walk = async (container: string): Promise<void> => {
+      for await (const entry of storage.listAll(container)) {
+        text += `${entry.url}\n`;
+        if (entry.url.endsWith('/')) await walk(entry.url);
+      }
+    };
+    await walk(storage.root);
+    return text;
+  };
   const thumbFetches = () => bytes.urls.filter((u) => u === thumbUrl).length;
-  return { mirror, file, url, read, append, bytes, thumbUrl, thumbBody, thumbFetches };
+  return { mirror, file, url, read, append, podFiles, bytes, thumbUrl, thumbBody, thumbFetches };
 }
 
 describe('the late thumbnail backfill', () => {
@@ -102,6 +113,8 @@ describe('the late thumbnail backfill', () => {
     await settle(h.mirror);
     expect(h.mirror.stateOf(h.file.token)).toMatchObject({ kind: 'saved', thumbnail: 'none' });
     expect(await h.read()).toBe(body);
+    // Nothing was uploaded that no description links: no thumbnail file is on the pod at all.
+    expect(await h.podFiles()).not.toContain('-thumb');
     const fetched = h.thumbFetches();
     await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
     await settle(h.mirror);

@@ -465,6 +465,7 @@ export function openFake(store: PodStorePort | (() => PodStorePort)): FakeOpen {
  * already that value, as the real function does.
  */
 export const fakePreservingEdit: EditDescription = async (_url, body, _contentType, patch) => {
+  if (patch.thumbnail) return `${body}\n<#it> <https://schema.org/thumbnail> <${patch.thumbnail.contentUrl}>.\n`;
   if (patch.name === undefined) return undefined;
   const literal = /(schema:name )"((?:[^"\\]|\\.)*)"/;
   const found = literal.exec(body);
