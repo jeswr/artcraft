@@ -327,15 +327,7 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
         </div>
       );
     case "connected":
-      return (
-        <div className="flex gap-2">
-          {/* Only this click asks about an address a background read needed; no read asks on its own. */}
-          {state.approval && canAllow(state.approval) && (
-            <Button onClick={() => void session.allowBlockedOrigin()}>Allow {state.approval.origin}</Button>
-          )}
-          <LeaveButton session={session} />
-        </div>
-      );
+      return <ConnectedActions session={session} approval={state.approval} />;
     default:
       // A pod window offers leaving, from every state, and signing in again at its own address when
       // the session is gone; an ordinary window offers connecting.
@@ -359,9 +351,37 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
   }
 };
 
-/** Whether pressing Allow can still help: not while the dialog is open or after a final answer. */
-const canAllow = (approval: OriginApproval): boolean =>
-  approval.answer !== "asking" && approval.answer !== "declined" && approval.answer !== "limit";
+/** Whether Allow is still shown: it goes away only after a final answer. */
+const showsAllow = (approval: OriginApproval | undefined): approval is OriginApproval =>
+  !!approval && approval.answer !== "declined" && approval.answer !== "limit";
+
+/**
+ * Connected: Allow for an address a background read needed, and Leave. Only the Allow click asks
+ * about the address; no read asks on its own. Allow stays rendered but disabled while the dialog is
+ * open, and when the answer is final focus moves to Leave, so a keyboard user is never dropped on
+ * the page body. The answer itself is announced by the status region above.
+ */
+const ConnectedActions = ({ session, approval }: { session: PodSession; approval?: OriginApproval }) => {
+  const box = useRef<HTMLDivElement>(null);
+  const answered = approval?.answer === "asking" || approval?.answer === "declined" || approval?.answer === "limit";
+  useEffect(() => {
+    if (!answered) return;
+    const active = document.activeElement;
+    const allow = box.current?.querySelector<HTMLElement>("[data-pod-allow]");
+    if (active && active !== document.body && active !== allow) return;
+    box.current?.querySelector<HTMLElement>("[data-pod-leave]")?.focus();
+  }, [answered, approval?.answer]);
+  return (
+    <div ref={box} className="flex gap-2">
+      {showsAllow(approval) && (
+        <Button data-pod-allow="" disabled={approval.answer === "asking"} onClick={() => void session.allowBlockedOrigin()}>
+          Allow {approval.origin}
+        </Button>
+      )}
+      <LeaveButton session={session} />
+    </div>
+  );
+};
 
 /** Errors that left the stored session alone, so the restore can simply run again. */
 const RETRYABLE: ReadonlySet<PodSessionErrorKind> = new Set(["origin-declined", "restore-failed"]);
@@ -439,7 +459,7 @@ const LeaveButton = ({ session, label }: { session: PodSession; label?: string }
     }
   };
   return (
-    <Button variant="destructive" disabled={busy} onClick={() => void leave()}>
+    <Button data-pod-leave="" variant="destructive" disabled={busy} onClick={() => void leave()}>
       {label ?? (session.inPodMode() ? "Leave pod mode" : "Disconnect")}
     </Button>
   );
