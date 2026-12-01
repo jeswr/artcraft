@@ -9,6 +9,17 @@ import type { HostedMediaFile } from './types.js';
  * mirror must treat the hosted token as saved at that pod description, from every source.
  */
 const POD_ITEM = 'https://pod.example/alice/library/2026/06/original';
+/** The fake clock's "now", and a hosted item created a few seconds after it (an upload that just landed). */
+const NOW = Date.parse('2026-06-10T00:00:00Z');
+const JUST_UPLOADED = { created_at: '2026-06-10T00:00:05Z' };
+const intent = async (n: number, extra: { createdAt?: number } = {}) => ({
+  ...JOURNAL_ACCOUNT,
+  sha256: await hex(png(n)),
+  descriptionUrl: POD_ITEM,
+  state: 'uploading' as const,
+  createdAt: extra.createdAt ?? NOW,
+  updatedAt: extra.createdAt ?? NOW,
+});
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -19,7 +30,7 @@ afterEach(() => vi.useRealTimers());
 const hex = async (bytes: Uint8Array) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-function setup(files: HostedMediaFile[], journal: MirrorJournal = createMemoryMirrorJournal()) {
+function setup(files: HostedMediaFile[], journal: MirrorJournal = createMemoryMirrorJournal(), fetchGate: Promise<void> | null = null) {
   const hosted = fakeHosted(files);
   const store = fakeStore();
   const events = fakeEvents();
@@ -29,17 +40,21 @@ function setup(files: HostedMediaFile[], journal: MirrorJournal = createMemoryMi
     journal,
     hosted,
     openStore: openFake(store),
-    fetchPublicBytes: bytes.fetch,
+    fetchPublicBytes: async (url, options) => {
+      if (fetchGate) await fetchGate;
+      return bytes.fetch(url, options);
+    },
     session: fakeSession(),
     network: fakeNetwork(),
     events,
     random: () => 0.5,
   });
   /** A hosted item that appears after the mirror started, with its bytes. */
-  const appear = (n: number) => {
-    t.hosted.files.set(hostedFile(n).token, hostedFile(n));
-    bytes.bodies.set(hostedFile(n).media_links.cdn_url, png(n));
-    t.hosted.listing = [hostedFile(n), ...t.hosted.listing];
+  const appear = (n: number, overrides: Partial<HostedMediaFile> = {}) => {
+    const file = hostedFile(n, overrides);
+    t.hosted.files.set(file.token, file);
+    bytes.bodies.set(file.media_links.cdn_url, png(n));
+    t.hosted.listing = [file, ...t.hosted.listing];
   };
   const t = { hosted, store, events, mirror, journal, appear };
   return t;
@@ -52,8 +67,10 @@ const settle = async (mirror: PodMirror) => {
   }
 };
 
-const twin = async (journal: MirrorJournal, n: number) =>
-  recordImportTwin(journal, JOURNAL_ACCOUNT, { token: hostedFile(n).token, descriptionUrl: POD_ITEM, sha256: await hex(png(n)) }, 1);
+const twin = async (journal: MirrorJournal, n: number) => {
+  await journal.putImport(await intent(n));
+  await recordImportTwin(journal, JOURNAL_ACCOUNT, { token: hostedFile(n).token, descriptionUrl: POD_ITEM, sha256: await hex(png(n)) }, 1);
+};
 
 describe('an item imported from the pod', () => {
   it('is not copied back when a completion event names it', async () => {
@@ -73,8 +90,8 @@ describe('an item imported from the pod', () => {
     await t.mirror.start();
     await settle(t.mirror);
     // Intent written before the upload, token never recorded.
-    await t.journal.putImport({ ...JOURNAL_ACCOUNT, sha256: await hex(png(2)), descriptionUrl: POD_ITEM, state: 'uploading', createdAt: 1, updatedAt: 1 });
-    t.appear(2);
+    await t.journal.putImport(await intent(2));
+    t.appear(2, JUST_UPLOADED);
     await t.mirror.reconcile();
     await settle(t.mirror);
     expect(t.store.puts).toHaveLength(0);
@@ -113,8 +130,8 @@ describe('an item imported from the pod', () => {
     const t = setup([hostedFile(1)]);
     await t.mirror.start();
     await settle(t.mirror);
-    await t.journal.putImport({ ...JOURNAL_ACCOUNT, sha256: await hex(png(9)), descriptionUrl: POD_ITEM, state: 'uploading', createdAt: 1, updatedAt: 1 });
-    t.appear(2);
+    await t.journal.putImport({ ...(await intent(9)) });
+    t.appear(2, JUST_UPLOADED);
     t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
     await settle(t.mirror);
     expect(t.store.puts).toHaveLength(1);
@@ -127,6 +144,7 @@ describe('an item imported from the pod', () => {
     t.store.gate = new Promise(() => undefined); // the pod never answers: the copy stays in flight
     t.appear(2);
     await t.mirror.enqueue(hostedFile(2).token);
+    await t.journal.putImport(await intent(2));
     await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, 5);
     expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
   });
@@ -145,5 +163,78 @@ describe('an item imported from the pod', () => {
     expect(t.store.removed).toEqual([]);
     expect(t.mirror.stateOf(hostedFile(2).token)).toBeUndefined();
     expect(await t.journal.getImport(JOURNAL_ACCOUNT, await hex(png(2)))).toBeUndefined();
+  });
+
+  it('adopts an item whose twin is completed while the mirror is still downloading it', async () => {
+    let open!: () => void;
+    const t = setup([hostedFile(1)], undefined, new Promise<void>((resolve) => (open = resolve)));
+    await t.mirror.start();
+    await settle(t.mirror);
+    await t.journal.putImport(await intent(2));
+    t.appear(2, JUST_UPLOADED);
+    void t.mirror.enqueue(hostedFile(2).token);
+    await vi.advanceTimersByTimeAsync(0); // the copy is now waiting for its download
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    open();
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(0);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
+  });
+
+  describe('an open intent', () => {
+    it('is not adopted after it has expired', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      await t.journal.putImport(await intent(2, { createdAt: NOW - 25 * 60 * 60_000 }));
+      t.appear(2, JUST_UPLOADED);
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(1);
+    });
+
+    it('is not adopted by a hosted item that existed before the upload began', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      await t.journal.putImport(await intent(2));
+      t.appear(2, { created_at: '2026-06-09T23:00:00Z' });
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(1);
+    });
+
+    it('is not adopted when the pod item it points at is gone', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      await t.journal.putImport(await intent(2));
+      t.store.missing.add(POD_ITEM);
+      t.appear(2, JUST_UPLOADED);
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(1);
+      expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).not.toHaveProperty('twin');
+    });
+  });
+
+  it('only flags a twin whose pod item is gone: never copies it, never deletes anything', async () => {
+    const t = setup([hostedFile(1)]);
+    await twin(t.journal, 2);
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.store.missing.add(POD_ITEM);
+    await t.mirror.verify(true, 0);
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(0);
+    expect(t.store.removed).toEqual([]);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, twinOriginalMissing: true });
+  });
+
+  it('writes no twin when there is no intent for it (the account was forgotten meanwhile)', async () => {
+    const t = setup([hostedFile(1)]);
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toBeUndefined();
+    expect(await t.journal.listImports(JOURNAL_ACCOUNT)).toEqual([]);
   });
 });

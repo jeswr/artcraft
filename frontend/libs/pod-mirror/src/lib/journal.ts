@@ -39,6 +39,8 @@ export interface JournalRecord {
    * mirror never copies the hosted item back, and never deletes the pod item when the hosted one goes.
    */
   twin?: true;
+  /** Set by the verification pass when the pod item a twin points at is gone. Only a flag: a twin is never copied or deleted for it. */
+  twinOriginalMissing?: true;
   /** The hosted thumbnail address with `{WIDTH}` still in it, kept for the backfill. */
   thumbnailTemplate?: string;
   thumbnail?: 'attached' | 'waiting' | 'none';
@@ -62,9 +64,19 @@ export interface ImportTwin {
   descriptionUrl: string;
   state: 'uploading' | 'done';
   token?: string;
+  /** The upload's idempotency token: one per intent, reused by every retry of it. */
+  uuid?: string;
   createdAt: number;
   updatedAt: number;
 }
+
+/**
+ * How long an open intent can adopt a hosted item by its bytes. After this it is stale (an upload
+ * that failed and was never retried), and an unrelated item with equal bytes is copied like any other.
+ */
+export const IMPORT_INTENT_MAX_AGE_MS = 24 * 60 * 60_000;
+/** The hosted server's clock may run behind this device's: an item may be created this much before the intent's local time and still be its upload. */
+export const IMPORT_CLOCK_SKEW_MS = 5 * 60_000;
 
 export type RecordPatch = Partial<Omit<JournalRecord, 'webId' | 'username' | 'token' | 'createdAt'>>;
 
@@ -544,13 +556,13 @@ export async function recordImportTwin(
   now: number,
 ): Promise<void> {
   const existing = await journal.getImport(account, twin.sha256);
+  // No intent: the person forgot the account (or it never began) while the upload ran. Nothing is re-created.
+  if (!existing) return;
   await journal.putImport({
-    ...account,
-    sha256: twin.sha256,
+    ...existing,
     descriptionUrl: twin.descriptionUrl,
     state: 'done',
     token: twin.token,
-    createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   });
   const fresh: JournalRecord = {

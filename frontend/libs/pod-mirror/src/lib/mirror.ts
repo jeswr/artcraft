@@ -14,7 +14,7 @@ import {
 } from '@jeswr/pod-media-store';
 import { thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
-import { type Baseline, canonicalUrl, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
+import { type Baseline, canonicalUrl, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
 import type {
   FailureReason,
@@ -1100,7 +1100,7 @@ export class PodMirror {
     if (state?.libraryMissing) return 'library-missing';
     const probe = await store.probeLibrary(signal).catch(() => 'unknown' as const);
     if (probe === 'unknown') return 'pod-unavailable';
-    const saved = [...this.records.values()].filter((record) => record.state === 'saved' && !record.twin).map((record) => record.token).sort();
+    const saved = [...this.records.values()].filter((record) => record.state === 'saved').map((record) => record.token).sort();
     const resumed = state?.podCheck;
     const missing = new Set<string>(resumed?.missing ?? []);
     let checked = resumed?.checked ?? 0;
@@ -1118,11 +1118,15 @@ export class PodMirror {
       if (url) {
         // A library the probe could not find makes every copy in it "missing" without a request each.
         const answer = probe === 'missing' ? 'missing' : await this.askPod(url, check, signal);
-        if (answer === 'missing') missing.add(token);
-        else if (!answer) {
+        if (!answer) {
           await save();
           return 'pod-unavailable';
         }
+        if (record?.twin) {
+          // The pod item a twin points at is the person's own: a missing one is only flagged.
+          const gone = answer === 'missing';
+          if (gone !== (record.twinOriginalMissing === true)) await this.patch(token, { twinOriginalMissing: gone ? true : undefined });
+        } else if (answer === 'missing') missing.add(token);
       }
       checked++;
       last = token;
@@ -1330,7 +1334,9 @@ export class PodMirror {
     const hint = this.hints.get(token);
     this.hints.delete(token);
     // An item the person imported FROM their pod is already saved there: never copy it back.
-    if (await this.adoptTwin(token, (imports) => imports.find((entry) => entry.token === token))) return;
+    const early = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+    if (early === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
+    if (early === 'adopted') return;
     let file = hint;
     if (!file) {
       const got = await this.o.hosted.getMediaFile(token, signal);
@@ -1371,7 +1377,9 @@ export class PodMirror {
     }
     this.noteByteSuccess();
     // An import that died between the hosted upload and the token being recorded left only the bytes' hash.
-    if (await this.adoptTwin(token, async (imports) => this.matchByHash(imports, bytes))) return;
+    const late = await this.adoptTwin(token, signal, async (imports) => imports.find((entry) => entry.token === token) ?? (await this.matchByHash(imports, bytes, file)));
+    if (late === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
+    if (late === 'adopted') return;
     const sniffed = this.o.sniff(await blobHead(bytes), { extension: declaredExtension(file) });
     if (!sniffed) return this.skip(token, 'unsupported-type');
     if (sniffed.contentType.startsWith('audio/')) return this.skip(token, 'audio-unsupported');
@@ -1399,6 +1407,10 @@ export class PodMirror {
       // A pause that came while this item waited for room stops it before anything is written.
       if (this.heldByPause(token)) return this.uncount(token, 'copy');
       for (let repeat = 0; ; repeat++) {
+        // The twin may have been recorded while this item waited for its turn: look again before writing.
+        const before = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+        if (before === 'adopted') return;
+        if (before === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
         const clock = removalClock;
         const put = await store.put({
           bytes,
@@ -1426,6 +1438,12 @@ export class PodMirror {
               const there = await store.get(url, signal);
               if (!there.ok) return false;
             }
+            // The twin may have been recorded while the put was writing: the pod item the person imported
+            // from is the pairing, and the copy this put just made (if it made one) is not wanted.
+            if ((await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token))) === 'adopted') {
+              if (!put.value.existed) await store.remove(put.value.descriptionUrl, signal).catch(() => undefined);
+              return true;
+            }
             await this.recordSaved(token, put.value, { kind, template, thumb }, store, signal);
             return true;
           });
@@ -1448,22 +1466,38 @@ export class PodMirror {
 
   /**
    * Adopts the item as the import twin of a pod item when the journal's import entries say it is:
-   * by its token, or (for an entry whose upload had not reported its token) by the SHA-256 of the
-   * bytes. Nothing is written to the pod.
+   * by its token, or (for an intent whose upload had not reported its token) by the SHA-256 of the
+   * bytes. The pod item must still exist: if the pod says it is gone the item is copied like any
+   * other (and a stale entry for the token is dropped); if the pod cannot say, the copy waits.
+   * Nothing is written to the pod.
    */
-  private async adoptTwin(token: string, find: (imports: ImportTwin[]) => ImportTwin | undefined | Promise<ImportTwin | undefined>): Promise<boolean> {
+  private async adoptTwin(
+    token: string,
+    signal: AbortSignal,
+    find: (imports: ImportTwin[]) => ImportTwin | undefined | Promise<ImportTwin | undefined>,
+  ): Promise<'adopted' | 'none' | 'retry'> {
     let found: ImportTwin | undefined;
     try {
       found = await find(await this.o.journal.listImports(this.o.account));
     } catch {
-      return false;
+      return 'none';
     }
-    if (!found) return false;
+    if (!found) return 'none';
+    const store = this.store;
+    if (!store) return 'retry';
+    const there = await store.get(found.descriptionUrl, signal).catch(() => undefined);
+    if (!there?.ok) {
+      const gone = there && !there.ok && there.error.kind === 'not-found' && there.error.reason === 'storage';
+      if (!gone) return 'retry';
+      if (found.token === token) await this.o.journal.removeImport(this.o.account, found.sha256).catch(() => undefined);
+      return 'none';
+    }
     await this.patch(
       token,
       {
         state: 'saved',
         twin: true,
+        twinOriginalMissing: undefined,
         descriptionUrl: found.descriptionUrl,
         sha256: found.sha256,
         thumbnail: 'none',
@@ -1476,11 +1510,24 @@ export class PodMirror {
       true,
     );
     if (found.token !== token) await this.o.journal.putImport({ ...found, state: 'done', token, updatedAt: this.o.now() });
-    return true;
+    return 'adopted';
   }
 
-  private async matchByHash(imports: ImportTwin[], bytes: Blob): Promise<ImportTwin | undefined> {
-    const open = imports.filter((entry) => entry.state === 'uploading' && entry.token === undefined);
+  /**
+   * An open intent (not expired) whose bytes these are, and which began no later than the hosted
+   * item was created: an older, independent item with equal bytes is not its upload.
+   */
+  private async matchByHash(imports: ImportTwin[], bytes: Blob, file: HostedMediaFile): Promise<ImportTwin | undefined> {
+    const now = this.o.now();
+    const created = parseDate(file.created_at)?.getTime();
+    const open = imports.filter(
+      (entry) =>
+        entry.state === 'uploading' &&
+        entry.token === undefined &&
+        now - entry.createdAt <= IMPORT_INTENT_MAX_AGE_MS &&
+        created !== undefined &&
+        created >= entry.createdAt - IMPORT_CLOCK_SKEW_MS,
+    );
     if (open.length === 0) return undefined; // nothing in flight: no reason to hash
     const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());
     const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -1517,6 +1564,8 @@ export class PodMirror {
       token,
       {
       state: 'saved',
+      twin: undefined,
+      twinOriginalMissing: undefined,
       descriptionUrl: value.descriptionUrl,
       lastDescriptionUrl: undefined,
       sha256: value.sha256,
