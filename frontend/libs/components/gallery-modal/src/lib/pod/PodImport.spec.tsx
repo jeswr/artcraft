@@ -102,6 +102,9 @@ describe("adding a pod item to the ArtCraft library", () => {
     await act(async () => fake.finish({ ok: true, value: { mediaToken: "m_1", url: "https://cdn.example/m_1" } }));
     await waitFor(() => expect(within(dialog).getByTestId("pod-imported").textContent).toBe("In your ArtCraft library"));
     expect(announced()).toMatch(/Added to your ArtCraft library/);
+    // Uploads are hidden from the gallery's default view: the text says where it is, not that it shows (review R8-2).
+    expect(announced()).toMatch(/Uploaded/);
+    expect(announced()).not.toMatch(/now shows/);
     expect(within(dialog).queryByRole("button", { name: "Add to ArtCraft library" })).toBeNull();
     expect(onImported).toHaveBeenCalledTimes(1);
   });
@@ -124,7 +127,21 @@ describe("adding a pod item to the ArtCraft library", () => {
     const text = await within(dialog).findByTestId("pod-import-error");
     expect(text.textContent).toMatch(/did not confirm the upload/);
     expect(announced()).toBe(text.textContent);
-    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+    // One control starts it again, not two for the same action (webview R8-4).
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.relay.import).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers one action, not two, after the person says no (webview R8-4)", async () => {
+    const fake = fakeRelay();
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    await act(async () => fake.finish({ ok: false, error: "declined" }));
+    expect((await within(dialog).findByTestId("pod-import-error")).textContent).toBe("Nothing was uploaded.");
+    expect(within(dialog).getAllByRole("button", { name: /Add to ArtCraft library|Try again/ })).toHaveLength(1);
   });
 
   it("ends an import that is still running when the viewer is closed", async () => {
@@ -196,6 +213,21 @@ describe("adding a pod item to the ArtCraft library", () => {
     expect(fake.calls[0]!.options.signal!.aborted).toBe(true);
     await act(async () => fake.finish({ ok: false, error: "upload-may-finish" }));
     await waitFor(() => expect(announced()).toMatch(/may still arrive/));
+  });
+
+  it("speaks the outcome of an upload that closing the whole gallery ended, through a region on the page (review R4)", async () => {
+    const fake = fakeRelay();
+    const view = mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    act(() => fake.stage("uploading"));
+    view.unmount();
+    expect(fake.calls[0]!.options.signal!.aborted).toBe(true);
+    await act(async () => fake.finish({ ok: false, error: "upload-may-finish" }));
+    const region = document.getElementById("pod-import-outcome");
+    expect(region?.getAttribute("aria-live")).toBe("polite");
+    expect(region?.textContent).toMatch(/may still arrive/);
   });
 
   it("says nothing extra when the viewer is closed before anything was sent", async () => {

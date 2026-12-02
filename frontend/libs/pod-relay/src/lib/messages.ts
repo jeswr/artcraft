@@ -38,7 +38,11 @@ export const STAGE_TEXT: Record<ImportStage, string> = {
   recording: 'Finishing up',
 };
 
-export const SUCCESS_TEXT = 'Added to your ArtCraft library. It now shows in the ArtCraft gallery.';
+/**
+ * The gallery hides uploads from "All" until "Show uploads" is ticked (a stored preference), so the text
+ * says where the item is rather than promising it is in view.
+ */
+export const SUCCESS_TEXT = 'Added to your ArtCraft library as an upload. In the ArtCraft gallery it is under "Uploaded", or shown with "Show uploads".';
 export const ALREADY_TEXT = 'This file is already in your ArtCraft library. Nothing was uploaded.';
 
 /** One closed sentence per failure. No pod text, URL, token or server message is ever shown. */

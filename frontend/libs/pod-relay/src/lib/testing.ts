@@ -78,9 +78,10 @@ export function memoryJournal() {
       if (journal.failComplete) throw new Error('journal down');
       entries.set(key(a, entry.sha256), { state: 'done', descriptionUrl: entry.descriptionUrl, token: entry.token });
     },
-    async forget(a, sha) {
+    async forget(a, sha, token) {
       log.push('forget');
-      entries.delete(key(a, sha));
+      const entry = entries.get(key(a, sha));
+      if (token !== undefined ? entry?.token === token : entry?.state === 'uploading' && entry.token === undefined) entries.delete(key(a, sha));
     },
     async importedDescriptions(a) {
       return new Set([...entries].filter(([k, v]) => k.startsWith(JSON.stringify([a.webId, a.username, a.host]).slice(0, -1)) && v.state === 'done').map(([, v]) => v.descriptionUrl));

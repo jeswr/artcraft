@@ -114,6 +114,42 @@ describe('an item imported from the pod', () => {
     expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
   });
 
+  it('counts a twin the relay recorded while the mirror ran, as a restart would (webview R8-3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    const before = t.mirror.summary().counts.saved;
+    // The relay uploads and records the twin straight into the journal; the mirror then walks the listing.
+    t.appear(2, JUST_UPLOADED);
+    await twin(t.journal, 2);
+    await t.mirror.reconcile();
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(0);
+    expect(t.mirror.summary().counts.saved).toBe(before + 1);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    const running = t.mirror.summary().counts.saved;
+    await t.mirror.stop();
+    const next = new PodMirror({ account: ACCOUNT, journal: t.journal, hosted: t.hosted, openStore: openFake(t.store), fetchPublicBytes: fakeBytes(t.hosted).fetch, session: fakeSession(), network: fakeNetwork(), events: fakeEvents(), random: () => 0.5 });
+    await next.start();
+    await settle(next);
+    expect(next.summary().counts.saved).toBe(running);
+  });
+
+  it('counts a twin the relay recorded while "copy my existing library" walks (webview R8-3)', async () => {
+    const t = setup([hostedFile(1), hostedFile(2)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    await twin(t.journal, 2);
+    const before = t.mirror.summary().counts.saved;
+    await t.mirror.startImport(2);
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    // Item 1 copied, item 2 the twin: both saved.
+    expect(t.mirror.summary().counts.saved).toBe(before + 2);
+  });
+
   it('is not copied back by "copy my existing library"', async () => {
     const t = setup([hostedFile(1), hostedFile(2), hostedFile(3)]);
     await twin(t.journal, 1);
@@ -165,6 +201,25 @@ describe('an item imported from the pod', () => {
     expect(t.store.removed).toEqual([]);
     expect(t.mirror.stateOf(hostedFile(2).token)).toBeUndefined();
     expect(await t.journal.getImport(JOURNAL_ACCOUNT, await hex(png(2)))).toBeUndefined();
+  });
+
+  it('keeps the import entry of a newer twin of the same bytes when an older twin is deleted (review R3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await twin(t.journal, 2);
+    // A later import of the same bytes was recorded with another hosted token: the entry is now that twin's.
+    const sha = await hex(png(2));
+    const entry = await t.journal.getImport(JOURNAL_ACCOUNT, sha);
+    await t.journal.putImport({ ...entry!, token: 'm_newer_twin' });
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    t.hosted.files.delete(hostedFile(2).token);
+    t.events.emit({ type: 'deleted', token: hostedFile(2).token });
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toBeUndefined();
+    expect(await t.journal.getImport(JOURNAL_ACCOUNT, sha)).toMatchObject({ state: 'done', token: 'm_newer_twin' });
   });
 
   it('adopts an item whose twin is completed while the mirror is still downloading it', async () => {
@@ -500,5 +555,36 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     expect(t.store.removed).toEqual([COPY]);
     expect(t.store.removed).not.toContain(POD_ITEM);
     expect(next.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+  });
+
+  it('never lists or removes a pod item the mirror found already there when the import is recorded after it (R1)', async () => {
+    const t = setup([hostedFile(1)]);
+    // The bytes are already a pod item of the person's (another month's shard): the put adopts it.
+    const OWN = 'https://pod.example/alice/creative-assets/2026/06/own';
+    t.store.fixedUrl = OWN;
+    t.store.existed = true;
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: OWN });
+    await t.journal.putImport(await intent(2));
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies ?? []).not.toContain(OWN);
+    await t.mirror.stop();
+    const next = reopen(t);
+    await next.start();
+    await settle(next);
+    expect(t.store.removed).not.toContain(OWN);
+  });
+
+  it('leaves the copy of a row saved by an older build (no createdCopy flag) when the import is recorded after it (R1)', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'saved', attempts: 0, descriptionUrl: COPY, sha256: 'ab'.repeat(32), createdAt: 1, updatedAt: 1 });
+    await twin(journal, 2);
+    expect(await journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+    expect((await journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
   });
 });

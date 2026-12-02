@@ -347,6 +347,19 @@ describe("an item the mirror already copied from the hosted library", () => {
     expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
   });
 
+  it("keeps an open intent for the same bytes when the mirrored copy's hosted item is gone (review R2)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted);
+    hosted.files.delete("m_orig");
+    // An earlier attempt whose answer was lost: its upload may have landed, and only this intent lets the mirror adopt it.
+    const recent = Date.now() - 60_000;
+    await journal.putImport({ ...account, sha256: await sha(png(1)), descriptionUrl: podAssetDescriptionUrl(byName("Fox").ref), state: "uploading", uuid: "u-lost", createdAt: recent, updatedAt: recent });
+    const { relay } = await relayFor(hosted, journal);
+    expect(await relay.import(byName("Fox"), { confirm: () => false })).toEqual({ ok: false, error: "declined" });
+    expect((await journal.listImports(account)).map((entry) => entry.uuid)).toEqual(["u-lost"]);
+  });
+
   it("does not count a copy the mirror has flagged as gone from ArtCraft", async () => {
     const hosted = hostedWorld();
     const journal = createMemoryMirrorJournal();
@@ -388,6 +401,21 @@ describe("the journal adapter", () => {
     await journal.putImport({ ...entry!, createdAt: firstStart, updatedAt: Date.now() - 25 * 60 * 60_000 });
     await relay.import(byName("Fox"), yes);
     expect(hosted.uploads[1]?.uuid).not.toBe(hosted.uploads[0]?.uuid);
+  });
+
+  it("starts a new window when an intent's latest attempt is more than a day old (review R3)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const { relay } = await relayFor(hosted, journal);
+    hosted.upload.UploadImage.mockImplementation(async (input) => (hosted.uploads.push(input), { success: false }));
+    await relay.import(byName("Fox"), yes);
+    const [entry] = await journal.listImports(account);
+    const weeksAgo = Date.now() - 21 * 24 * 60 * 60_000;
+    await journal.putImport({ ...entry!, createdAt: weeksAgo, updatedAt: Date.now() - 25 * 60 * 60_000 });
+    const before = Date.now();
+    await relay.import(byName("Fox"), yes);
+    const [after] = await journal.listImports(account);
+    expect(after?.createdAt).toBeGreaterThanOrEqual(before);
   });
 
   it("keeps the intent's first start on a retry, and measures the token's reuse from the latest attempt (review N5)", async () => {

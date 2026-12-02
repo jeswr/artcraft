@@ -34,6 +34,13 @@ export interface JournalRecord {
   /** Lowercase hex SHA-256 of the stored bytes. */
   sha256?: string;
   /**
+   * Set when this mirror's own put CREATED the pod copy at `descriptionUrl` (the store wrote a new
+   * binary and description). Not set when the put found the bytes already there: that pod item may
+   * be the person's own, so it is never treated as the mirror's to remove. Rows saved by builds
+   * before this flag existed do not carry it and are treated the same way.
+   */
+  createdCopy?: true;
+  /**
    * An import twin: this hosted item was made FROM the pod item at `descriptionUrl` (the pod
    * gallery's "Add to ArtCraft library"). The pod copy already exists and is the person's own: the
    * mirror never copies the hosted item back, never deletes the pod item when the hosted one goes,
@@ -166,7 +173,8 @@ export interface AccountState {
   import?: ImportRun;
   /**
    * Pod copies the mirror wrote that no record wants any more: a copy made of a hosted item that
-   * turned out to be an import twin (the pod already holds the original). Each is removed, with the
+   * turned out to be an import twin (the pod already holds the original). Only a copy the mirror's
+   * own put created is listed, never one it found already there (see `JournalRecord.createdCopy`). Each is removed, with the
    * same pairing check as any removal, when the mirror next opens the store; one that could not be
    * removed stays listed and is tried again. Canonical addresses.
    */
@@ -641,8 +649,16 @@ export async function recordImportTwin(
   if (created) return;
   // The mirror had already copied this hosted item to the pod (the bytes could not be matched to the
   // intent in time): that copy is not wanted now that the item is the original's twin. It is listed
-  // for the mirror's removal, which checks first that no other record pairs with it.
-  if (!prior.twin && prior.descriptionUrl && canonicalUrl(prior.descriptionUrl) !== canonicalUrl(twin.descriptionUrl)) {
+  // for the mirror's removal, which checks first that no other record pairs with it. Only a copy the
+  // mirror itself created (`createdCopy`) is listed: a pod item its put found already there, or a row
+  // from an older build that does not say, may be the person's own, and a leftover copy is better
+  // than a deleted original.
+  if (
+    !prior.twin &&
+    prior.createdCopy &&
+    prior.descriptionUrl &&
+    canonicalUrl(prior.descriptionUrl) !== canonicalUrl(twin.descriptionUrl)
+  ) {
     await noteStrayCopy(journal, account, prior.descriptionUrl);
   }
   await journal.update(
@@ -663,6 +679,7 @@ export async function recordImportTwin(
       thumbnailAttempts: undefined,
       thumbnailNextAt: undefined,
       lastDescriptionUrl: undefined,
+      createdCopy: undefined,
       goneFromArtcraft: undefined,
       twinOriginalMissing: undefined,
       // The pod item is the person's own original: ArtCraft never renames it, so nothing is owed to it.

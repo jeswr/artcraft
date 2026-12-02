@@ -641,6 +641,24 @@ export class PodMirror {
     return created;
   }
 
+  /**
+   * A journal row this running mirror does not hold yet: one written by another writer since it
+   * started, such as the import twin the relay records (`recordImportTwin`). It is taken into memory
+   * as a start would load it, so it counts now and not only after a restart (webview R8-3: an imported
+   * item's bytes ARE on the pod, the original, so it counts as saved). False when there is no row.
+   */
+  private loadRow(record: JournalRecord | undefined): boolean {
+    if (!record) return false;
+    if (this.records.has(record.token)) return true;
+    this.records.set(record.token, record);
+    this.states.set(record.token, stateFromRecord(record));
+    this.index(record);
+    this.schedule(record);
+    this.changed();
+    this.pump();
+    return true;
+  }
+
   private onEvent(event: MirrorSourceEvent): void {
     if (event.type === 'added') for (const token of event.tokens) void this.admit(token, undefined).catch(() => undefined);
     else if (event.type === 'edited') {
@@ -735,7 +753,8 @@ export class PodMirror {
           if (mark && file.token === mark.token) return finish('mark');
           if (baselineItem && file.token === baselineItem.token) return finish('baseline');
         }
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         if (created === undefined) {
           // A date that cannot be read must not let the item bypass the baseline, or be lost.
           if (await this.admit(file.token, undefined, 'bad-date')) result.enqueued++;
@@ -957,7 +976,8 @@ export class PodMirror {
         // Where the walk has been, by position, so going back a page to resume, or a short
         // catch-up pass, never lowers it; a paused, resumed or restarted run counts on.
         this.importRun.walked = Math.max(this.importRun.walked, page * this.o.pageSize + index + 1);
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         admitted++;
         const created = parseDate(file.created_at)?.getTime();
         const old = created === undefined || (baseline.kind === 'item' && created <= baseline.createdAt);
@@ -1256,6 +1276,7 @@ export class PodMirror {
         lastDescriptionUrl: url,
         descriptionUrl: undefined,
         sha256: undefined,
+        createdCopy: undefined,
         thumbnail: undefined,
         thumbnailTemplate: undefined,
         thumbnailAttempts: undefined,
@@ -1717,6 +1738,7 @@ export class PodMirror {
         twinOriginalMissing: undefined,
         descriptionUrl: found.descriptionUrl,
         sha256: found.sha256,
+        createdCopy: undefined,
         thumbnail: 'none',
         thumbnailTemplate: undefined,
         // The pod original is never renamed from ArtCraft: an edit announced before the twin was known is dropped.
@@ -1808,9 +1830,15 @@ export class PodMirror {
     });
   }
 
-  /** The hosted twin is gone: its record and import entry go, the pod item stays. */
+  /**
+   * The hosted twin is gone: its record goes, and so does the import entry for its bytes if that entry
+   * is this twin's (another twin of the same bytes may own it now). The pod item stays.
+   */
   private async dropTwin(record: JournalRecord): Promise<void> {
-    if (record.sha256) await this.o.journal.removeImport(this.o.account, record.sha256);
+    if (record.sha256) {
+      const entry = await this.o.journal.getImport(this.o.account, record.sha256);
+      if (entry?.token === record.token) await this.o.journal.removeImport(this.o.account, record.sha256);
+    }
     await this.dropRecord(record.token);
   }
 
@@ -1840,6 +1868,8 @@ export class PodMirror {
       descriptionUrl: value.descriptionUrl,
       lastDescriptionUrl: undefined,
       sha256: value.sha256,
+      // Whether this put wrote the copy; one it found already there may be the person's own (review R1).
+      createdCopy: value.existed ? undefined : true,
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
       thumbnailAttempts: 0,

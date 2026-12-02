@@ -8,6 +8,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
 import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
+import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
 import { describeListError, EMPTY_DETAIL, EMPTY_TITLE, VIEW_ONLY_NOTE } from "./podMessages";
 
@@ -85,6 +86,17 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     setOpen(null);
     setImportNotice("");
   }, []);
+  // The outcome of an upload ended by closing the viewer is spoken here; one ended by closing the whole
+  // gallery arrives after this panel (and its region) is gone, so it goes to a region on the page.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    prepareOutsideRegion();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const announceImport = useCallback((text: string) => (mounted.current ? setImportNotice(text) : speakOutside(text)), []);
   // A reload starts a new list: the item that was open belongs to the old one.
   useEffect(() => {
     if (state.status !== "ready") setOpen(null);
@@ -233,7 +245,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} onImported={onImported} announce={setImportNotice} />}
+      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} onImported={onImported} announce={announceImport} />}
     </PodPanelFrame>
   );
 }

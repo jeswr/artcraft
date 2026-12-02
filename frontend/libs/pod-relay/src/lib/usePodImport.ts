@@ -37,7 +37,8 @@ export interface PodImport {
  *
  * `announceAway` speaks the outcome of an import that was ended by the viewer closing (or the item
  * changing) once the file had been sent: the viewer, and its status line, are gone by then, so the
- * caller passes a live region that outlives it. Nothing is said for one that never got past the question.
+ * caller passes a live region that outlives it (the gallery's own, or one on the page once the whole
+ * gallery has closed). Nothing is said for one that never got past the question.
  */
 export function usePodImport(asset: PodAsset, onImported?: () => void, announceAway?: (text: string) => void): PodImport {
   const access = usePodRelayAccess();

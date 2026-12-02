@@ -178,8 +178,10 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       if (there.state === 'found') return { ok: true, value: { mediaToken: entry.token, url: there.url } };
       if (there.state === 'unknown') return fail('hosted-unavailable');
       // The hosted copy was deleted: the twin is stale, and the person is asked again before it is sent again.
+      // Only the entry for that token is forgotten: the answer may have come from a copy the mirror made,
+      // and an open intent for the same bytes (an earlier upload whose answer was lost) must stay.
       try {
-        await ports.journal.forget(account, hash);
+        await ports.journal.forget(account, hash, entry.token);
       } catch {
         return fail('journal-unavailable');
       }

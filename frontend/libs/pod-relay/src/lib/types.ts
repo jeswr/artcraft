@@ -139,8 +139,13 @@ export interface RelayJournal {
   begin(account: RelayAccount, entry: { sha256: string; descriptionUrl: string }): Promise<{ uuid: string; created: boolean }>;
   /** The upload's token and the pairing with the pod item: after this the mirror treats the item as saved there. */
   complete(account: RelayAccount, entry: { sha256: string; descriptionUrl: string; token: string }): Promise<void>;
-  /** Forgets an entry whose hosted item is gone, or whose upload provably never started. */
-  forget(account: RelayAccount, sha256: string): Promise<void>;
+  /**
+   * Forgets the entry for these bytes. With `token`: a done entry whose hosted item is gone, removed
+   * only while the entry still carries that token (a "done" answer that came from elsewhere, such as a
+   * copy the mirror made, never removes an open intent or another import). Without: an open intent
+   * whose upload provably never started, removed only while it is still open and has no token.
+   */
+  forget(account: RelayAccount, sha256: string, token?: string): Promise<void>;
   /** Description URLs of items already imported. */
   importedDescriptions(account: RelayAccount): Promise<ReadonlySet<string>>;
 }

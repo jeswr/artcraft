@@ -130,13 +130,20 @@ The pod gallery's "Add to ArtCraft library" (`@storyteller/pod-relay`) uploads a
 the hosted item as the TWIN of that pod item (`recordImportTwin`). The mirror never copies a twin to
 the pod, never deletes its pod item and never renames it (see write-back above).
 
+A twin counts as saved ("Saved to pod"): its bytes are on the pod, as the person's original. The relay
+writes the twin straight into the journal, so a running mirror takes that row into memory when its walk
+(or "copy my existing library") meets the token, and the count is the same before and after a restart.
+
 - When the mirror had already started copying the hosted item before the twin was recorded, the copy
   it made is not wanted. It is listed in the journal (`AccountState.strayCopies`) and removed through
   the same pairing check as any removal: a copy another record of any account pairs with, or that a
   put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
   is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
   when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
-  copy until it restarts, so that copy is removed at the next start.
+  copy until it restarts, so that copy is removed at the next start. Only a copy the mirror's own put
+  CREATED is ever listed: the saved row says so (`createdCopy`). A pod item the put found already there
+  (equal bytes stored earlier, possibly by the person), and a row saved by an older build that does not
+  say, are left alone: a leftover copy is better than a deleted original.
 - Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
   copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
   and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
