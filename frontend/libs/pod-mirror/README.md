@@ -134,7 +134,8 @@ A twin counts as saved ("Saved to pod"): its bytes are on the pod, as the person
 writes the twin straight into the journal, so a running mirror takes that row into memory when its walk
 (or "copy my existing library") meets the token, and the count is the same before and after a restart. Only a twin row is taken in that way: any other row
 another writer made (another window's mirror copying the item) is left to that writer, so the item is
-not copied twice.
+not copied twice. Such a row is counted by this window only after its next start, so with two windows
+open this window's "Saved to pod" can lag behind; nothing is lost or copied twice.
 
 - When the mirror had already started copying the hosted item before the twin was recorded, the copy
   it made is not wanted. It is listed in the journal (`AccountState.createdStrayCopies`) and removed through

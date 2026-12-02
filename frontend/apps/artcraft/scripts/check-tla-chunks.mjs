@@ -196,8 +196,15 @@ function resolveChunk(importer, specifier, chunks) {
   }
   // An absolute or base-prefixed address: chunk file names carry a content hash, so the base name is enough.
   const base = specifier.split(/[?#]/)[0].split("/").pop();
-  return base && chunks.has(base) ? base : undefined;
+  if (!base) return undefined;
+  if (chunks.has(base)) return base;
+  for (const name of chunks.keys()) if (name.split("/").pop() === base) return name;
+  return undefined;
 }
+
+/** A specifier that names a script of this build (relative or absolute path to a .js or .mjs file). */
+const localScript = (specifier) =>
+  /^(\.{1,2}\/|\/)/.test(specifier) && /\.m?js$/.test(specifier.split(/[?#]/)[0]);
 
 /**
  * Every problem in a build: imports that can read a waiting chunk's exports too early, and `__tla`
@@ -223,6 +230,13 @@ export function checkChunks(chunks) {
       const target = resolveChunk(importer, entry.specifier, chunks);
       if (target && entry.tlaLocals.some((local) => a.awaited.has(local))) awaitedFrom.add(target);
     }
+    for (const entry of [...a.imports, ...a.dynamicImports]) {
+      // An import of one of the build's scripts that matches no chunk: the guard cannot see what it
+      // reads, so it fails closed rather than pass a build it did not check.
+      if (localScript(entry.specifier) && !resolveChunk(importer, entry.specifier, chunks)) {
+        unrecognised.push({ chunk: importer, problem: `imports ${entry.specifier}, which is not among the chunks checked` });
+      }
+    }
     for (const entry of a.imports) {
       const target = resolveChunk(importer, entry.specifier, chunks);
       if (target && isWaiting.has(target) && !awaitedFrom.has(target)) unsafe.push({ importer, imported: target, form: entry.form });
@@ -247,9 +261,12 @@ export function unsafeStaticImports(chunks) {
 function main() {
   const dist = path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist"));
   const assets = path.join(dist, "assets");
+  // Every script under assets/, in subfolders too, named by its path relative to assets/ (the
+  // chunks import each other by paths relative to themselves).
   const chunks = new Map(
-    readdirSync(assets)
-      .filter((name) => name.endsWith(".js"))
+    readdirSync(assets, { recursive: true })
+      .map((name) => String(name).split(path.sep).join("/"))
+      .filter((name) => /\.m?js$/.test(name))
       .map((name) => [name, readFileSync(path.join(assets, name), "utf8")]),
   );
   if (chunks.size === 0) {

@@ -45,6 +45,7 @@ describe("check-tla-chunks", () => {
   it("finds a minified waiting chunk (build.minify) and its importers", () => {
     const result = run([
       ["mirror.js", waitingMinified],
+      ["lazy.js", "export const x=1;"],
       ["mirror-store.js", 'import{N as b}from"./mirror.js";const k=[b.channel];export{k};'],
     ]);
     expect(result.waiting).toEqual(["mirror.js"]);
@@ -134,5 +135,15 @@ describe("check-tla-chunks", () => {
   it("fails closed when __tla appears but no chunk exports it in a known shape", () => {
     const result = checkChunks(new Map([["a.js", "const __tla = 1;"]]));
     expect(result.unrecognised).not.toEqual([]);
+  });
+
+  it("finds a waiting chunk in a subfolder and fails closed on an import of a script it was not given", () => {
+    const nested = run([
+      ["sub/mirror.mjs", waiting],
+      ["store.js", 'import { a } from "./sub/mirror.mjs";\nconsole.log(a);'],
+    ]);
+    expect(nested.unsafe.map((u) => u.imported)).toContain("sub/mirror.mjs");
+    const missing = run([["store.js", 'import { a } from "./elsewhere/mirror.mjs";\nconsole.log(a);']]);
+    expect(missing.unrecognised.map((u) => u.chunk)).toContain("store.js");
   });
 });
