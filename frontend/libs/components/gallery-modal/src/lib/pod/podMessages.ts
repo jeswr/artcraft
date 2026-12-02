@@ -56,6 +56,12 @@ export function describeListError(kind: PodAssetsErrorKind): { title: string; de
       return { title: "Your pod refused access", detail: "This account is not allowed to read the library. Settings, under Solid pod, shows which account is connected and lets you sign in again." };
     case "not-connected":
       return { title: "No pod is connected", detail: "Connect a pod from Settings, under Solid pod." };
+    case "code-unavailable":
+      // Not the pod's fault: nothing was read from it.
+      return {
+        title: "ArtCraft couldn't load its pod features",
+        detail: "The code that reads your pod could not be loaded, so your pod was not read. Reopen ArtCraft to try again.",
+      };
     default:
       return { title: "Couldn't read your pod library", detail: "Try again in a moment." };
   }

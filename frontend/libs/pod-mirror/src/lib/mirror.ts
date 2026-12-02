@@ -642,14 +642,17 @@ export class PodMirror {
   }
 
   /**
-   * A journal row this running mirror does not hold yet: one written by another writer since it
-   * started, such as the import twin the relay records (`recordImportTwin`). It is taken into memory
-   * as a start would load it, so it counts now and not only after a restart (webview R8-3: an imported
-   * item's bytes ARE on the pod, the original, so it counts as saved). False when there is no row.
+   * A journal row this running mirror does not hold yet, met by a walk: one written by another writer
+   * since it started. True when there is a row (the walk skips the token), false when there is none.
+   * Only an import twin the relay recorded (`recordImportTwin`) is taken into memory, as a start would
+   * load it, so it counts now and not only after a restart (webview R8-3: an imported item's bytes ARE
+   * on the pod, the original, so it counts as saved). Any other row is another window's mirror's work
+   * and is left to it, so two windows do not both copy the item. Nothing is loaded once the account
+   * is being forgotten.
    */
   private loadRow(record: JournalRecord | undefined): boolean {
     if (!record) return false;
-    if (this.records.has(record.token)) return true;
+    if (this.forgotten || !record.twin || this.records.has(record.token)) return true;
     this.records.set(record.token, record);
     this.states.set(record.token, stateFromRecord(record));
     this.index(record);
@@ -1276,6 +1279,7 @@ export class PodMirror {
         lastDescriptionUrl: url,
         descriptionUrl: undefined,
         sha256: undefined,
+        createdCopyAt: undefined,
         createdCopy: undefined,
         thumbnail: undefined,
         thumbnailTemplate: undefined,
@@ -1738,6 +1742,7 @@ export class PodMirror {
         twinOriginalMissing: undefined,
         descriptionUrl: found.descriptionUrl,
         sha256: found.sha256,
+        createdCopyAt: undefined,
         createdCopy: undefined,
         thumbnail: 'none',
         thumbnailTemplate: undefined,
@@ -1779,7 +1784,7 @@ export class PodMirror {
   }
 
   /**
-   * A pod copy this mirror wrote that no record wants (see `AccountState.strayCopies`): listed in the
+   * A pod copy this mirror wrote that no record wants (see `AccountState.createdStrayCopies`): listed in the
    * journal first, so a failure or a restart cannot lose it, then removed if nothing pairs with it.
    */
   private async discardCopy(url: string, signal: AbortSignal): Promise<void> {
@@ -1792,7 +1797,7 @@ export class PodMirror {
 
   /** Tries every listed stray copy again; called once the store is open (start, reconnect). */
   private async removeStrays(signal: AbortSignal): Promise<void> {
-    const listed = (await this.o.journal.getAccountState(this.o.account).catch(() => undefined))?.strayCopies ?? [];
+    const listed = (await this.o.journal.getAccountState(this.o.account).catch(() => undefined))?.createdStrayCopies ?? [];
     for (const url of listed) {
       if (signal.aborted || !this.running) return;
       await this.removeStray(url, signal);
@@ -1868,8 +1873,10 @@ export class PodMirror {
       descriptionUrl: value.descriptionUrl,
       lastDescriptionUrl: undefined,
       sha256: value.sha256,
-      // Whether this put wrote the copy; one it found already there may be the person's own (review R1).
-      createdCopy: value.existed ? undefined : true,
+      // Where this put wrote the copy, if it did; one it found already there may be the person's own
+      // (review R1). The address, not a flag, so a later move of the row by any build cannot carry it (F2).
+      createdCopyAt: value.existed ? undefined : canonicalUrl(value.descriptionUrl),
+      createdCopy: undefined,
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
       thumbnailAttempts: 0,

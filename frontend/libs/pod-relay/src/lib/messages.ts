@@ -60,9 +60,9 @@ export const ERROR_TEXT: Record<RelayErrorKind, string> = {
   'no-hosted-path': "ArtCraft can't add this kind of file from your pod yet (3D models and audio are not supported). Nothing was uploaded.",
   'read-failed': "Couldn't read this file from your pod. Nothing was uploaded.",
   'journal-unavailable': "ArtCraft couldn't save its local record of this, so it did not upload anything.",
-  'upload-failed': 'ArtCraft did not confirm the upload. The file may or may not have arrived: if it did, it will show in your ArtCraft library. Trying again sends the same upload request.',
-  'upload-may-finish': 'The upload had already started when it was cancelled, so the file may still arrive. If it does, it will show in your ArtCraft library.',
-  'uploaded-unconfirmed': 'The file was uploaded to ArtCraft, but ArtCraft could not finish confirming it here. It should show in your ArtCraft library.',
+  'upload-failed': 'ArtCraft did not confirm the upload. The file may or may not have arrived: if it did, it is an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads". Trying again sends the same upload request.',
+  'upload-may-finish': 'The upload had already started when it was cancelled, so the file may still arrive. If it does, it is an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads".',
+  'uploaded-unconfirmed': 'The file was uploaded to ArtCraft, but ArtCraft could not finish confirming it here. It should be an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads".',
   'hosted-unavailable': "ArtCraft's servers could not be reached to check an earlier upload. Nothing new was uploaded. Try again in a moment.",
   unexpected: 'Something went wrong in ArtCraft before the upload started. Nothing was uploaded. Try again.',
 };

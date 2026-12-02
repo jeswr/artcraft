@@ -31,7 +31,13 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
         },
         build: async (key, signal) => {
           if (!session.getBackgroundFetch("gallery")) throw new PodLibraryOpenError("not-connected");
-          const { buildPodLibrary } = await import("./pod-runtimes");
+          let buildPodLibrary: typeof import("./pod-runtimes").buildPodLibrary;
+          try {
+            ({ buildPodLibrary } = await import("./pod-runtimes"));
+          } catch {
+            // The code failed to load (a missing chunk, a fault in it): say so, not that the pod failed.
+            throw new PodLibraryOpenError("code-unavailable");
+          }
           // The fetch is read per request, so an ended session stops reads instead of reusing it.
           return buildPodLibrary({ getFetch: () => session.getBackgroundFetch("gallery"), getSessionKey: currentKey, webId: key, signal });
         },

@@ -35,8 +35,11 @@ export interface PodLibrary {
  */
 export const MAX_MOUNTED_TILES = 320;
 
-/** `sign-in`: the session has ended or was refused. `forbidden`: the pod refused this account. */
-export type PodLibraryOpenErrorKind = 'not-connected' | 'offline' | 'sign-in' | 'forbidden' | 'failed';
+/**
+ * `sign-in`: the session has ended or was refused. `forbidden`: the pod refused this account.
+ * `code-unavailable`: the app could not load the code that reads the pod; nothing was asked of the pod.
+ */
+export type PodLibraryOpenErrorKind = 'not-connected' | 'offline' | 'sign-in' | 'forbidden' | 'failed' | 'code-unavailable';
 
 export class PodLibraryOpenError extends Error {
   readonly kind: PodLibraryOpenErrorKind;

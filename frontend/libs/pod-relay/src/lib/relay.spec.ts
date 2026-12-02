@@ -499,3 +499,13 @@ describe('importing a pod item into the hosted library', () => {
     expect(w.uploads).toHaveLength(0);
   });
 });
+
+describe('texts for an upload that may have arrived', () => {
+  it('say where an upload shows (hidden from "All Assets" by default), as the success text does (review F4)', () => {
+    for (const kind of ['upload-failed', 'upload-may-finish', 'uploaded-unconfirmed'] as const) {
+      const text = describeError(kind);
+      expect(text, kind).toMatch(/"Uploaded"/);
+      expect(text, kind).toMatch(/"Show uploads"/);
+    }
+  });
+});
