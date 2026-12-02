@@ -38,6 +38,8 @@ Limits worth knowing:
   A run that was cancelled, or whose account changed, while it waited for the lock stops before it
   touches the journal, and a run only ever removes an intent it created itself: an intent another
   attempt left open (its upload's answer was lost) is what lets the mirror recognise that upload.
+  When a "done" answer's hosted item is gone, only the entry carrying that token is forgotten: an answer
+  that came from a mirrored copy never removes an open intent for the same bytes.
 - An item the mirror already copied from the hosted library (a saved, non-twin journal row, by pod
   address or by hash) counts as in the library: its existing hosted item is returned with no upload,
   unless the mirror has flagged the hosted copy as gone. A hosted copy deleted since the mirror last

@@ -347,6 +347,19 @@ describe("an item the mirror already copied from the hosted library", () => {
     expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
   });
 
+  it("keeps an open intent for the same bytes when the mirrored copy's hosted item is gone (review R2)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted);
+    hosted.files.delete("m_orig");
+    // An earlier attempt whose answer was lost: its upload may have landed, and only this intent lets the mirror adopt it.
+    const recent = Date.now() - 60_000;
+    await journal.putImport({ ...account, sha256: await sha(png(1)), descriptionUrl: podAssetDescriptionUrl(byName("Fox").ref), state: "uploading", uuid: "u-lost", createdAt: recent, updatedAt: recent });
+    const { relay } = await relayFor(hosted, journal);
+    expect(await relay.import(byName("Fox"), { confirm: () => false })).toEqual({ ok: false, error: "declined" });
+    expect((await journal.listImports(account)).map((entry) => entry.uuid)).toEqual(["u-lost"]);
+  });
+
   it("does not count a copy the mirror has flagged as gone from ArtCraft", async () => {
     const hosted = hostedWorld();
     const journal = createMemoryMirrorJournal();

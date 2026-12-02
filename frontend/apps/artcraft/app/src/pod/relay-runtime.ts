@@ -86,8 +86,12 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
     async complete(account, { sha256, descriptionUrl, token }) {
       await recordImportTwin(journal, mirrorAccount(account), { token, descriptionUrl, sha256 }, Date.now());
     },
-    async forget(account, sha256) {
-      await journal.removeImport(mirrorAccount(account), sha256);
+    async forget(account, sha256, token) {
+      const entry = await journal.getImport(mirrorAccount(account), sha256);
+      // Only the entry the relay asked about: a gone twin by its token, or an intent still open with none.
+      // A "done" answer from a mirrored copy must not remove an open intent for the same bytes (review R2).
+      const ours = token !== undefined ? entry?.token === token : entry?.state === "uploading" && entry.token === undefined;
+      if (ours) await journal.removeImport(mirrorAccount(account), sha256);
     },
     async importedDescriptions(account) {
       const entries = await journal.listImports(mirrorAccount(account));
