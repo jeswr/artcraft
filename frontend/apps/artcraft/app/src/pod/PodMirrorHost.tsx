@@ -1,6 +1,6 @@
 import { useSignals } from "@preact/signals-react/runtime";
 import type { PodMirror } from "@storyteller/pod-mirror";
-import { PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
+import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authentication } from "~/signals";
@@ -20,7 +20,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   const webId = state.kind === "connected" && !state.storageUnknown ? state.webId : null;
   const username = authentication.userInfo.value?.username ?? null;
   const [mirror, setMirror] = useState<PodMirror | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  // Why copying cannot run here, once a start failed; null while it runs or has not been tried.
+  const [unavailable, setUnavailable] = useState<MirrorUnavailableReason | null>(null);
   // Bumped after "forget this account" so a fresh mirror (with a new baseline) takes over.
   const [generation, setGeneration] = useState(0);
   // Settles once the mirror of the previous effect run has stopped. The next one starts only
@@ -31,21 +32,34 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     if (!webId || !username) return;
     let cancelled = false;
     let running: { dispose(): Promise<void> } | null = null;
-    setUnavailable(false);
+    setUnavailable(null);
     const previous = stopped.current;
     const run = (async () => {
       await previous;
       if (cancelled) return;
-      const { startPodMirror } = await import("./mirror-runtime");
-      const started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null });
+      // The two steps fail for different reasons, and Settings says which (not "the record could not be
+      // opened" for a chunk that failed to load).
+      let startPodMirror: typeof import("./pod-runtimes").startPodMirror;
+      try {
+        ({ startPodMirror } = await import("./pod-runtimes"));
+      } catch (error) {
+        throw new MirrorStartError("load", error);
+      }
+      let started: Awaited<ReturnType<typeof startPodMirror>>;
+      try {
+        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null });
+      } catch (error) {
+        // The journal's own error type, by name: importing the class would load the mirror's code here.
+        throw new MirrorStartError(error instanceof Error && error.name === "JournalError" ? "journal" : "start", error);
+      }
       if (cancelled) {
         await started.dispose();
         return;
       }
       running = started;
       setMirror(started.mirror);
-    })().catch(() => {
-      if (!cancelled) setUnavailable(true);
+    })().catch((error: unknown) => {
+      if (!cancelled) setUnavailable(error instanceof MirrorStartError ? error.reason : "start");
     });
     return () => {
       cancelled = true;
@@ -83,10 +97,21 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
         forgetAccount,
       };
     }
-    return unavailable ? UNAVAILABLE_VIEW : null;
+    return unavailable ? { ...UNAVAILABLE_VIEW, unavailableReason: unavailable } : null;
   }, [mirror, unavailable, forgetAccount]);
 
   return <PodMirrorViewProvider view={view}>{children}</PodMirrorViewProvider>;
+}
+
+/** A failed start, with which step failed. */
+class MirrorStartError extends Error {
+  constructor(
+    readonly reason: MirrorUnavailableReason,
+    cause: unknown,
+  ) {
+    super(reason, { cause });
+    this.name = "MirrorStartError";
+  }
 }
 
 const NOTHING = () => undefined;
@@ -101,7 +126,7 @@ const UNAVAILABLE_SUMMARY = {
   import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },
 } as const;
 
-/** What the person sees when the local record could not be opened: no mirror, and a line saying so. */
+/** What the person sees when copying cannot run: no mirror, and a line saying why (`unavailableReason`). */
 const UNAVAILABLE_VIEW: PodMirrorView = {
   stateOf: () => undefined,
   summary: () => UNAVAILABLE_SUMMARY,

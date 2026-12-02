@@ -1,4 +1,5 @@
 import { type FailureReason, type ItemState, type PauseReason, type SkipReason, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
+import type { MirrorUnavailableReason } from './view.js';
 
 export type Tone = 'ok' | 'busy' | 'problem' | 'muted';
 
@@ -114,3 +115,10 @@ export function describePause(reason: PauseReason): string {
 export function describeLibraryMissing(found: { missing: number; checked: number }): string {
   return `ArtCraft could not find ${found.missing} of the ${found.checked} items it checked on your pod. This can mean the library was moved or removed, or that your pod is not answering properly. Nothing has been changed. Copy again saves them to your pod once more.`;
 }
+
+/** What Settings says when copying cannot run here, by what failed (see `PodMirrorView.unavailableReason`). */
+export const MIRROR_UNAVAILABLE_TEXT: Record<MirrorUnavailableReason, string> = {
+  load: "Copying to your pod is unavailable: ArtCraft could not load the part of itself that copies to your pod. Reopen ArtCraft; if this keeps happening, this version of ArtCraft has a fault.",
+  journal: 'Copying to your pod is unavailable on this computer: the record ArtCraft keeps of what was copied could not be opened.',
+  start: 'Copying to your pod could not start. Reopen ArtCraft to try again.',
+};

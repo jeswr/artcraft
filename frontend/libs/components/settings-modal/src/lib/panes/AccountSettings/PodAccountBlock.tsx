@@ -13,7 +13,7 @@ import {
   usePodSessionOrNull,
   usePodSessionState,
 } from "@storyteller/pod-session";
-import { describePause, PodLibraryMissingBlock, usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
+import { describePause, MIRROR_UNAVAILABLE_TEXT, PodLibraryMissingBlock, usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
 import { Button } from "@storyteller/ui-button";
 import { Input } from "@storyteller/ui-input";
 import { PodGoneBlock } from "./PodGoneBlock";
@@ -510,7 +510,7 @@ const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: Storag
   if (view.unavailable) {
     return (
       <p role="status" className="text-sm text-amber-300" data-testid="pod-mirror-status">
-        Copying to your pod is unavailable on this computer: the record ArtCraft keeps of what was copied could not be opened.
+        {MIRROR_UNAVAILABLE_TEXT[view.unavailableReason ?? "journal"]}
       </p>
     );
   }
