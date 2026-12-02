@@ -1298,7 +1298,8 @@ export class PodMirror {
    */
   private async noteHostedName(token: string, file: HostedMediaFile): Promise<void> {
     const record = this.records.get(token);
-    if (record?.state !== 'saved' || record.edit) return;
+    // An import twin's pod item is the person's own original: a rename in ArtCraft is never written to it.
+    if (record?.state !== 'saved' || record.twin || record.edit) return;
     const name = nameOf(file) ?? '';
     if (record.writtenName === undefined) {
       this.legacyNames.set(token, name);
@@ -1331,7 +1332,8 @@ export class PodMirror {
     const record = this.records.get(token);
     // Only an item this account's journal pairs, still wanted on the pod. A copy that has not begun
     // or is in flight may have read the title before the change: the marker waits for `saved`.
-    if (!record || (record.state !== 'saved' && record.state !== 'pending')) return;
+    // An import twin points at the person's own pod original, which ArtCraft leaves alone.
+    if (!record || record.twin || (record.state !== 'saved' && record.state !== 'pending')) return;
     await this.patch(token, { edit: this.freshEdit(token) });
     this.pump();
   }
@@ -1346,6 +1348,12 @@ export class PodMirror {
   private async editCopy(token: string, signal: AbortSignal): Promise<void> {
     const store = this.store;
     const first = this.records.get(token);
+    // A marker on an import twin (one made before the twin was recorded, or by an older build) is
+    // dropped unwritten: the pod item it points at is the person's own original.
+    if (first?.twin) {
+      if (first.edit) await this.patch(token, { edit: undefined });
+      return;
+    }
     if (!store || first?.state !== 'saved' || !first.edit || first.edit.failed || !first.descriptionUrl) return;
     const url = first.descriptionUrl;
     // Not the signed-in hosted user and origin this journal was made for: write nothing, wait.
@@ -1700,6 +1708,9 @@ export class PodMirror {
         sha256: found.sha256,
         thumbnail: 'none',
         thumbnailTemplate: undefined,
+        // The pod original is never renamed from ArtCraft: an edit announced before the twin was known is dropped.
+        edit: undefined,
+        writtenName: undefined,
         lastError: undefined,
         attempts: 0,
         repeats: undefined,

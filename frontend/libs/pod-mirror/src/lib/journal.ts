@@ -36,7 +36,8 @@ export interface JournalRecord {
   /**
    * An import twin: this hosted item was made FROM the pod item at `descriptionUrl` (the pod
    * gallery's "Add to ArtCraft library"). The pod copy already exists and is the person's own: the
-   * mirror never copies the hosted item back, and never deletes the pod item when the hosted one goes.
+   * mirror never copies the hosted item back, never deletes the pod item when the hosted one goes,
+   * and never writes a rename made in ArtCraft to it (a twin has no `writtenName` and no `edit`).
    */
   twin?: true;
   /** Set by the verification pass when the pod item a twin points at is gone. Only a flag: a twin is never copied or deleted for it. */
@@ -624,6 +625,9 @@ export async function recordImportTwin(
       nextAttemptAt: undefined,
       repeats: undefined,
       thumbnailTemplate: undefined,
+      // The pod item is the person's own original: ArtCraft never renames it, so nothing is owed to it.
+      edit: undefined,
+      writtenName: undefined,
     },
     now,
   );

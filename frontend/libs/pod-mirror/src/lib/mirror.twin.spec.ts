@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryMirrorJournal, type MirrorJournal, recordImportTwin } from './journal.js';
 import { PodMirror } from './mirror.js';
-import { ACCOUNT, fakeBytes, fakeEvents, fakeHosted, fakeNetwork, fakeSession, fakeStore, hostedFile, openFake, png, JOURNAL_ACCOUNT } from './testing.js';
+import { ACCOUNT, fakeBytes, fakeEvents, fakeHosted, fakeNetwork, fakePreservingEdit, fakeSession, fakeStore, hostedFile, openFake, png, JOURNAL_ACCOUNT } from './testing.js';
 import type { HostedMediaFile } from './types.js';
 
 /**
@@ -47,6 +47,8 @@ function setup(files: HostedMediaFile[], journal: MirrorJournal = createMemoryMi
     session: fakeSession(),
     network: fakeNetwork(),
     events,
+    // A real editor, so a rename WOULD be written if the mirror asked for one.
+    editDescription: fakePreservingEdit,
     random: () => 0.5,
   });
   /** A hosted item that appears after the mirror started, with its bytes. */
@@ -236,5 +238,88 @@ describe('an item imported from the pod', () => {
     await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
     expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toBeUndefined();
     expect(await t.journal.listImports(JOURNAL_ACCOUNT)).toEqual([]);
+  });
+});
+
+describe('a rename in ArtCraft of an imported item (review N1: the pod original is left alone)', () => {
+  const renamed = (n: number, title: string) => ({ ...hostedFile(n), maybe_title: title });
+
+  it('is not written to the pod original when the edit event names the twin', async () => {
+    const t = setup([hostedFile(1)]);
+    await twin(t.journal, 2);
+    t.appear(2);
+    await t.mirror.start();
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    t.hosted.files.set(hostedFile(2).token, renamed(2, 'Renamed in ArtCraft'));
+    t.events.emit({ type: 'edited', token: hostedFile(2).token });
+    await settle(t.mirror);
+    expect(t.store.updates).toEqual([]);
+    const state = t.mirror.stateOf(hostedFile(2).token);
+    expect(state).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    expect(state).not.toHaveProperty('update');
+    expect(state).not.toHaveProperty('updateFailed');
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).not.toHaveProperty('edit');
+  });
+
+  it('is not written by the verification pass (a rename made on another device or while ArtCraft was closed)', async () => {
+    const t = setup([hostedFile(1)]);
+    await twin(t.journal, 2);
+    t.appear(2);
+    await t.mirror.start();
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    t.hosted.files.set(hostedFile(2).token, renamed(2, 'Renamed elsewhere'));
+    await t.mirror.verify(true, 0);
+    await settle(t.mirror);
+    await t.mirror.verify(true, 0);
+    await settle(t.mirror);
+    expect(t.store.updates).toEqual([]);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).not.toHaveProperty('edit');
+  });
+
+  it('is not written when it arrives before the import is recorded (the mirror had queued the item)', async () => {
+    let open!: () => void;
+    const t = setup([hostedFile(1)], undefined, new Promise<void>((resolve) => (open = resolve)));
+    await t.mirror.start();
+    await settle(t.mirror);
+    await t.journal.putImport(await intent(2));
+    t.appear(2, { ...JUST_UPLOADED, maybe_title: 'Renamed in ArtCraft' });
+    void t.mirror.enqueue(hostedFile(2).token);
+    await vi.advanceTimersByTimeAsync(0); // queued, waiting for its download
+    t.events.emit({ type: 'edited', token: hostedFile(2).token });
+    await vi.advanceTimersByTimeAsync(0);
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    open();
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(0);
+    expect(t.store.updates).toEqual([]);
+    expect(t.mirror.stateOf(hostedFile(2).token)).not.toHaveProperty('update');
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).not.toHaveProperty('edit');
+  });
+
+  it('drops, unwritten, a marker a twin carries from an older build when ArtCraft starts', async () => {
+    const t = setup([hostedFile(1), renamed(2, 'Renamed in ArtCraft')]);
+    await twin(t.journal, 2);
+    await t.journal.update(JOURNAL_ACCOUNT, hostedFile(2).token, { edit: { gen: 1, attempts: 0 }, writtenName: 'Original' }, NOW);
+    await t.mirror.start();
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(t.store.updates).toEqual([]);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).not.toHaveProperty('edit');
+  });
+
+  it('clears a copy-only name when the import is recorded over a row the mirror had written', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'pending', attempts: 0, edit: { gen: 1, attempts: 0 }, writtenName: 'x', createdAt: 1, updatedAt: 1 });
+    await twin(journal, 2);
+    const row = await journal.get(JOURNAL_ACCOUNT, hostedFile(2).token);
+    expect(row).toMatchObject({ twin: true });
+    expect(row).not.toHaveProperty('edit');
+    expect(row).not.toHaveProperty('writtenName');
   });
 });

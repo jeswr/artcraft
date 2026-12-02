@@ -35,5 +35,7 @@ Limits worth knowing:
   address or by hash) counts as in the library: its existing hosted item is returned with no upload,
   unless the mirror has flagged the hosted copy as gone. A hosted copy deleted since the mirror last
   checked is only noticed at the next verification pass.
+- The pod item stays the person's own original: a rename of the imported item in ArtCraft changes
+  only the hosted copy and is never written back to the pod (see the pod-mirror README, write-back).
 - Twins are included in the mirror's pod check as flag-only (`twinOriginalMissing`); they are never
   copied back or deleted.
