@@ -198,6 +198,21 @@ describe("adding a pod item to the ArtCraft library", () => {
     await waitFor(() => expect(announced()).toMatch(/may still arrive/));
   });
 
+  it("speaks the outcome of an upload that closing the whole gallery ended, through a region on the page (review R4)", async () => {
+    const fake = fakeRelay();
+    const view = mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    act(() => fake.stage("uploading"));
+    view.unmount();
+    expect(fake.calls[0]!.options.signal!.aborted).toBe(true);
+    await act(async () => fake.finish({ ok: false, error: "upload-may-finish" }));
+    const region = document.getElementById("pod-import-outcome");
+    expect(region?.getAttribute("aria-live")).toBe("polite");
+    expect(region?.textContent).toMatch(/may still arrive/);
+  });
+
   it("says nothing extra when the viewer is closed before anything was sent", async () => {
     const fake = fakeRelay();
     mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
