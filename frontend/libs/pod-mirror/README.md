@@ -137,8 +137,11 @@ the pod, never deletes its pod item and never renames it (see write-back above).
   is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
   when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
   copy until it restarts, so that copy is removed at the next start.
-- When the pod cannot say whether the original is there (offline, 5xx) at that moment, nothing is
-  recorded over the twin; the next attempt adopts it.
+- Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
+  copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
+  and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
+  the library, an unreadable description) adopts without the check, because adopting writes nothing to
+  the pod; the pod check flags the original later if it is in fact gone.
 
 ## Copy my existing library
 

@@ -231,6 +231,41 @@ describe('an item imported from the pod', () => {
       expect(t.store.puts).toHaveLength(1);
     });
 
+    it.each([
+      ['forbidden (403)', { kind: 'forbidden', reason: 'storage' }],
+      ['outside the library', { kind: 'not-found', reason: 'out-of-scope' }],
+      ['an unreadable description', { kind: 'failed', reason: 'description-unparseable' }],
+    ] as const)('is adopted, writing nothing, when the pod answers %s about the original (review N7: not held for ever)', async (_label, failure) => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      await t.journal.putImport(await intent(2));
+      t.store.getFailure = failure;
+      t.appear(2, JUST_UPLOADED);
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(0);
+      expect(t.store.removed).toEqual([]);
+      expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    });
+
+    it('waits, copying nothing, while the pod cannot answer about the original (offline)', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      await t.journal.putImport(await intent(2));
+      t.store.getFailure = { kind: 'offline', reason: 'storage' };
+      t.appear(2, JUST_UPLOADED);
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(0);
+      expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'pending' });
+      t.store.getFailure = null;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await settle(t.mirror);
+      expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    });
+
     it('is not adopted when the pod item it points at is gone', async () => {
       const t = setup([hostedFile(1)]);
       await t.mirror.start();

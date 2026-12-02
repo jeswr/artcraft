@@ -1700,12 +1700,15 @@ export class PodMirror {
     const store = this.store;
     if (!store) return 'retry';
     const there = await store.get(found.descriptionUrl, signal).catch(() => undefined);
-    if (!there?.ok) {
-      const gone = there && !there.ok && there.error.kind === 'not-found' && there.error.reason === 'storage';
-      if (!gone) return 'retry';
+    if (there && !there.ok && there.error.kind === 'not-found' && there.error.reason === 'storage') {
       if (found.token === token) await this.o.journal.removeImport(this.o.account, found.sha256).catch(() => undefined);
       return 'none';
     }
+    // Offline, a server error or a conflict may pass: wait. An answer that asking again cannot change
+    // (the pod refuses to show the original, it is outside the library, its description cannot be
+    // read) adopts without the check: adopting writes nothing to the pod, and waiting would hold the
+    // item for ever. The pod check flags the original later if it turns out to be gone.
+    if (!there || (!there.ok && !unanswerable(there.error))) return 'retry';
     await this.patch(
       token,
       {
@@ -2368,6 +2371,13 @@ export class PodMirror {
 
 /** A journal write that had to succeed did not. */
 class JournalWriteError extends Error {}
+
+/** A store answer about a description that asking again will not change. */
+function unanswerable(error: MediaStoreError): boolean {
+  if (error.kind === 'forbidden') return true;
+  if (error.kind === 'not-found') return error.reason !== 'storage';
+  return DETERMINISTIC_REASONS.has(error.reason);
+}
 
 function stateFromRecord(record: JournalRecord): ItemState {
   switch (record.state) {
