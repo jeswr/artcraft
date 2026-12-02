@@ -98,13 +98,18 @@ export interface ImportTwin {
   token?: string;
   /** The upload's idempotency token: one per intent, reused by every retry of it. */
   uuid?: string;
+  /** When the first attempt of this intent began; a retry keeps it (an earlier attempt's upload may still land). */
   createdAt: number;
+  /** When the latest attempt began. */
   updatedAt: number;
 }
 
 /**
- * How long an open intent can adopt a hosted item by its bytes. After this it is stale (an upload
- * that failed and was never retried), and an unrelated item with equal bytes is copied like any other.
+ * How long after an intent's latest attempt (`updatedAt`) a hosted item may have been created and
+ * still be adopted by its bytes. Measured on the item's creation time, not on when the mirror looks:
+ * an upload whose answer was lost is recognised however long ArtCraft then stays closed. An item
+ * created later than this (an upload that failed and was never retried, then an unrelated item with
+ * equal bytes) is copied like any other. A retry within this time reuses the intent's idempotency token.
  */
 export const IMPORT_INTENT_MAX_AGE_MS = 24 * 60 * 60_000;
 /** The hosted server's clock may run behind this device's: an item may be created this much before the intent's local time and still be its upload. */

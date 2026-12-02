@@ -27,9 +27,13 @@ Limits worth knowing:
 - The upload is given a real `AbortSignal`, but ending the request does not undo a server that already
   received it: after a cancel that came once the request had started the result is `upload-may-finish`,
   the intent stays, and the mirror still recognises the file by its bytes if it did arrive.
-- Each intent carries one idempotency UUID that every retry reuses; whether ArtCraft's server dedupes
-  on it is not verified. An intent expires after 24 hours (`IMPORT_INTENT_MAX_AGE_MS`) and adopts only a
-  hosted item created no earlier than it began (5 minutes of clock skew allowed) whose pod original still exists.
+- Each intent carries one idempotency UUID that a retry within 24 hours of the latest attempt reuses;
+  whether ArtCraft's server dedupes on it is not verified. An intent adopts, by its bytes, only a hosted
+  item CREATED between its first attempt (less 5 minutes of clock skew) and 24 hours after its latest
+  attempt (`IMPORT_INTENT_MAX_AGE_MS`), whose pod original exists. The window is measured on the hosted
+  item's creation time, never on when the mirror looks, so an upload whose answer was lost is not copied
+  back however long ArtCraft then stays closed. A retry keeps the intent's first start and moves its
+  latest attempt to now.
 - A lock per (account, bytes) is taken around the upload (Web Locks), so two windows do not upload twice.
 - An item the mirror already copied from the hosted library (a saved, non-twin journal row, by pod
   address or by hash) counts as in the library: its existing hosted item is returned with no upload,

@@ -1731,19 +1731,21 @@ export class PodMirror {
   }
 
   /**
-   * An open intent (not expired) whose bytes these are, and which began no later than the hosted
-   * item was created: an older, independent item with equal bytes is not its upload.
+   * An open intent whose bytes these are, and whose upload the hosted item can be: created no earlier
+   * than the intent's first attempt began (less the clock skew), and no later than
+   * `IMPORT_INTENT_MAX_AGE_MS` after its latest attempt. Both bounds are the item's own creation time,
+   * not when the mirror looks: an upload whose answer was lost is adopted however long ArtCraft then
+   * stays closed, and an older or much later independent item with equal bytes is not.
    */
   private async matchByHash(imports: ImportTwin[], bytes: Blob, file: HostedMediaFile): Promise<ImportTwin | undefined> {
-    const now = this.o.now();
     const created = parseDate(file.created_at)?.getTime();
     const open = imports.filter(
       (entry) =>
         entry.state === 'uploading' &&
         entry.token === undefined &&
-        now - entry.createdAt <= IMPORT_INTENT_MAX_AGE_MS &&
         created !== undefined &&
-        created >= entry.createdAt - IMPORT_CLOCK_SKEW_MS,
+        created >= entry.createdAt - IMPORT_CLOCK_SKEW_MS &&
+        created <= entry.updatedAt + IMPORT_INTENT_MAX_AGE_MS,
     );
     if (open.length === 0) return undefined; // nothing in flight: no reason to hash
     const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());

@@ -370,9 +370,28 @@ describe("the journal adapter", () => {
     hosted.upload.UploadImage.mockImplementationOnce(async (input) => (hosted.uploads.push(input), { success: false }));
     await relay.import(byName("Fox"), yes);
     const [entry] = await journal.listImports(account);
-    await journal.putImport({ ...entry!, createdAt: Date.now() - 25 * 60 * 60_000 });
+    const firstStart = Date.now() - 50 * 60 * 60_000;
+    await journal.putImport({ ...entry!, createdAt: firstStart, updatedAt: Date.now() - 25 * 60 * 60_000 });
     await relay.import(byName("Fox"), yes);
     expect(hosted.uploads[1]?.uuid).not.toBe(hosted.uploads[0]?.uuid);
+  });
+
+  it("keeps the intent's first start on a retry, and measures the token's reuse from the latest attempt (review N5)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const { relay } = await relayFor(hosted, journal);
+    hosted.upload.UploadImage.mockImplementation(async (input) => (hosted.uploads.push(input), { success: false }));
+    await relay.import(byName("Fox"), yes);
+    const [entry] = await journal.listImports(account);
+    // First tried 30 hours ago, last retried 23 hours ago: the retry is within a day of the latest attempt.
+    const firstStart = Date.now() - 30 * 60 * 60_000;
+    await journal.putImport({ ...entry!, createdAt: firstStart, updatedAt: Date.now() - 23 * 60 * 60_000 });
+    const before = Date.now();
+    await relay.import(byName("Fox"), yes);
+    expect(hosted.uploads[1]?.uuid).toBe(hosted.uploads[0]?.uuid);
+    const [after] = await journal.listImports(account);
+    expect(after?.createdAt).toBe(firstStart);
+    expect(after?.updatedAt).toBeGreaterThanOrEqual(before);
   });
 
   it("passes the upload a signal that the caller's cancel ends", async () => {

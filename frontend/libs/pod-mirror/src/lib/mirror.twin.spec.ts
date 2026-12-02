@@ -12,13 +12,13 @@ const POD_ITEM = 'https://pod.example/alice/library/2026/06/original';
 /** The fake clock's "now", and a hosted item created a few seconds after it (an upload that just landed). */
 const NOW = Date.parse('2026-06-10T00:00:00Z');
 const JUST_UPLOADED = { created_at: '2026-06-10T00:00:05Z' };
-const intent = async (n: number, extra: { createdAt?: number } = {}) => ({
+const intent = async (n: number, extra: { createdAt?: number; updatedAt?: number } = {}) => ({
   ...JOURNAL_ACCOUNT,
   sha256: await hex(png(n)),
   descriptionUrl: POD_ITEM,
   state: 'uploading' as const,
   createdAt: extra.createdAt ?? NOW,
-  updatedAt: extra.createdAt ?? NOW,
+  updatedAt: extra.updatedAt ?? extra.createdAt ?? NOW,
 });
 
 beforeEach(() => {
@@ -193,6 +193,31 @@ describe('an item imported from the pod', () => {
       t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
       await settle(t.mirror);
       expect(t.store.puts).toHaveLength(1);
+    });
+
+    it('adopts the upload of a lost answer although ArtCraft then stayed closed for days (review N5: measured from the intent, not now)', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      const began = NOW - 3 * 24 * 60 * 60_000;
+      await t.journal.putImport(await intent(2, { createdAt: began }));
+      t.appear(2, { created_at: new Date(began + 5_000).toISOString() });
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(0);
+      expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    });
+
+    it('adopts the upload of a retry made late in the window, for a day after that retry (review N5)', async () => {
+      const t = setup([hostedFile(1)]);
+      await t.mirror.start();
+      await settle(t.mirror);
+      // First tried 47 hours ago, retried 23 hours ago; the retry's upload landed just now.
+      await t.journal.putImport(await intent(2, { createdAt: NOW - 47 * 60 * 60_000, updatedAt: NOW - 23 * 60 * 60_000 }));
+      t.appear(2, JUST_UPLOADED);
+      t.events.emit({ type: 'added', tokens: [hostedFile(2).token] });
+      await settle(t.mirror);
+      expect(t.store.puts).toHaveLength(0);
     });
 
     it('is not adopted by a hosted item that existed before the upload began', async () => {

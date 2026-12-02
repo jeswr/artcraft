@@ -71,10 +71,13 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
       const existing = await journal.getImport(mirrorAccount(account), sha256);
       // A finished import is never replaced by a new intent.
       if (existing?.state === "done") return { uuid: existing.uuid ?? newUuid() };
-      // A retry of a recent intent reuses its idempotency token, so the server can tell it is the same upload.
-      const reusable = existing?.state === "uploading" && existing.uuid !== undefined && now - existing.createdAt <= IMPORT_INTENT_MAX_AGE_MS;
+      // A retry keeps the intent's first start (an earlier attempt's upload may still land, and must still be
+      // recognised) and moves its latest attempt to now. A retry within a day of the latest attempt reuses
+      // its idempotency token, so the server can tell it is the same upload.
+      const open = existing?.state === "uploading";
+      const reusable = open && existing.uuid !== undefined && now - existing.updatedAt <= IMPORT_INTENT_MAX_AGE_MS;
       const uuid = reusable ? (existing.uuid as string) : newUuid();
-      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", uuid, createdAt: reusable ? existing.createdAt : now, updatedAt: now });
+      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", uuid, createdAt: open ? existing.createdAt : now, updatedAt: now });
       return { uuid };
     },
     async complete(account, { sha256, descriptionUrl, token }) {
