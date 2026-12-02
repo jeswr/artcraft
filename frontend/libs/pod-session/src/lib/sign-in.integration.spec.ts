@@ -20,6 +20,17 @@ afterEach(() => {
 });
 
 /**
+ * The in-memory provider builds its responses with `new Response`, so they carry no final URL. The
+ * platform `fetch` the app hands pod-auth always does, and pod-auth (since SDK #677's merged form)
+ * refuses a response without one when it did not ask to follow redirects, so the stub sets it as
+ * the platform would for a response that was not redirected.
+ */
+function withFinalUrl(response: Response, url: string): Response {
+  if (response.url === '') Object.defineProperty(response, 'url', { value: url });
+  return response;
+}
+
+/**
  * Real pod-auth and desktop-auth against pod-auth's in-memory identity provider. The shell is
  * a fake with the shape of the Tauri plugins: `openUrl` receives the authorization URL, and the
  * "operating system" later delivers the provider's callback to the deep-link listener.
@@ -30,9 +41,9 @@ function world(cfg: PodSessionConfig = config) {
     const request = new Request(input, init);
     if (request.url === cfg.clientId) {
       const document = await (await op.fetch(op.clientId)).json();
-      return Response.json({ ...document, client_id: cfg.clientId, application_type: 'native', redirect_uris: [cfg.redirectUri] });
+      return withFinalUrl(Response.json({ ...document, client_id: cfg.clientId, application_type: 'native', redirect_uris: [cfg.redirectUri] }), request.url);
     }
-    return op.fetch(request);
+    return withFinalUrl(await op.fetch(request), request.url);
   });
   let listener: ((urls: string[]) => void) | null = null;
   const callbacks: string[] = [];
