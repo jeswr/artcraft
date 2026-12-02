@@ -118,7 +118,7 @@ export function describeLibraryMissing(found: { missing: number; checked: number
 
 /** What Settings says when copying cannot run here, by what failed (see `PodMirrorView.unavailableReason`). */
 export const MIRROR_UNAVAILABLE_TEXT: Record<MirrorUnavailableReason, string> = {
-  load: "Copying to your pod is unavailable: ArtCraft could not load the part of itself that copies to your pod. Reopen ArtCraft; if this keeps happening, this version of ArtCraft has a fault.",
+  load: "Copying to your pod is unavailable: the code for ArtCraft's pod features could not be loaded. Reopen ArtCraft to try again.",
   journal: 'Copying to your pod is unavailable on this computer: the record ArtCraft keeps of what was copied could not be opened.',
-  start: 'Copying to your pod could not start. Reopen ArtCraft to try again.',
+  start: 'Copying to your pod could not start: ArtCraft hit an error while starting it. New items are not copied to your pod; your ArtCraft library and what is already on your pod are not affected.',
 };

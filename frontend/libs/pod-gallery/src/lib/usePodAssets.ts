@@ -4,7 +4,7 @@ import { PodLibraryOpenError, type PodLibrary } from './library.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import type { PodAsset, PodSourceErrorKind } from './types.js';
 
-export type PodAssetsErrorKind = PodSourceErrorKind | 'not-connected';
+export type PodAssetsErrorKind = PodSourceErrorKind | 'not-connected' | 'code-unavailable';
 
 export type PodAssetsState =
   | { status: 'loading' }

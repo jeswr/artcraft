@@ -1,7 +1,7 @@
 import type { PodAsset } from "@storyteller/pod-gallery";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_MOUNTED_TILES } from "@storyteller/pod-gallery";
+import { MAX_MOUNTED_TILES, PodLibraryOpenError } from "@storyteller/pod-gallery";
 import { asset, contentUrl, page, png, pngFiles, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
@@ -365,5 +365,13 @@ describe("the My pod panel: a read refused for an address the window may not con
     mount(testPod([{ ok: false, error: "failed" }]));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Couldn't read your pod library/));
     expect(screen.queryByTestId("pod-blocked")).toBeNull();
+  });
+});
+
+describe("the My pod panel: the pod code could not be loaded", () => {
+  it("says the code failed to load, not that the pod could not be read (review F4)", async () => {
+    mount(testPod([]), { openError: new PodLibraryOpenError("code-unavailable") });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/could not be loaded/));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Couldn't read your pod library/);
   });
 });

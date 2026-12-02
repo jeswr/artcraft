@@ -330,8 +330,17 @@ it("says copying is unavailable when the local record cannot be opened", () => {
 it("says the copying code could not be loaded, not that the record could not be opened, when loading failed", () => {
   renderWithMirror(SUMMARY, { unavailable: true, unavailableReason: "load" });
   const text = screen.getByTestId("pod-mirror-status").textContent;
-  expect(text).toMatch(/could not load/);
+  expect(text).toMatch(/could not be loaded/);
   expect(text).not.toMatch(/record/);
+  // A chunk that fails to load is not shown as a fault of this version (review F4).
+  expect(text).not.toMatch(/version/);
+});
+it("does not promise that reopening helps when copying failed while starting (review F4)", () => {
+  renderWithMirror(SUMMARY, { unavailable: true, unavailableReason: "start" });
+  const text = screen.getByTestId("pod-mirror-status").textContent;
+  expect(text).toMatch(/could not start/);
+  expect(text).not.toMatch(/try again/i);
+  expect(text).toMatch(/ArtCraft library/);
 });
 
 
