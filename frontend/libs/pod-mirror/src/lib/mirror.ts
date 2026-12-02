@@ -641,6 +641,24 @@ export class PodMirror {
     return created;
   }
 
+  /**
+   * A journal row this running mirror does not hold yet: one written by another writer since it
+   * started, such as the import twin the relay records (`recordImportTwin`). It is taken into memory
+   * as a start would load it, so it counts now and not only after a restart (webview R8-3: an imported
+   * item's bytes ARE on the pod, the original, so it counts as saved). False when there is no row.
+   */
+  private loadRow(record: JournalRecord | undefined): boolean {
+    if (!record) return false;
+    if (this.records.has(record.token)) return true;
+    this.records.set(record.token, record);
+    this.states.set(record.token, stateFromRecord(record));
+    this.index(record);
+    this.schedule(record);
+    this.changed();
+    this.pump();
+    return true;
+  }
+
   private onEvent(event: MirrorSourceEvent): void {
     if (event.type === 'added') for (const token of event.tokens) void this.admit(token, undefined).catch(() => undefined);
     else if (event.type === 'edited') {
@@ -735,7 +753,8 @@ export class PodMirror {
           if (mark && file.token === mark.token) return finish('mark');
           if (baselineItem && file.token === baselineItem.token) return finish('baseline');
         }
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         if (created === undefined) {
           // A date that cannot be read must not let the item bypass the baseline, or be lost.
           if (await this.admit(file.token, undefined, 'bad-date')) result.enqueued++;
@@ -957,7 +976,8 @@ export class PodMirror {
         // Where the walk has been, by position, so going back a page to resume, or a short
         // catch-up pass, never lowers it; a paused, resumed or restarted run counts on.
         this.importRun.walked = Math.max(this.importRun.walked, page * this.o.pageSize + index + 1);
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         admitted++;
         const created = parseDate(file.created_at)?.getTime();
         const old = created === undefined || (baseline.kind === 'item' && created <= baseline.createdAt);

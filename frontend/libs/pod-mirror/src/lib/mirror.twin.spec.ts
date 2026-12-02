@@ -114,6 +114,42 @@ describe('an item imported from the pod', () => {
     expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
   });
 
+  it('counts a twin the relay recorded while the mirror ran, as a restart would (webview R8-3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    const before = t.mirror.summary().counts.saved;
+    // The relay uploads and records the twin straight into the journal; the mirror then walks the listing.
+    t.appear(2, JUST_UPLOADED);
+    await twin(t.journal, 2);
+    await t.mirror.reconcile();
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(0);
+    expect(t.mirror.summary().counts.saved).toBe(before + 1);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    const running = t.mirror.summary().counts.saved;
+    await t.mirror.stop();
+    const next = new PodMirror({ account: ACCOUNT, journal: t.journal, hosted: t.hosted, openStore: openFake(t.store), fetchPublicBytes: fakeBytes(t.hosted).fetch, session: fakeSession(), network: fakeNetwork(), events: fakeEvents(), random: () => 0.5 });
+    await next.start();
+    await settle(next);
+    expect(next.summary().counts.saved).toBe(running);
+  });
+
+  it('counts a twin the relay recorded while "copy my existing library" walks (webview R8-3)', async () => {
+    const t = setup([hostedFile(1), hostedFile(2)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    await twin(t.journal, 2);
+    const before = t.mirror.summary().counts.saved;
+    await t.mirror.startImport(2);
+    await settle(t.mirror);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    // Item 1 copied, item 2 the twin: both saved.
+    expect(t.mirror.summary().counts.saved).toBe(before + 2);
+  });
+
   it('is not copied back by "copy my existing library"', async () => {
     const t = setup([hostedFile(1), hostedFile(2), hostedFile(3)]);
     await twin(t.journal, 1);

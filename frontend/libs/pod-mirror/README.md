@@ -130,6 +130,10 @@ The pod gallery's "Add to ArtCraft library" (`@storyteller/pod-relay`) uploads a
 the hosted item as the TWIN of that pod item (`recordImportTwin`). The mirror never copies a twin to
 the pod, never deletes its pod item and never renames it (see write-back above).
 
+A twin counts as saved ("Saved to pod"): its bytes are on the pod, as the person's original. The relay
+writes the twin straight into the journal, so a running mirror takes that row into memory when its walk
+(or "copy my existing library") meets the token, and the count is the same before and after a restart.
+
 - When the mirror had already started copying the hosted item before the twin was recorded, the copy
   it made is not wanted. It is listed in the journal (`AccountState.strayCopies`) and removed through
   the same pairing check as any removal: a copy another record of any account pairs with, or that a
