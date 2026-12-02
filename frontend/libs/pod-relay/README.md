@@ -19,7 +19,7 @@ Ports are injected (`RelayPorts`), so the relay runs against fakes. The app wire
 Entry points: `@storyteller/pod-relay` (types, messages, the hook and context) is what UI libraries
 import. `@storyteller/pod-relay/core` (`createHostedRelay`) and `@storyteller/pod-gallery/relay` (raw
 description address, whole-file read) are for the relay and the app's runtime only;
-`libs/pod-gallery/src/relay-boundary.spec.ts` fails if any library other than these two names them, in any import form (static, `export … from`, bare, `import()` or `require`).
+`libs/pod-gallery/src/relay-boundary.spec.ts` fails if any library other than these two names them, in any import form (static, `export … from`, bare, `import()` or `require`), by package name or by a relative path into either library's sources or build.
 
 Limits worth knowing:
 - Private visibility is REQUESTED for the upload and never verified, so the confirmation does not
