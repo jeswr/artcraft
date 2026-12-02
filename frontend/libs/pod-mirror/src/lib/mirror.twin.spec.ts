@@ -167,6 +167,25 @@ describe('an item imported from the pod', () => {
     expect(await t.journal.getImport(JOURNAL_ACCOUNT, await hex(png(2)))).toBeUndefined();
   });
 
+  it('keeps the import entry of a newer twin of the same bytes when an older twin is deleted (review R3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await twin(t.journal, 2);
+    // A later import of the same bytes was recorded with another hosted token: the entry is now that twin's.
+    const sha = await hex(png(2));
+    const entry = await t.journal.getImport(JOURNAL_ACCOUNT, sha);
+    await t.journal.putImport({ ...entry!, token: 'm_newer_twin' });
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    t.hosted.files.delete(hostedFile(2).token);
+    t.events.emit({ type: 'deleted', token: hostedFile(2).token });
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toBeUndefined();
+    expect(await t.journal.getImport(JOURNAL_ACCOUNT, sha)).toMatchObject({ state: 'done', token: 'm_newer_twin' });
+  });
+
   it('adopts an item whose twin is completed while the mirror is still downloading it', async () => {
     let open!: () => void;
     const t = setup([hostedFile(1)], undefined, new Promise<void>((resolve) => (open = resolve)));

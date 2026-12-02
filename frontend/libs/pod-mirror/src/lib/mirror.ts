@@ -1810,9 +1810,15 @@ export class PodMirror {
     });
   }
 
-  /** The hosted twin is gone: its record and import entry go, the pod item stays. */
+  /**
+   * The hosted twin is gone: its record goes, and so does the import entry for its bytes if that entry
+   * is this twin's (another twin of the same bytes may own it now). The pod item stays.
+   */
   private async dropTwin(record: JournalRecord): Promise<void> {
-    if (record.sha256) await this.o.journal.removeImport(this.o.account, record.sha256);
+    if (record.sha256) {
+      const entry = await this.o.journal.getImport(this.o.account, record.sha256);
+      if (entry?.token === record.token) await this.o.journal.removeImport(this.o.account, record.sha256);
+    }
     await this.dropRecord(record.token);
   }
 

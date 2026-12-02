@@ -32,8 +32,11 @@ Limits worth knowing:
   item CREATED between its first attempt (less 5 minutes of clock skew) and 24 hours after its latest
   attempt (`IMPORT_INTENT_MAX_AGE_MS`), whose pod original exists. The window is measured on the hosted
   item's creation time, never on when the mirror looks, so an upload whose answer was lost is not copied
-  back however long ArtCraft then stays closed. A retry keeps the intent's first start and moves its
-  latest attempt to now.
+  back however long ArtCraft then stays closed. A retry within 24 hours of the latest attempt keeps the
+  intent's first start and moves its latest attempt to now; a later retry starts a new window (and a new
+  UUID), so an intent never covers more than its own attempts plus a day.
+- Two imports of the same bytes share one import entry; when a hosted twin is deleted, the mirror removes
+  that entry only if it still carries the deleted twin's token.
 - A lock per (account, bytes) is taken around the upload (Web Locks), so two windows do not upload twice.
   A run that was cancelled, or whose account changed, while it waited for the lock stops before it
   touches the journal, and a run only ever removes an intent it created itself: an intent another

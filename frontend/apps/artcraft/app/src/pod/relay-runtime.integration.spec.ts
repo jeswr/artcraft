@@ -403,6 +403,21 @@ describe("the journal adapter", () => {
     expect(hosted.uploads[1]?.uuid).not.toBe(hosted.uploads[0]?.uuid);
   });
 
+  it("starts a new window when an intent's latest attempt is more than a day old (review R3)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const { relay } = await relayFor(hosted, journal);
+    hosted.upload.UploadImage.mockImplementation(async (input) => (hosted.uploads.push(input), { success: false }));
+    await relay.import(byName("Fox"), yes);
+    const [entry] = await journal.listImports(account);
+    const weeksAgo = Date.now() - 21 * 24 * 60 * 60_000;
+    await journal.putImport({ ...entry!, createdAt: weeksAgo, updatedAt: Date.now() - 25 * 60 * 60_000 });
+    const before = Date.now();
+    await relay.import(byName("Fox"), yes);
+    const [after] = await journal.listImports(account);
+    expect(after?.createdAt).toBeGreaterThanOrEqual(before);
+  });
+
   it("keeps the intent's first start on a retry, and measures the token's reuse from the latest attempt (review N5)", async () => {
     const hosted = hostedWorld();
     const journal = createMemoryMirrorJournal();
