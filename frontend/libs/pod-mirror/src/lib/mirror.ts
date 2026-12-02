@@ -16,7 +16,7 @@ import {
 } from '@jeswr/pod-media-store';
 import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailDryRun, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
-import { type Baseline, canonicalUrl, type EditMarker, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
+import { type Baseline, canonicalUrl, type EditMarker, forgetStrayCopy, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, noteStrayCopy, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
 import type {
   FailureReason,
@@ -1633,25 +1633,26 @@ export class PodMirror {
         // runs wholly before it; one that took the copy while this put was writing it means
         // the put is repeated (it recreates the copy) rather than leaving a dead link.
         const url = canonicalUrl(put.value.descriptionUrl);
-        let settled: boolean;
+        let settled: 'saved' | 'twin' | 'twin-unsure' | 'repeat';
         this.unrecorded.set(url, (this.unrecorded.get(url) ?? 0) + 1);
         try {
           settled = await withCopyLock(url, async () => {
-            if ((removedAt.get(url) ?? 0) > clock) return false;
+            if ((removedAt.get(url) ?? 0) > clock) return 'repeat';
             // A put that adopted a copy that was already there is the one a delete in another window
             // can overtake (this window's clock does not see it): ask the pod before calling it saved.
             if (put.value.existed) {
               const there = await store.get(url, signal);
-              if (!there.ok) return false;
+              if (!there.ok) return 'repeat';
             }
             // The twin may have been recorded while the put was writing: the pod item the person imported
             // from is the pairing, and the copy this put just made (if it made one) is not wanted.
-            if ((await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token))) === 'adopted') {
-              if (!put.value.existed) await store.remove(put.value.descriptionUrl, signal).catch(() => undefined);
-              return true;
-            }
+            const twin = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+            if (twin === 'adopted') return 'twin';
+            // The item IS a twin, but the pod could not say whether its original is there: nothing is
+            // recorded over the twin, and the next attempt adopts it (or copies it, if the original is gone).
+            if (twin === 'retry') return 'twin-unsure';
             await this.recordSaved(token, put.value, { kind, template, thumb, name: description.name ?? '' }, store, signal);
-            return true;
+            return 'saved';
           });
         } catch (error) {
           if (!(error instanceof JournalWriteError)) throw error;
@@ -1662,7 +1663,14 @@ export class PodMirror {
           if (left > 0) this.unrecorded.set(url, left);
           else this.unrecorded.delete(url);
         }
-        if (settled) return;
+        if (settled === 'saved') return;
+        if (settled === 'twin' || settled === 'twin-unsure') {
+          // A copy this put created is discarded through the removal path (pairing-checked, listed in the
+          // journal until it is gone); one it found already there belongs to whoever made it.
+          if (!put.value.existed) await this.discardCopy(url, signal);
+          if (settled === 'twin-unsure') return this.failTask(token, 'copy', 'store', signal, 'transient');
+          return;
+        }
         if (repeat + 1 >= MAX_PUT_REPEATS) return this.failTask(token, 'copy', 'store', signal, 'transient');
       }
     } finally {
@@ -1741,6 +1749,58 @@ export class PodMirror {
     const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());
     const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
     return open.find((entry) => entry.sha256 === hex);
+  }
+
+  /**
+   * A pod copy this mirror wrote that no record wants (see `AccountState.strayCopies`): listed in the
+   * journal first, so a failure or a restart cannot lose it, then removed if nothing pairs with it.
+   */
+  private async discardCopy(url: string, signal: AbortSignal): Promise<void> {
+    await noteStrayCopy(this.o.journal, this.o.account, url).catch(() => {
+      this.journalFailing = true;
+      this.changed();
+    });
+    await this.removeStray(url, signal);
+  }
+
+  /** Tries every listed stray copy again; called once the store is open (start, reconnect). */
+  private async removeStrays(signal: AbortSignal): Promise<void> {
+    const listed = (await this.o.journal.getAccountState(this.o.account).catch(() => undefined))?.strayCopies ?? [];
+    for (const url of listed) {
+      if (signal.aborted || !this.running) return;
+      await this.removeStray(url, signal);
+    }
+  }
+
+  /**
+   * Removes one stray copy under the copy's lock, unless a record of any account pairs with it or a
+   * put of the same bytes is in flight (the copy is then someone's, and stays listed until it is not).
+   * Only a removal the pod confirmed, or the pod's own "not there", takes it off the list.
+   */
+  private async removeStray(url: string, signal: AbortSignal): Promise<void> {
+    const store = this.store;
+    if (!store || signal.aborted) return;
+    const key = canonicalUrl(url);
+    await withCopyLock(key, async () => {
+      if (this.journalFailing || this.journalClosed || this.unrecorded.has(key)) return;
+      let paired: boolean;
+      try {
+        paired = this.pairedHere(key, '') || (await this.o.journal.isPairedElsewhere(key));
+      } catch {
+        return;
+      }
+      if (paired) return;
+      let removed: Result<void>;
+      try {
+        removed = await store.remove(key, signal);
+      } catch {
+        return;
+      } finally {
+        noteRemoved(key);
+      }
+      if (!removed.ok && !(removed.error.kind === 'not-found' && removed.error.reason === 'storage')) return;
+      await forgetStrayCopy(this.o.journal, this.o.account, key).catch(() => undefined);
+    });
   }
 
   /** The hosted twin is gone: its record and import entry go, the pod item stays. */
@@ -2138,6 +2198,7 @@ export class PodMirror {
     if (this.exposureOk && !this.resumed) {
       this.resumed = true;
       await this.resumeDeletes(this.store, signal);
+      await this.removeStrays(signal);
     }
   }
 

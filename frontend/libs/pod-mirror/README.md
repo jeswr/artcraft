@@ -124,6 +124,22 @@ confirmed the update or the stored description already says it; the last written
 - Journal: new optional fields on the item record, no IndexedDB version change; older records
   simply lack them.
 
+## Items added from the pod (import twins)
+
+The pod gallery's "Add to ArtCraft library" (`@storyteller/pod-relay`) uploads a pod item and records
+the hosted item as the TWIN of that pod item (`recordImportTwin`). The mirror never copies a twin to
+the pod, never deletes its pod item and never renames it (see write-back above).
+
+- When the mirror had already started copying the hosted item before the twin was recorded, the copy
+  it made is not wanted. It is listed in the journal (`AccountState.strayCopies`) and removed through
+  the same pairing check as any removal: a copy another record of any account pairs with, or that a
+  put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
+  is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
+  when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
+  copy until it restarts, so that copy is removed at the next start.
+- When the pod cannot say whether the original is there (offline, 5xx) at that moment, nothing is
+  recorded over the twin; the next attempt adopts it.
+
 ## Copy my existing library
 
 Pause stops the walk and every import item that has not started uploading: those wait as `pending`

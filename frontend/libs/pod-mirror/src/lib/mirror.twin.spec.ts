@@ -323,3 +323,116 @@ describe('a rename in ArtCraft of an imported item (review N1: the pod original 
     expect(row).not.toHaveProperty('writtenName');
   });
 });
+
+describe('the copy the mirror made of an item that turns out to be an import twin (review N3, N4, N11)', () => {
+  const COPY = 'https://pod.example/alice/creative-assets/2026/06/desc1';
+  /** A second mirror over the same journal and pod: what the next start of ArtCraft sees. */
+  const reopen = (t: ReturnType<typeof setup>) =>
+    new PodMirror({
+      account: ACCOUNT,
+      journal: t.journal,
+      hosted: t.hosted,
+      openStore: openFake(t.store),
+      fetchPublicBytes: fakeBytes(t.hosted).fetch,
+      session: fakeSession(),
+      network: fakeNetwork(),
+      events: fakeEvents(),
+      random: () => 0.5,
+    });
+  /** Item 2 is copied with its put held open; `complete` is recorded while the put is writing. */
+  async function twinLandsMidPut(t: ReturnType<typeof setup>, beforeRelease: () => void = () => undefined) {
+    await t.mirror.start();
+    await settle(t.mirror);
+    let release!: () => void;
+    t.store.gate = new Promise<void>((resolve) => (release = resolve));
+    const before = t.store.puts.length;
+    t.appear(2);
+    void t.mirror.enqueue(hostedFile(2).token);
+    for (let i = 0; i < 20 && t.store.puts.length === before; i++) await vi.advanceTimersByTimeAsync(0);
+    expect(t.store.puts).toHaveLength(before + 1);
+    await t.journal.putImport(await intent(2));
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    beforeRelease();
+    t.store.gate = null;
+    release();
+    await settle(t.mirror);
+  }
+
+  it('removes the fresh copy when the twin is adopted after the put, and keeps the original', async () => {
+    const t = setup([hostedFile(1)]);
+    await twinLandsMidPut(t);
+    expect(t.store.removed).toEqual([COPY]);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+  });
+
+  it('does not record its copy over the twin when the pod cannot say whether the original is there (N3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await twinLandsMidPut(t, () => {
+      t.store.getFailure = { kind: 'failed', reason: 'storage' };
+    });
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
+    expect(t.store.removed).toEqual([COPY]);
+    // The pod answers again: the next attempt adopts the twin, with no second put.
+    t.store.getFailure = null;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(1);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+  });
+
+  it('does not delete a copy another record pairs with, and keeps it listed (N11: the removal is pairing-checked)', async () => {
+    const t = setup([hostedFile(1)]);
+    // Item 3 holds item 2's bytes and is already saved at the address the store names those bytes by.
+    t.store.fixedUrl = COPY;
+    t.appear(3);
+    await t.mirror.start();
+    await t.mirror.enqueue(hostedFile(3).token);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(3).token)).toMatchObject({ kind: 'saved', descriptionUrl: COPY });
+    await twinLandsMidPut(t);
+    expect(t.store.removed).toEqual([]);
+    expect(t.mirror.stateOf(hostedFile(3).token)).toMatchObject({ kind: 'saved', descriptionUrl: COPY });
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+  });
+
+  it('keeps a removal that failed listed and finishes it at the next start (N11: the failure is not swallowed)', async () => {
+    const t = setup([hostedFile(1)]);
+    t.store.removeFailures.push({ kind: 'offline', reason: 'storage' });
+    await twinLandsMidPut(t);
+    expect(t.store.removed).toEqual([]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+    await t.mirror.stop();
+    const next = reopen(t);
+    await next.start();
+    await settle(next);
+    expect(t.store.removed).toEqual([COPY]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+  });
+
+  it('lists the copy the mirror had already saved when the import is recorded after it, and removes it at the next start (N4)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: COPY });
+    // `complete` arrives late (the bytes could not be matched to the intent in time).
+    await t.journal.putImport(await intent(2));
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    const row = await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token);
+    expect(row).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
+    expect(row).not.toHaveProperty('writtenName');
+    expect(row).not.toHaveProperty('thumbnailNextAt');
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+    await t.mirror.stop();
+    const next = reopen(t);
+    await next.start();
+    await settle(next);
+    expect(t.store.removed).toEqual([COPY]);
+    expect(t.store.removed).not.toContain(POD_ITEM);
+    expect(next.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
+  });
+});
