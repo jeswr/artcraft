@@ -11,6 +11,7 @@ const world = vi.hoisted(() => {
     started: [] as { webId: string; username: string; mirror: ReturnType<typeof fakeMirror>; dispose: ReturnType<typeof vi.fn> }[],
     loads: 0,
     startFails: false,
+    startError: null as Error | null,
     gate: null as Promise<void> | null,
   };
   function fakeMirror() {
@@ -25,7 +26,7 @@ vi.mock("./mirror-runtime", () => {
   return {
     startPodMirror: async (deps: { webId: string; username: string }) => {
       if (world.gate) await world.gate;
-      if (world.startFails) throw new Error("no journal");
+      if (world.startFails) throw world.startError ?? new Error("no journal");
       const mirror = world.fakeMirror();
       const entry = { webId: deps.webId, username: deps.username, mirror, dispose: vi.fn(async () => undefined) };
       world.started.push(entry);
@@ -49,13 +50,19 @@ const ALICE = "https://alice.example/profile/card#me";
 function Probe() {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
-  return <p data-testid="probe">{view ? (view.unavailable ? "unavailable" : "mirror") : "none"}:{summary ? "summary" : "-"}</p>;
+  return (
+    <>
+      <p data-testid="probe">{view ? (view.unavailable ? "unavailable" : "mirror") : "none"}:{summary ? "summary" : "-"}</p>
+      <p data-testid="reason">{view?.unavailableReason ?? ""}</p>
+    </>
+  );
 }
 
 beforeEach(() => {
   world.username.value = { username: "alice_hosted" };
   world.started.length = 0;
   world.startFails = false;
+  world.startError = null;
   world.gate = null;
 });
 afterEach(cleanup);
@@ -163,6 +170,15 @@ describe("the host that runs the mirror", () => {
     const pod = fakePodSession(connected(ALICE));
     render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
     await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("unavailable:summary"));
+    expect(screen.getByTestId("reason").textContent).toBe("start");
+  });
+
+  it("says the local record could not be opened only when the journal is what failed", async () => {
+    world.startFails = true;
+    world.startError = Object.assign(new Error("unavailable"), { name: "JournalError" });
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await waitFor(() => expect(screen.getByTestId("reason").textContent).toBe("journal"));
   });
 
   it("removing items that are gone from ArtCraft goes to the engine, and only when asked", async () => {

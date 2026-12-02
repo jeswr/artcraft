@@ -327,6 +327,13 @@ it("says copying is unavailable when the local record cannot be opened", () => {
   expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/unavailable on this computer/);
   expect(screen.queryByRole("button", { name: "Forget this account" })).toBeNull();
 });
+it("says the copying code could not be loaded, not that the record could not be opened, when loading failed", () => {
+  renderWithMirror(SUMMARY, { unavailable: true, unavailableReason: "load" });
+  const text = screen.getByTestId("pod-mirror-status").textContent;
+  expect(text).toMatch(/could not load/);
+  expect(text).not.toMatch(/record/);
+});
+
 
 it("forgets the account only after a confirmation, and cancel does nothing", async () => {
   const user = userEvent.setup();

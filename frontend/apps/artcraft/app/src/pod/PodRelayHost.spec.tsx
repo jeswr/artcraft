@@ -11,6 +11,9 @@ const world = vi.hoisted(() => {
 vi.mock("~/signals", () => ({ authentication: { userInfo: world.username } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
 vi.mock("@storyteller/api", () => ({ StorytellerApiHostStore: { getInstance: () => ({ getApiSchemeAndHost: () => "https://api.example" }) } }));
+// The host reaches the relay through the one pod-runtimes entry; the other two runtimes are not under test here.
+vi.mock("./mirror-runtime", () => ({ startPodMirror: vi.fn() }));
+vi.mock("./gallery-runtime", () => ({ buildPodLibrary: vi.fn() }));
 vi.mock("./relay-runtime", () => {
   world.loads++;
   return {

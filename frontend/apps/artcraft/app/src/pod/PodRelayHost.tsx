@@ -35,7 +35,7 @@ export function PodRelayHost({ children }: { children: ReactNode }) {
       open: async () => {
         if (running.current?.key !== key) {
           dispose();
-          const ready = import("./relay-runtime").then(({ startRelay }) =>
+          const ready = import("./pod-runtimes").then(({ startRelay }) =>
             startRelay({
               openLibrary: async (): Promise<PodLibrary> => {
                 const current = galleryRef.current;

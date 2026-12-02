@@ -31,7 +31,7 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
         },
         build: async (key, signal) => {
           if (!session.getBackgroundFetch("gallery")) throw new PodLibraryOpenError("not-connected");
-          const { buildPodLibrary } = await import("./gallery-runtime");
+          const { buildPodLibrary } = await import("./pod-runtimes");
           // The fetch is read per request, so an ended session stops reads instead of reusing it.
           return buildPodLibrary({ getFetch: () => session.getBackgroundFetch("gallery"), getSessionKey: currentKey, webId: key, signal });
         },
