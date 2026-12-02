@@ -35,6 +35,9 @@ Limits worth knowing:
   back however long ArtCraft then stays closed. A retry keeps the intent's first start and moves its
   latest attempt to now.
 - A lock per (account, bytes) is taken around the upload (Web Locks), so two windows do not upload twice.
+  A run that was cancelled, or whose account changed, while it waited for the lock stops before it
+  touches the journal, and a run only ever removes an intent it created itself: an intent another
+  attempt left open (its upload's answer was lost) is what lets the mirror recognise that upload.
 - An item the mirror already copied from the hosted library (a saved, non-twin journal row, by pod
   address or by hash) counts as in the library: its existing hosted item is returned with no upload,
   unless the mirror has flagged the hosted copy as gone. A hosted copy deleted since the mirror last

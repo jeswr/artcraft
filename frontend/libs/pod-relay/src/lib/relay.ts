@@ -171,21 +171,27 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     if (!yes) return fail('declined');
 
     const upload = async (): Promise<RelayResult<HostedItem>> => {
+      // Cancelled, signed out or switched account while waiting for the lock: stop before touching the
+      // journal. The intent another window left open (an upload whose answer was lost) must stay.
+      const queued = stop();
+      if (queued) return queued;
       // Another window may have finished this while this one waited for the lock.
       const meanwhile = await known();
       if (meanwhile) return meanwhile;
       // The intent is on disk before a single byte leaves: no intent, no upload.
       stage('uploading');
       let uuid: string;
+      let created: boolean;
       try {
-        ({ uuid } = await ports.journal.begin(account, { sha256: hash, descriptionUrl }));
+        ({ uuid, created } = await ports.journal.begin(account, { sha256: hash, descriptionUrl }));
       } catch {
         return fail('journal-unavailable');
       }
       const beforeSend = halted();
       if (beforeSend) {
-        // Nothing was sent, so the intent must not linger and make the mirror hash later downloads.
-        await ports.journal.forget(account, hash).catch(() => undefined);
+        // Nothing was sent by this run, so an intent it created must not linger and make the mirror hash
+        // later downloads. One it reused belongs to an earlier attempt whose upload may have landed: kept.
+        if (created) await ports.journal.forget(account, hash).catch(() => undefined);
         return fail(beforeSend);
       }
       // No await between the last account check and the call: the upload goes out as `account`.

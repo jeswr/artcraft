@@ -394,6 +394,42 @@ describe("the journal adapter", () => {
     expect(after?.updatedAt).toBeGreaterThanOrEqual(before);
   });
 
+  it("keeps an intent an earlier attempt left open when a retry is stopped right after reusing it (review N2)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const who: { current: RelayAccount | null } = { current: ACCOUNT };
+    // The first attempt's answer is lost: its intent stays open.
+    hosted.upload.UploadImage.mockImplementationOnce(async (input) => (hosted.uploads.push(input), { success: false }));
+    const { relay } = await relayFor(hosted, journal, who);
+    expect(await relay.import(byName("Fox"), yes)).toEqual({ ok: false, error: "upload-failed" });
+    // The retry signs out of ArtCraft just as it re-writes the intent.
+    const signingOut = new Proxy(journal, {
+      get(target, prop, receiver) {
+        if (prop === "putImport") return async (twin: never) => (await target.putImport(twin), (who.current = null));
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const retry = await relayFor(hosted, signingOut, who);
+    expect(await retry.relay.import(byName("Fox"), yes)).toEqual({ ok: false, error: "not-signed-in" });
+    expect((await journal.listImports(account)).map((entry) => entry.state)).toEqual(["uploading"]);
+    expect(hosted.uploads).toHaveLength(1);
+  });
+
+  it("drops the intent a run created when it is stopped before sending", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    const who: { current: RelayAccount | null } = { current: ACCOUNT };
+    const signingOut = new Proxy(journal, {
+      get(target, prop, receiver) {
+        if (prop === "putImport") return async (twin: never) => (await target.putImport(twin), (who.current = null));
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const { relay } = await relayFor(hosted, signingOut, who);
+    expect(await relay.import(byName("Fox"), yes)).toEqual({ ok: false, error: "not-signed-in" });
+    expect(await journal.listImports(account)).toEqual([]);
+  });
+
   it("passes the upload a signal that the caller's cancel ends", async () => {
     const hosted = hostedWorld();
     const { relay } = await relayFor(hosted, createMemoryMirrorJournal());

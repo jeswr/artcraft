@@ -349,6 +349,77 @@ describe('importing a pod item into the hosted library', () => {
     expect(w.uploads[0]?.input.title).toBe(shown);
   });
 
+  describe('two windows importing the same file (review N2)', () => {
+    /** A Web Lock both windows share: the second runs only once the first has finished. */
+    function mutex(arrivals: { count: number }) {
+      let tail: Promise<void> = Promise.resolve();
+      return async <T>(_key: string, work: () => Promise<T>): Promise<T> => {
+        arrivals.count++;
+        const before = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => (release = resolve));
+        await before;
+        try {
+          return await work();
+        } finally {
+          release();
+        }
+      };
+    }
+    /** Window A's upload is in flight, then its answer is lost; window B waits for the lock meanwhile. */
+    async function lostAnswerWhileBWaits(endB: (w: ReturnType<typeof world>, controller: AbortController) => void) {
+      const w = world();
+      w.files.set(1, png(1));
+      const arrivals = { count: 0 };
+      const lock = mutex(arrivals);
+      const a = createHostedRelay({ ...w.ports, lock });
+      const b = createHostedRelay({ ...w.ports, lock });
+      let answer!: () => void;
+      w.hostedState.hold = new Promise<void>((resolve) => (answer = resolve));
+      w.hostedState.uploadFails = true;
+      const first = a.import(podItem(1), yes);
+      await vi.waitFor(() => expect(w.uploads).toHaveLength(1));
+      const controller = new AbortController();
+      const second = b.import(podItem(1), { ...yes, signal: controller.signal });
+      await vi.waitFor(() => expect(arrivals.count).toBe(2)); // B is queued on the lock
+      endB(w, controller);
+      answer();
+      expect(await first).toEqual({ ok: false, error: 'upload-failed' });
+      return { w, second: await second };
+    }
+
+    it("does not delete the intent window A left open when window B is cancelled while it waits for the lock", async () => {
+      const { w, second } = await lostAnswerWhileBWaits((_w, controller) => controller.abort());
+      expect(second).toEqual({ ok: false, error: 'aborted' });
+      expect(w.journal.log).toEqual(['begin']);
+      expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
+      expect(w.uploads).toHaveLength(1);
+    });
+
+    it("does not delete it either when the account changes while window B waits", async () => {
+      const { w, second } = await lostAnswerWhileBWaits((world) => {
+        world.account.current = OTHER;
+      });
+      expect(second).toEqual({ ok: false, error: 'account-changed' });
+      expect(w.journal.log).not.toContain('forget');
+      expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
+    });
+
+    it('keeps an intent it reused (not created) when the run is stopped right after writing it', async () => {
+      const { w, relay } = setup();
+      w.journal.entries.set(JSON.stringify([ACCOUNT.webId, ACCOUNT.username, ACCOUNT.host, await hex(png(1))]), { state: 'uploading', descriptionUrl: 'https://pod.example/alice/library/2026/06/item-1' });
+      const begin = w.journal.begin.bind(w.journal);
+      w.journal.begin = async (account, entry) => {
+        const intent = await begin(account, entry);
+        w.account.current = OTHER;
+        return intent;
+      };
+      expect(await relay.import(podItem(1), yes)).toEqual({ ok: false, error: 'account-changed' });
+      expect(w.journal.log).not.toContain('forget');
+      expect(w.journal.entries.size).toBe(1);
+    });
+  });
+
   it('takes the per-bytes lock around the upload, and returns what another window finished while it waited', async () => {
     const { w, relay } = setup();
     w.ports.lock = async (key, work) => {

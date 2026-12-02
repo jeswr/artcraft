@@ -126,9 +126,10 @@ export interface RelayJournal {
   find(account: RelayAccount, sha256: string): Promise<ImportEntry | undefined>;
   /**
    * Written BEFORE the upload; a failure to write it stops the import. Answers the intent's idempotency
-   * token (a retry gets the same one). Never replaces an entry that is already `done`.
+   * token (a retry gets the same one), and `created`: true when no intent was open for these bytes, so
+   * this call made it. Never replaces an entry that is already `done`.
    */
-  begin(account: RelayAccount, entry: { sha256: string; descriptionUrl: string }): Promise<{ uuid: string }>;
+  begin(account: RelayAccount, entry: { sha256: string; descriptionUrl: string }): Promise<{ uuid: string; created: boolean }>;
   /** The upload's token and the pairing with the pod item: after this the mirror treats the item as saved there. */
   complete(account: RelayAccount, entry: { sha256: string; descriptionUrl: string; token: string }): Promise<void>;
   /** Forgets an entry whose hosted item is gone, or whose upload provably never started. */
