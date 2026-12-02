@@ -1256,6 +1256,7 @@ export class PodMirror {
         lastDescriptionUrl: url,
         descriptionUrl: undefined,
         sha256: undefined,
+        createdCopy: undefined,
         thumbnail: undefined,
         thumbnailTemplate: undefined,
         thumbnailAttempts: undefined,
@@ -1717,6 +1718,7 @@ export class PodMirror {
         twinOriginalMissing: undefined,
         descriptionUrl: found.descriptionUrl,
         sha256: found.sha256,
+        createdCopy: undefined,
         thumbnail: 'none',
         thumbnailTemplate: undefined,
         // The pod original is never renamed from ArtCraft: an edit announced before the twin was known is dropped.
@@ -1840,6 +1842,8 @@ export class PodMirror {
       descriptionUrl: value.descriptionUrl,
       lastDescriptionUrl: undefined,
       sha256: value.sha256,
+      // Whether this put wrote the copy; one it found already there may be the person's own (review R1).
+      createdCopy: value.existed ? undefined : true,
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
       thumbnailAttempts: 0,

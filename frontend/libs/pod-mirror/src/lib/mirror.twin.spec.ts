@@ -501,4 +501,35 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     expect(t.store.removed).not.toContain(POD_ITEM);
     expect(next.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: POD_ITEM });
   });
+
+  it('never lists or removes a pod item the mirror found already there when the import is recorded after it (R1)', async () => {
+    const t = setup([hostedFile(1)]);
+    // The bytes are already a pod item of the person's (another month's shard): the put adopts it.
+    const OWN = 'https://pod.example/alice/creative-assets/2026/06/own';
+    t.store.fixedUrl = OWN;
+    t.store.existed = true;
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', descriptionUrl: OWN });
+    await t.journal.putImport(await intent(2));
+    await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies ?? []).not.toContain(OWN);
+    await t.mirror.stop();
+    const next = reopen(t);
+    await next.start();
+    await settle(next);
+    expect(t.store.removed).not.toContain(OWN);
+  });
+
+  it('leaves the copy of a row saved by an older build (no createdCopy flag) when the import is recorded after it (R1)', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'saved', attempts: 0, descriptionUrl: COPY, sha256: 'ab'.repeat(32), createdAt: 1, updatedAt: 1 });
+    await twin(journal, 2);
+    expect(await journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+    expect((await journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+  });
 });

@@ -136,7 +136,10 @@ the pod, never deletes its pod item and never renames it (see write-back above).
   put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
   is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
   when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
-  copy until it restarts, so that copy is removed at the next start.
+  copy until it restarts, so that copy is removed at the next start. Only a copy the mirror's own put
+  CREATED is ever listed: the saved row says so (`createdCopy`). A pod item the put found already there
+  (equal bytes stored earlier, possibly by the person), and a row saved by an older build that does not
+  say, are left alone: a leftover copy is better than a deleted original.
 - Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
   copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
   and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
