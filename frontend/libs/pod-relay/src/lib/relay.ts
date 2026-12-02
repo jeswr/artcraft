@@ -38,12 +38,41 @@ const fail = (error: RelayErrorKind): { ok: false; error: RelayErrorKind } => ({
 // biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
 const UNSAFE_TITLE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁯﻿]/g;
 
+/** The user-perceived characters of `text` (code points where `Intl.Segmenter` is missing). */
+function graphemes(text: string): Iterable<string> {
+  const Segmenter = (Intl as { Segmenter?: new (locale?: string, options?: { granularity: 'grapheme' }) => { segment(input: string): Iterable<{ segment: string }> } }).Segmenter;
+  if (!Segmenter) return text;
+  return Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (part) => part.segment);
+}
+
+/**
+ * At most `max` UTF-16 units of `text`, cut only between whole characters: never inside a surrogate
+ * pair (which would send a lone surrogate) and, where the platform can tell, never inside an emoji
+ * sequence or between a letter and its accents. A single character longer than the limit is cut by
+ * code point.
+ */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const part of graphemes(text)) {
+    if (out.length + part.length > max) break;
+    out += part;
+  }
+  if (!out) {
+    for (const point of text) {
+      if (out.length + point.length > max) break;
+      out += point;
+    }
+  }
+  return `${out.trimEnd()}…`;
+}
+
 /** The title that is shown and then sent: the pod's name without control or direction characters, clipped. */
 export function cleanTitle(name: string | null): string | null {
   if (!name) return null;
   const plain = name.replace(UNSAFE_TITLE_CHARACTERS, '').replace(/\s+/g, ' ').trim();
   if (!plain) return null;
-  return plain.length > PREVIEW_NAME_LENGTH ? `${plain.slice(0, PREVIEW_NAME_LENGTH)}…` : plain;
+  return clip(plain, PREVIEW_NAME_LENGTH);
 }
 
 /** One import in progress, shared by every caller asking for the same item. */

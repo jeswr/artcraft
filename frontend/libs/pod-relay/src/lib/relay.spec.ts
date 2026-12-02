@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createHostedRelay } from './relay.js';
+import { cleanTitle, createHostedRelay } from './relay.js';
 import { describeError } from './messages.js';
 import { ACCOUNT, glb, hex, mp4, png, podItem, textBytes, world } from './testing.js';
 import type { ImportOptions } from './types.js';
@@ -454,6 +454,33 @@ describe('importing a pod item into the hosted library', () => {
       expect(await relay.import(podItem(1), yes)).toEqual({ ok: false, error: 'account-changed' });
       expect(w.journal.log).not.toContain('forget');
       expect(w.journal.entries.size).toBe(1);
+    });
+  });
+
+  describe('clipping a long title (review N10)', () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+    it('never splits a surrogate pair', () => {
+      const title = cleanTitle(`${'a'.repeat(79)}😀tail`);
+      expect(title).not.toMatch(loneSurrogate);
+      expect(title).toBe(`${'a'.repeat(79)}…`);
+    });
+
+    it('keeps a flag or an accented letter whole, and stays within the limit', () => {
+      // A flag is two code points; cutting between them would leave half a flag.
+      const flag = '\u{1F1EC}\u{1F1E7}';
+      const title = cleanTitle(`${'a'.repeat(78)}${flag}tail`) as string;
+      expect(title).toBe(`${'a'.repeat(78)}…`);
+      const accented = cleanTitle(`${'a'.repeat(79)}e\u0301tail`) as string;
+      expect(accented).toBe(`${'a'.repeat(79)}…`);
+      for (const text of [title, accented]) expect(text.length).toBeLessThanOrEqual(81);
+    });
+
+    it('cuts a single over-long character by code point, never to nothing', () => {
+      const zalgo = `z${'\u0301'.repeat(200)}`;
+      const title = cleanTitle(zalgo) as string;
+      expect(title.length).toBeGreaterThan(1);
+      expect(title.length).toBeLessThanOrEqual(81);
     });
   });
 
