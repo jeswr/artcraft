@@ -484,7 +484,7 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     await twinLandsMidPut(t);
     expect(t.store.removed).toEqual([COPY]);
     expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toBeUndefined();
   });
 
   it('does not record its copy over the twin when the pod cannot say whether the original is there (N3)', async () => {
@@ -515,7 +515,7 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     await twinLandsMidPut(t);
     expect(t.store.removed).toEqual([]);
     expect(t.mirror.stateOf(hostedFile(3).token)).toMatchObject({ kind: 'saved', descriptionUrl: COPY });
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toEqual([COPY]);
   });
 
   it('keeps a removal that failed listed and finishes it at the next start (N11: the failure is not swallowed)', async () => {
@@ -523,13 +523,13 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     t.store.removeFailures.push({ kind: 'offline', reason: 'storage' });
     await twinLandsMidPut(t);
     expect(t.store.removed).toEqual([]);
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toEqual([COPY]);
     await t.mirror.stop();
     const next = reopen(t);
     await next.start();
     await settle(next);
     expect(t.store.removed).toEqual([COPY]);
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toBeUndefined();
   });
 
   it('lists the copy the mirror had already saved when the import is recorded after it, and removes it at the next start (N4)', async () => {
@@ -547,7 +547,7 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     expect(row).toMatchObject({ state: 'saved', twin: true, descriptionUrl: POD_ITEM });
     expect(row).not.toHaveProperty('writtenName');
     expect(row).not.toHaveProperty('thumbnailNextAt');
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toEqual([COPY]);
     await t.mirror.stop();
     const next = reopen(t);
     await next.start();
@@ -572,7 +572,7 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     await t.journal.putImport(await intent(2));
     await recordImportTwin(t.journal, JOURNAL_ACCOUNT, { token: hostedFile(2).token, descriptionUrl: POD_ITEM, sha256: await hex(png(2)) }, NOW);
     expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
-    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies ?? []).not.toContain(OWN);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies ?? []).not.toContain(OWN);
     await t.mirror.stop();
     const next = reopen(t);
     await next.start();
@@ -585,6 +585,50 @@ describe('the copy the mirror made of an item that turns out to be an import twi
     await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'saved', attempts: 0, descriptionUrl: COPY, sha256: 'ab'.repeat(32), createdAt: 1, updatedAt: 1 });
     await twin(journal, 2);
     expect(await journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
-    expect((await journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toBeUndefined();
+    expect((await journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toBeUndefined();
+  });
+
+  it('records the address its put created the copy at, and none for a copy it found already there (F2)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    t.appear(2);
+    await t.mirror.enqueue(hostedFile(2).token);
+    await settle(t.mirror);
+    const created = await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token);
+    expect(created?.createdCopyAt).toBe(created?.descriptionUrl);
+    t.store.existed = true;
+    t.appear(3);
+    await t.mirror.enqueue(hostedFile(3).token);
+    await settle(t.mirror);
+    expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(3).token)).not.toHaveProperty('createdCopyAt');
+  });
+
+  it('leaves a row another build moved away from the address it created (a downgrade re-saved it elsewhere) (F2)', async () => {
+    const journal = createMemoryMirrorJournal();
+    const OWN = 'https://pod.example/alice/creative-assets/2026/06/own';
+    // Saved at COPY by this build, then re-queued and re-saved at the person's item OWN by a build that keeps the field.
+    await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'saved', attempts: 0, descriptionUrl: OWN, createdCopyAt: COPY, sha256: 'ab'.repeat(32), createdAt: 1, updatedAt: 1 });
+    await twin(journal, 2);
+    expect(await journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ twin: true, descriptionUrl: POD_ITEM });
+    expect((await journal.getAccountState(JOURNAL_ACCOUNT))?.createdStrayCopies).toBeUndefined();
+  });
+
+  it('leaves the copy of a row saved by the interim build (createdCopy: true, no address) (F2)', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'saved', attempts: 0, descriptionUrl: COPY, createdCopy: true, sha256: 'ab'.repeat(32), createdAt: 1, updatedAt: 1 });
+    await twin(journal, 2);
+    const state = await journal.getAccountState(JOURNAL_ACCOUNT);
+    expect(state?.createdStrayCopies).toBeUndefined();
+    expect(state?.strayCopies).toBeUndefined();
+  });
+
+  it('never removes an entry of the stray list older builds kept (it cannot be checked again) (F2)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.journal.updateAccountState(JOURNAL_ACCOUNT, { strayCopies: [COPY] });
+    await t.mirror.start();
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual([]);
+    expect((await t.journal.getAccountState(JOURNAL_ACCOUNT))?.strayCopies).toEqual([COPY]);
   });
 });

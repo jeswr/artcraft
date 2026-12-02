@@ -135,15 +135,19 @@ writes the twin straight into the journal, so a running mirror takes that row in
 (or "copy my existing library") meets the token, and the count is the same before and after a restart.
 
 - When the mirror had already started copying the hosted item before the twin was recorded, the copy
-  it made is not wanted. It is listed in the journal (`AccountState.strayCopies`) and removed through
+  it made is not wanted. It is listed in the journal (`AccountState.createdStrayCopies`) and removed through
   the same pairing check as any removal: a copy another record of any account pairs with, or that a
   put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
   is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
   when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
   copy until it restarts, so that copy is removed at the next start. Only a copy the mirror's own put
-  CREATED is ever listed: the saved row says so (`createdCopy`). A pod item the put found already there
-  (equal bytes stored earlier, possibly by the person), and a row saved by an older build that does not
-  say, are left alone: a leftover copy is better than a deleted original.
+  CREATED is ever listed: the saved row names the address its put created (`createdCopyAt`), and the
+  copy is listed only while the row still points at that address. A pod item the put found already
+  there (equal bytes stored earlier, possibly by the person), a row another build moved to a different
+  address, and a row saved by an older build that does not say (no field, or the interim
+  `createdCopy: true`) are left alone: a leftover copy is better than a deleted original. The stray
+  list older builds kept (`strayCopies`) could hold items their put found already there and cannot be
+  checked again, so it is never read or removed.
 - Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
   copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
   and the next attempt adopts it. An answer that asking again cannot change (403, a description outside

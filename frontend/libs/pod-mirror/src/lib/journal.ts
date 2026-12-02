@@ -34,11 +34,16 @@ export interface JournalRecord {
   /** Lowercase hex SHA-256 of the stored bytes. */
   sha256?: string;
   /**
-   * Set when this mirror's own put CREATED the pod copy at `descriptionUrl` (the store wrote a new
-   * binary and description). Not set when the put found the bytes already there: that pod item may
-   * be the person's own, so it is never treated as the mirror's to remove. Rows saved by builds
-   * before this flag existed do not carry it and are treated the same way.
+   * The canonical address of the pod copy this mirror's own put CREATED (the store wrote a new binary
+   * and description). Not set when the put found the bytes already there: that pod item may be the
+   * person's own, so it is never treated as the mirror's to remove. It names the address, not just
+   * "created", so it says nothing about any other address the row is later moved to: a copy is
+   * treated as the mirror's only while `descriptionUrl` still equals it (a build that does not know
+   * this field can re-save the row elsewhere without clearing it). Rows saved by older builds carry
+   * none, or the interim `createdCopy: true`, and are treated as "not created".
    */
+  createdCopyAt?: string;
+  /** Written by an interim build: not tied to an address, so it is ignored (never treated as created). */
   createdCopy?: true;
   /**
    * An import twin: this hosted item was made FROM the pod item at `descriptionUrl` (the pod
@@ -174,9 +179,16 @@ export interface AccountState {
   /**
    * Pod copies the mirror wrote that no record wants any more: a copy made of a hosted item that
    * turned out to be an import twin (the pod already holds the original). Only a copy the mirror's
-   * own put created is listed, never one it found already there (see `JournalRecord.createdCopy`). Each is removed, with the
-   * same pairing check as any removal, when the mirror next opens the store; one that could not be
-   * removed stays listed and is tried again. Canonical addresses.
+   * own put created at that very address is listed, never one it found already there (see
+   * `JournalRecord.createdCopyAt`). Each is removed, with the same pairing check as any removal, when
+   * the mirror next opens the store; one that could not be removed stays listed and is tried again.
+   * Canonical addresses.
+   */
+  createdStrayCopies?: string[];
+  /**
+   * The stray list older builds kept. Some of them listed copies their put had found already there
+   * (possibly the person's own items), and an entry cannot be checked again now, so it is never
+   * read or removed: a leftover copy is better than a deleted original.
    */
   strayCopies?: string[];
 }
@@ -595,20 +607,20 @@ export function createMemoryMirrorJournal(): MirrorJournal {
   };
 }
 
-/** Lists a pod copy no record wants any more (see `AccountState.strayCopies`). Not atomic across windows: a lost entry only leaves a copy on the pod. */
+/** Lists a pod copy no record wants any more (see `AccountState.createdStrayCopies`). Not atomic across windows: a lost entry only leaves a copy on the pod. */
 export async function noteStrayCopy(journal: MirrorJournal, account: MirrorAccount, url: string): Promise<void> {
   const key = canonicalUrl(url);
-  const listed = (await journal.getAccountState(account))?.strayCopies ?? [];
-  if (!listed.includes(key)) await journal.updateAccountState(account, { strayCopies: [...listed, key] });
+  const listed = (await journal.getAccountState(account))?.createdStrayCopies ?? [];
+  if (!listed.includes(key)) await journal.updateAccountState(account, { createdStrayCopies: [...listed, key] });
 }
 
 /** Takes a pod copy off the stray list: it was removed, or the pod no longer has it. */
 export async function forgetStrayCopy(journal: MirrorJournal, account: MirrorAccount, url: string): Promise<void> {
   const key = canonicalUrl(url);
-  const listed = (await journal.getAccountState(account))?.strayCopies ?? [];
+  const listed = (await journal.getAccountState(account))?.createdStrayCopies ?? [];
   if (!listed.includes(key)) return;
   const rest = listed.filter((entry) => entry !== key);
-  await journal.updateAccountState(account, { strayCopies: rest.length > 0 ? rest : undefined });
+  await journal.updateAccountState(account, { createdStrayCopies: rest.length > 0 ? rest : undefined });
 }
 
 /**
@@ -650,13 +662,14 @@ export async function recordImportTwin(
   // The mirror had already copied this hosted item to the pod (the bytes could not be matched to the
   // intent in time): that copy is not wanted now that the item is the original's twin. It is listed
   // for the mirror's removal, which checks first that no other record pairs with it. Only a copy the
-  // mirror itself created (`createdCopy`) is listed: a pod item its put found already there, or a row
-  // from an older build that does not say, may be the person's own, and a leftover copy is better
-  // than a deleted original.
+  // mirror itself created at the row's current address (`createdCopyAt`) is listed: a pod item its put
+  // found already there, a row an older build moved to another address, or a row from a build that
+  // does not say, may be the person's own, and a leftover copy is better than a deleted original.
   if (
     !prior.twin &&
-    prior.createdCopy &&
+    prior.createdCopyAt &&
     prior.descriptionUrl &&
+    canonicalUrl(prior.descriptionUrl) === prior.createdCopyAt &&
     canonicalUrl(prior.descriptionUrl) !== canonicalUrl(twin.descriptionUrl)
   ) {
     await noteStrayCopy(journal, account, prior.descriptionUrl);
@@ -679,6 +692,7 @@ export async function recordImportTwin(
       thumbnailAttempts: undefined,
       thumbnailNextAt: undefined,
       lastDescriptionUrl: undefined,
+      createdCopyAt: undefined,
       createdCopy: undefined,
       goneFromArtcraft: undefined,
       twinOriginalMissing: undefined,
