@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createHostedRelay } from './relay.js';
+import { cleanTitle, createHostedRelay } from './relay.js';
 import { describeError } from './messages.js';
 import { ACCOUNT, glb, hex, mp4, png, podItem, textBytes, world } from './testing.js';
 import type { ImportOptions } from './types.js';
@@ -288,6 +288,43 @@ describe('importing a pod item into the hosted library', () => {
       expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
     });
 
+    it('does not say the file "may still arrive" when it was cancelled after the upload had been answered (review N8)', async () => {
+      const { w, relay } = setup();
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      const complete = w.journal.complete.bind(w.journal);
+      w.journal.complete = async (account, entry) => {
+        await gate;
+        return complete(account, entry);
+      };
+      const controller = new AbortController();
+      const stages: string[] = [];
+      const pending = relay.import(podItem(1), { ...yes, signal: controller.signal, onStage: (stage) => stages.push(stage) });
+      await vi.waitFor(() => expect(stages).toContain('recording'));
+      controller.abort();
+      expect(await pending).toEqual({ ok: false, error: 'uploaded-unconfirmed' });
+      open();
+    });
+
+    it('reports a failure of its own before anything was sent as unexpected, not as a pod read failure (review N11)', async () => {
+      const { w, relay } = setup();
+      w.ports.lock = async () => {
+        throw new Error('locks unavailable');
+      };
+      const result = await relay.import(podItem(1), yes);
+      expect(result).toEqual({ ok: false, error: 'unexpected' });
+      expect(describeError('unexpected')).toMatch(/Nothing was uploaded/);
+      expect(describeError('unexpected')).not.toMatch(/pod/);
+      expect(w.uploads).toHaveLength(0);
+    });
+
+    it('says it is getting ready, not uploading, between yes and the upload', async () => {
+      const { relay } = setup();
+      const stages: string[] = [];
+      await relay.import(podItem(1), { ...yes, onStage: (stage) => stages.push(stage) });
+      expect(stages).toEqual(['reading', 'checking', 'confirming', 'starting', 'uploading', 'recording']);
+    });
+
     it('starts a fresh run when the person tries again after cancelling, instead of joining the cancelled one', async () => {
       const { w, relay } = setup();
       let release!: () => void;
@@ -347,6 +384,104 @@ describe('importing a pod item into the hosted library', () => {
     expect(shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
     expect(shown!.length).toBeLessThanOrEqual(81);
     expect(w.uploads[0]?.input.title).toBe(shown);
+  });
+
+  describe('two windows importing the same file (review N2)', () => {
+    /** A Web Lock both windows share: the second runs only once the first has finished. */
+    function mutex(arrivals: { count: number }) {
+      let tail: Promise<void> = Promise.resolve();
+      return async <T>(_key: string, work: () => Promise<T>): Promise<T> => {
+        arrivals.count++;
+        const before = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => (release = resolve));
+        await before;
+        try {
+          return await work();
+        } finally {
+          release();
+        }
+      };
+    }
+    /** Window A's upload is in flight, then its answer is lost; window B waits for the lock meanwhile. */
+    async function lostAnswerWhileBWaits(endB: (w: ReturnType<typeof world>, controller: AbortController) => void) {
+      const w = world();
+      w.files.set(1, png(1));
+      const arrivals = { count: 0 };
+      const lock = mutex(arrivals);
+      const a = createHostedRelay({ ...w.ports, lock });
+      const b = createHostedRelay({ ...w.ports, lock });
+      let answer!: () => void;
+      w.hostedState.hold = new Promise<void>((resolve) => (answer = resolve));
+      w.hostedState.uploadFails = true;
+      const first = a.import(podItem(1), yes);
+      await vi.waitFor(() => expect(w.uploads).toHaveLength(1));
+      const controller = new AbortController();
+      const second = b.import(podItem(1), { ...yes, signal: controller.signal });
+      await vi.waitFor(() => expect(arrivals.count).toBe(2)); // B is queued on the lock
+      endB(w, controller);
+      answer();
+      expect(await first).toEqual({ ok: false, error: 'upload-failed' });
+      return { w, second: await second };
+    }
+
+    it("does not delete the intent window A left open when window B is cancelled while it waits for the lock", async () => {
+      const { w, second } = await lostAnswerWhileBWaits((_w, controller) => controller.abort());
+      expect(second).toEqual({ ok: false, error: 'aborted' });
+      expect(w.journal.log).toEqual(['begin']);
+      expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
+      expect(w.uploads).toHaveLength(1);
+    });
+
+    it("does not delete it either when the account changes while window B waits", async () => {
+      const { w, second } = await lostAnswerWhileBWaits((world) => {
+        world.account.current = OTHER;
+      });
+      expect(second).toEqual({ ok: false, error: 'account-changed' });
+      expect(w.journal.log).not.toContain('forget');
+      expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
+    });
+
+    it('keeps an intent it reused (not created) when the run is stopped right after writing it', async () => {
+      const { w, relay } = setup();
+      w.journal.entries.set(JSON.stringify([ACCOUNT.webId, ACCOUNT.username, ACCOUNT.host, await hex(png(1))]), { state: 'uploading', descriptionUrl: 'https://pod.example/alice/library/2026/06/item-1' });
+      const begin = w.journal.begin.bind(w.journal);
+      w.journal.begin = async (account, entry) => {
+        const intent = await begin(account, entry);
+        w.account.current = OTHER;
+        return intent;
+      };
+      expect(await relay.import(podItem(1), yes)).toEqual({ ok: false, error: 'account-changed' });
+      expect(w.journal.log).not.toContain('forget');
+      expect(w.journal.entries.size).toBe(1);
+    });
+  });
+
+  describe('clipping a long title (review N10)', () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+    it('never splits a surrogate pair', () => {
+      const title = cleanTitle(`${'a'.repeat(79)}😀tail`);
+      expect(title).not.toMatch(loneSurrogate);
+      expect(title).toBe(`${'a'.repeat(79)}…`);
+    });
+
+    it('keeps a flag or an accented letter whole, and stays within the limit', () => {
+      // A flag is two code points; cutting between them would leave half a flag.
+      const flag = '\u{1F1EC}\u{1F1E7}';
+      const title = cleanTitle(`${'a'.repeat(78)}${flag}tail`) as string;
+      expect(title).toBe(`${'a'.repeat(78)}…`);
+      const accented = cleanTitle(`${'a'.repeat(79)}e\u0301tail`) as string;
+      expect(accented).toBe(`${'a'.repeat(79)}…`);
+      for (const text of [title, accented]) expect(text.length).toBeLessThanOrEqual(81);
+    });
+
+    it('cuts a single over-long character by code point, never to nothing', () => {
+      const zalgo = `z${'\u0301'.repeat(200)}`;
+      const title = cleanTitle(zalgo) as string;
+      expect(title.length).toBeGreaterThan(1);
+      expect(title.length).toBeLessThanOrEqual(81);
+    });
   });
 
   it('takes the per-bytes lock around the upload, and returns what another window finished while it waited', async () => {

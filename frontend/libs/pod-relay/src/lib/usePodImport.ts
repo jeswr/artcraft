@@ -1,6 +1,7 @@
 import { type PodAsset, podAssetKey } from '@storyteller/pod-gallery';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePodRelayAccess } from './context.js';
+import { ERROR_TEXT, SUCCESS_TEXT } from './messages.js';
 import type { HostedRelay, ImportPreview, ImportStage, RelayErrorKind } from './types.js';
 
 export type PodImportState =
@@ -8,7 +9,10 @@ export type PodImportState =
   | { status: 'working'; stage: Exclude<ImportStage, 'confirming'> }
   /** Waiting for the person's yes or no: nothing has been uploaded. */
   | { status: 'confirming'; preview: ImportPreview }
-  /** `added`: something was uploaded now. False when the item was already in the library and nothing was sent. */
+  /**
+   * `added`: this import sent the file now. False when the item was already in the library, or another
+   * window finished the same import while this one waited, and nothing was sent from here.
+   */
   | { status: 'done'; added: boolean }
   | { status: 'error'; error: RelayErrorKind };
 
@@ -30,8 +34,12 @@ export interface PodImport {
  * Drives one item's import for the viewer: the relay is opened on first use, the answer to the
  * confirmation is the person's alone, and an import is aborted when the viewer closes or the item
  * changes. `onImported` runs after a successful import that sent something new.
+ *
+ * `announceAway` speaks the outcome of an import that was ended by the viewer closing (or the item
+ * changing) once the file had been sent: the viewer, and its status line, are gone by then, so the
+ * caller passes a live region that outlives it. Nothing is said for one that never got past the question.
  */
-export function usePodImport(asset: PodAsset, onImported?: () => void): PodImport {
+export function usePodImport(asset: PodAsset, onImported?: () => void, announceAway?: (text: string) => void): PodImport {
   const access = usePodRelayAccess();
   const key = podAssetKey(asset.ref);
   const [state, setState] = useState<PodImportState>({ status: 'idle' });
@@ -42,6 +50,8 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
   assetRef.current = asset;
   const onImportedRef = useRef(onImported);
   onImportedRef.current = onImported;
+  const announceAwayRef = useRef(announceAway);
+  announceAwayRef.current = announceAway;
 
   const end = useCallback(() => {
     abort.current?.abort();
@@ -74,7 +84,8 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
     const controller = new AbortController();
     abort.current = controller;
     setState({ status: 'working', stage: 'reading' });
-    let confirmed = false;
+    // Whether this run reached the upload itself (its own request, or the shared run it joined).
+    let sent = false;
     void (async () => {
       let relay: HostedRelay;
       try {
@@ -90,26 +101,35 @@ export function usePodImport(asset: PodAsset, onImported?: () => void): PodImpor
         signal: controller.signal,
         confirm: (preview) =>
           new Promise<boolean>((resolve) => {
-            confirmed = true;
             pending.current = (yes) => {
               pending.current = null;
-              // On "no" nothing is said about uploading: the relay answers `declined` next.
-              if (yes) setState({ status: 'working', stage: 'uploading' });
+              // On "no" nothing is said about uploading: the relay answers `declined` next. On "yes" nothing
+              // has been sent yet (another window may be importing the same file): not "Uploading" until it is.
+              if (yes) setState({ status: 'working', stage: 'starting' });
               resolve(yes);
             };
             setState({ status: 'confirming', preview });
           }),
         onStage: (stage) => {
+          if (stage === 'uploading' || stage === 'recording') sent = true;
           if (stage !== 'confirming') setState((current) => (current.status === 'confirming' ? current : { status: 'working', stage }));
         },
       });
-      if (abort.current !== controller) return; // ended by the viewer closing or another item
+      if (abort.current !== controller) {
+        // Ended by the viewer closing or another item: its status line is gone, so the outcome of a file
+        // that was sent is spoken elsewhere.
+        if (result.ok && sent) {
+          announceAwayRef.current?.(SUCCESS_TEXT);
+          onImportedRef.current?.();
+        } else if (!result.ok && sent) announceAwayRef.current?.(ERROR_TEXT[result.error]);
+        return;
+      }
       abort.current = null;
       pending.current = null;
       if (result.ok) {
         setImported(true);
-        setState({ status: 'done', added: confirmed });
-        if (confirmed) onImportedRef.current?.();
+        setState({ status: 'done', added: sent });
+        if (sent) onImportedRef.current?.();
       } else {
         setState({ status: 'error', error: result.error });
       }

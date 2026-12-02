@@ -62,20 +62,26 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
   const relayJournal: RelayJournal = {
     async find(account, sha256) {
       const entry = await journal.getImport(mirrorAccount(account), sha256);
-      if (entry) return { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      if (entry?.state === "done") return { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      // An open (or stale) intent for the same bytes does not hide a copy the mirror already made: that
+      // hosted item is the answer, as `importedDescriptions` already says.
       const copy = (await mirrored(account)).find((row) => row.sha256 === sha256);
-      return copy && { state: "done", descriptionUrl: copy.descriptionUrl as string, token: copy.token };
+      if (copy) return { state: "done", descriptionUrl: copy.descriptionUrl as string, token: copy.token };
+      return entry && { state: entry.state, descriptionUrl: entry.descriptionUrl };
     },
     async begin(account, { sha256, descriptionUrl }) {
       const now = Date.now();
       const existing = await journal.getImport(mirrorAccount(account), sha256);
       // A finished import is never replaced by a new intent.
-      if (existing?.state === "done") return { uuid: existing.uuid ?? newUuid() };
-      // A retry of a recent intent reuses its idempotency token, so the server can tell it is the same upload.
-      const reusable = existing?.state === "uploading" && existing.uuid !== undefined && now - existing.createdAt <= IMPORT_INTENT_MAX_AGE_MS;
+      if (existing?.state === "done") return { uuid: existing.uuid ?? newUuid(), created: false };
+      // A retry keeps the intent's first start (an earlier attempt's upload may still land, and must still be
+      // recognised) and moves its latest attempt to now. A retry within a day of the latest attempt reuses
+      // its idempotency token, so the server can tell it is the same upload.
+      const open = existing?.state === "uploading";
+      const reusable = open && existing.uuid !== undefined && now - existing.updatedAt <= IMPORT_INTENT_MAX_AGE_MS;
       const uuid = reusable ? (existing.uuid as string) : newUuid();
-      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", uuid, createdAt: reusable ? existing.createdAt : now, updatedAt: now });
-      return { uuid };
+      await journal.putImport({ ...mirrorAccount(account), sha256, descriptionUrl, state: "uploading", uuid, createdAt: open ? existing.createdAt : now, updatedAt: now });
+      return { uuid, created: !open };
     },
     async complete(account, { sha256, descriptionUrl, token }) {
       await recordImportTwin(journal, mirrorAccount(account), { token, descriptionUrl, sha256 }, Date.now());

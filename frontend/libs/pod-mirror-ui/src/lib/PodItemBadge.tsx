@@ -50,6 +50,7 @@ export function PodItemBadge({ token, className }: { token: string; className?: 
 
 function iconFor(state: ItemState, tone: Tone): ReactNode {
   const cls = 'text-[10px]';
+  if (state.kind === 'saved' && state.originalMissing) return <CloudOffIcon className={cls} aria-hidden="true" />;
   // A saved item with a change on its way, or one that could not be written, shows that instead of the plain tick.
   if (state.kind === 'saved' && state.updateFailed && !UPDATE_LEFT_ALONE.has(state.updateFailed)) return <CloudAlertIcon className={cls} aria-hidden="true" />;
   if (state.kind === 'saved' && state.update) {

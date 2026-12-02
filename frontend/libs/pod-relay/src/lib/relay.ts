@@ -38,12 +38,41 @@ const fail = (error: RelayErrorKind): { ok: false; error: RelayErrorKind } => ({
 // biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
 const UNSAFE_TITLE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁯﻿]/g;
 
+/** The user-perceived characters of `text` (code points where `Intl.Segmenter` is missing). */
+function graphemes(text: string): Iterable<string> {
+  const Segmenter = (Intl as { Segmenter?: new (locale?: string, options?: { granularity: 'grapheme' }) => { segment(input: string): Iterable<{ segment: string }> } }).Segmenter;
+  if (!Segmenter) return text;
+  return Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (part) => part.segment);
+}
+
+/**
+ * At most `max` UTF-16 units of `text`, cut only between whole characters: never inside a surrogate
+ * pair (which would send a lone surrogate) and, where the platform can tell, never inside an emoji
+ * sequence or between a letter and its accents. A single character longer than the limit is cut by
+ * code point.
+ */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const part of graphemes(text)) {
+    if (out.length + part.length > max) break;
+    out += part;
+  }
+  if (!out) {
+    for (const point of text) {
+      if (out.length + point.length > max) break;
+      out += point;
+    }
+  }
+  return `${out.trimEnd()}…`;
+}
+
 /** The title that is shown and then sent: the pod's name without control or direction characters, clipped. */
 export function cleanTitle(name: string | null): string | null {
   if (!name) return null;
   const plain = name.replace(UNSAFE_TITLE_CHARACTERS, '').replace(/\s+/g, ' ').trim();
   if (!plain) return null;
-  return plain.length > PREVIEW_NAME_LENGTH ? `${plain.slice(0, PREVIEW_NAME_LENGTH)}…` : plain;
+  return clip(plain, PREVIEW_NAME_LENGTH);
 }
 
 /** One import in progress, shared by every caller asking for the same item. */
@@ -55,6 +84,8 @@ interface Shared {
   stage: ImportStage | null;
   /** The upload request has been handed to the hosted client: cancelling can no longer promise nothing was sent. */
   sent: boolean;
+  /** The hosted side answered the upload with its token: the file IS there. */
+  uploaded: boolean;
 }
 
 /**
@@ -169,23 +200,31 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     const afterConfirm = stop();
     if (afterConfirm) return afterConfirm;
     if (!yes) return fail('declined');
+    // Nothing is sent yet: the run may wait here for another window importing the same file.
+    stage('starting');
 
     const upload = async (): Promise<RelayResult<HostedItem>> => {
+      // Cancelled, signed out or switched account while waiting for the lock: stop before touching the
+      // journal. The intent another window left open (an upload whose answer was lost) must stay.
+      const queued = stop();
+      if (queued) return queued;
       // Another window may have finished this while this one waited for the lock.
       const meanwhile = await known();
       if (meanwhile) return meanwhile;
       // The intent is on disk before a single byte leaves: no intent, no upload.
       stage('uploading');
       let uuid: string;
+      let created: boolean;
       try {
-        ({ uuid } = await ports.journal.begin(account, { sha256: hash, descriptionUrl }));
+        ({ uuid, created } = await ports.journal.begin(account, { sha256: hash, descriptionUrl }));
       } catch {
         return fail('journal-unavailable');
       }
       const beforeSend = halted();
       if (beforeSend) {
-        // Nothing was sent, so the intent must not linger and make the mirror hash later downloads.
-        await ports.journal.forget(account, hash).catch(() => undefined);
+        // Nothing was sent by this run, so an intent it created must not linger and make the mirror hash
+        // later downloads. One it reused belongs to an earlier attempt whose upload may have landed: kept.
+        if (created) await ports.journal.forget(account, hash).catch(() => undefined);
         return fail(beforeSend);
       }
       // No await between the last account check and the call: the upload goes out as `account`.
@@ -194,6 +233,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       const uploaded = await send.call(ports.hosted, { blob: bytes, fileName: `pod-item${sniffed.extension}`, title, uuid, signal });
       // Past this point the file may be on ArtCraft's servers: the twin is recorded whatever happens next.
       if (!uploaded.ok) return fail(signal.aborted ? 'upload-may-finish' : 'upload-failed'); // the intent stays: a half-sent upload is still recognised by its bytes
+      shared.uploaded = true;
       try {
         stage('recording');
         try {
@@ -237,11 +277,14 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
           stageListeners: new Set(),
           stage: null,
           sent: false,
+          uploaded: false,
           // Filled just below: `run` needs the object it belongs to.
           promise: undefined as unknown as Promise<RelayResult<HostedItem>>,
         };
         (created as { promise: Promise<RelayResult<HostedItem>> }).promise = run(asset, account, options, created)
-          .catch((): RelayResult<HostedItem> => fail(created.sent ? 'uploaded-unconfirmed' : 'read-failed'))
+          // Only a failure while the file was being read is a read failure; one before the upload went out
+          // (the lock, a journal adapter bug) is ArtCraft's own, and nothing was sent.
+          .catch((): RelayResult<HostedItem> => fail(created.sent ? 'uploaded-unconfirmed' : created.stage === 'reading' ? 'read-failed' : 'unexpected'))
           .finally(() => {
             if (running.get(key) === created) running.delete(key);
           });
@@ -271,7 +314,8 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
             mine.controller.abort();
             if (running.get(key) === mine) running.delete(key);
           }
-          finish(fail(mine.sent ? 'upload-may-finish' : 'aborted'));
+          // Once the hosted side has answered with a token the file is there: not "may still arrive".
+          finish(fail(mine.uploaded ? 'uploaded-unconfirmed' : mine.sent ? 'upload-may-finish' : 'aborted'));
         };
         options.signal?.addEventListener('abort', onAbort, { once: true });
         void mine.promise.then((result) => {

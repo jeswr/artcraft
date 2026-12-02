@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { HostedRelay, ImportOptions, ImportPreview, RelayResult, HostedItem } from "@storyteller/pod-relay";
+import type { HostedRelay, ImportOptions, ImportPreview, ImportStage, RelayResult, HostedItem } from "@storyteller/pod-relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "./podMount";
 import { asset, page, pngFiles, testPod } from "./podTestKit";
@@ -32,6 +32,8 @@ function fakeRelay(options: { imported?: boolean } = {}) {
       return confirmed;
     },
     finish: (result: RelayResult<HostedItem>) => finish(result),
+    /** The relay moves to `stage`, as the real one reports it. */
+    stage: (stage: ImportStage) => calls[0]!.options.onStage?.(stage),
   };
 }
 
@@ -91,6 +93,10 @@ describe("adding a pod item to the ArtCraft library", () => {
     });
     fireEvent.click(await within(dialog).findByRole("button", { name: "Upload to ArtCraft" }));
     expect(await answer).toBe(true);
+    // Nothing is sent yet (another window may hold the file's lock): not "Uploading" until it is (review N8).
+    expect(within(dialog).getByTestId("pod-import-progress").textContent).toMatch(/Getting ready to upload/);
+    expect(announced()).not.toMatch(/Uploading/);
+    act(() => fake.stage("uploading"));
     expect(within(dialog).getByTestId("pod-import-progress").textContent).toMatch(/Uploading to ArtCraft/);
     expect(announced()).toBe("Uploading to ArtCraft");
     await act(async () => fake.finish({ ok: true, value: { mediaToken: "m_1", url: "https://cdn.example/m_1" } }));
@@ -157,6 +163,50 @@ describe("adding a pod item to the ArtCraft library", () => {
     await act(async () => fake.finish({ ok: true, value: { mediaToken: "m_1", url: "https://cdn.example/m_1" } }));
     expect((await within(dialog).findByTestId("pod-import-result")).textContent).toMatch(/Nothing was uploaded/);
     expect(announced()).toMatch(/Nothing was uploaded/);
+  });
+
+  it("does not say Added when, after yes, another window's finished import was found and nothing was sent from here (review N8)", async () => {
+    const fake = fakeRelay();
+    const onImported = vi.fn();
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay, onImported });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    let answer!: Promise<boolean>;
+    act(() => {
+      answer = fake.ask();
+    });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Upload to ArtCraft" }));
+    expect(await answer).toBe(true);
+    await act(async () => fake.finish({ ok: true, value: { mediaToken: "m_other", url: "https://cdn.example/m_other" } }));
+    expect((await within(dialog).findByTestId("pod-import-result")).textContent).toMatch(/Nothing was uploaded/);
+    expect(announced()).not.toMatch(/Added/);
+    expect(onImported).not.toHaveBeenCalled();
+  });
+
+  it("speaks the outcome of an upload that closing the viewer ended, through the panel's live region (review N8)", async () => {
+    const fake = fakeRelay();
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    act(() => fake.stage("uploading"));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Item 1" })).toBeNull());
+    expect(fake.calls[0]!.options.signal!.aborted).toBe(true);
+    await act(async () => fake.finish({ ok: false, error: "upload-may-finish" }));
+    await waitFor(() => expect(announced()).toMatch(/may still arrive/));
+  });
+
+  it("says nothing extra when the viewer is closed before anything was sent", async () => {
+    const fake = fakeRelay();
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await act(async () => fake.finish({ ok: false, error: "aborted" }));
+    expect(announced()).not.toMatch(/Cancelled|uploaded/);
   });
 
   it("shows what the relay says when a cancelled upload may still arrive", async () => {

@@ -114,9 +114,34 @@ confirmed the update or the stored description already says it; the last written
 - A description shared by several hosted items is never renamed (`shared-copy`). A 404 on the
   update is retried a few times, then shown as `description-gone`; nothing is recreated or deleted
   (only the pod check, with its second opinion, ever queues a copy again).
+- An import twin (an item added from the pod with "Add to ArtCraft library") is never written: its
+  pod item is the person's own original ("Your pod keeps the original"). This holds for every route:
+  the `edited` event, the verification pass's catch-up, an edit announced before the import was
+  recorded (the marker is dropped when the twin is adopted or recorded), and a marker a twin carries
+  from an older build (dropped unwritten when it comes up). A twin has no `writtenName`. Renaming
+  the item in ArtCraft changes only the hosted copy.
 - Only the title is written. Visibility is not (the app never writes access rules).
 - Journal: new optional fields on the item record, no IndexedDB version change; older records
   simply lack them.
+
+## Items added from the pod (import twins)
+
+The pod gallery's "Add to ArtCraft library" (`@storyteller/pod-relay`) uploads a pod item and records
+the hosted item as the TWIN of that pod item (`recordImportTwin`). The mirror never copies a twin to
+the pod, never deletes its pod item and never renames it (see write-back above).
+
+- When the mirror had already started copying the hosted item before the twin was recorded, the copy
+  it made is not wanted. It is listed in the journal (`AccountState.strayCopies`) and removed through
+  the same pairing check as any removal: a copy another record of any account pairs with, or that a
+  put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
+  is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
+  when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
+  copy until it restarts, so that copy is removed at the next start.
+- Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
+  copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
+  and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
+  the library, an unreadable description) adopts without the check, because adopting writes nothing to
+  the pod; the pod check flags the original later if it is in fact gone.
 
 ## Copy my existing library
 

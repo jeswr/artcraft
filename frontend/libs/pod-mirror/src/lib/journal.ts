@@ -36,7 +36,8 @@ export interface JournalRecord {
   /**
    * An import twin: this hosted item was made FROM the pod item at `descriptionUrl` (the pod
    * gallery's "Add to ArtCraft library"). The pod copy already exists and is the person's own: the
-   * mirror never copies the hosted item back, and never deletes the pod item when the hosted one goes.
+   * mirror never copies the hosted item back, never deletes the pod item when the hosted one goes,
+   * and never writes a rename made in ArtCraft to it (a twin has no `writtenName` and no `edit`).
    */
   twin?: true;
   /** Set by the verification pass when the pod item a twin points at is gone. Only a flag: a twin is never copied or deleted for it. */
@@ -97,13 +98,18 @@ export interface ImportTwin {
   token?: string;
   /** The upload's idempotency token: one per intent, reused by every retry of it. */
   uuid?: string;
+  /** When the first attempt of this intent began; a retry keeps it (an earlier attempt's upload may still land). */
   createdAt: number;
+  /** When the latest attempt began. */
   updatedAt: number;
 }
 
 /**
- * How long an open intent can adopt a hosted item by its bytes. After this it is stale (an upload
- * that failed and was never retried), and an unrelated item with equal bytes is copied like any other.
+ * How long after an intent's latest attempt (`updatedAt`) a hosted item may have been created and
+ * still be adopted by its bytes. Measured on the item's creation time, not on when the mirror looks:
+ * an upload whose answer was lost is recognised however long ArtCraft then stays closed. An item
+ * created later than this (an upload that failed and was never retried, then an unrelated item with
+ * equal bytes) is copied like any other. A retry within this time reuses the intent's idempotency token.
  */
 export const IMPORT_INTENT_MAX_AGE_MS = 24 * 60 * 60_000;
 /** The hosted server's clock may run behind this device's: an item may be created this much before the intent's local time and still be its upload. */
@@ -158,6 +164,13 @@ export interface AccountState {
   confirmedPrivate?: string[];
   /** The last "copy my existing library" run; only a `running` one resumes by itself. */
   import?: ImportRun;
+  /**
+   * Pod copies the mirror wrote that no record wants any more: a copy made of a hosted item that
+   * turned out to be an import twin (the pod already holds the original). Each is removed, with the
+   * same pairing check as any removal, when the mirror next opens the store; one that could not be
+   * removed stays listed and is tried again. Canonical addresses.
+   */
+  strayCopies?: string[];
 }
 export type AccountStatePatch = Partial<Omit<AccountState, 'baseline'>>;
 
@@ -574,6 +587,22 @@ export function createMemoryMirrorJournal(): MirrorJournal {
   };
 }
 
+/** Lists a pod copy no record wants any more (see `AccountState.strayCopies`). Not atomic across windows: a lost entry only leaves a copy on the pod. */
+export async function noteStrayCopy(journal: MirrorJournal, account: MirrorAccount, url: string): Promise<void> {
+  const key = canonicalUrl(url);
+  const listed = (await journal.getAccountState(account))?.strayCopies ?? [];
+  if (!listed.includes(key)) await journal.updateAccountState(account, { strayCopies: [...listed, key] });
+}
+
+/** Takes a pod copy off the stray list: it was removed, or the pod no longer has it. */
+export async function forgetStrayCopy(journal: MirrorJournal, account: MirrorAccount, url: string): Promise<void> {
+  const key = canonicalUrl(url);
+  const listed = (await journal.getAccountState(account))?.strayCopies ?? [];
+  if (!listed.includes(key)) return;
+  const rest = listed.filter((entry) => entry !== key);
+  await journal.updateAccountState(account, { strayCopies: rest.length > 0 ? rest : undefined });
+}
+
 /**
  * Records that the hosted item `token` is the twin of the pod item at `descriptionUrl`, so the
  * mirror treats it as already saved there. The import entry (carrying the token) is written first;
@@ -608,8 +637,14 @@ export async function recordImportTwin(
     createdAt: now,
     updatedAt: now,
   };
-  const { created } = await journal.create(fresh);
+  const { created, record: prior } = await journal.create(fresh);
   if (created) return;
+  // The mirror had already copied this hosted item to the pod (the bytes could not be matched to the
+  // intent in time): that copy is not wanted now that the item is the original's twin. It is listed
+  // for the mirror's removal, which checks first that no other record pairs with it.
+  if (!prior.twin && prior.descriptionUrl && canonicalUrl(prior.descriptionUrl) !== canonicalUrl(twin.descriptionUrl)) {
+    await noteStrayCopy(journal, account, prior.descriptionUrl);
+  }
   await journal.update(
     account,
     twin.token,
@@ -624,6 +659,15 @@ export async function recordImportTwin(
       nextAttemptAt: undefined,
       repeats: undefined,
       thumbnailTemplate: undefined,
+      // Fields that belonged to the mirror's own copy.
+      thumbnailAttempts: undefined,
+      thumbnailNextAt: undefined,
+      lastDescriptionUrl: undefined,
+      goneFromArtcraft: undefined,
+      twinOriginalMissing: undefined,
+      // The pod item is the person's own original: ArtCraft never renames it, so nothing is owed to it.
+      edit: undefined,
+      writtenName: undefined,
     },
     now,
   );

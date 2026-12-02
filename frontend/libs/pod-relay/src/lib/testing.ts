@@ -69,8 +69,9 @@ export function memoryJournal() {
       const k = key(a, entry.sha256);
       // One idempotency token per intent; a done entry is never replaced.
       if (!uuids.has(k)) uuids.set(k, `uuid-${uuids.size + 1}`);
+      const created = entries.get(k) === undefined;
       if (entries.get(k)?.state !== 'done') entries.set(k, { state: 'uploading', descriptionUrl: entry.descriptionUrl });
-      return { uuid: uuids.get(k) as string };
+      return { uuid: uuids.get(k) as string, created };
     },
     async complete(a, entry) {
       log.push(`complete:${a.username}`);
