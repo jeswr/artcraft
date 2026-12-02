@@ -62,9 +62,12 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
   const relayJournal: RelayJournal = {
     async find(account, sha256) {
       const entry = await journal.getImport(mirrorAccount(account), sha256);
-      if (entry) return { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      if (entry?.state === "done") return { state: entry.state, descriptionUrl: entry.descriptionUrl, ...(entry.token ? { token: entry.token } : {}) };
+      // An open (or stale) intent for the same bytes does not hide a copy the mirror already made: that
+      // hosted item is the answer, as `importedDescriptions` already says.
       const copy = (await mirrored(account)).find((row) => row.sha256 === sha256);
-      return copy && { state: "done", descriptionUrl: copy.descriptionUrl as string, token: copy.token };
+      if (copy) return { state: "done", descriptionUrl: copy.descriptionUrl as string, token: copy.token };
+      return entry && { state: entry.state, descriptionUrl: entry.descriptionUrl };
     },
     async begin(account, { sha256, descriptionUrl }) {
       const now = Date.now();

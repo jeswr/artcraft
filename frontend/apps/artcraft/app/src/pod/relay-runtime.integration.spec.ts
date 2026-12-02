@@ -333,6 +333,20 @@ describe("an item the mirror already copied from the hosted library", () => {
     expect(hosted.upload.UploadImage).toHaveBeenCalledTimes(1);
   });
 
+  it("returns the mirrored copy, uploading nothing, even with a stale intent for the same bytes (review N9)", async () => {
+    const hosted = hostedWorld();
+    const journal = createMemoryMirrorJournal();
+    await mirroredCopy(journal, hosted);
+    const old = Date.now() - 3 * 24 * 60 * 60_000;
+    await journal.putImport({ ...account, sha256: await sha(png(1)), descriptionUrl: podAssetDescriptionUrl(byName("Fox").ref), state: "uploading", uuid: "u-old", createdAt: old, updatedAt: old });
+    const { relay } = await relayFor(hosted, journal);
+    expect(await relay.imported(byName("Fox"))).toBe(true);
+    const confirm = vi.fn(() => true);
+    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png" } });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
+  });
+
   it("does not count a copy the mirror has flagged as gone from ArtCraft", async () => {
     const hosted = hostedWorld();
     const journal = createMemoryMirrorJournal();
