@@ -55,6 +55,8 @@ interface Shared {
   stage: ImportStage | null;
   /** The upload request has been handed to the hosted client: cancelling can no longer promise nothing was sent. */
   sent: boolean;
+  /** The hosted side answered the upload with its token: the file IS there. */
+  uploaded: boolean;
 }
 
 /**
@@ -169,6 +171,8 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     const afterConfirm = stop();
     if (afterConfirm) return afterConfirm;
     if (!yes) return fail('declined');
+    // Nothing is sent yet: the run may wait here for another window importing the same file.
+    stage('starting');
 
     const upload = async (): Promise<RelayResult<HostedItem>> => {
       // Cancelled, signed out or switched account while waiting for the lock: stop before touching the
@@ -200,6 +204,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       const uploaded = await send.call(ports.hosted, { blob: bytes, fileName: `pod-item${sniffed.extension}`, title, uuid, signal });
       // Past this point the file may be on ArtCraft's servers: the twin is recorded whatever happens next.
       if (!uploaded.ok) return fail(signal.aborted ? 'upload-may-finish' : 'upload-failed'); // the intent stays: a half-sent upload is still recognised by its bytes
+      shared.uploaded = true;
       try {
         stage('recording');
         try {
@@ -243,11 +248,14 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
           stageListeners: new Set(),
           stage: null,
           sent: false,
+          uploaded: false,
           // Filled just below: `run` needs the object it belongs to.
           promise: undefined as unknown as Promise<RelayResult<HostedItem>>,
         };
         (created as { promise: Promise<RelayResult<HostedItem>> }).promise = run(asset, account, options, created)
-          .catch((): RelayResult<HostedItem> => fail(created.sent ? 'uploaded-unconfirmed' : 'read-failed'))
+          // Only a failure while the file was being read is a read failure; one before the upload went out
+          // (the lock, a journal adapter bug) is ArtCraft's own, and nothing was sent.
+          .catch((): RelayResult<HostedItem> => fail(created.sent ? 'uploaded-unconfirmed' : created.stage === 'reading' ? 'read-failed' : 'unexpected'))
           .finally(() => {
             if (running.get(key) === created) running.delete(key);
           });
@@ -277,7 +285,8 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
             mine.controller.abort();
             if (running.get(key) === mine) running.delete(key);
           }
-          finish(fail(mine.sent ? 'upload-may-finish' : 'aborted'));
+          // Once the hosted side has answered with a token the file is there: not "may still arrive".
+          finish(fail(mine.uploaded ? 'uploaded-unconfirmed' : mine.sent ? 'upload-may-finish' : 'aborted'));
         };
         options.signal?.addEventListener('abort', onAbort, { once: true });
         void mine.promise.then((result) => {

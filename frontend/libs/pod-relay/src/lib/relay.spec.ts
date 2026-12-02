@@ -288,6 +288,43 @@ describe('importing a pod item into the hosted library', () => {
       expect([...w.journal.entries.values()].map((entry) => entry.state)).toEqual(['uploading']);
     });
 
+    it('does not say the file "may still arrive" when it was cancelled after the upload had been answered (review N8)', async () => {
+      const { w, relay } = setup();
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      const complete = w.journal.complete.bind(w.journal);
+      w.journal.complete = async (account, entry) => {
+        await gate;
+        return complete(account, entry);
+      };
+      const controller = new AbortController();
+      const stages: string[] = [];
+      const pending = relay.import(podItem(1), { ...yes, signal: controller.signal, onStage: (stage) => stages.push(stage) });
+      await vi.waitFor(() => expect(stages).toContain('recording'));
+      controller.abort();
+      expect(await pending).toEqual({ ok: false, error: 'uploaded-unconfirmed' });
+      open();
+    });
+
+    it('reports a failure of its own before anything was sent as unexpected, not as a pod read failure (review N11)', async () => {
+      const { w, relay } = setup();
+      w.ports.lock = async () => {
+        throw new Error('locks unavailable');
+      };
+      const result = await relay.import(podItem(1), yes);
+      expect(result).toEqual({ ok: false, error: 'unexpected' });
+      expect(describeError('unexpected')).toMatch(/Nothing was uploaded/);
+      expect(describeError('unexpected')).not.toMatch(/pod/);
+      expect(w.uploads).toHaveLength(0);
+    });
+
+    it('says it is getting ready, not uploading, between yes and the upload', async () => {
+      const { relay } = setup();
+      const stages: string[] = [];
+      await relay.import(podItem(1), { ...yes, onStage: (stage) => stages.push(stage) });
+      expect(stages).toEqual(['reading', 'checking', 'confirming', 'starting', 'uploading', 'recording']);
+    });
+
     it('starts a fresh run when the person tries again after cancelling, instead of joining the cancelled one', async () => {
       const { w, relay } = setup();
       let release!: () => void;

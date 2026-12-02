@@ -15,6 +15,7 @@ import type { PodReadErrorKind } from '@storyteller/pod-gallery/relay';
  * - `upload-failed`: ArtCraft did not confirm the upload (a refusal or a lost answer); nothing is known to have arrived.
  * - `upload-may-finish`: the upload was cancelled after it had started; it may still have reached ArtCraft.
  * - `uploaded-unconfirmed`: the file WAS uploaded, and something after that did not finish.
+ * - `unexpected`: something in ArtCraft failed before anything was sent (not a read of the pod).
  */
 export type RelayErrorKind =
   | 'declined'
@@ -33,7 +34,8 @@ export type RelayErrorKind =
   | 'upload-failed'
   | 'upload-may-finish'
   | 'uploaded-unconfirmed'
-  | 'hosted-unavailable';
+  | 'hosted-unavailable'
+  | 'unexpected';
 
 export type RelayResult<T> = { ok: true; value: T } | { ok: false; error: RelayErrorKind };
 
@@ -43,8 +45,13 @@ export interface HostedItem {
   url: string;
 }
 
-/** Where an import has got to. `confirm` is the person's turn; nothing is uploaded before it answers yes. */
-export type ImportStage = 'reading' | 'checking' | 'confirming' | 'uploading' | 'recording';
+/**
+ * Where an import has got to. `confirm` is the person's turn; nothing is uploaded before it answers yes.
+ * `starting`: the person said yes and nothing has been sent yet (the run may be waiting for another
+ * window that is importing the same file). `uploading` begins once the intent is written, just before
+ * the request goes out.
+ */
+export type ImportStage = 'reading' | 'checking' | 'confirming' | 'starting' | 'uploading' | 'recording';
 
 /** What will be sent to ArtCraft's servers, shown to the person before the first upload. */
 export interface ImportPreview {

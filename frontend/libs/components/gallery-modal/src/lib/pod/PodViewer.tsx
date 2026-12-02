@@ -57,7 +57,8 @@ export function PodViewer({
   announce?: (text: string) => void;
 }) {
   const [detail, setDetail] = useState(asset);
-  const importer = usePodImport(detail, onImported);
+  // An upload ended by closing this view is spoken through the panel's live region, which outlives it.
+  const importer = usePodImport(detail, onImported, announce);
   // Escape answers a question being asked ("no") before it closes the view.
   const importerRef = useRef(importer);
   importerRef.current = importer;

@@ -33,6 +33,7 @@ export const STAGE_TEXT: Record<ImportStage, string> = {
   reading: 'Reading the file from your pod',
   checking: 'Checking the file',
   confirming: 'Waiting for your answer',
+  starting: 'Getting ready to upload',
   uploading: 'Uploading to ArtCraft',
   recording: 'Finishing up',
 };
@@ -59,6 +60,7 @@ export const ERROR_TEXT: Record<RelayErrorKind, string> = {
   'upload-may-finish': 'The upload had already started when it was cancelled, so the file may still arrive. If it does, it will show in your ArtCraft library.',
   'uploaded-unconfirmed': 'The file was uploaded to ArtCraft, but ArtCraft could not finish confirming it here. It should show in your ArtCraft library.',
   'hosted-unavailable': "ArtCraft's servers could not be reached to check an earlier upload. Nothing new was uploaded. Try again in a moment.",
+  unexpected: 'Something went wrong in ArtCraft before the upload started. Nothing was uploaded. Try again.',
 };
 
 export const describeError = (kind: RelayErrorKind): string => ERROR_TEXT[kind];
