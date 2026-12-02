@@ -642,14 +642,17 @@ export class PodMirror {
   }
 
   /**
-   * A journal row this running mirror does not hold yet: one written by another writer since it
-   * started, such as the import twin the relay records (`recordImportTwin`). It is taken into memory
-   * as a start would load it, so it counts now and not only after a restart (webview R8-3: an imported
-   * item's bytes ARE on the pod, the original, so it counts as saved). False when there is no row.
+   * A journal row this running mirror does not hold yet, met by a walk: one written by another writer
+   * since it started. True when there is a row (the walk skips the token), false when there is none.
+   * Only an import twin the relay recorded (`recordImportTwin`) is taken into memory, as a start would
+   * load it, so it counts now and not only after a restart (webview R8-3: an imported item's bytes ARE
+   * on the pod, the original, so it counts as saved). Any other row is another window's mirror's work
+   * and is left to it, so two windows do not both copy the item. Nothing is loaded once the account
+   * is being forgotten.
    */
   private loadRow(record: JournalRecord | undefined): boolean {
     if (!record) return false;
-    if (this.records.has(record.token)) return true;
+    if (this.forgotten || !record.twin || this.records.has(record.token)) return true;
     this.records.set(record.token, record);
     this.states.set(record.token, stateFromRecord(record));
     this.index(record);

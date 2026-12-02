@@ -135,6 +135,20 @@ describe('an item imported from the pod', () => {
     expect(next.summary().counts.saved).toBe(running);
   });
 
+  it('leaves a row another window\'s mirror is working on to that mirror when its walk meets it (F3)', async () => {
+    const t = setup([hostedFile(1)]);
+    await t.mirror.start();
+    await settle(t.mirror);
+    const before = t.store.puts.length;
+    t.appear(2, JUST_UPLOADED);
+    // Another window admitted item 2 and is copying it: a pending row, not a twin.
+    await t.journal.create({ ...JOURNAL_ACCOUNT, token: hostedFile(2).token, state: 'pending', attempts: 0, createdAt: NOW, updatedAt: NOW });
+    await t.mirror.reconcile();
+    await settle(t.mirror);
+    expect(t.store.puts).toHaveLength(before);
+    expect(t.mirror.stateOf(hostedFile(2).token)).toBeUndefined();
+  });
+
   it('counts a twin the relay recorded while "copy my existing library" walks (webview R8-3)', async () => {
     const t = setup([hostedFile(1), hostedFile(2)]);
     await t.mirror.start();
