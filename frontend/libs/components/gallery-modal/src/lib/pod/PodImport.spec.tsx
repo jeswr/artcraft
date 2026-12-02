@@ -102,6 +102,9 @@ describe("adding a pod item to the ArtCraft library", () => {
     await act(async () => fake.finish({ ok: true, value: { mediaToken: "m_1", url: "https://cdn.example/m_1" } }));
     await waitFor(() => expect(within(dialog).getByTestId("pod-imported").textContent).toBe("In your ArtCraft library"));
     expect(announced()).toMatch(/Added to your ArtCraft library/);
+    // Uploads are hidden from the gallery's default view: the text says where it is, not that it shows (review R8-2).
+    expect(announced()).toMatch(/Uploaded/);
+    expect(announced()).not.toMatch(/now shows/);
     expect(within(dialog).queryByRole("button", { name: "Add to ArtCraft library" })).toBeNull();
     expect(onImported).toHaveBeenCalledTimes(1);
   });
