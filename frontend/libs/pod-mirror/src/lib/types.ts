@@ -132,6 +132,11 @@ export type ItemState =
       update?: 'updating';
       /** The change could not be written and waits for the person (`retry`). `update` is then unset. */
       updateFailed?: FailureReason;
+      /**
+       * An item added FROM the pod ("Add to ArtCraft library") whose pod original the pod check found
+       * gone. Only reported: ArtCraft neither copies it back nor deletes anything for it.
+       */
+      originalMissing?: true;
     }
   | { kind: 'failed'; reason: FailureReason; attempts: number }
   | { kind: 'skipped'; reason: SkipReason }

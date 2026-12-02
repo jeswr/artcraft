@@ -2388,6 +2388,7 @@ function stateFromRecord(record: JournalRecord): ItemState {
         thumbnail: record.thumbnail ?? 'none',
         ...(record.edit && !record.edit.failed ? { update: 'updating' as const } : {}),
         ...(record.edit?.failed ? { updateFailed: record.edit.failed } : {}),
+        ...(record.twin && record.twinOriginalMissing ? { originalMissing: true as const } : {}),
       };
     case 'failed':
       return { kind: 'failed', reason: (record.lastError as FailureReason) ?? 'unexpected', attempts: record.attempts };

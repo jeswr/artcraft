@@ -66,6 +66,8 @@ const PAUSES: Record<PauseReason, string> = {
 export function describePodState(state: ItemState, paused: PauseReason | null = null): PodStateText {
   switch (state.kind) {
     case 'saved':
+      // An item added from the pod whose pod item is gone: only this ArtCraft copy is left. Nothing to retry.
+      if (state.originalMissing) return { label: 'Not in your pod any more: the pod item this was added from is gone. ArtCraft keeps this copy.', tone: 'muted', retryable: false };
       // A change that was deliberately not copied is information, not a problem, and a retry changes nothing.
       if (state.updateFailed && UPDATE_LEFT_ALONE.has(state.updateFailed)) return { label: `Saved to pod; the change was not copied: ${UPDATE_FAILURES[state.updateFailed]}`, tone: 'muted', retryable: false };
       if (state.updateFailed) return { label: `Saved to pod, but the change was not: ${UPDATE_FAILURES[state.updateFailed]}`, tone: 'problem', retryable: true };

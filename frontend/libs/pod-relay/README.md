@@ -42,4 +42,5 @@ Limits worth knowing:
 - The pod item stays the person's own original: a rename of the imported item in ArtCraft changes
   only the hosted copy and is never written back to the pod (see the pod-mirror README, write-back).
 - Twins are included in the mirror's pod check as flag-only (`twinOriginalMissing`); they are never
-  copied back or deleted.
+  copied back or deleted. A flagged one is shown on the item's pod badge and status line ("Not in your
+  pod any more: the pod item this was added from is gone", `ItemState.originalMissing`).

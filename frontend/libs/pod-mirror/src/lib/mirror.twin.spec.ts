@@ -291,6 +291,12 @@ describe('an item imported from the pod', () => {
     expect(t.store.puts).toHaveLength(0);
     expect(t.store.removed).toEqual([]);
     expect(await t.journal.get(JOURNAL_ACCOUNT, hostedFile(2).token)).toMatchObject({ state: 'saved', twin: true, twinOriginalMissing: true });
+    // Shown, not only journalled (review N6); and cleared once the pod has it again.
+    expect(t.mirror.stateOf(hostedFile(2).token)).toMatchObject({ kind: 'saved', originalMissing: true });
+    t.store.missing.delete(POD_ITEM);
+    await t.mirror.verify(true, 0);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(hostedFile(2).token)).not.toHaveProperty('originalMissing');
   });
 
   it('writes no twin when there is no intent for it (the account was forgotten meanwhile)', async () => {

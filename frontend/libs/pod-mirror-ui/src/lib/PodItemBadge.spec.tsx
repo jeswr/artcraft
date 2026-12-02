@@ -71,6 +71,21 @@ describe('PodItemBadge', () => {
     expect(fake.retry).toHaveBeenCalledWith('m_1');
   });
 
+  it('says when the pod item an added item came from is gone, instead of "Saved to pod" (review N6)', () => {
+    const fake = fakeView({ m_1: { kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', originalMissing: true } });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <PodItemBadge token="m_1" />
+        <PodItemStatusRow token="m_1" />
+      </PodMirrorViewProvider>,
+    );
+    const badge = screen.getByRole('img', { name: /^Not in your pod any more: the pod item this was added from is gone/ });
+    expect(badge).toBeTruthy();
+    expect(screen.getByTestId('pod-item-status').textContent).toMatch(/Not in your pod any more/);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText('Saved to pod')).toBeNull();
+  });
+
   it('describes a change that was left alone as information, with no retry', () => {
     for (const reason of ['unsupported', 'shared-copy'] as const) {
       const text = describePodState({ kind: 'saved', descriptionUrl: 'x', thumbnail: 'none', updateFailed: reason });
