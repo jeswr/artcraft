@@ -29,6 +29,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/**
+ * The in-memory provider builds its responses with `new Response`, so they carry no final URL. The
+ * platform `fetch` the app hands pod-auth always does, and pod-auth (since SDK #677's merged form)
+ * refuses a response without one when it did not ask to follow redirects, so the stub sets it as
+ * the platform would for a response that was not redirected.
+ */
+function withFinalUrl(response: Response, url: string): Response {
+  if (response.url === "") Object.defineProperty(response, "url", { value: url });
+  return response;
+}
+
 /** `listed`: the window has the app's origin gate, listing the sign-in server, ArtCraft's identity document, the profile and the pod (as a real pod window would after approval). */
 async function connected({ listed = false }: { listed?: boolean } = {}) {
   const op = createMockOp({ requireInteraction: true, refreshTokens: true });
@@ -36,9 +47,9 @@ async function connected({ listed = false }: { listed?: boolean } = {}) {
     const request = new Request(input, init);
     if (request.url === config.clientId) {
       const document = await (await op.fetch(op.clientId)).json();
-      return Response.json({ ...document, client_id: config.clientId, application_type: "native", redirect_uris: [config.redirectUri] });
+      return withFinalUrl(Response.json({ ...document, client_id: config.clientId, application_type: "native", redirect_uris: [config.redirectUri] }), request.url);
     }
-    return op.fetch(request);
+    return withFinalUrl(await op.fetch(request), request.url);
   });
   let listener: ((urls: string[]) => void) | null = null;
   const opened: string[] = [];
