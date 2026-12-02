@@ -116,17 +116,11 @@ export function PodImportAction({ importer, announce }: { importer: PodImport; a
           {state.added ? SUCCESS_TEXT : ALREADY_TEXT}
         </p>
       )}
+      {/* No separate "Try again": "Add to ArtCraft library" above is the one control that starts it again. */}
       {state.status === "error" && (
-        <>
-          <p ref={setStatus} tabIndex={-1} data-testid="pod-import-error">
-            {ERROR_TEXT[state.error]}
-          </p>
-          {!imported && (
-            <button type="button" onClick={start} className="self-start text-xs text-blue-300 underline hover:text-blue-200">
-              Try again
-            </button>
-          )}
-        </>
+        <p ref={setStatus} tabIndex={-1} data-testid="pod-import-error">
+          {ERROR_TEXT[state.error]}
+        </p>
       )}
     </div>
   );

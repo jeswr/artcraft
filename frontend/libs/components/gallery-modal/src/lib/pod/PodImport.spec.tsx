@@ -127,7 +127,21 @@ describe("adding a pod item to the ArtCraft library", () => {
     const text = await within(dialog).findByTestId("pod-import-error");
     expect(text.textContent).toMatch(/did not confirm the upload/);
     expect(announced()).toBe(text.textContent);
-    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+    // One control starts it again, not two for the same action (webview R8-4).
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.relay.import).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers one action, not two, after the person says no (webview R8-4)", async () => {
+    const fake = fakeRelay();
+    mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { relay: fake.relay });
+    const dialog = await openItem("Item 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to ArtCraft library" }));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    await act(async () => fake.finish({ ok: false, error: "declined" }));
+    expect((await within(dialog).findByTestId("pod-import-error")).textContent).toBe("Nothing was uploaded.");
+    expect(within(dialog).getAllByRole("button", { name: /Add to ArtCraft library|Try again/ })).toHaveLength(1);
   });
 
   it("ends an import that is still running when the viewer is closed", async () => {
