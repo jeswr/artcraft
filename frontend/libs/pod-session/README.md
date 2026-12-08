@@ -251,7 +251,10 @@ and only accepting it runs `register_appimage_deep_link` (`crates/desktop/artcra
 calls the deep-link plugin's `register`, which writes `~/.local/share/applications/artcraft-handler.desktop`
 with `Exec` set to the AppImage file and runs `xdg-mime` and `update-desktop-database`. The
 plugin quotes that path, which xdg-open without a desktop environment cannot run, so when the path
-needs no quoting the app rewrites it bare (`unquote_handler_exec`; the dev registration too). Nothing is
+needs no quoting the app rewrites it bare (`unquote_handler_exec`; the dev registration too, and
+an existing handler on the next enter). An AppImage kept under a path with spaces or other
+characters that need quoting still cannot finish sign-in through xdg-open without a desktop
+environment; GNOME, KDE and other desktops' openers handle the quoted form. Nothing is
 registered at start, by a dev identifier's rules, or outside an AppImage. Each enter checks the
 handler again, so an AppImage that was moved is pointed at its new place; a moved AppImage that is
 still in pod mode needs a leave and enter (or AppImageLauncher) before "sign in again" works.

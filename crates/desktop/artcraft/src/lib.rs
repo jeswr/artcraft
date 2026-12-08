@@ -399,6 +399,8 @@ fn register_dev_deep_links(app: &tauri::AppHandle) {
   // and every checkout's dev binary has the same name, so a registration left by another build
   // would be kept for ever. Register again unless the file points at THIS binary.
   if links.is_registered(&identifier).unwrap_or(false) && registered_command_is_this_binary(app) {
+    // A handler written before the quotes were dropped still needs it.
+    unquote_handler_exec(app);
     return;
   }
   match links.register(&identifier) {
@@ -421,6 +423,8 @@ pub fn register_appimage_deep_link(app: &tauri::AppHandle) {
   let identifier = app.config().identifier.clone();
   let links = app.deep_link();
   if links.is_registered(&identifier).unwrap_or(false) && registered_command_is_this_binary(app) {
+    // A handler written before the quotes were dropped still needs it.
+    unquote_handler_exec(app);
     return;
   }
   match links.register(&identifier) {
@@ -451,13 +455,20 @@ mode also adds a link handler for ArtCraft to your user account (a file in \
 /// the binary. Windows' check already compares the full path, so there it is always true.
 #[cfg(target_os = "linux")]
 fn registered_command_is_this_binary(app: &tauri::AppHandle) -> bool {
+  let Some((file, program)) = handler_file_and_program(app) else { return false };
+  std::fs::read_to_string(file).is_ok_and(|text| desktop_exec_matches(&text, &program))
+}
+
+/// The handler file the plugin writes on Linux (named after the binary) and the program its
+/// `Exec` starts: the AppImage file when there is one, otherwise the binary.
+#[cfg(target_os = "linux")]
+fn handler_file_and_program(app: &tauri::AppHandle) -> Option<(std::path::PathBuf, String)> {
   use tauri::Manager;
-  let Ok(exe) = tauri::utils::platform::current_exe() else { return false };
-  let Some(name) = exe.file_name() else { return false };
-  let Ok(dir) = app.path().data_dir() else { return false };
-  let target = app.env().appimage.unwrap_or_else(|| exe.clone().into_os_string());
-  let file = dir.join("applications").join(format!("{}-handler.desktop", name.to_string_lossy()));
-  std::fs::read_to_string(file).is_ok_and(|text| desktop_exec_matches(&text, &target.to_string_lossy()))
+  let exe = tauri::utils::platform::current_exe().ok()?;
+  let name = exe.file_name()?.to_string_lossy().to_string();
+  let dir = app.path().data_dir().ok()?;
+  let program = app.env().appimage.unwrap_or_else(|| exe.clone().into_os_string());
+  Some((dir.join("applications").join(format!("{name}-handler.desktop")), program.to_string_lossy().to_string()))
 }
 
 #[cfg(windows)]
@@ -479,17 +490,14 @@ fn desktop_exec_matches(desktop_file: &str, exe: &str) -> bool {
 /// which every opener reads the same way. A path with spaces or shell characters keeps the quotes.
 #[cfg(target_os = "linux")]
 fn unquote_handler_exec(app: &tauri::AppHandle) {
-  use tauri::Manager;
-  let Ok(exe) = tauri::utils::platform::current_exe() else { return };
-  let Some(name) = exe.file_name() else { return };
-  let Ok(dir) = app.path().data_dir() else { return };
-  let target = app.env().appimage.unwrap_or_else(|| exe.clone().into_os_string());
-  let file = dir.join("applications").join(format!("{}-handler.desktop", name.to_string_lossy()));
+  let Some((file, program)) = handler_file_and_program(app) else { return };
   let Ok(text) = std::fs::read_to_string(&file) else { return };
-  if let Some(bare) = unquoted_exec(&text, &target.to_string_lossy()) {
-    if let Err(err) = std::fs::write(&file, bare) {
-      warn!("Could not simplify the link handler's command line: {err}");
-    }
+  let Some(bare) = unquoted_exec(&text, &program) else { return };
+  // Written beside it and renamed over it, so an opener never reads half a file.
+  let staged = file.with_extension("desktop.tmp");
+  if let Err(err) = std::fs::write(&staged, bare).and_then(|()| std::fs::rename(&staged, &file)) {
+    let _ = std::fs::remove_file(&staged);
+    warn!("Could not simplify the link handler's command line: {err}");
   }
 }
 
@@ -538,7 +546,7 @@ mod deep_link_tests {
     assert!(bare.contains(&format!("\nExec={app} %u\n")) && !bare.contains('"'));
     assert!(bare.contains("MimeType=") && bare.ends_with('\n'));
     assert!(desktop_exec_matches(&bare, app));
-    for odd in ["/home/a/My Apps/ArtCraft.AppImage", "/home/a/$x.AppImage", "/home/a/a\"b"] {
+    for odd in ["/home/a/My Apps/ArtCraft.AppImage", "/home/a/$x.AppImage", "/home/a/a\"b", "/home/a/100%.AppImage"] {
       let file = format!("[Desktop Entry]\nExec=\"{odd}\" %u\n");
       assert_eq!(unquoted_exec(&file, odd), None, "{odd}");
     }
