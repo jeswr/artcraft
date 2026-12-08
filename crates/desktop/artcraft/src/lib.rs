@@ -99,7 +99,7 @@ use crate::services::worldlabs::commands::worldlabs_open_login_command::worldlab
 use crate::services::worldlabs::commands::worldlabs_receive_bearer_command::worldlabs_receive_bearer_command;
 use crate::services::worldlabs::state::worldlabs_bearer_bridge::WorldlabsBearerBridge;
 use crate::services::worldlabs::state::worldlabs_credential_manager::WorldlabsCredentialManager;
-use log::{error, warn};
+use log::{error, info, warn};
 
 use crate::core::state::artcraft_usage_tracker::artcraft_usage_tracker::ArtcraftUsageTracker;
 use tauri_plugin_dialog;
@@ -385,8 +385,8 @@ fn is_dev_identifier(identifier: &str) -> bool {
 /// identifier registers, and only its own scheme, so a debug binary built from the release config
 /// never takes over an installed release build's `ai.artcraft.app`. `is_registered` is asked
 /// first (and the handler file must name this very binary) so the two tools are not run at every
-/// start. The release AppImage is deliberately not
-/// registered here: see `frontend/libs/pod-session/README.md`, "Deep links".
+/// start. A release AppImage registers only when the person enters pod mode (see
+/// `register_appimage_deep_link`), never at start.
 #[cfg(any(windows, target_os = "linux"))]
 fn register_dev_deep_links(app: &tauri::AppHandle) {
   use tauri_plugin_deep_link::DeepLinkExt;
@@ -406,16 +406,54 @@ fn register_dev_deep_links(app: &tauri::AppHandle) {
   }
 }
 
-/// Whether the handler file the plugin wrote on Linux names the running binary. Windows' check
-/// already compares the full path, so there it is always true.
+/// A release AppImage is not installed, so the OS has no handler for the sign-in callback and
+/// sign-in would never finish. Called when the person accepts the enter-pod-mode dialog, which
+/// told them this happens (`APPIMAGE_ENTER_NOTE`): the plugin writes a per-user handler file that
+/// starts this AppImage file. Asked again on every enter, so an AppImage that was moved points
+/// the handler at its new place. Does nothing outside an AppImage or for a dev identifier.
+#[cfg(target_os = "linux")]
+pub fn register_appimage_deep_link(app: &tauri::AppHandle) {
+  use tauri_plugin_deep_link::DeepLinkExt;
+  if !is_appimage_release(app) {
+    return;
+  }
+  let identifier = app.config().identifier.clone();
+  let links = app.deep_link();
+  if links.is_registered(&identifier).unwrap_or(false) && registered_command_is_this_binary(app) {
+    return;
+  }
+  match links.register(&identifier) {
+    Ok(()) => info!("Registered {identifier}: links for the current user so pod sign-in can finish"),
+    Err(err) => warn!("Could not register the sign-in link for this AppImage: {err}"),
+  }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn register_appimage_deep_link(_app: &tauri::AppHandle) {}
+
+/// Whether this run is a release build started from an AppImage file.
+pub fn is_appimage_release(app: &tauri::AppHandle) -> bool {
+  cfg!(target_os = "linux") && app.env().appimage.is_some() && !is_dev_identifier(&app.config().identifier)
+}
+
+/// What the enter-pod-mode dialog adds in an AppImage, before `register_appimage_deep_link` runs.
+pub const APPIMAGE_ENTER_NOTE: &str = "This copy of ArtCraft runs from an AppImage, which your \
+desktop does not know how to reopen. So that your browser can hand the sign-in back, entering pod \
+mode also adds a link handler for ArtCraft to your user account (a file in \
+~/.local/share/applications). Deleting that file undoes it.";
+
+/// Whether the handler file the plugin wrote on Linux names the running program: the AppImage
+/// file when there is one (the plugin writes that, not the binary inside the mount), otherwise
+/// the binary. Windows' check already compares the full path, so there it is always true.
 #[cfg(target_os = "linux")]
 fn registered_command_is_this_binary(app: &tauri::AppHandle) -> bool {
   use tauri::Manager;
   let Ok(exe) = tauri::utils::platform::current_exe() else { return false };
   let Some(name) = exe.file_name() else { return false };
   let Ok(dir) = app.path().data_dir() else { return false };
+  let target = app.env().appimage.unwrap_or_else(|| exe.clone().into_os_string());
   let file = dir.join("applications").join(format!("{}-handler.desktop", name.to_string_lossy()));
-  std::fs::read_to_string(file).is_ok_and(|text| desktop_exec_matches(&text, &exe.to_string_lossy()))
+  std::fs::read_to_string(file).is_ok_and(|text| desktop_exec_matches(&text, &target.to_string_lossy()))
 }
 
 #[cfg(windows)]
