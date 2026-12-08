@@ -243,11 +243,20 @@ callback). It writes a `.desktop` file or a registry key naming the current bina
 removes it: delete `~/.local/share/applications/<binary>-handler.desktop` (Linux) or
 `HKCU\Software\Classes\ai.artcraft.app.dev` (Windows) to undo it.
 
-**A release AppImage is not registered, so sign-in cannot complete there.** An AppImage is not
-installed, so no handler exists. This is a question for the ArtCraft maintainers; the options
-are: register at run time when `app.env().appimage.is_some()` (the plugin documents
-`register_all` for AppImages that were not integrated; it writes a per-user `.desktop` file
-that goes stale when the file moves, needs `xdg-mime` and `update-desktop-database`, and is a
-change to the person's desktop that they should be told about); require AppImageLauncher or
-similar integration and say so; or ship the `.deb`/`.rpm`, whose installers register the scheme.
-Nothing is done silently here.
+**A release AppImage registers the sign-in link when pod mode is entered.** An AppImage is not
+installed, so the OS has no handler for `ai.artcraft.app:` and the callback would never reach the
+app. In a release AppImage (`app.env().appimage` set, identifier not `.dev`) the "Enter Solid pod
+mode" dialog gains a paragraph saying that entering also adds a link handler for the current user,
+and only accepting it runs `register_appimage_deep_link` (`crates/desktop/artcraft/src/lib.rs`). That
+calls the deep-link plugin's `register`, which writes `~/.local/share/applications/artcraft-handler.desktop`
+with `Exec` set to the AppImage file and runs `xdg-mime` and `update-desktop-database`. The
+plugin quotes that path, which xdg-open without a desktop environment cannot run, so when the path
+needs no quoting the app rewrites it bare (`unquote_handler_exec`; the dev registration too, and
+an existing handler on the next enter). An AppImage kept under a path with spaces or other
+characters that need quoting still cannot finish sign-in through xdg-open without a desktop
+environment; GNOME, KDE and other desktops' openers handle the quoted form. Nothing is
+registered at start, by a dev identifier's rules, or outside an AppImage. Each enter checks the
+handler again, so an AppImage that was moved is pointed at its new place; a moved AppImage that is
+still in pod mode needs a leave and enter (or AppImageLauncher) before "sign in again" works.
+Deleting the handler file undoes it. The `.deb`/`.rpm` installers still register the scheme
+themselves. Maintainers may prefer AppImageLauncher or deb/rpm only; this is the fork's choice.

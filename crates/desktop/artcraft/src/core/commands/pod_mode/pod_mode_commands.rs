@@ -3,9 +3,10 @@
 //! an origin at most, never a credential, and answer only the main window.
 
 use crate::core::pod_mode::PodModeController;
+use crate::register_appimage_deep_link;
 use pod_mode::controller::{CommandError, Purpose, Reply};
 use serde_derive::Serialize;
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,7 +32,12 @@ pub async fn pod_mode_enter_command(
   controller: State<'_, PodModeController>,
   issuer: String,
 ) -> Result<Outcome, String> {
-  outcome(controller.enter(window.label(), &issuer).await)
+  let result = controller.enter(window.label(), &issuer).await;
+  // Accepting the dialog (which said so in an AppImage) is what lets the sign-in link be added.
+  if matches!(result, Ok(Reply::Applied)) {
+    register_appimage_deep_link(window.app_handle());
+  }
+  outcome(result)
 }
 
 #[tauri::command]
