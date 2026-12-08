@@ -1,5 +1,9 @@
 # Vendored Solid sign-in packages (placeholder)
 
+**Current state:** every tarball here is packed from plain Solid SDK `main` at `398313c`; see
+[Current vendored set](#current-vendored-set-re-vendor-at-main-398313c). The sections below
+describe earlier sets and are kept as history.
+
 These tarballs are a **placeholder** until the maintainers decide how ArtCraft consumes the
 `@jeswr` Solid packages (npm publishing is undecided). They are the packed output of five
 workspace packages of the Solid SDK monorepo (four are private there; `guarded-fetch` is a public package), branch `feat/desktop-auth`, commit
