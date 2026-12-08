@@ -401,8 +401,9 @@ fn register_dev_deep_links(app: &tauri::AppHandle) {
   if links.is_registered(&identifier).unwrap_or(false) && registered_command_is_this_binary(app) {
     return;
   }
-  if let Err(err) = links.register(&identifier) {
-    warn!("Could not register the dev URL scheme with the OS: {err}");
+  match links.register(&identifier) {
+    Ok(()) => unquote_handler_exec(app),
+    Err(err) => warn!("Could not register the dev URL scheme with the OS: {err}"),
   }
 }
 
@@ -423,7 +424,10 @@ pub fn register_appimage_deep_link(app: &tauri::AppHandle) {
     return;
   }
   match links.register(&identifier) {
-    Ok(()) => info!("Registered {identifier}: links for the current user so pod sign-in can finish"),
+    Ok(()) => {
+      unquote_handler_exec(app);
+      info!("Registered the {identifier} link handler for this user so pod sign-in can finish");
+    }
     Err(err) => warn!("Could not register the sign-in link for this AppImage: {err}"),
   }
 }
@@ -461,11 +465,52 @@ fn registered_command_is_this_binary(_app: &tauri::AppHandle) -> bool {
   true
 }
 
-/// The plugin writes `Exec="<binary>" %u`.
+/// The plugin writes `Exec="<program>" %u`; `unquote_handler_exec` may have dropped the quotes.
 #[cfg(any(test, target_os = "linux"))]
 fn desktop_exec_matches(desktop_file: &str, exe: &str) -> bool {
-  let wanted = format!("Exec=\"{exe}\" %u");
-  desktop_file.lines().any(|line| line.trim() == wanted)
+  let quoted = format!("Exec=\"{exe}\" %u");
+  let plain = format!("Exec={exe} %u");
+  desktop_file.lines().any(|line| line.trim() == quoted || line.trim() == plain)
+}
+
+/// xdg-open without a desktop environment (its generic mode, xdg-utils 1.1.3) runs the `Exec`
+/// line with the quotes kept as part of the program name, so the plugin's `Exec="<program>" %u`
+/// never starts and sign-in cannot finish there. When the path needs no quoting, write it bare,
+/// which every opener reads the same way. A path with spaces or shell characters keeps the quotes.
+#[cfg(target_os = "linux")]
+fn unquote_handler_exec(app: &tauri::AppHandle) {
+  use tauri::Manager;
+  let Ok(exe) = tauri::utils::platform::current_exe() else { return };
+  let Some(name) = exe.file_name() else { return };
+  let Ok(dir) = app.path().data_dir() else { return };
+  let target = app.env().appimage.unwrap_or_else(|| exe.clone().into_os_string());
+  let file = dir.join("applications").join(format!("{}-handler.desktop", name.to_string_lossy()));
+  let Ok(text) = std::fs::read_to_string(&file) else { return };
+  if let Some(bare) = unquoted_exec(&text, &target.to_string_lossy()) {
+    if let Err(err) = std::fs::write(&file, bare) {
+      warn!("Could not simplify the link handler's command line: {err}");
+    }
+  }
+}
+
+#[cfg(windows)]
+fn unquote_handler_exec(_app: &tauri::AppHandle) {}
+
+/// The handler file with `Exec="<program>" %u` written bare, or `None` when there is no such
+/// line or the path holds anything but plain path characters.
+#[cfg(any(test, target_os = "linux"))]
+fn unquoted_exec(desktop_file: &str, program: &str) -> Option<String> {
+  let plain = !program.is_empty()
+    && program.chars().all(|c| c.is_ascii_alphanumeric() || "/._+-".contains(c));
+  let quoted = format!("Exec=\"{program}\" %u");
+  if !plain || !desktop_file.lines().any(|line| line.trim() == quoted) {
+    return None;
+  }
+  let lines: Vec<String> = desktop_file
+    .lines()
+    .map(|line| if line.trim() == quoted { format!("Exec={program} %u") } else { line.to_string() })
+    .collect();
+  Some(lines.join("\n") + if desktop_file.ends_with('\n') { "\n" } else { "" })
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -473,7 +518,7 @@ fn register_dev_deep_links(_app: &tauri::AppHandle) {}
 
 #[cfg(test)]
 mod deep_link_tests {
-  use super::{desktop_exec_matches, is_dev_identifier};
+  use super::{desktop_exec_matches, is_dev_identifier, unquoted_exec};
 
   #[test]
   fn a_handler_file_that_names_another_binary_is_not_this_ones_registration() {
@@ -481,6 +526,23 @@ mod deep_link_tests {
     assert!(desktop_exec_matches(file, "/work/a/target/debug/artcraft"));
     assert!(!desktop_exec_matches(file, "/work/b/target/debug/artcraft"));
     assert!(!desktop_exec_matches("", "/work/a/target/debug/artcraft"));
+    let bare = "[Desktop Entry]\nExec=/work/a/target/debug/artcraft %u\n";
+    assert!(desktop_exec_matches(bare, "/work/a/target/debug/artcraft"));
+  }
+
+  #[test]
+  fn a_plain_handler_path_loses_its_quotes_and_any_other_keeps_them() {
+    let app = "/home/a/Apps/ArtCraft_0.1.0_amd64.AppImage";
+    let file = format!("[Desktop Entry]\nName=ArtCraft\nExec=\"{app}\" %u\nMimeType=x-scheme-handler/ai.artcraft.app;\n");
+    let bare = unquoted_exec(&file, app).unwrap();
+    assert!(bare.contains(&format!("\nExec={app} %u\n")) && !bare.contains('"'));
+    assert!(bare.contains("MimeType=") && bare.ends_with('\n'));
+    assert!(desktop_exec_matches(&bare, app));
+    for odd in ["/home/a/My Apps/ArtCraft.AppImage", "/home/a/$x.AppImage", "/home/a/a\"b"] {
+      let file = format!("[Desktop Entry]\nExec=\"{odd}\" %u\n");
+      assert_eq!(unquoted_exec(&file, odd), None, "{odd}");
+    }
+    assert_eq!(unquoted_exec(&file, "/elsewhere/ArtCraft.AppImage"), None);
   }
 
   /// The sign-in redirect is `<identifier>:/oauth/callback`, so the scheme each config registers
