@@ -11,6 +11,7 @@ use crate::core::pod_mode::confirm::TauriDialog;
 use crate::core::pod_mode::state::SharedPodModeState;
 use crate::core::pod_mode::window::TauriWindows;
 use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
+use crate::{is_appimage_release, APPIMAGE_ENTER_NOTE};
 use pod_mode::controller::{Clock, Controller};
 use pod_mode::origin::Loopback;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,12 +27,15 @@ impl Clock for SystemClock {
 pub type PodModeController = Controller<TauriDialog, TauriWindows, SystemClock, SharedPodModeState>;
 
 pub fn new_controller(app: tauri::AppHandle, state: SharedPodModeState) -> PodModeController {
-  Controller::new(
+  let appimage = is_appimage_release(&app);
+  let controller = Controller::new(
     TauriDialog::new(app.clone()),
     TauriWindows::new(app),
     SystemClock,
     state,
     MAIN_WINDOW_NAME,
     Loopback::for_this_build(),
-  )
+  );
+  // An AppImage has to register the sign-in link when pod mode is entered; the dialog says so.
+  if appimage { controller.with_enter_note(APPIMAGE_ENTER_NOTE) } else { controller }
 }

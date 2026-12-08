@@ -229,6 +229,9 @@ pub struct Controller<D, W, C, S> {
   /// "Sign in again" dialogs shown in this run, and how many of them the person declined.
   sign_in_again_prompts: std::sync::atomic::AtomicU32,
   sign_in_again_declines: std::sync::atomic::AtomicU32,
+  /// A paragraph the app adds to the enter dialog: something accepting it also does to the
+  /// person's computer (an AppImage registering the sign-in link), so they are told before.
+  enter_note: Option<&'static str>,
 }
 
 impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
@@ -244,9 +247,16 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
       cooldown_until_ms: std::sync::atomic::AtomicU64::new(0),
       sign_in_again_prompts: std::sync::atomic::AtomicU32::new(0),
       sign_in_again_declines: std::sync::atomic::AtomicU32::new(0),
+      enter_note: None,
     };
     controller.load_backoff();
     controller
+  }
+
+  /// Add `note` as the last paragraph of the enter dialog.
+  pub fn with_enter_note(mut self, note: &'static str) -> Self {
+    self.enter_note = Some(note);
+    self
   }
 
   /// Enter pod mode for `issuer`: native confirmation naming it, persist, remember the approval
@@ -271,7 +281,7 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
     self.check_cooldown()?;
     let counted = transition::enter_prompt_shown(&before);
     self.persist(&before, &counted)?;
-    let prompt = Prompt {
+    let mut prompt = Prompt {
       title: "Enter Solid pod mode",
       message: format!(
         "ArtCraft was asked to restart this window in Solid pod mode for this address:\n\n{origin}\n\n\
@@ -282,6 +292,10 @@ ArtCraft's settings and trust it."
       ),
       accept: "Enter pod mode",
     };
+    if let Some(note) = self.enter_note {
+      prompt.message.push_str("\n\n");
+      prompt.message.push_str(note);
+    }
     match self.ask(&prompt).await {
       Confirmation::Accepted => {
         let next = transition::enter_from(&counted, &origin, self.loopback)?;
@@ -698,6 +712,18 @@ mod tests {
     let text = w.prompts.lock().unwrap()[0].clone();
     assert!(text.contains(ISSUER) && text.contains("cannot check"));
     assert!(!text.contains("which you typed"));
+  }
+
+  #[tokio::test]
+  async fn an_enter_note_ends_only_the_enter_dialog() {
+    let (w, c) = world();
+    let c = c.with_enter_note("NOTE-FOR-THIS-BUILD");
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    let text = w.prompts.lock().unwrap()[0].clone();
+    assert!(text.trim_end().ends_with("NOTE-FOR-THIS-BUILD") && text.contains(ISSUER));
+    let (w, c) = world();
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    assert!(!w.prompts.lock().unwrap()[0].contains("NOTE-FOR-THIS-BUILD"));
   }
 
   #[tokio::test]
