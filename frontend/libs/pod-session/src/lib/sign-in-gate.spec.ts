@@ -56,10 +56,10 @@ describe('the gate on opening the system browser', () => {
     const { auth, options } = w.last();
     // A background read whose refresh failed: pod-auth asks for the browser.
     expect(() => options.authorizeSignIn!()).toThrow(SignInNotInProgressError);
-    expect(w.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+    expect(w.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
     expect(w.session.getFetch()).toBeNull();
     expect(auth.calls).toContain('dispose');
-    // The stored session is kept for "Try again": nothing was revoked.
+    // Ending the session revokes nothing: the way back is the person's "Sign in again".
     expect(auth.calls).not.toContain('logout');
   });
 
@@ -111,7 +111,7 @@ describe('the gate on opening the system browser', () => {
     await done;
     expect(w.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
     expect(() => gate()).toThrow(SignInNotInProgressError);
-    expect(w.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+    expect(w.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
     expect(w.session.getFetch()).toBeNull();
   });
 
@@ -145,6 +145,33 @@ describe('the gate on opening the system browser', () => {
       expect(text.toLowerCase()).not.toContain(word);
     }
     expect(logged).toEqual([]);
+  });
+
+  it('a refusal from a pod-auth released earlier does not end the session that replaced it', async () => {
+    const built: { auth: ReturnType<typeof fakeAuth>; options: AuthOptions }[] = [];
+    const session = createPodSession({
+      config: CONFIG,
+      createAuth: (authOptions = {}) => {
+        // The first restore fails; "Try again" restores with a new pod-auth.
+        const auth = fakeAuth(built.length === 0 ? { restoreError: new Error('offline') } : { restored: WEBID });
+        built.push({ auth, options: authOptions });
+        return auth;
+      },
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: ISSUER }),
+      marker: memoryMarker(),
+      pending: memoryPending(),
+      selfTest: async () => ({ ok: true }),
+    });
+    await session.start();
+    expect(session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+    await session.retry();
+    expect(session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+    expect(() => built[0]!.options.authorizeSignIn!()).toThrow(SignInNotInProgressError);
+    expect(session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+    // The current one still ends it.
+    expect(() => built[1]!.options.authorizeSignIn!()).toThrow(SignInNotInProgressError);
+    expect(session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
   });
 
   it('refuses by default when no gate is supplied', () => {

@@ -41,6 +41,19 @@ describe("the session as the mirror sees it", () => {
   });
 });
 
+describe("a change within the connected session", () => {
+  it("is not a session change for the mirror, so it does not reopen its store", () => {
+    const pod = fakePodSession({ kind: "connected", webId: ALICE } as PodSessionState);
+    const listener = vi.fn();
+    sessionPortFor(pod.session, ALICE).subscribe(listener);
+    pod.set({ kind: "connected", webId: ALICE, approval: { origin: "https://files.example", readers: ["gallery"] } } as PodSessionState);
+    expect(listener).not.toHaveBeenCalled();
+    pod.set({ kind: "error", error: "session-ended" } as PodSessionState);
+    pod.set({ kind: "connected", webId: ALICE } as PodSessionState);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the network as the mirror sees it", () => {
   it("reports the browser's state and its online and offline events, until unsubscribed", () => {
     const target = new EventTarget() as unknown as Window;

@@ -22,11 +22,12 @@ vi.mock("@storyteller/pod-mirror", () => ({
 vi.mock("./mirror-hosted", () => ({ createHostedClient: (username: string) => ({ hosted: username }) }));
 vi.mock("./mirror-events", () => ({ createTauriMirrorEvents: () => "events" }));
 vi.mock("./mirror-ports", () => ({ browserNetworkPort: () => "network", sessionPortFor: (_s: unknown, webId: string) => ({ session: webId }) }));
+vi.mock("./mirror-description-edit", () => ({ editAssetDescription: "description-editor" }));
 vi.mock("./mirror-store", () => ({ createStoreOpener: (deps: { webId: string }) => ({ opener: deps.webId }) }));
 
 import { RECONCILE_INTERVAL_MS, startPodMirror } from "./mirror-runtime";
 
-const deps = { session: { getFetch: () => null } as never, webId: "https://alice.example/profile/card#me", username: "alice_hosted", currentUsername: () => "alice_hosted" };
+const deps = { session: { getFetch: () => null, getBackgroundFetch: () => null } as never, webId: "https://alice.example/profile/card#me", username: "alice_hosted", currentUsername: () => "alice_hosted" };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -48,6 +49,7 @@ describe("starting the mirror", () => {
       session: { session: deps.webId },
       network: "network",
       events: "events",
+      editDescription: "description-editor",
       reconcileIntervalMs: RECONCILE_INTERVAL_MS,
     });
     expect(start).toHaveBeenCalledTimes(1);

@@ -18,6 +18,7 @@ import { podSession, startPodSessionNow } from "./pod/pod-session";
 import { notifyPodNotice } from "./pod/pod-notice";
 import { PodGalleryHost } from "./pod/PodGalleryHost";
 import { PodMirrorHost } from "./pod/PodMirrorHost";
+import { PodRelayHost } from "./pod/PodRelayHost";
 
 // TODO(bt,2025-04-19): Make these configurable
 const ENV = {
@@ -104,12 +105,14 @@ createRoot(document.getElementById("root")!).render(
           onNotice={notifyPodNotice}
         >
           <PodGalleryHost session={podSession}>
-            <PodMirrorHost session={podSession}>
-              <GlobalSettingsManager env={ENV} />
-              <div className="topbar-spacer" data-tauri-drag-region={true} />
-              <MainApp />
-              <GlobalFileDropHandler />
-            </PodMirrorHost>
+            <PodRelayHost>
+              <PodMirrorHost session={podSession}>
+                <GlobalSettingsManager env={ENV} />
+                <div className="topbar-spacer" data-tauri-drag-region={true} />
+                <MainApp />
+                <GlobalFileDropHandler />
+              </PodMirrorHost>
+            </PodRelayHost>
           </PodGalleryHost>
         </PodSessionProvider>
       </BrowserRouter>

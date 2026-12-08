@@ -137,10 +137,15 @@ export interface MappingContext {
   referencedAssets?: readonly string[];
 }
 
+/** The name a pod description carries for a hosted item: its title, else its original filename. */
+export function nameOf(file: HostedMediaFile): string | undefined {
+  return clean(file.maybe_title, MAX_NAME) ?? clean(file.maybe_original_filename, MAX_NAME);
+}
+
 /** Pure: hosted media file plus its prompt (when it has one) to the description input. */
 export function toAssetInput(file: HostedMediaFile, prompt: HostedPrompt | undefined, context: MappingContext): AssetInput {
   const input: AssetInput = { kind: context.kind };
-  const name = clean(file.maybe_title, MAX_NAME) ?? clean(file.maybe_original_filename, MAX_NAME);
+  const name = nameOf(file);
   if (name !== undefined) input.name = name;
   const dateCreated = parseDate(file.created_at);
   if (dateCreated) input.dateCreated = dateCreated;
@@ -179,6 +184,13 @@ export function referenceTokens(prompt: HostedPrompt | undefined): string[] {
     if (typeof image?.media_token === 'string' && image.media_token !== '') seen.add(image.media_token);
   }
   return [...seen];
+}
+
+/** The hosted thumbnail template of a file: a video's still frame, otherwise the image resize template. */
+export function thumbnailTemplateOf(file: HostedMediaFile, kind: AssetKind): string | undefined {
+  const links = file.media_links;
+  const template = kind === 'video' ? links.maybe_video_previews?.still_thumbnail_template : links.maybe_thumbnail_template;
+  return template ?? undefined;
 }
 
 /** The CDN address of the hosted thumbnail at a width, or undefined without a template. */

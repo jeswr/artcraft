@@ -12,13 +12,14 @@ import {
   type PodModeRequests,
   readHostPodMode,
   reloadPodWindow,
+  signInAgain as requestSignInAgain,
 } from '@storyteller/pod-mode';
 import { checkConfig, type ConfigCheck, type PodSessionConfig } from './config.js';
 import { parseSignInInput } from './issuer.js';
-import { localStoragePending, originOfHint, type PendingStore, type SignInHint } from './pending.js';
+import { type HintStore, localStoragePending, localStorageSignedIn, originOfHint, type PendingStore, type SignInHint } from './pending.js';
 import { runSelfTest, type SelfTestResult } from './self-test.js';
 import { type SignInGate, SignInNotInProgressError } from './sign-in-gate.js';
-import type { PodSessionErrorKind, PodSessionState } from './state.js';
+import type { BackgroundReader, OriginApproval, OriginApprovalAnswer, PodSessionErrorKind, PodSessionState, StorageUnknownReason } from './state.js';
 import { createOriginGate, gateFetch, isInvalidInjectedResponse, type OriginAdmission, refusalOf } from './storage-origins.js';
 import type { WipeOutcome } from './wipe.js';
 
@@ -42,12 +43,27 @@ export type AuthOptions = {
 
 /** The part of `@jeswr/pod-auth`'s `PodAuth` this machine uses. */
 export interface PodAuthPort {
-  login(hint: { issuer: string } | { webId: string }, options: { signal: AbortSignal }): Promise<{ webId: string | null }>;
-  restore(): Promise<{ webId: string | null } | null>;
+  login(hint: { issuer: string } | { webId: string }, options: { signal: AbortSignal }): Promise<SignedInIdentity>;
+  restore(): Promise<SignedInIdentity | null>;
   logout(): Promise<void>;
   dispose?(): void;
   /** The only fetch that may carry pod credentials. */
   fetch: typeof fetch;
+  /**
+   * The same credentials for reads nobody just asked for: where `fetch` would need the person
+   * (and so would reach `authorizeSignIn`), it answers the pod's 401 instead. Required, so a
+   * connected session always has a background fetch.
+   */
+  nonInteractiveFetch: typeof fetch;
+  /** pod-auth's events; the session listens for `expired` (its stored sign-in is gone). */
+  on?(event: 'expired', handler: () => void): () => void;
+}
+
+/** What pod-auth says about a signed-in account; only what the session reads. */
+export interface SignedInIdentity {
+  webId: string | null;
+  /** How pod-auth found the storage its credentials are for (`source: 'none'`: it found none). */
+  storageDiscovery?: { source: string; reason?: string; declaredBy?: string };
 }
 
 /** What the machine needs from the window and the shell, replaceable in tests. */
@@ -75,6 +91,12 @@ export interface PodModePort {
   leave(): Promise<void>;
   /** Tells the shell a wipe succeeded in a window that is not in pod mode. */
   credentialsCleared(): Promise<void>;
+  /**
+   * Asks the shell to let this pod window sign in again at its recorded issuer (native dialog; the
+   * window is rebuilt with a one-shot grant for that issuer when it is allowed). Absent where there
+   * is no shell. Rejects with the shell's closed word when it turns the request away.
+   */
+  requestSignInAgain?: () => Promise<'requested' | 'declined' | 'too-fast'>;
   /**
    * How a request to an origin the policy does not list asks the shell to admit it. Absent where
    * there is no shell (a plain browser), in which case `getFetch()` is pod-auth's fetch as is.
@@ -117,6 +139,8 @@ export interface PodSessionDeps {
   marker?: Marker;
   /** The hint typed and the origin approved while a sign-in waits for a window rebuild. */
   pending?: PendingStore;
+  /** What the person typed for the last sign-in that succeeded, for "Sign in again". */
+  signedIn?: HintStore;
 }
 
 export interface PodSession {
@@ -149,6 +173,18 @@ export interface PodSession {
   /** From an error that left the stored session alone (a declined address): tries the restore again. */
   retry(): Promise<void>;
   /**
+   * Whether this pod window, with no usable session, can offer "Sign in again": it has a recorded
+   * issuer and a shell to ask, and nothing else is in progress.
+   */
+  canSignInAgain(): boolean;
+  /**
+   * The click on "Sign in again": asks the app to confirm the window's recorded issuer in its own
+   * dialog. When it is allowed the window is rebuilt and offers "Continue sign-in", which opens
+   * the browser only after the person's next clicks. Nothing about the window's mode or the
+   * addresses it may contact changes. Never called by anything but that click.
+   */
+  signInAgain(): Promise<void>;
+  /**
    * Leaves pod mode from any state: revokes if it can, always wipes the local data, then asks
    * the app to leave. Revocation failing does not stop the wipe; a wipe that cannot finish is
    * reported and the window stays in pod mode.
@@ -160,6 +196,26 @@ export interface PodSession {
    * refusal rejects the request with `StorageOriginRefused`.
    */
   getFetch(): typeof fetch | null;
+  /**
+   * `getFetch()` for background reads and writes (the gallery, the mirror): it never asks for the
+   * person. It never starts a sign-in or opens the browser, so a request that would need a new
+   * sign-in answers 401 instead. A request to an origin the window's policy does not list is
+   * refused at once with `StorageOriginRefused` (`needs-approval`, or `declined` / `limit` when the
+   * window may no longer ask about it) and never reaches the app's dialog: the session records it
+   * as the connected state's `approval`, naming `reader`, and Settings offers to allow it
+   * (`allowBlockedOrigin`). `authorizeSignIn` still applies. Null unless connected. The port's type
+   * requires the non-interactive fetch; a port built without types that lacks it still gets null
+   * here, never the interactive fetch in its place.
+   */
+  getBackgroundFetch(reader?: BackgroundReader): typeof fetch | null;
+  /**
+   * The click on "Allow <origin>" in Settings, for the address a background read was refused
+   * (the connected state's `approval`): asks the app through the same origin gate and limits as
+   * every other request, and the app's dialog asks the person. When they allow it the app reloads
+   * the window. Does nothing unless an approval is waiting and can still be asked about. Never
+   * called by anything but that click.
+   */
+  allowBlockedOrigin(): Promise<void>;
   /** Whether this window is a pod window, as the app recorded it. */
   inPodMode(): boolean;
   /** Whether this build can sign in at all; Connect stays disabled unless this is `ok`. */
@@ -174,6 +230,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const marker = deps.marker ?? localStorageMarker();
   const selfTest = deps.selfTest ?? (() => runSelfTest());
   const pending = deps.pending ?? localStoragePending(undefined, deps.config.allowLoopbackHttp);
+  const signedIn = deps.signedIn ?? localStorageSignedIn(undefined, deps.config.allowLoopbackHttp);
 
   let state: PodSessionState = { kind: 'disconnected' };
   const listeners = new Set<(state: PodSessionState) => void>();
@@ -187,9 +244,13 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   type Attempt = { controller: AbortController; browserOpened: boolean };
   let attempt: Attempt | null = null;
   let started: Promise<PodSessionState> | null = null;
+  /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
+  let settled = false;
   let leaving: Promise<void> | null = null;
   const originGate = podMode.admission ? createOriginGate(podMode.admission, deps.config.allowLoopbackHttp) : null;
   let gated: { source: typeof fetch; fetch: typeof fetch } | null = null;
+  // One gated background fetch per reader, so a refusal names the reader it came from.
+  const gatedBackground = new Map<BackgroundReader | '', { source: typeof fetch; fetch: typeof fetch }>();
   // pod-auth's own reads: an unlisted origin is refused at once so the page can explain first.
   const authFetch: typeof fetch | undefined = originGate ? gateFetch((input, init) => globalThis.fetch(input, init), originGate, { prompt: false }) : undefined;
   // What the displayed `ready-to-sign-in` offered: used by the click, never re-read from storage.
@@ -229,8 +290,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * with `null` (a restore, a revoke) never may, and neither may the one a finished attempt left
    * behind to serve reads: a read whose token cannot be renewed ends the session instead.
    */
-  const buildAuth = (owner: Attempt | null): PodAuthPort =>
-    deps.createAuth({
+  const buildAuth = (owner: Attempt | null): PodAuthPort => {
+    let built: PodAuthPort | null = null;
+    built = deps.createAuth({
       ...(authFetch ? { fetch: authFetch } : {}),
       confirmOpen,
       authorizeSignIn: () => {
@@ -239,10 +301,20 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           return;
         }
         // Nothing the person is waiting for asked for this: a background read, or a second ask.
-        if (state.kind === 'connected') sessionEnded();
+        // Only the pod-auth that serves the connected session can end it; one released earlier
+        // cannot reach here today (its lifetime signal aborts first), and this keeps it so.
+        if (state.kind === 'connected' && built !== null && auth === built) sessionEnded();
         throw new SignInNotInProgressError();
       },
     });
+    // A background read through `nonInteractiveFetch` never reaches `authorizeSignIn`: when the
+    // stored sign-in is gone (a refused refresh), pod-auth says so here instead, and the session
+    // ends the same way.
+    built.on?.('expired', () => {
+      if (state.kind === 'connected' && built !== null && auth === built) sessionEnded();
+    });
+    return built;
+  };
 
   const set = (next: PodSessionState): void => {
     state = next;
@@ -267,12 +339,13 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   /**
    * The connected session can no longer renew its token without the person: nothing may use its
-   * fetch, so the mirror pauses and the gallery asks to sign in again. The stored sign-in is kept
-   * so "Try again" can restore it; leaving pod mode removes it.
+   * fetch, so the mirror pauses and the gallery offers to sign in again. pod-auth has usually
+   * removed the stored session already (a refused refresh deletes it), so a restore cannot bring it
+   * back: the way back is `signInAgain`, which starts only from the person's click.
    */
   function sessionEnded(): void {
     releaseAuth();
-    fail('restore-failed');
+    fail('session-ended');
   }
 
   /** Why pod-auth may not be built in this window, or null when it may. */
@@ -349,7 +422,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         return fail('sign-in-failed');
       }
       pending.set(null);
-      set({ kind: 'connected', webId: identity.webId });
+      signedIn.set(hint);
+      set(connectedAs(identity.webId, identity));
     } catch (error) {
       // Tokens may already be stored when the failure came after the exchange.
       await scrub();
@@ -361,6 +435,58 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       confirming = null;
       signingFor = null;
     }
+  }
+
+  /**
+   * A background read the origin gate refused: recorded on the connected state so Settings can
+   * offer to allow the address and the reader can say why it stopped. One address at a time; a
+   * different one replaces it only after the person declined the first.
+   */
+  function noteBlocked(error: unknown, reader: BackgroundReader | undefined): void {
+    const refusal = refusalOf(error);
+    if (!refusal?.origin || state.kind !== 'connected') return;
+    // Only an address the person could be asked about, or no longer may be: not a malformed one.
+    if (refusal.reason !== 'needs-approval' && refusal.reason !== 'declined' && refusal.reason !== 'limit') return;
+    const initial: OriginApprovalAnswer | undefined = refusal.reason === 'needs-approval' ? undefined : refusal.reason;
+    const current = state.approval;
+    const readers = reader ? [reader] : [];
+    if (!current || (current.origin !== refusal.origin && current.answer === 'declined' && refusal.reason === 'needs-approval')) {
+      set({ ...state, approval: { origin: refusal.origin, readers, ...(initial ? { answer: initial } : {}) } });
+      return;
+    }
+    if (current.origin !== refusal.origin) return;
+    // A later refusal can be final where the first was not (the interactive fetch was declined, or
+    // the limit was reached): Settings must not keep offering Allow with the older wording.
+    const settled: OriginApprovalAnswer | undefined = current.answer;
+    const answer = initial && settled !== 'declined' && settled !== 'limit' ? initial : settled;
+    const addReader = !!reader && !current.readers.includes(reader);
+    if (answer === current.answer && !addReader) return;
+    set({ ...state, approval: { ...current, readers: addReader ? [...current.readers, reader] : current.readers, ...(answer ? { answer } : {}) } });
+  }
+
+  /**
+   * A background read got through to an address: if that is the one an approval waits on, the
+   * address is allowed after all, and no reader is still refused for it. Dropping the approval
+   * keeps a later, unrelated pause from being explained by it.
+   */
+  function noteReached(input: Parameters<typeof fetch>[0], reader: BackgroundReader | undefined): void {
+    if (state.kind !== 'connected' || !state.approval || !reader || !state.approval.readers.includes(reader)) return;
+    if (state.approval.answer === 'asking') return;
+    let origin: string;
+    try {
+      origin = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).origin;
+    } catch {
+      return;
+    }
+    if (origin !== state.approval.origin) return;
+    const { approval: _reached, ...rest } = state;
+    set(rest);
+  }
+
+  /** Updates the waiting approval, if the session and the address are still the ones it was for. */
+  function setApproval(webId: string, origin: string, update: (current: OriginApproval) => OriginApproval): void {
+    if (state.kind !== 'connected' || state.webId !== webId || state.approval?.origin !== origin) return;
+    set({ ...state, approval: update(state.approval) });
   }
 
   /**
@@ -408,8 +534,12 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       const created = buildAuth(null);
       auth = created;
       const identity = await created.restore();
-      if (identity?.webId) set({ kind: 'connected', webId: identity.webId });
-      else releaseAuth();
+      if (identity?.webId) set(connectedAs(identity.webId, identity));
+      else {
+        releaseAuth();
+        // Nothing to restore: a new state object, so a view that offers "Sign in again" re-renders.
+        set({ kind: 'disconnected' });
+      }
     } catch (error) {
       // A refusal is never a reason to drop the stored session: nothing is wiped, so approving
       // the address (or declining) leaves the sign-in data as it was.
@@ -450,6 +580,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   }
 
   async function settleLeaveMarker(value: 'leave' | 'leave-revocation-failed'): Promise<void> {
+    signedIn.set(null);
     set({ kind: 'leaving', step: 'clearing' });
     // The marker stays until the delete is confirmed: a quit in between leaves it for the next start.
     if (!(await wipeNow())) return fail('wipe-failed');
@@ -459,6 +590,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   async function runLeave(): Promise<void> {
     pending.set(null);
+    signedIn.set(null);
     abort?.abort();
     set({ kind: 'leaving', step: 'revoking' });
     const revoked = await revoke();
@@ -513,6 +645,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           // Credentials may still be in web storage and the window loaded no analytics. The
           // only thing to do is delete them; nothing here opens pod-auth.
           marker.set(null);
+          signedIn.set(null);
           set({ kind: 'leaving', step: 'clearing' });
           if (await wipeNow()) await finishLeave(markerPending !== 'leave-revocation-failed' && markerPending !== 'done-revocation-failed');
           else fail('wipe-failed');
@@ -558,7 +691,14 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         if (waiting !== null) pending.set(null);
         if (state.kind !== 'error') await restore();
         return state;
-      })();
+      })().finally(() => {
+        const offeredBefore = session.canSignInAgain();
+        settled = true;
+        // The last state of the start was announced while `settled` was still false, so a view that
+        // read `canSignInAgain()` then saw false. When the answer is now different, announce the
+        // state again (a new object) so such a view reads it again.
+        if (!offeredBefore && session.canSignInAgain()) set({ ...state });
+      });
       return started;
     },
 
@@ -646,6 +786,44 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       await restore();
     },
 
+    canSignInAgain() {
+      if (!settled || !podMode.isPodMode() || !podMode.requestSignInAgain) return false;
+      if (podMode.recordedIssuer() === null || gate() !== null) return false;
+      return state.kind === 'disconnected' || (state.kind === 'error' && SIGN_IN_AGAIN_FROM.has(state.error));
+    },
+
+    async signInAgain() {
+      const request = podMode.requestSignInAgain;
+      const recorded = podMode.recordedIssuer();
+      if (!session.canSignInAgain() || !request || recorded === null) return;
+      // Ask pod-auth the way the person did last time, if that was for this window's own address;
+      // otherwise the address the window is in pod mode for. Either way the hint's origin is the
+      // recorded issuer, the only one the shell's grant can be for.
+      const remembered = signedIn.get();
+      const hint: SignInHint =
+        remembered !== null && originOfHint(remembered, deps.config.allowLoopbackHttp) === recorded ? remembered : { kind: 'issuer', issuer: recorded };
+      pending.set({ hint });
+      set({ kind: 'connecting', issuer: recorded });
+      let answer: Awaited<ReturnType<typeof request>>;
+      try {
+        answer = await request();
+      } catch (error) {
+        pending.set(null);
+        const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+        if (word === 'busy' || word === 'cooling_down') return fail('sign-in-again-wait');
+        if (word === 'too_many_prompts') return fail('sign-in-again-limit');
+        return fail('request-failed');
+      }
+      if (answer === 'declined') {
+        pending.set(null);
+        set({ kind: 'disconnected', outcome: 'declined' });
+      } else if (answer === 'too-fast') {
+        pending.set(null);
+        fail('approval-too-fast');
+      }
+      // 'requested': the app rebuilds this window, which offers "Continue sign-in" from the hint.
+    },
+
     finishing: () => podMode.finishing(),
 
     openBrowser() {
@@ -677,11 +855,119 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       if (gated?.source !== auth.fetch) gated = { source: auth.fetch, fetch: gateFetch(auth.fetch, originGate) };
       return gated.fetch;
     },
+
+    getBackgroundFetch(reader) {
+      if (state.kind !== 'connected' || !auth) return null;
+      // The type requires it; an untyped port without it still fails closed rather than falling
+      // back to the interactive fetch, which could reach a new sign-in.
+      const source = auth.nonInteractiveFetch;
+      if (!source) return null;
+      if (!originGate) return source;
+      const key = reader ?? '';
+      let entry = gatedBackground.get(key);
+      if (entry?.source !== source) {
+        // Never the prompting gate: a read nobody pressed anything for must not open a dialog.
+        const gated = gateFetch(source, originGate, { prompt: false });
+        const fetchFor: typeof fetch = async (input, init) => {
+          try {
+            const response = await gated(input, init);
+            noteReached(input, reader);
+            return response;
+          } catch (error) {
+            noteBlocked(error, reader);
+            throw error;
+          }
+        };
+        entry = { source, fetch: fetchFor };
+        gatedBackground.set(key, entry);
+      }
+      return entry.fetch;
+    },
+
+    async allowBlockedOrigin() {
+      if (state.kind !== 'connected' || !state.approval || !originGate) return;
+      const waiting = state.approval;
+      if (waiting.answer === 'asking' || waiting.answer === 'declined' || waiting.answer === 'limit') return;
+      const { webId } = state;
+      setApproval(webId, waiting.origin, (current) => ({ ...current, answer: 'asking' }));
+      try {
+        // The prompting path every other request uses: the gate's memory and the app's limits apply.
+        await originGate.allow(waiting.origin, undefined, { purpose: 'storage' });
+      } catch (error) {
+        const answer = answerFor(error);
+        setApproval(webId, waiting.origin, (current) => ({ ...current, answer }));
+        return;
+      }
+      // Allowed: the app rebuilds this window. One that is still here can already reach it.
+      if (state.kind === 'connected' && state.webId === webId && state.approval?.origin === waiting.origin) {
+        const { approval: _done, ...rest } = state;
+        set(rest);
+      }
+    },
     inPodMode: () => podMode.isPodMode(),
     configCheck: () => checkConfig(deps.config),
   };
 
   return session;
+}
+
+/**
+ * The errors after which a pod window may offer "Sign in again": the stored session is gone or
+ * unusable, and nothing about the window itself is wrong. Not after a refused address (the app
+ * would refuse it again), a used-up allowance, a wipe that did not finish or a window that is not
+ * clean.
+ */
+const SIGN_IN_AGAIN_FROM: ReadonlySet<PodSessionErrorKind> = new Set<PodSessionErrorKind>([
+  'session-ended',
+  'restore-failed',
+  'sign-in-failed',
+  'sign-in-timed-out',
+  'browser-open-failed',
+  'request-failed',
+  'approval-too-fast',
+  'invalid-response',
+  'sign-in-again-wait',
+]);
+
+const STORAGE_UNKNOWN_REASONS: ReadonlySet<StorageUnknownReason> = new Set<StorageUnknownReason>([
+  'no-storage-declared',
+  'profile-redirected',
+  'storage-unconfirmed',
+  'discovery-failed',
+  'storage-ineligible',
+  'server-storage-ineligible',
+]);
+
+/**
+ * The connected state. When pod-auth found no storage for the WebID, its credentials go nowhere:
+ * every pod request is sent as nobody, and the state says why.
+ */
+function connectedAs(webId: string, identity: SignedInIdentity): PodSessionState {
+  const discovery = identity.storageDiscovery;
+  if (discovery?.source !== 'none') return { kind: 'connected', webId };
+  // pod-auth says who declared an ineligible storage; when it was the server, the profile has none.
+  const reason = discovery.reason === 'storage-ineligible' && discovery.declaredBy === 'server' ? 'server-storage-ineligible' : discovery.reason;
+  // A reason this build does not know yet reads as the plainest one.
+  const storageUnknown: StorageUnknownReason = STORAGE_UNKNOWN_REASONS.has(reason as StorageUnknownReason)
+    ? (reason as StorageUnknownReason)
+    : 'no-storage-declared';
+  return { kind: 'connected', webId, storageUnknown };
+}
+
+/** What came of a press of Allow for a background read's address, from the gate's refusal. */
+function answerFor(error: unknown): OriginApprovalAnswer {
+  switch (refusalOf(error)?.reason) {
+    case 'declined':
+      return 'declined';
+    case 'limit':
+      return 'limit';
+    case 'too-fast':
+      return 'too-fast';
+    case 'busy':
+      return 'busy';
+    default:
+      return 'failed';
+  }
 }
 
 /** Maps a failure to a closed kind. Reads only `code`; never the message or any URL. */
@@ -707,6 +993,7 @@ export function realPodModePort(requests?: PodModeRequests): PodModePort {
     requestEnter: (issuer) => enterPodMode({ issuer }, deps),
     consumeFresh: () => consumeFreshConnect(deps),
     requestReload: () => reloadPodWindow(deps),
+    ...(requests ? { requestSignInAgain: () => requestSignInAgain(deps) } : {}),
     leave: () => leavePodMode(async () => undefined, deps),
     credentialsCleared: () => credentialsCleared(deps),
     ...(requests

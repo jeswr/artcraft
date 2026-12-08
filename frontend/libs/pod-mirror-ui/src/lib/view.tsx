@@ -1,6 +1,9 @@
 import type { ItemState, MirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
+/** Why copying to the pod cannot run on this computer. */
+export type MirrorUnavailableReason = 'load' | 'journal' | 'start';
+
 /** Controls for "copy my existing library to my pod". */
 export interface PodImportControls {
   /** How many items the hosted library holds, when that is cheaply known. */
@@ -32,8 +35,13 @@ export interface PodMirrorView {
   confirmPrivate(): Promise<boolean>;
   /** Present when the mirror can copy the existing library. */
   import?: PodImportControls;
-  /** True when copying cannot run here (the local record could not be opened). */
+  /** True when copying cannot run here; `unavailableReason` says why. */
   unavailable?: boolean;
+  /**
+   * Why copying cannot run: its code could not be loaded (`load`), the local record could not be opened
+   * (`journal`), or it failed to start for another reason (`start`). Absent means `journal`.
+   */
+  unavailableReason?: MirrorUnavailableReason;
   /** Purges this account's journal after the person confirms. */
   forgetAccount(): Promise<void>;
 }

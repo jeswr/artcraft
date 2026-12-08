@@ -1,14 +1,19 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   ERROR_TEXT,
+  type OriginApproval,
+  originApprovalText,
+  originBlockedText,
   type PodSession,
   type PodSessionErrorKind,
   type PodSessionState,
+  STORAGE_UNKNOWN_TEXT,
+  type StorageUnknownReason,
   UNSUPPORTED_TEXT,
   usePodSessionOrNull,
   usePodSessionState,
 } from "@storyteller/pod-session";
-import { describePause, PodLibraryMissingBlock, usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
+import { describePause, MIRROR_UNAVAILABLE_TEXT, PodLibraryMissingBlock, usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
 import { Button } from "@storyteller/ui-button";
 import { Input } from "@storyteller/ui-input";
 import { PodGoneBlock } from "./PodGoneBlock";
@@ -19,7 +24,7 @@ import { PodImportBlock } from "./PodImportBlock";
  * anything: ArtCraft's hosted library stays the working library.
  */
 const DISCLOSURE =
-  "Connecting signs you in to your Solid pod provider and saves a copy of your new generations, uploads and edits to your pod, with the prompt and settings ArtCraft has for each. ArtCraft's servers still receive what you generate and upload. When you delete an item in ArtCraft, ArtCraft removes its pod copy too. If an item is missing from ArtCraft for any other reason, its copy stays on your pod and this page tells you, so you can decide. Audio, scene files and files over 50 MB are not copied.";
+  "Connecting signs you in to your Solid pod provider and saves a copy of your new generations, uploads and edits to your pod, with the prompt and settings ArtCraft has for each. ArtCraft's servers still receive what you generate and upload. When you delete an item in ArtCraft while your pod is connected in this window, ArtCraft removes its pod copy too. An item deleted at any other time (in a window that is not in pod mode, or after your pod sign-in ended) keeps its pod copy, as does an item missing from ArtCraft for any other reason: when ArtCraft next checks your pod, this page tells you, so you can decide. Audio, scene files and files over 50 MB are not copied.";
 const RESTART =
   "ArtCraft asks you to confirm the address in a separate dialog, then restarts this window in a restricted pod mode: usage analytics are off and the window can only reach your provider and ArtCraft's own services. Anything unsaved in this window is lost when it restarts.";
 
@@ -56,7 +61,7 @@ const PodAccountBlockInner = ({ session }: { session: PodSession }) => {
       <div role="status" aria-live="polite" className="text-sm text-base-fg/80">
         <StatusText state={state} podWindow={session.inPodMode()} finishing={finishing} />
       </div>
-      {state.kind === "connected" && <PodMirrorStatus />}
+      {state.kind === "connected" && <PodMirrorStatus storageUnknown={state.storageUnknown} approval={state.approval} />}
       <PodControls session={session} state={state} />
       {!finishing && (
         <>
@@ -190,6 +195,21 @@ const StatusText = ({
           <span className="text-xs text-base-fg/70">
             If you do not recognise this WebID, choose Leave pod mode now.
           </span>
+          {state.storageUnknown && (
+            <span className="text-sm text-amber-300" data-testid="pod-storage-unknown">
+              {STORAGE_UNKNOWN_TEXT[state.storageUnknown]}
+            </span>
+          )}
+          {state.approval && (
+            <span
+              className="text-sm text-amber-300"
+              data-testid="pod-origin-approval"
+              data-pod-approval-text=""
+              tabIndex={-1}
+            >
+              {originApprovalText(state.approval)}
+            </span>
+          )}
         </div>
       );
     case "ready-to-sign-in":
@@ -312,13 +332,16 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
         </div>
       );
     case "connected":
-      return <LeaveButton session={session} />;
+      return <ConnectedActions session={session} approval={state.approval} />;
     default:
-      // A pod window offers leaving, from every state; an ordinary window offers connecting.
+      // A pod window offers leaving, from every state, and signing in again at its own address when
+      // the session is gone; an ordinary window offers connecting.
       return podWindow ? (
         <div className="flex flex-col gap-2">
           {error && <ErrorText error={error} />}
           <div className="flex gap-2">
+            {/* No autofocus: a stray Enter must not start a sign-in. */}
+            {session.canSignInAgain() && <Button onClick={() => void session.signInAgain()}>Sign in again</Button>}
             {error && RETRYABLE.has(error) && (
               <Button variant="secondary" onClick={() => void session.retry()}>
                 Try again
@@ -331,6 +354,51 @@ const PodControls = ({ session, state }: { session: PodSession; state: PodSessio
         <ConnectForm session={session} error={error} />
       );
   }
+};
+
+/** Whether Allow is still shown: it goes away only after a final answer. */
+const showsAllow = (approval: OriginApproval | undefined): approval is OriginApproval =>
+  !!approval && approval.answer !== "declined" && approval.answer !== "limit";
+
+/**
+ * Connected: Allow for an address a background read needed, and Leave. Only the Allow click asks
+ * about the address; no read asks on its own. While the dialog is being opened Allow keeps focus
+ * and its place, marked aria-disabled, and pressing it again does nothing, so a double or held
+ * Enter never reaches another control. A final answer removes Allow; if focus was on it, focus
+ * moves to the answer in the status region, never to Leave, which acts without confirmation.
+ * Focus that was anywhere else is left alone.
+ */
+const ConnectedActions = ({ session, approval }: { session: PodSession; approval?: OriginApproval }) => {
+  const box = useRef<HTMLDivElement>(null);
+  const asking = approval?.answer === "asking";
+  const final = approval?.answer === "declined" || approval?.answer === "limit";
+  // Read while rendering, before this commit removes Allow and the browser drops its focus.
+  const allowFocused =
+    typeof document !== "undefined" &&
+    !!box.current &&
+    document.activeElement === box.current.querySelector("[data-pod-allow]");
+  useEffect(() => {
+    if (!final || !allowFocused) return;
+    box.current?.closest("section")?.querySelector<HTMLElement>("[data-pod-approval-text]")?.focus();
+  }, [final, allowFocused]);
+  return (
+    <div ref={box} className="flex gap-2">
+      {showsAllow(approval) && (
+        <Button
+          data-pod-allow=""
+          aria-disabled={asking || undefined}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          onClick={() => {
+            if (asking) return;
+            void session.allowBlockedOrigin();
+          }}
+        >
+          Allow {approval.origin}
+        </Button>
+      )}
+      <LeaveButton session={session} />
+    </div>
+  );
 };
 
 /** Errors that left the stored session alone, so the restore can simply run again. */
@@ -409,7 +477,7 @@ const LeaveButton = ({ session, label }: { session: PodSession; label?: string }
     }
   };
   return (
-    <Button variant="destructive" disabled={busy} onClick={() => void leave()}>
+    <Button data-pod-leave="" variant="destructive" disabled={busy} onClick={() => void leave()}>
       {label ?? (session.inPodMode() ? "Leave pod mode" : "Disconnect")}
     </Button>
   );
@@ -418,23 +486,40 @@ const LeaveButton = ({ session, label }: { session: PodSession; label?: string }
 /**
  * How the copy to the pod is going: counts, why it is paused, and "Forget this account", which
  * deletes ArtCraft's local record of what was copied (never anything on the pod). Renders
- * nothing until the mirror exists.
+ * nothing until the mirror exists, except the pause line while no storage is known (no mirror runs then).
  */
-const PodMirrorStatus = () => {
+const STORAGE_UNKNOWN_PAUSE =
+  "Copying to your pod is paused: ArtCraft cannot make requests to your pod as you, for the reason given above. Checking again here does not help; do what it says, then close and reopen ArtCraft.";
+
+const PodMirrorStatus = ({ storageUnknown, approval }: { storageUnknown?: StorageUnknownReason; approval?: OriginApproval }) => {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  // While no storage is known the mirror does not run and nothing here can help: "Check again"
+  // would be refused the same way. The reason above says what does (fix the profile, then reopen
+  // ArtCraft), so this line points at it and offers no buttons.
+  if (storageUnknown) {
+    return (
+      <div role="status" className="text-sm text-base-fg/80" data-testid="pod-mirror-status">
+        <span data-testid="pod-mirror-paused">{STORAGE_UNKNOWN_PAUSE}</span>
+      </div>
+    );
+  }
   if (!view || !summary) return null;
   if (view.unavailable) {
     return (
       <p role="status" className="text-sm text-amber-300" data-testid="pod-mirror-status">
-        Copying to your pod is unavailable on this computer: the record ArtCraft keeps of what was copied could not be opened.
+        {MIRROR_UNAVAILABLE_TEXT[view.unavailableReason ?? "journal"]}
       </p>
     );
   }
-  const { saved, pending, failed, skipped, removing } = summary.counts;
-  const exposurePause = summary.paused === "exposed" || summary.paused === "exposure-unknown" || summary.paused === "storage-unsafe";
+  const { saved, pending, failed, skipped, removing, updating, updateFailed, updateNotCopied } = summary.counts;
+  // The mirror waits for its store when a read it needed was refused for an address this window may
+  // not contact: say that rather than "waiting for your pod", which retrying would not change.
+  const blockedPause = summary.paused === "store-unavailable" && approval?.readers.includes("mirror") ? originBlockedText(approval, "mirror") : null;
+  const exposurePause =
+    summary.paused === "exposed" || summary.paused === "exposure-unknown" || summary.paused === "storage-unsafe" || summary.paused === "storage-refused";
   const forget = async () => {
     setBusy(true);
     try {
@@ -451,7 +536,11 @@ const PodMirrorStatus = () => {
       </p>
       {/* Only a change in what needs attention is announced, not every count. */}
       <div role="status" aria-live="polite" className="flex flex-col gap-1 text-sm text-base-fg/80">
-        {summary.paused && summary.paused !== "stopped" && <span data-testid="pod-mirror-paused">{describePause(summary.paused)}</span>}
+        {summary.paused && summary.paused !== "stopped" && (
+          <span data-testid="pod-mirror-paused">
+            {blockedPause ?? describePause(summary.paused)}
+          </span>
+        )}
         {summary.paused === "exposure-unknown" && summary.exposureTarget && (
           <span data-testid="pod-mirror-unverified">
             Your pod does not let ArtCraft read its access rules, so this cannot be checked for {summary.exposureTarget}. If you know
@@ -460,6 +549,9 @@ const PodMirrorStatus = () => {
         )}
         {(summary.paused === "exposed" || summary.paused === "storage-unsafe") && summary.exposureTarget && <span>Checked: {summary.exposureTarget}</span>}
         {failed > 0 && <span data-testid="pod-mirror-failed">{failed} {failed === 1 ? "item was" : "items were"} not saved or removed.</span>}
+        {updating > 0 && <span data-testid="pod-mirror-updating">{updating} {updating === 1 ? "change is" : "changes are"} being saved to your pod.</span>}
+        {updateFailed > 0 && <span data-testid="pod-mirror-update-failed">{updateFailed} {updateFailed === 1 ? "change was" : "changes were"} not saved to your pod.</span>}
+        {updateNotCopied > 0 && <span data-testid="pod-mirror-update-left">{updateNotCopied} {updateNotCopied === 1 ? "change was" : "changes were"} not copied: the copy in your pod was left as it is.</span>}
       </div>
       <div className="flex flex-wrap gap-2">
         {exposurePause && (
@@ -472,7 +564,7 @@ const PodMirrorStatus = () => {
             Confirm this container is private
           </Button>
         )}
-        {failed > 0 && (
+        {failed + updateFailed > 0 && (
           <Button variant="secondary" onClick={() => void view.retryAllFailed()}>
             Retry all failed
           </Button>

@@ -12,7 +12,7 @@
     }
   },
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && node scripts/check-tla-chunks.mjs",
     "preview": "vite preview --port 8080",
     "dev": "echo 'artcraft' && vite dev",
     "production-preview": "echo 'artcraft dev with production preview' && vite build --debug --emptyOutDir --logLevel info && vite preview --port 5173",

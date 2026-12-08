@@ -11,10 +11,11 @@ const world = vi.hoisted(() => {
     started: [] as { webId: string; username: string; mirror: ReturnType<typeof fakeMirror>; dispose: ReturnType<typeof vi.fn> }[],
     loads: 0,
     startFails: false,
+    startError: null as Error | null,
     gate: null as Promise<void> | null,
   };
   function fakeMirror() {
-    const summary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
+    const summary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
     return { stateOf: vi.fn(), summary: vi.fn(() => summary), subscribe: vi.fn(() => () => undefined), retry: vi.fn(), retryAllFailed: vi.fn(), recheckExposure: vi.fn(), confirmPrivate: vi.fn(), forgetAccount: vi.fn(async () => undefined), removeGoneFromPod: vi.fn(async () => 3), estimateImport: vi.fn(async () => ({ total: 7 })), startImport: vi.fn(async () => true), pauseImport: vi.fn(async () => undefined), resumeImport: vi.fn(async () => true), cancelImport: vi.fn(async () => undefined) };
   }
 });
@@ -25,7 +26,7 @@ vi.mock("./mirror-runtime", () => {
   return {
     startPodMirror: async (deps: { webId: string; username: string }) => {
       if (world.gate) await world.gate;
-      if (world.startFails) throw new Error("no journal");
+      if (world.startFails) throw world.startError ?? new Error("no journal");
       const mirror = world.fakeMirror();
       const entry = { webId: deps.webId, username: deps.username, mirror, dispose: vi.fn(async () => undefined) };
       world.started.push(entry);
@@ -40,7 +41,7 @@ import { PodMirrorHost } from "./PodMirrorHost";
 function fakePodSession(initial: PodSessionState) {
   let state = initial;
   const listeners = new Set<() => void>();
-  const session = { getState: () => state, subscribe: (l: () => void) => (listeners.add(l), () => listeners.delete(l)), getFetch: () => null } as unknown as PodSession;
+  const session = { getState: () => state, subscribe: (l: () => void) => (listeners.add(l), () => listeners.delete(l)), getFetch: () => null, getBackgroundFetch: () => null } as unknown as PodSession;
   return { session, set: (next: PodSessionState) => act(() => { state = next; for (const l of listeners) l(); }) };
 }
 const connected = (webId: string) => ({ kind: "connected", webId }) as PodSessionState;
@@ -49,13 +50,19 @@ const ALICE = "https://alice.example/profile/card#me";
 function Probe() {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
-  return <p data-testid="probe">{view ? (view.unavailable ? "unavailable" : "mirror") : "none"}:{summary ? "summary" : "-"}</p>;
+  return (
+    <>
+      <p data-testid="probe">{view ? (view.unavailable ? "unavailable" : "mirror") : "none"}:{summary ? "summary" : "-"}</p>
+      <p data-testid="reason">{view?.unavailableReason ?? ""}</p>
+    </>
+  );
 }
 
 beforeEach(() => {
   world.username.value = { username: "alice_hosted" };
   world.started.length = 0;
   world.startFails = false;
+  world.startError = null;
   world.gate = null;
 });
 afterEach(cleanup);
@@ -77,6 +84,18 @@ describe("the host that runs the mirror", () => {
     await act(async () => undefined);
     expect(world.started).toEqual([]);
     expect(world.loads).toBe(0);
+  });
+
+  it("starts no mirror while the pod's storage is unknown, and starts one once a reopen finds it", async () => {
+    // Every request would go out anonymous and be refused; Settings says why instead.
+    const pod = fakePodSession({ kind: "connected", webId: ALICE, storageUnknown: "no-storage-declared" } as PodSessionState);
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await act(async () => undefined);
+    expect(world.started).toEqual([]);
+    expect(screen.getByTestId("probe").textContent).toBe("none:-");
+    pod.set(connected(ALICE));
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("mirror:summary"));
+    expect(world.started.map((s) => s.webId)).toEqual([ALICE]);
   });
 
   it("starts one mirror for the connected WebID and hosted user, and shows it below", async () => {
@@ -118,6 +137,21 @@ describe("the host that runs the mirror", () => {
     expect(world.started[1].webId).toBe("https://bob.example/profile/card#me");
   });
 
+  it("starts the next mirror only after the previous one has stopped", async () => {
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await waitFor(() => expect(world.started).toHaveLength(1));
+    let stop: () => void = () => undefined;
+    world.started[0].dispose.mockImplementation(() => new Promise<void>((resolve) => (stop = resolve)));
+    pod.set(connected("https://bob.example/profile/card#me"));
+    await waitFor(() => expect(world.started[0].dispose).toHaveBeenCalledTimes(1));
+    await act(async () => undefined);
+    expect(world.started).toHaveLength(1);
+    await act(async () => stop());
+    await waitFor(() => expect(world.started).toHaveLength(2));
+    expect(world.started[1].webId).toBe("https://bob.example/profile/card#me");
+  });
+
   it("stops a mirror that finished starting after the pod had already gone", async () => {
     let open: () => void = () => undefined;
     world.gate = new Promise<void>((resolve) => (open = resolve));
@@ -136,6 +170,15 @@ describe("the host that runs the mirror", () => {
     const pod = fakePodSession(connected(ALICE));
     render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
     await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("unavailable:summary"));
+    expect(screen.getByTestId("reason").textContent).toBe("start");
+  });
+
+  it("says the local record could not be opened only when the journal is what failed", async () => {
+    world.startFails = true;
+    world.startError = Object.assign(new Error("unavailable"), { name: "JournalError" });
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await waitFor(() => expect(screen.getByTestId("reason").textContent).toBe("journal"));
   });
 
   it("removing items that are gone from ArtCraft goes to the engine, and only when asked", async () => {

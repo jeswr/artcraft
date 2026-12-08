@@ -22,6 +22,21 @@ export function notifyHostedLibraryChanged(): void {
   }
 }
 
+/** The window event that says a hosted media file was renamed; its `detail` is `{ token }`, the renamed file's token. */
+export const HOSTED_MEDIA_RENAMED_EVENT = "hosted-media-renamed";
+
+/**
+ * Called when the hosted side accepted a rename, so anything that mirrors the library (a connected
+ * pod) can bring its copy's title up to date. Nothing else announces a rename.
+ */
+export function notifyHostedMediaRenamed(token: string): void {
+  try {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(HOSTED_MEDIA_RENAMED_EVENT, { detail: { token } }));
+  } catch {
+    // a listener's failure is never a rename's failure
+  }
+}
+
 const isMediaUpload = (endpoint: string) => endpoint.includes("/v1/media_files/upload/");
 
 /** Store a signed session JWT for use as a header fallback (mobile browsers block 3rd-party cookies). */
@@ -111,10 +126,13 @@ export class ApiManager {
       method,
       query,
       body,
+      signal,
     }: {
       method: string;
       query?: Record<string, string | boolean | number | undefined>;
       body?: B;
+      /** Aborts the request, for a caller that stops waiting. */
+      signal?: AbortSignal;
     },
   ): Promise<T> {
     const queryInString =
@@ -144,6 +162,7 @@ export class ApiManager {
       }),
       credentials: "include",
       body: bodyInString,
+      ...(signal ? { signal } : {}),
     });
 
     if (!response.ok) {
@@ -171,9 +190,11 @@ export class ApiManager {
     {
       method,
       body,
+      signal,
     }: {
       method: string;
       body: FormData;
+      signal?: AbortSignal;
     },
   ): Promise<T> {
     const response = await fetch(endpoint, {
@@ -183,6 +204,7 @@ export class ApiManager {
       }),
       credentials: "include",
       body: body,
+      ...(signal ? { signal } : {}),
     });
     if (response.ok && isMediaUpload(endpoint)) notifyHostedLibraryChanged();
     return response.json();
@@ -191,11 +213,13 @@ export class ApiManager {
   protected get<T>({
     endpoint,
     query,
+    signal,
   }: {
     endpoint: string;
     query?: Record<string, string | boolean | number | undefined>;
+    signal?: AbortSignal;
   }): Promise<T> {
-    return this.fetch<null, T>(endpoint, { method: "GET", query });
+    return this.fetch<null, T>(endpoint, { method: "GET", query, ...(signal ? { signal } : {}) });
   }
 
   protected post<B, T>({
@@ -283,12 +307,14 @@ export class ApiManager {
     uuid,
     blob,
     blobFileName,
+    signal,
   }: {
     endpoint: string;
     formRecord: Record<string, string>;
     uuid: string;
     blob?: Blob | File;
     blobFileName?: string;
+    signal?: AbortSignal;
   }): Promise<T> {
     const formData = new FormData();
     formData.append("uuid_idempotency_token", uuid);
@@ -305,6 +331,7 @@ export class ApiManager {
     return this.fetchMultipartFormData<T>(endpoint, {
       method: "POST",
       body: formData,
+      ...(signal ? { signal } : {}),
     });
   }
 

@@ -1,5 +1,6 @@
 import {
   type AttachThumbnailInput,
+  type Current,
   defaultSniff,
   type ExposureState,
   type MediaStoreError,
@@ -9,13 +10,14 @@ import {
   type ResumeSummary,
   type Result,
   type ShouldResume,
+  type SerializedDescription,
   type Sniffer,
   type WithdrawResult,
 } from '@jeswr/pod-media-store';
-import { thumbnailMutation } from './assets-store.js';
+import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailDryRun, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
-import { type Baseline, canonicalUrl, type ImportRun, type ItemMark, type JournalRecord, type MirrorJournal, type RecordPatch } from './journal.js';
-import { type AssetInput, type AssetKind, classify, type Expected, parseDate, referenceTokens, thumbnailUrl, toAssetInput } from './mapping.js';
+import { type Baseline, canonicalUrl, type EditMarker, forgetStrayCopy, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, noteStrayCopy, type RecordPatch } from './journal.js';
+import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
 import type {
   FailureReason,
   HostedClient,
@@ -35,11 +37,21 @@ import type {
   SkipReason,
   VerifyResult,
 } from './types.js';
+import { UPDATE_LEFT_ALONE } from './types.js';
 
 /** The part of `@jeswr/pod-media-store`'s store the mirror uses. */
 export interface PodStorePort {
   put(input: PutInput<AssetInput>): Promise<Result<PutOutcome>>;
   attachThumbnail(descriptionUrl: string, input: AttachThumbnailInput): Promise<Result<unknown>>;
+  /**
+   * Conditional edit of a stored description: `mutate` is given the stored body and returns the new
+   * one (or `undefined` to change nothing); on a lost race it is called again on the fresh body.
+   */
+  update(
+    descriptionUrl: string,
+    mutate: (current: Current) => Promise<SerializedDescription | undefined>,
+    options?: { signal?: AbortSignal },
+  ): Promise<Result<unknown>>;
   remove(descriptionUrl: string, signal?: AbortSignal): Promise<Result<void>>;
   /**
    * Forgets a delete the store recorded for this copy and has not finished, so a later
@@ -57,7 +69,7 @@ export interface PodStorePort {
    * Reads one description. Used only by the verification pass, to ask whether a pod copy the
    * journal calls `saved` is still there. Nothing is written.
    */
-  get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<unknown>>;
+  get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<{ readonly value: { readonly asset: { readonly name?: string } } }>>;
   /**
    * Finishes the deletes the store journalled. `shouldResume` is asked immediately before each
    * destructive request; while it runs, any other store call on that copy fails `conflict` /
@@ -71,9 +83,18 @@ export interface PodStorePort {
   ensureLibrary(signal?: AbortSignal): Promise<Result<LibraryReport>>;
   /** The container the exposure check is about: the library, or the storage root before it exists. */
   exposureTarget(): string | null;
+  /**
+   * True once the pod answered a request of this store (from its opening on) with 401: the pod did
+   * not read it as the signed-in person. Optional: a port that cannot tell says nothing.
+   */
+  refusedSignIn?(): boolean;
 }
 
-export type OpenStoreResult = { ok: true; store: PodStorePort } | { ok: false; reason: 'offline' | 'failed' };
+/**
+ * `refused`: the store could not be opened and the pod answered one of its requests with 401, so it
+ * was not read as the signed-in person (see `PodStorePort.refusedSignIn`).
+ */
+export type OpenStoreResult = { ok: true; store: PodStorePort } | { ok: false; reason: 'offline' | 'failed' | 'refused' };
 export interface LibraryReport {
   url: string | null;
   created: boolean;
@@ -104,6 +125,12 @@ export interface PodMirrorOptions {
   sniff?: Sniffer;
   /** Hosted records that are intermediate system files (none are known from the model today). */
   isIntermediate?: (file: HostedMediaFile) => boolean;
+  /**
+   * Applies a changed name to a stored description without disturbing anything else in it (see
+   * `EditDescription`). Without one, a changed title cannot reach the pod: such an item shows
+   * "update failed" (`unsupported`) instead of being written some lossy way.
+   */
+  editDescription?: EditDescription;
   concurrency?: number;
   /**
    * Bytes the upload step may hold at once, across items. The step (hash, then PUT) costs several
@@ -136,7 +163,7 @@ export interface PodMirrorOptions {
   random?: () => number;
 }
 
-type WorkKind = 'copy' | 'remove' | 'thumb';
+type WorkKind = 'copy' | 'remove' | 'thumb' | 'edit';
 interface Work {
   kind: WorkKind;
   due: number;
@@ -276,6 +303,13 @@ const POD_CHECK_SAVE_EVERY = 25;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** How a failure is handled: wait and retry for ever, stop at once, or stop after this many attempts. */
+/** What one pod check pass has learned: its answer per copy, and the name each copy carries. */
+interface PodCheck {
+  halted: boolean;
+  answers: Map<string, 'present' | 'missing'>;
+  names: Map<string, string>;
+}
+
 type Policy = 'transient' | 'terminal' | number;
 
 export function backoffDelay(attempts: number, baseMs: number, maxMs: number, random: () => number): number {
@@ -294,8 +328,8 @@ export class PodMirror {
   private readonly hostedUser: string;
   private readonly hostedHost: string;
   private readonly budget: ByteBudget;
-  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'sniff'>> &
-    Pick<PodMirrorOptions, 'network' | 'events' | 'isIntermediate'> & { sniff: Sniffer };
+  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'sniff' | 'editDescription'>> &
+    Pick<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'editDescription'> & { sniff: Sniffer };
   private readonly records = new Map<string, JournalRecord>();
   private readonly states = new Map<string, ItemState>();
   /** Tokens per pod description: several hosted items can share one copy. */
@@ -303,6 +337,10 @@ export class PodMirror {
   private readonly work = new Map<string, Work>();
   private readonly inflight = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private readonly hints = new Map<string, HostedMediaFile>();
+  /** The generation of the edit marker each running update started from. */
+  private readonly editGen = new Map<string, number>();
+  /** Hosted names seen for records that predate write-back, until the pod check can compare them with the pod's. */
+  private readonly legacyNames = new Map<string, string>();
   private readonly deleted = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
@@ -316,7 +354,7 @@ export class PodMirror {
   private baseline: Baseline | undefined;
   private store: PodStorePort | null = null;
   private exposureOk = false;
-  private blocked: 'exposed' | 'exposure-unknown' | 'storage-unsafe' | null = null;
+  private blocked: 'exposed' | 'exposure-unknown' | 'storage-unsafe' | 'storage-refused' | null = null;
   /** The library container `ensureLibrary` reported; the only container that can be confirmed. */
   private libraryUrl: string | null = null;
   private target: string | null = null;
@@ -381,10 +419,19 @@ export class PodMirror {
     this.records.clear();
     this.states.clear();
     this.pairings.clear();
-    for (const record of await journal.list(account)) {
+    this.legacyNames.clear();
+    for (let record of await journal.list(account)) {
       this.records.set(record.token, record);
       this.states.set(record.token, stateFromRecord(record));
       this.index(record);
+      // An update that ended for want of an editor, or because a copy was shared, is tried again.
+      if ((record.edit?.failed === 'unsupported' || record.edit?.failed === 'shared-copy') && this.o.editDescription) {
+        const fresh = { ...record, edit: { ...(record.edit.gen !== undefined ? { gen: record.edit.gen } : {}), attempts: 0 } };
+        this.records.set(record.token, fresh);
+        this.states.set(record.token, stateFromRecord(fresh));
+        void this.o.journal.update(this.o.account, record.token, { edit: fresh.edit }, this.o.now()).catch(() => undefined);
+        record = fresh;
+      }
       // A restart tries again at once: waiting out a backoff from a previous run helps nobody.
       this.schedule(record, true);
     }
@@ -437,7 +484,7 @@ export class PodMirror {
   async retryAllFailed(): Promise<number> {
     let count = 0;
     for (const record of [...this.records.values()]) {
-      const retryable = record.state === 'failed' || record.state === 'remove-failed' || (record.state === 'skipped' && record.lastError === 'bad-date');
+      const retryable = record.state === 'failed' || record.state === 'remove-failed' || (record.state === 'saved' && record.edit?.failed !== undefined && !UPDATE_LEFT_ALONE.has(record.edit.failed)) || (record.state === 'skipped' && record.lastError === 'bad-date');
       if (retryable && (await this.retryOne(record.token))) count++;
     }
     if (count > 0) this.recheck();
@@ -507,11 +554,15 @@ export class PodMirror {
   /** A snapshot that is the same object until something visible changes. */
   summary(): MirrorSummary {
     if (this.cachedSummary?.version === this.version) return this.cachedSummary;
-    const counts: MirrorCounts = { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0 };
+    const counts: MirrorCounts = { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 };
     let gone = 0;
     for (const record of this.records.values()) if (record.state === 'saved' && record.goneFromArtcraft) gone++;
     for (const state of this.states.values()) {
-      if (state.kind === 'saved') counts.saved++;
+      if (state.kind === 'saved') {
+        counts.saved++;
+        if (state.update) counts.updating++;
+        if (state.updateFailed) counts[UPDATE_LEFT_ALONE.has(state.updateFailed) ? 'updateNotCopied' : 'updateFailed']++;
+      }
       else if (state.kind === 'pending') counts.pending++;
       else if (state.kind === 'failed' || state.kind === 'remove-failed') counts.failed++;
       else if (state.kind === 'skipped') counts.skipped++;
@@ -522,7 +573,7 @@ export class PodMirror {
       version: this.version,
       running: this.running,
       paused,
-      exposureTarget: paused === 'exposed' || paused === 'exposure-unknown' || paused === 'storage-unsafe' ? this.target : null,
+      exposureTarget: paused === 'exposed' || paused === 'exposure-unknown' || paused === 'storage-unsafe' || paused === 'storage-refused' ? this.target : null,
       counts,
       import: this.importStatus(),
       goneFromArtcraft: gone,
@@ -590,9 +641,33 @@ export class PodMirror {
     return created;
   }
 
+  /**
+   * A journal row this running mirror does not hold yet, met by a walk: one written by another writer
+   * since it started. True when there is a row (the walk skips the token), false when there is none.
+   * Only an import twin the relay recorded (`recordImportTwin`) is taken into memory, as a start would
+   * load it, so it counts now and not only after a restart (webview R8-3: an imported item's bytes ARE
+   * on the pod, the original, so it counts as saved). Any other row is another window's mirror's work
+   * and is left to it, so two windows do not both copy the item. Nothing is loaded once the account
+   * is being forgotten.
+   */
+  private loadRow(record: JournalRecord | undefined): boolean {
+    if (!record) return false;
+    if (this.forgotten || !record.twin || this.records.has(record.token)) return true;
+    this.records.set(record.token, record);
+    this.states.set(record.token, stateFromRecord(record));
+    this.index(record);
+    this.schedule(record);
+    this.changed();
+    this.pump();
+    return true;
+  }
+
   private onEvent(event: MirrorSourceEvent): void {
     if (event.type === 'added') for (const token of event.tokens) void this.admit(token, undefined).catch(() => undefined);
-    else if (event.type === 'deleted') {
+    else if (event.type === 'edited') {
+      // Same rule as a delete: only the hosted user and API origin this mirror belongs to.
+      if (this.sameIdentity()) void this.markEdited(event.token).catch(() => undefined);
+    } else if (event.type === 'deleted') {
       // Only a delete the person made in this app, for the hosted user and API origin this
       // mirror belongs to, takes a pod copy with it.
       if (this.sameIdentity()) void this.onHostedDeleted(event.token).catch(() => undefined);
@@ -681,7 +756,8 @@ export class PodMirror {
           if (mark && file.token === mark.token) return finish('mark');
           if (baselineItem && file.token === baselineItem.token) return finish('baseline');
         }
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         if (created === undefined) {
           // A date that cannot be read must not let the item bypass the baseline, or be lost.
           if (await this.admit(file.token, undefined, 'bad-date')) result.enqueued++;
@@ -903,7 +979,8 @@ export class PodMirror {
         // Where the walk has been, by position, so going back a page to resume, or a short
         // catch-up pass, never lowers it; a paused, resumed or restarted run counts on.
         this.importRun.walked = Math.max(this.importRun.walked, page * this.o.pageSize + index + 1);
-        if (this.records.has(file.token) || (await journal.get(account, file.token))) continue;
+        if (this.records.has(file.token)) continue;
+        if (this.loadRow(await journal.get(account, file.token))) continue;
         admitted++;
         const created = parseDate(file.created_at)?.getTime();
         const old = created === undefined || (baseline.kind === 'item' && created <= baseline.createdAt);
@@ -978,10 +1055,12 @@ export class PodMirror {
   }
 
   private async beginRemoval(record: JournalRecord): Promise<void> {
+    // An import twin points at the person's own pod item, which was never this mirror's to delete.
+    if (record.twin) return this.dropTwin(record);
     // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
     const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
     if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
-      await this.patch(record.token, { state: 'removing', descriptionUrl: url, lastDescriptionUrl: undefined, attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
+      await this.patch(record.token, { state: 'removing', edit: undefined, descriptionUrl: url, lastDescriptionUrl: undefined, attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
       this.pump();
       return;
     }
@@ -1042,18 +1121,19 @@ export class PodMirror {
       const chunk = saved.slice(at, at + this.o.verifyChunk);
       const batch = await hosted.getMediaFiles(chunk, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
       if (!batch.ok || !this.sameIdentity()) return 'hosted-unavailable';
-      const present = new Set(batch.value.map((file) => file.token));
+      const files = new Map(batch.value.map((file) => [file.token, file] as const));
+      const present = new Set(files.keys());
       result.checked += chunk.length;
       for (const token of chunk) {
         if (present.has(token)) {
-          await this.markPresent(token);
+          await this.markPresent(token, files.get(token));
           continue;
         }
         // Absent from a batch is a hint. Only the item's own lookup answering "not found" counts.
         const own = await hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
         if (!own.ok && own.kind === 'unavailable') return 'hosted-unavailable';
         if (own.ok) {
-          await this.markPresent(token);
+          await this.markPresent(token, own.value);
           continue;
         }
         if (!this.canTalk()) return this.running ? 'hosted-unavailable' : 'not-running';
@@ -1093,7 +1173,7 @@ export class PodMirror {
     const resumed = state?.podCheck;
     const missing = new Set<string>(resumed?.missing ?? []);
     let checked = resumed?.checked ?? 0;
-    const check = { halted: false, answers: new Map<string, 'present' | 'missing'>() };
+    const check: PodCheck = { halted: false, answers: new Map(), names: new Map() };
     const save = () => journal.updateAccountState(account, { podCheck: { after: last, checked, missing: [...missing] } }).catch(() => undefined);
     let last = resumed?.after ?? '';
     for (const token of saved) {
@@ -1107,10 +1187,18 @@ export class PodMirror {
       if (url) {
         // A library the probe could not find makes every copy in it "missing" without a request each.
         const answer = probe === 'missing' ? 'missing' : await this.askPod(url, check, signal);
-        if (answer === 'missing') missing.add(token);
-        else if (!answer) {
+        if (!answer) {
           await save();
           return 'pod-unavailable';
+        }
+        if (record?.twin) {
+          // The pod item a twin points at is the person's own: a missing one is only flagged.
+          const gone = answer === 'missing';
+          if (gone !== (record.twinOriginalMissing === true)) await this.patch(token, { twinOriginalMissing: gone ? true : undefined });
+        } else if (answer === 'missing') missing.add(token);
+        else {
+          const podName = check.names.get(url);
+          if (podName !== undefined) await this.resolveLegacyName(token, podName);
         }
       }
       checked++;
@@ -1126,14 +1214,17 @@ export class PodMirror {
   }
 
   /** Asks the pod once per copy. `undefined`: it could not tell and the pass should stop. */
-  private async askPod(url: string, check: { halted: boolean; answers: Map<string, 'present' | 'missing'> }, signal: AbortSignal | undefined): Promise<'present' | 'missing' | undefined> {
+  private async askPod(url: string, check: PodCheck, signal: AbortSignal | undefined): Promise<'present' | 'missing' | undefined> {
     const known = check.answers.get(url);
     if (known) return known;
     const store = this.store;
     if (!store || check.halted) return undefined;
     const got = await store.get(url, signal).catch(() => undefined);
     let answer: 'present' | 'missing' | undefined;
-    if (got?.ok) answer = 'present';
+    if (got?.ok) {
+      answer = 'present';
+      check.names.set(url, got.value.value.asset.name ?? '');
+    }
     // `not-found` with the reason `storage` is the pod's own 404 or 410. `out-of-scope` is the
     // store saying the address is not in its library, which is not the same as the copy being gone.
     else if (got && got.error.kind === 'not-found' && got.error.reason === 'storage') answer = 'missing';
@@ -1188,11 +1279,16 @@ export class PodMirror {
         lastDescriptionUrl: url,
         descriptionUrl: undefined,
         sha256: undefined,
+        createdCopyAt: undefined,
+        createdCopy: undefined,
         thumbnail: undefined,
         thumbnailTemplate: undefined,
         thumbnailAttempts: undefined,
         thumbnailNextAt: undefined,
         goneFromArtcraft: undefined,
+        // The new copy is written from the hosted item as it is now, so nothing is owed to the old one.
+        edit: undefined,
+        writtenName: undefined,
         attempts: 0,
         repeats: undefined,
         nextAttemptAt: undefined,
@@ -1211,8 +1307,151 @@ export class PodMirror {
     });
   }
 
-  private async markPresent(token: string): Promise<void> {
+  private async markPresent(token: string, file?: HostedMediaFile): Promise<void> {
     if (this.records.get(token)?.goneFromArtcraft) await this.patch(token, { goneFromArtcraft: undefined });
+    if (file) await this.noteHostedName(token, file);
+  }
+
+  // ---- write-back of edits -----------------------------------------------------------------
+
+  /**
+   * Catch-up for an edit made while ArtCraft was closed or on another device: the hosted item is
+   * already in hand (the verification pass reads it), so comparing its name with what the journal
+   * last wrote costs no request, of the pod or anyone. A record that predates write-back has no
+   * last-written name: the hosted name is kept aside and the pod check, which reads the description
+   * anyway, compares it with the name the pod holds (`resolveLegacyName`).
+   */
+  private async noteHostedName(token: string, file: HostedMediaFile): Promise<void> {
+    const record = this.records.get(token);
+    // An import twin's pod item is the person's own original: a rename in ArtCraft is never written to it.
+    if (record?.state !== 'saved' || record.twin || record.edit) return;
+    const name = nameOf(file) ?? '';
+    if (record.writtenName === undefined) {
+      this.legacyNames.set(token, name);
+      return;
+    }
+    if (record.writtenName === name) return;
+    await this.patch(token, { edit: this.freshEdit(token) });
+    this.pump();
+  }
+
+  /** A record from before write-back: the hosted name is the starting point; a pod name that differs is left alone. */
+  private async resolveLegacyName(token: string, podName: string): Promise<void> {
+    const record = this.records.get(token);
+    const hostedName = this.legacyNames.get(token);
+    if (record?.state !== 'saved' || record.writtenName !== undefined || record.edit || hostedName === undefined) return;
+    this.legacyNames.delete(token);
+    // When the two differ, a hosted rename from before the upgrade cannot be told from another app's
+    // rename on the pod, and overwriting the person's pod data on a guess is the worse mistake: the
+    // pod is left alone, and only a later hosted rename is written.
+    await this.patch(token, { writtenName: hostedName });
+  }
+
+  /** The marker of a new announcement: one generation after the one it replaces. */
+  private freshEdit(token: string): EditMarker {
+    return { gen: (this.records.get(token)?.edit?.gen ?? 0) + 1, attempts: 0 };
+  }
+
+  /** The hosted side accepted a change to an item this mirror holds: owe its pod description an update. */
+  private async markEdited(token: string): Promise<void> {
+    const record = this.records.get(token);
+    // Only an item this account's journal pairs, still wanted on the pod. A copy that has not begun
+    // or is in flight may have read the title before the change: the marker waits for `saved`.
+    // An import twin points at the person's own pod original, which ArtCraft leaves alone.
+    if (!record || record.twin || (record.state !== 'saved' && record.state !== 'pending')) return;
+    await this.patch(token, { edit: this.freshEdit(token) });
+    this.pump();
+  }
+
+  /**
+   * Brings one saved item's pod description up to date with the hosted title. The marker is removed
+   * only when the pod confirmed the update or the stored description already says it, and only the
+   * marker this attempt started from: an edit announced meanwhile leaves its own marker standing.
+   * Never creates or deletes anything: a description the pod does not have ends the update (see
+   * `description-gone`).
+   */
+  private async editCopy(token: string, signal: AbortSignal): Promise<void> {
+    const store = this.store;
+    const first = this.records.get(token);
+    // A marker on an import twin (one made before the twin was recorded, or by an older build) is
+    // dropped unwritten: the pod item it points at is the person's own original.
+    if (first?.twin) {
+      if (first.edit) await this.patch(token, { edit: undefined });
+      return;
+    }
+    if (!store || first?.state !== 'saved' || !first.edit || first.edit.failed || !first.descriptionUrl) return;
+    const url = first.descriptionUrl;
+    // Not the signed-in hosted user and origin this journal was made for: write nothing, wait.
+    if (!this.sameIdentity()) return this.deferEdit(token);
+    const gen = first.edit.gen ?? 0;
+    this.editGen.set(token, gen);
+    try {
+      await this.patch(token, { edit: { ...first.edit, nextAt: this.o.now() + this.retryDelay(first.edit.attempts + 1) } });
+      const got = await this.o.hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
+      if (!got.ok) {
+        // The hosted item is gone: nothing to write, and the delete pairing decides about the copy.
+        if (got.kind === 'not-found') return this.finishEdit(token, gen, {});
+        return this.failEdit(token, 'hosted-unavailable', signal, 'transient');
+      }
+      const name = nameOf(got.value) ?? '';
+      // Nothing differs from what was last written: nothing to report, ask or write.
+      if (this.records.get(token)?.writtenName === name) return this.finishEdit(token, gen, {});
+      const { editDescription } = this.o;
+      if (!editDescription) return this.failEdit(token, 'unsupported', signal, 'terminal');
+      await withCopyLock(url, () => this.writeName(token, url, name, editDescription, store, signal, gen));
+    } finally {
+      this.editGen.delete(token);
+    }
+  }
+
+  private async writeName(token: string, url: string, name: string, editDescription: EditDescription, store: PodStorePort, signal: AbortSignal, gen: number): Promise<void> {
+    const record = this.records.get(token);
+    if (signal.aborted || record?.state !== 'saved' || record.descriptionUrl !== url || !record.edit || record.edit.failed) return;
+    let shared: boolean;
+    try {
+      shared = this.pairedHere(url, token) || (await this.o.journal.isPairedElsewhere(url, { ...this.o.account, token }));
+    } catch {
+      return this.failEdit(token, 'unexpected', signal, 'transient');
+    }
+    // Several hosted items saved the same bytes into one description: its title is not this item's alone.
+    if (shared) return this.failEdit(token, 'shared-copy', signal, 'terminal');
+    const outcome: NameEditOutcome = {};
+    const done = await store.update(url, nameMutation(editDescription, name === '' ? null : name, outcome), { signal });
+    if (!done.ok) return this.storeFailure(token, 'edit', done.error, signal);
+    // All of these are final until the person retries: asking the same editor again answers the same.
+    if (outcome.problem === 'refused') return this.failEdit(token, 'edit-refused', signal, 'terminal');
+    if (outcome.problem === 'error') return this.failEdit(token, 'unexpected', signal, 'terminal');
+    if (outcome.problem) return this.failEdit(token, 'invalid-description', signal, 'terminal');
+    await this.finishEdit(token, gen, { writtenName: name });
+  }
+
+  /** Ends the update this attempt started, unless a newer edit has been announced since. */
+  private async finishEdit(token: string, gen: number, extra: RecordPatch): Promise<void> {
+    const current = this.records.get(token)?.edit;
+    await this.patch(token, current && (current.gen ?? 0) === gen ? { ...extra, edit: undefined } : extra);
+  }
+
+  /** Not the right hosted account right now: nothing was learned or written, so wait, a little longer each time (counted apart from failed attempts, so waiting does not slow a later retry). */
+  private async deferEdit(token: string): Promise<void> {
+    const edit = this.records.get(token)?.edit;
+    if (edit) await this.patch(token, { edit: { ...edit, defers: (edit.defers ?? 0) + 1, nextAt: this.o.now() + this.retryDelay((edit.defers ?? 0) + 1) } });
+  }
+
+  /** Counts a failed update. A transient one backs off for ever; a terminal one waits for the person's retry. */
+  private async failEdit(token: string, reason: FailureReason, signal: AbortSignal, policy: Policy): Promise<void> {
+    const edit = this.records.get(token)?.edit;
+    if (!edit) return;
+    // A newer edit was announced while this attempt ran: its marker is fresh and runs next.
+    if ((edit.gen ?? 0) !== (this.editGen.get(token) ?? edit.gen ?? 0)) return;
+    if (signal.aborted || (this.o.network && !this.o.network.isOnline()) || !this.o.session.isConnected()) return;
+    const attempts = edit.attempts + 1;
+    const repeats = (edit.last === reason ? edit.repeats ?? 0 : 0) + 1;
+    const marker = { ...(edit.gen !== undefined ? { gen: edit.gen } : {}), attempts, last: reason, repeats };
+    if (policy === 'terminal' || (typeof policy === 'number' && repeats >= policy)) {
+      await this.patch(token, { edit: { ...marker, failed: reason } });
+      return;
+    }
+    await this.patch(token, { edit: { ...marker, nextAt: this.o.now() + this.retryDelay(attempts, reason) } });
   }
 
   /**
@@ -1238,7 +1477,13 @@ export class PodMirror {
     const priority = record.source === 'import' ? 1 : 0;
     if (record.state === 'pending') this.work.set(record.token, { kind: 'copy', due, seq: this.seq++, priority });
     else if (record.state === 'removing') this.work.set(record.token, { kind: 'remove', due, seq: this.seq++, priority: 0 });
-    else if (record.state === 'saved' && record.thumbnail === 'waiting') this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
+    else if (record.state === 'saved' && record.edit && !record.edit.failed) {
+      // An edit goes before a thumbnail backfill; the backfill is scheduled again when it is done.
+      const at = restart && record.edit.attempts < 3 ? 0 : record.edit.nextAt ?? 0;
+      // An edit that is backing off does not hold a thumbnail backfill that is due sooner.
+      if (record.thumbnail === 'waiting' && (record.thumbnailNextAt ?? 0) < at) this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
+      else this.work.set(record.token, { kind: 'edit', due: at, seq: this.seq++, priority });
+    } else if (record.state === 'saved' && record.thumbnail === 'waiting') this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
   }
 
   private pauseReason(): PauseReason | null {
@@ -1285,6 +1530,7 @@ export class PodMirror {
       try {
         if (kind === 'copy') await this.copy(token, controller.signal);
         else if (kind === 'remove') await this.removeCopy(token, controller.signal);
+        else if (kind === 'edit') await this.editCopy(token, controller.signal);
         else await this.backfillThumbnail(token, controller.signal);
       } catch {
         await this.failTask(token, kind, 'unexpected', controller.signal, 'transient').catch(() => undefined);
@@ -1318,6 +1564,10 @@ export class PodMirror {
     await this.patch(token, { attempts: attempt, nextAttemptAt: this.o.now() + this.retryDelay(attempt) });
     const hint = this.hints.get(token);
     this.hints.delete(token);
+    // An item the person imported FROM their pod is already saved there: never copy it back.
+    const early = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+    if (early === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
+    if (early === 'adopted') return;
     let file = hint;
     if (!file) {
       const got = await this.o.hosted.getMediaFile(token, signal);
@@ -1357,13 +1607,17 @@ export class PodMirror {
       return this.failTask(token, 'copy', 'bytes-unavailable', signal, 'transient');
     }
     this.noteByteSuccess();
+    // An import that died between the hosted upload and the token being recorded left only the bytes' hash.
+    const late = await this.adoptTwin(token, signal, async (imports) => imports.find((entry) => entry.token === token) ?? (await this.matchByHash(imports, bytes, file)));
+    if (late === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
+    if (late === 'adopted') return;
     const sniffed = this.o.sniff(await blobHead(bytes), { extension: declaredExtension(file) });
     if (!sniffed) return this.skip(token, 'unsupported-type');
     if (sniffed.contentType.startsWith('audio/')) return this.skip(token, 'audio-unsupported');
     const kind = kindOf(sniffed.contentType, sniffed.extension);
     if (!kind || !agrees(verdict.expects, kind)) return this.skip(token, 'unsupported-type');
 
-    const template = file.media_links.thumbnail_template;
+    const template = thumbnailTemplateOf(file, kind);
     let thumb: { bytes: Blob; contentType: string } | undefined;
     if (kind !== 'model3d') thumb = await this.fetchThumbnail(template, signal);
 
@@ -1384,6 +1638,10 @@ export class PodMirror {
       // A pause that came while this item waited for room stops it before anything is written.
       if (this.heldByPause(token)) return this.uncount(token, 'copy');
       for (let repeat = 0; ; repeat++) {
+        // The twin may have been recorded while this item waited for its turn: look again before writing.
+        const before = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+        if (before === 'adopted') return;
+        if (before === 'retry') return this.failTask(token, 'copy', 'store', signal, 'transient');
         const clock = removalClock;
         const put = await store.put({
           bytes,
@@ -1400,19 +1658,26 @@ export class PodMirror {
         // runs wholly before it; one that took the copy while this put was writing it means
         // the put is repeated (it recreates the copy) rather than leaving a dead link.
         const url = canonicalUrl(put.value.descriptionUrl);
-        let settled: boolean;
+        let settled: 'saved' | 'twin' | 'twin-unsure' | 'repeat';
         this.unrecorded.set(url, (this.unrecorded.get(url) ?? 0) + 1);
         try {
           settled = await withCopyLock(url, async () => {
-            if ((removedAt.get(url) ?? 0) > clock) return false;
+            if ((removedAt.get(url) ?? 0) > clock) return 'repeat';
             // A put that adopted a copy that was already there is the one a delete in another window
             // can overtake (this window's clock does not see it): ask the pod before calling it saved.
             if (put.value.existed) {
               const there = await store.get(url, signal);
-              if (!there.ok) return false;
+              if (!there.ok) return 'repeat';
             }
-            await this.recordSaved(token, put.value, { kind, template, thumb }, store, signal);
-            return true;
+            // The twin may have been recorded while the put was writing: the pod item the person imported
+            // from is the pairing, and the copy this put just made (if it made one) is not wanted.
+            const twin = await this.adoptTwin(token, signal, (imports) => imports.find((entry) => entry.token === token));
+            if (twin === 'adopted') return 'twin';
+            // The item IS a twin, but the pod could not say whether its original is there: nothing is
+            // recorded over the twin, and the next attempt adopts it (or copies it, if the original is gone).
+            if (twin === 'retry') return 'twin-unsure';
+            await this.recordSaved(token, put.value, { kind, template, thumb, name: description.name ?? '' }, store, signal);
+            return 'saved';
           });
         } catch (error) {
           if (!(error instanceof JournalWriteError)) throw error;
@@ -1423,7 +1688,14 @@ export class PodMirror {
           if (left > 0) this.unrecorded.set(url, left);
           else this.unrecorded.delete(url);
         }
-        if (settled) return;
+        if (settled === 'saved') return;
+        if (settled === 'twin' || settled === 'twin-unsure') {
+          // A copy this put created is discarded through the removal path (pairing-checked, listed in the
+          // journal until it is gone); one it found already there belongs to whoever made it.
+          if (!put.value.existed) await this.discardCopy(url, signal);
+          if (settled === 'twin-unsure') return this.failTask(token, 'copy', 'store', signal, 'transient');
+          return;
+        }
         if (repeat + 1 >= MAX_PUT_REPEATS) return this.failTask(token, 'copy', 'store', signal, 'transient');
       }
     } finally {
@@ -1431,23 +1703,164 @@ export class PodMirror {
     }
   }
 
+  /**
+   * Adopts the item as the import twin of a pod item when the journal's import entries say it is:
+   * by its token, or (for an intent whose upload had not reported its token) by the SHA-256 of the
+   * bytes. The pod item must still exist: if the pod says it is gone the item is copied like any
+   * other (and a stale entry for the token is dropped); if the pod cannot say, the copy waits.
+   * Nothing is written to the pod.
+   */
+  private async adoptTwin(
+    token: string,
+    signal: AbortSignal,
+    find: (imports: ImportTwin[]) => ImportTwin | undefined | Promise<ImportTwin | undefined>,
+  ): Promise<'adopted' | 'none' | 'retry'> {
+    let found: ImportTwin | undefined;
+    try {
+      found = await find(await this.o.journal.listImports(this.o.account));
+    } catch {
+      return 'none';
+    }
+    if (!found) return 'none';
+    const store = this.store;
+    if (!store) return 'retry';
+    const there = await store.get(found.descriptionUrl, signal).catch(() => undefined);
+    if (there && !there.ok && there.error.kind === 'not-found' && there.error.reason === 'storage') {
+      if (found.token === token) await this.o.journal.removeImport(this.o.account, found.sha256).catch(() => undefined);
+      return 'none';
+    }
+    // Offline, a server error or a conflict may pass: wait. An answer that asking again cannot change
+    // (the pod refuses to show the original, it is outside the library, its description cannot be
+    // read) adopts without the check: adopting writes nothing to the pod, and waiting would hold the
+    // item for ever. The pod check flags the original later if it turns out to be gone.
+    if (!there || (!there.ok && !unanswerable(there.error))) return 'retry';
+    await this.patch(
+      token,
+      {
+        state: 'saved',
+        twin: true,
+        twinOriginalMissing: undefined,
+        descriptionUrl: found.descriptionUrl,
+        sha256: found.sha256,
+        createdCopyAt: undefined,
+        createdCopy: undefined,
+        thumbnail: 'none',
+        thumbnailTemplate: undefined,
+        // The pod original is never renamed from ArtCraft: an edit announced before the twin was known is dropped.
+        edit: undefined,
+        writtenName: undefined,
+        lastError: undefined,
+        attempts: 0,
+        repeats: undefined,
+        nextAttemptAt: undefined,
+      },
+      true,
+    );
+    if (found.token !== token) await this.o.journal.putImport({ ...found, state: 'done', token, updatedAt: this.o.now() });
+    return 'adopted';
+  }
+
+  /**
+   * An open intent whose bytes these are, and whose upload the hosted item can be: created no earlier
+   * than the intent's first attempt began (less the clock skew), and no later than
+   * `IMPORT_INTENT_MAX_AGE_MS` after its latest attempt. Both bounds are the item's own creation time,
+   * not when the mirror looks: an upload whose answer was lost is adopted however long ArtCraft then
+   * stays closed, and an older or much later independent item with equal bytes is not.
+   */
+  private async matchByHash(imports: ImportTwin[], bytes: Blob, file: HostedMediaFile): Promise<ImportTwin | undefined> {
+    const created = parseDate(file.created_at)?.getTime();
+    const open = imports.filter(
+      (entry) =>
+        entry.state === 'uploading' &&
+        entry.token === undefined &&
+        created !== undefined &&
+        created >= entry.createdAt - IMPORT_CLOCK_SKEW_MS &&
+        created <= entry.updatedAt + IMPORT_INTENT_MAX_AGE_MS,
+    );
+    if (open.length === 0) return undefined; // nothing in flight: no reason to hash
+    const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());
+    const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return open.find((entry) => entry.sha256 === hex);
+  }
+
+  /**
+   * A pod copy this mirror wrote that no record wants (see `AccountState.createdStrayCopies`): listed in the
+   * journal first, so a failure or a restart cannot lose it, then removed if nothing pairs with it.
+   */
+  private async discardCopy(url: string, signal: AbortSignal): Promise<void> {
+    await noteStrayCopy(this.o.journal, this.o.account, url).catch(() => {
+      this.journalFailing = true;
+      this.changed();
+    });
+    await this.removeStray(url, signal);
+  }
+
+  /** Tries every listed stray copy again; called once the store is open (start, reconnect). */
+  private async removeStrays(signal: AbortSignal): Promise<void> {
+    const listed = (await this.o.journal.getAccountState(this.o.account).catch(() => undefined))?.createdStrayCopies ?? [];
+    for (const url of listed) {
+      if (signal.aborted || !this.running) return;
+      await this.removeStray(url, signal);
+    }
+  }
+
+  /**
+   * Removes one stray copy under the copy's lock, unless a record of any account pairs with it or a
+   * put of the same bytes is in flight (the copy is then someone's, and stays listed until it is not).
+   * Only a removal the pod confirmed, or the pod's own "not there", takes it off the list.
+   */
+  private async removeStray(url: string, signal: AbortSignal): Promise<void> {
+    const store = this.store;
+    if (!store || signal.aborted) return;
+    const key = canonicalUrl(url);
+    await withCopyLock(key, async () => {
+      if (this.journalFailing || this.journalClosed || this.unrecorded.has(key)) return;
+      let paired: boolean;
+      try {
+        paired = this.pairedHere(key, '') || (await this.o.journal.isPairedElsewhere(key));
+      } catch {
+        return;
+      }
+      if (paired) return;
+      let removed: Result<void>;
+      try {
+        removed = await store.remove(key, signal);
+      } catch {
+        return;
+      } finally {
+        noteRemoved(key);
+      }
+      if (!removed.ok && !(removed.error.kind === 'not-found' && removed.error.reason === 'storage')) return;
+      await forgetStrayCopy(this.o.journal, this.o.account, key).catch(() => undefined);
+    });
+  }
+
+  /**
+   * The hosted twin is gone: its record goes, and so does the import entry for its bytes if that entry
+   * is this twin's (another twin of the same bytes may own it now). The pod item stays.
+   */
+  private async dropTwin(record: JournalRecord): Promise<void> {
+    if (record.sha256) {
+      const entry = await this.o.journal.getImport(this.o.account, record.sha256);
+      if (entry?.token === record.token) await this.o.journal.removeImport(this.o.account, record.sha256);
+    }
+    await this.dropRecord(record.token);
+  }
+
   private async recordSaved(
     token: string,
     value: PutOutcome,
-    context: { kind: AssetKind; template: string | null | undefined; thumb: { bytes: Blob; contentType: string } | undefined },
+    context: { kind: AssetKind; template: string | null | undefined; thumb: { bytes: Blob; contentType: string } | undefined; name: string },
     store: PodStorePort,
     signal: AbortSignal,
   ): Promise<void> {
-    const { kind, template, thumb } = context;
+    const { kind, template, thumb, name } = context;
     let thumbnail: 'attached' | 'waiting' | 'none' = kind === 'model3d' || !thumbnailUrl(template) ? 'none' : 'waiting';
     if (value.thumbnailUrl !== undefined) thumbnail = 'attached';
     else if (thumb && value.thumbnailMissing) {
-      const attached = await store.attachThumbnail(value.descriptionUrl, {
-        bytes: thumb.bytes,
-        mutate: thumbnailMutation(thumb.contentType),
-        signal,
-      });
+      const attached = await this.attachThumb(store, value.descriptionUrl, thumb, signal);
       if (attached.ok) thumbnail = 'attached';
+      else if (attached.refused) thumbnail = 'none';
     }
     // A delete of this copy that was interrupted earlier was withdrawn by the store's put; if it
     // could not be (a journal that was down), the veto of the next `resumePending` stops it.
@@ -1455,13 +1868,21 @@ export class PodMirror {
       token,
       {
       state: 'saved',
+      twin: undefined,
+      twinOriginalMissing: undefined,
       descriptionUrl: value.descriptionUrl,
       lastDescriptionUrl: undefined,
       sha256: value.sha256,
+      // Where this put wrote the copy, if it did; one it found already there may be the person's own
+      // (review R1). The address, not a flag, so a later move of the row by any build cannot carry it (F2).
+      createdCopyAt: value.existed ? undefined : canonicalUrl(value.descriptionUrl),
+      createdCopy: undefined,
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
       thumbnailAttempts: 0,
       thumbnailNextAt: thumbnail === 'waiting' ? this.o.now() + (this.o.thumbnailDelaysMs[0] ?? 0) : undefined,
+      // What this copy was written with; an `edit` marker made while it was in flight is kept.
+      writtenName: name,
       lastError: undefined,
       attempts: 0,
       repeats: undefined,
@@ -1488,16 +1909,41 @@ export class PodMirror {
     }
   }
 
+  /**
+   * Links a thumbnail to a saved description with the preserving editor. `refused`: the description
+   * cannot be edited (or no editor exists), which is final: the item stays saved with no thumbnail
+   * and nothing is tried again. The editor is asked first, on the description as stored, so a
+   * refused description never gets a thumbnail uploaded that nothing could link or delete. With no
+   * editor nothing is uploaded either.
+   */
+  private async attachThumb(
+    store: PodStorePort,
+    descriptionUrl: string,
+    thumb: { bytes: Blob; contentType: string },
+    signal: AbortSignal,
+  ): Promise<{ ok: true } | { ok: false; refused: boolean; error: MediaStoreError }> {
+    const { editDescription } = this.o;
+    if (!editDescription) return { ok: false, refused: true, error: { kind: 'unsupported', reason: 'no-validator' } };
+    const outcome: ThumbnailEditOutcome = {};
+    // Ask the editor about the description as it is now, before anything is uploaded: a thumbnail the
+    // edit would then refuse to link would be left on the pod unlinked, and nothing would ever delete it.
+    const checked = await store.update(descriptionUrl, thumbnailDryRun(editDescription, outcome), { signal });
+    if (outcome.problem) return { ok: false, refused: true, error: { kind: 'unsupported', reason: 'description-invalid' } };
+    if (!checked.ok) return { ok: false, refused: false, error: checked.error };
+    const attached = await store.attachThumbnail(descriptionUrl, { bytes: thumb.bytes, mutate: thumbnailMutation(editDescription, thumb.contentType, outcome), signal });
+    return attached.ok ? { ok: true } : { ok: false, refused: outcome.problem !== undefined, error: attached.error };
+  }
+
   private async backfillThumbnail(token: string, signal: AbortSignal): Promise<void> {
     const store = this.store;
     const record = this.records.get(token);
     if (!store || !record?.descriptionUrl || record.thumbnail !== 'waiting') return;
     const thumb = await this.fetchThumbnail(record.thumbnailTemplate, signal);
     if (thumb) {
-      const attached = await store.attachThumbnail(record.descriptionUrl, { bytes: thumb.bytes, mutate: thumbnailMutation(thumb.contentType), signal });
+      const attached = await this.attachThumb(store, record.descriptionUrl, thumb, signal);
       if (attached.ok) return this.patch(token, { thumbnail: 'attached', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
+      if (attached.refused || attached.error.kind === 'not-found') return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
       if (attached.error.kind === 'exposed') return this.storeFailure(token, 'thumb', attached.error, signal);
-      if (attached.error.kind === 'not-found') return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
     }
     if (signal.aborted) return;
     const attempts = (record.thumbnailAttempts ?? 0) + 1;
@@ -1573,12 +2019,18 @@ export class PodMirror {
   private async dropRecord(token: string): Promise<void> {
     await this.o.journal.remove(this.o.account, token);
     const record = this.records.get(token);
+    const shared = record?.descriptionUrl ? [...(this.pairings.get(canonicalUrl(record.descriptionUrl)) ?? [])].filter((other) => other !== token) : [];
     if (record) this.unindex(record);
     this.records.delete(token);
     this.states.delete(token);
     this.work.delete(token);
     this.hints.delete(token);
     this.changed();
+    // A title that was left alone because another item shared the copy is owed again once it no longer does.
+    for (const other of shared) {
+      if (this.records.get(other)?.edit?.failed === 'shared-copy') await this.patch(other, { edit: this.freshEdit(other) });
+    }
+    if (shared.length > 0) this.pump();
   }
 
   private index(record: JournalRecord): void {
@@ -1610,12 +2062,15 @@ export class PodMirror {
     else if (record.state === 'skipped' && record.lastError === 'bad-date') await this.patch(token, { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
     else if (record.state === 'remove-failed') await this.patch(token, { state: 'removing', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
     else if (record.state === 'pending' || record.state === 'removing') await this.patch(token, { nextAttemptAt: undefined });
+    else if (record.state === 'saved' && record.edit && !UPDATE_LEFT_ALONE.has(record.edit.failed ?? 'unexpected')) await this.patch(token, { edit: this.freshEdit(token) });
     else if (record.state === 'saved' && record.thumbnail === 'waiting') await this.patch(token, { thumbnailNextAt: undefined, thumbnailAttempts: 0 });
     else return false;
     return true;
   }
 
   private recheck(): void {
+    // A store opened while the pod refused the person found its storage without them: open it again.
+    if (this.blocked === 'storage-refused') this.store = null;
     this.blocked = null;
     this.exposureOk = false;
     this.changed();
@@ -1639,7 +2094,13 @@ export class PodMirror {
       if (error.kind === 'too-large') return this.skip(token, 'too-large');
     }
     // A repeated failure of the same deterministic kind is final until the person retries.
-    const { reason, policy } = this.classifyStoreError(error);
+    // A pod's own 404 on an update is not believed on its own (as in the pod check): retried a few
+    // times, then reported. Nothing is recreated or deleted here; only the pod check, with its
+    // second opinion, ever requeues a copy.
+    const { reason, policy } =
+      kind === 'edit' && error.kind === 'not-found' && error.reason === 'storage'
+        ? { reason: 'description-gone' as const, policy: DETERMINISTIC_REPEATS }
+        : this.classifyStoreError(error);
     // A 401 and a 403 both read as "forbidden". While the session refreshes the first is
     // transient, so the store is opened again with the fresh fetch before giving up.
     if (reason === 'forbidden' && !signal.aborted) {
@@ -1681,6 +2142,7 @@ export class PodMirror {
     const record = this.records.get(token);
     if (!record) return;
     // Stopped, disconnected or deleted: nothing was learned, so the attempt does not count.
+    if (kind === 'edit') return this.failEdit(token, reason, signal, policy);
     if (signal.aborted || (this.o.network && !this.o.network.isOnline()) || !this.o.session.isConnected()) return this.uncount(token, kind);
     if (kind === 'thumb') return; // a thumbnail miss never fails the saved item
     // A copy was counted when it began; the other kinds are counted here.
@@ -1748,7 +2210,12 @@ export class PodMirror {
       const opened = await this.o.openStore(signal, { allowUnknownExposureFor: (url) => this.isConfirmed(url) }).catch(() => ({ ok: false as const, reason: 'failed' as const }));
       // A session change while this was opening: the store it built used the previous fetch.
       if (generation !== this.generation || !this.running) return;
-      if (!opened.ok) return this.retryPrepareLater(opened.reason);
+      if (!opened.ok) {
+        if (opened.reason !== 'refused') return this.retryPrepareLater(opened.reason);
+        // Retrying cannot help until the profile or the pod changes: pause until the person checks again.
+        this.blocked = 'storage-refused';
+        return;
+      }
       this.store = opened.store;
       this.storeAttempts = 0;
     }
@@ -1762,8 +2229,9 @@ export class PodMirror {
       this.target = report.url ?? report.probed;
       if (report.url === null) {
         // No library, and the storage root is exposed or could not be checked: nothing was created
-        // and the root is never offered for confirmation.
-        this.blocked = 'storage-unsafe';
+        // and the root is never offered for confirmation. When the pod refused the store's requests,
+        // the root was not read as the person, and the pause says that instead.
+        this.blocked = this.store.refusedSignIn?.() === true ? 'storage-refused' : 'storage-unsafe';
       } else if (report.exposure === 'private') this.exposureOk = true;
       else if (report.exposure === 'exposed') this.blocked = 'exposed';
       else if (this.isConfirmed(report.url)) this.exposureOk = true;
@@ -1772,6 +2240,7 @@ export class PodMirror {
     if (this.exposureOk && !this.resumed) {
       this.resumed = true;
       await this.resumeDeletes(this.store, signal);
+      await this.removeStrays(signal);
     }
   }
 
@@ -1940,10 +2409,24 @@ export class PodMirror {
 /** A journal write that had to succeed did not. */
 class JournalWriteError extends Error {}
 
+/** A store answer about a description that asking again will not change. */
+function unanswerable(error: MediaStoreError): boolean {
+  if (error.kind === 'forbidden') return true;
+  if (error.kind === 'not-found') return error.reason !== 'storage';
+  return DETERMINISTIC_REASONS.has(error.reason);
+}
+
 function stateFromRecord(record: JournalRecord): ItemState {
   switch (record.state) {
     case 'saved':
-      return { kind: 'saved', descriptionUrl: record.descriptionUrl ?? '', thumbnail: record.thumbnail ?? 'none' };
+      return {
+        kind: 'saved',
+        descriptionUrl: record.descriptionUrl ?? '',
+        thumbnail: record.thumbnail ?? 'none',
+        ...(record.edit && !record.edit.failed ? { update: 'updating' as const } : {}),
+        ...(record.edit?.failed ? { updateFailed: record.edit.failed } : {}),
+        ...(record.twin && record.twinOriginalMissing ? { originalMissing: true as const } : {}),
+      };
     case 'failed':
       return { kind: 'failed', reason: (record.lastError as FailureReason) ?? 'unexpected', attempts: record.attempts };
     case 'skipped':

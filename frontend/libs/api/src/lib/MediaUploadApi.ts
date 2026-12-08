@@ -112,12 +112,14 @@ export class MediaUploadApi extends ApiManager {
     blob,
     fileName,
     options,
+    signal,
   }: {
     endpoint: string;
     blob: Blob | File;
     fileName: string;
     uuid: string;
     options: Record<string, string | number | undefined>;
+    signal?: AbortSignal;
   }): Promise<ApiResponse<string>> {
     const formRecord = Object.entries(options).reduce(
       (allOptions, [key, value]) => {
@@ -133,7 +135,7 @@ export class MediaUploadApi extends ApiManager {
       success: boolean;
       media_file_token?: string;
       BadInput?: string;
-    }>({ endpoint, formRecord, blob, blobFileName: fileName, uuid })
+    }>({ endpoint, formRecord, blob, blobFileName: fileName, uuid, ...(signal ? { signal } : {}) })
       .then((response) => ({
         success: Boolean(response.success ?? false),
         data: response.media_file_token,
@@ -174,7 +176,8 @@ export class MediaUploadApi extends ApiManager {
     uuid,
     maybe_title,
     maybe_visibility = Visibility.Public,
-    is_intermediate_system_file = EIntermediateFile.true
+    is_intermediate_system_file = EIntermediateFile.true,
+    signal,
   }: {
     blob: Blob;
     fileName: string;
@@ -182,6 +185,8 @@ export class MediaUploadApi extends ApiManager {
     maybe_title?: string | undefined;
     maybe_visibility?: Visibility | undefined;
     is_intermediate_system_file?: EIntermediateFile;
+    /** Ends the request (the server may still have received it). */
+    signal?: AbortSignal;
   }): Promise<ApiResponse<string>> {
     const endpoint = `${this.getApiSchemeAndHost()}/v1/media_files/upload/image`;
     const options: Record<string, string | number | undefined> = {
@@ -189,7 +194,7 @@ export class MediaUploadApi extends ApiManager {
       maybe_title,
       maybe_visibility: maybe_visibility?.toString(),
     };
-    return this.Upload({ endpoint, blob, fileName, uuid, options });
+    return this.Upload({ endpoint, blob, fileName, uuid, options, ...(signal ? { signal } : {}) });
   }
 
   public async UploadNewEngineAsset({
@@ -273,6 +278,7 @@ export class MediaUploadApi extends ApiManager {
     maybe_style_name,
     maybe_scene_source_media_file_token,
     is_intermediate_system_file = EIntermediateFile.true,
+    signal,
   }: {
     blob: Blob;
     fileName: string;
@@ -282,6 +288,8 @@ export class MediaUploadApi extends ApiManager {
     maybe_style_name?: string;
     maybe_scene_source_media_file_token?: string;
     is_intermediate_system_file?: EIntermediateFile;
+    /** Ends the request (the server may still have received it). */
+    signal?: AbortSignal;
   }): Promise<ApiResponse<string>> {
     const endpoint = `${this.getApiSchemeAndHost()}/v1/media_files/upload/new_video`;
     const options: Record<string, string | number | undefined> = {
@@ -291,7 +299,7 @@ export class MediaUploadApi extends ApiManager {
       maybe_style_name,
       maybe_scene_source_media_file_token,
     };
-    return this.Upload({ endpoint, blob, fileName, uuid, options });
+    return this.Upload({ endpoint, blob, fileName, uuid, options, ...(signal ? { signal } : {}) });
   }
 
   public async UploadPmx({

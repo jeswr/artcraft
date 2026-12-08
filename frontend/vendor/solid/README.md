@@ -6,7 +6,7 @@ workspace packages of the Solid SDK monorepo (four are private there; `guarded-f
 `225a553` ("fix(desktop-auth): address review findings M1-M3, L1-L7"). Replace them with a
 registry dependency, or remove them, when that decision is made.
 
-**`jeswr-pod-auth-0.1.0.tgz` is the exception to the branch above: it was packed from the
+**(Superseded: pod-auth is now `jeswr-pod-auth-0.1.0-961a8a9.tgz`, built from SDK main plus #677; see the current vendored set below.)** **`jeswr-pod-auth-0.1.0.tgz` is the exception to the branch above: it was packed from the
 unmerged draft PR #677 of the Solid SDK (`feat/pod-auth-identity-hook` at `b58caad`), which adds
 `PodAuthOptions.fetch`. Its SHA-256 is `b2d2ba406b7f8f36e4295a7fd0fae6f4f6e1a7ea4313635f2e15c3f329db7c2e`; the hash
 in the list below for that file is the older one. Pinned code is normally merged upstream first
@@ -61,7 +61,7 @@ for p in suite-native guarded-fetch reactive-authentication pod-auth desktop-aut
 done
 ```
 
-SHA-256 of the tarballs as committed:
+SHA-256 of the tarballs as first committed. (Superseded: several of these files were replaced later; the [current vendored set](#current-vendored-set-re-vendor-at-main-1164871d) below is the authority. This list is kept as history.)
 
 ```
 75f91bdc463a3a3d0ca96f5dd6e406364dbb71299dd4ed2528a099a6bee070ea  jeswr-desktop-auth-0.1.0.tgz
@@ -84,7 +84,7 @@ unchanged: its built `dist/` is byte-identical to the one at this commit.
 | Tarball | Role | Licence |
 | --- | --- | --- |
 | `jeswr-pod-media-store-0.1.0.tgz` | content-addressed binary plus description store | MIT |
-| `jeswr-solid-creative-assets-0.1.0.tgz` | the asset description model (build and parse) | MIT |
+| `jeswr-solid-creative-assets-0.1.0-357ecc6.tgz` | the asset description model (build, parse and preserving edit) | MIT |
 | `jeswr-storage-client-0.1.0.tgz` | `createPodClient`, the one pod I/O interface | MIT |
 | `jeswr-storage-capabilities-0.1.0.tgz` | storage discovery under storage-client | MIT |
 | `jeswr-pod-type-index-0.1.0.tgz` | Type Index discovery and registration | MIT |
@@ -123,7 +123,7 @@ pnpm exec turbo run build --filter "@jeswr/pod-media-store..." --filter "@jeswr/
 for p in pod-media-store storage-client storage-capabilities pod-type-index pod-access rdf-serialize solid-odrl solid-agent-notify; do (cd packages/$p && pnpm pack --pack-destination <dir>); done
 ```
 
-SHA-256 of the added tarballs as committed:
+SHA-256 of the added tarballs as first committed. (Superseded: several of these files were replaced later; the [current vendored set](#current-vendored-set-re-vendor-at-main-1164871d) below is the authority. This list is kept as history.)
 
 ```
 0dbcc9440b342e6dea45a7e29fe47918e417b300abce592ee0318c4faaf9af63  jeswr-fetch-rdf-0.1.0.tgz
@@ -132,7 +132,7 @@ cf164e21246efe5c8ef3455df3f604592bf39eaaa8e7e457e27e48d852f71351  jeswr-model-ru
 eaa3464c4d0e752c686b3795fd4a0a75be8d7f7680f90b2e9b939859fa24ab75  jeswr-pod-media-store-0.1.0.tgz
 ecc187de5fc5bfd202da239ada0a957ce69b067cda31b7deec670d833039d3cf  jeswr-pod-type-index-0.1.0.tgz
 f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74  jeswr-rdf-serialize-0.1.0.tgz
-228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34  jeswr-solid-creative-assets-0.1.0.tgz
+228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34  jeswr-solid-creative-assets-0.1.0.tgz  (superseded by `-357ecc6`, see the section at the end)
 1165f1d01c8b021471c374fb446bead14d76a030c6183f74f81f175e5244cea4  jeswr-solid-odrl-0.1.0.tgz
 5bea6ce143ea34ad9c5428d08a29dd42908a1ed18caf81ef24f3ec9bea596b72  jeswr-storage-capabilities-0.1.0.tgz
 4cf3522225827b709c949fc41b17c0815866dc9ac55f6a2623047a71490facfe  jeswr-storage-client-0.1.0.tgz
@@ -205,6 +205,8 @@ vendored; its only peer, `react`, is optional and already present. No new third-
 production closure; the licence (MIT) is on the allowlist. The lockfile integrity values are the real sha512 of
 these files.
 
+(Superseded: several of these files were replaced later; the [current vendored set](#current-vendored-set-re-vendor-at-main-1164871d) below is the authority. This list is kept as history.)
+
 ```
 b69d680862d923516b339df849693303ca7b73416f4f3feca8079e9163b3e9fc  jeswr-pod-media-loader-0.1.0-fdf084a.tgz
 a72b3814f2769d25916e6e273f9c7395465a5e8b8129f1c5e3f39cd86c6f87bf  jeswr-storage-client-0.1.0-fdf084a.tgz
@@ -213,27 +215,269 @@ a72b3814f2769d25916e6e273f9c7395465a5e8b8129f1c5e3f39cd86c6f87bf  jeswr-storage-
 The hash listed for `jeswr-storage-client-0.1.0.tgz` in the older section above is the previous tarball, which
 this file replaces.
 
-## Current vendored set (integration of sign-in-fixes, pod-mirror-fixes and pod-gallery)
+## Current vendored set (re-vendor at main 1164871d)
 
-One tarball per package. Where a package was re-packed several times in the sections above, only the newest SDK commit is kept. This table is the authority; earlier hash lists in this file describe tarballs that were replaced.
+One tarball per package. This table is the authority; earlier hash lists in this file describe tarballs that were replaced. "Build" is the local SDK build commit `961a8a95e` described in [Re-vendor at main `1164871d`](#re-vendor-at-main-1164871d): main plus the unmerged draft PRs #677 and #772. A file without the `-961a8a9` suffix is kept because the build packs it to the same bytes (or, for `pod-media-store`, the same files); see that section.
 
 | Tarball | SDK source | SHA-256 |
 | --- | --- | --- |
-| `jeswr-desktop-auth-0.1.0.tgz` | feat/desktop-auth 225a553 | `75f91bdc463a3a3d0ca96f5dd6e406364dbb71299dd4ed2528a099a6bee070ea` |
-| `jeswr-fetch-rdf-0.1.0.tgz` | feat/creative-assets d6dcc9a (main d20ddf6) | `0dbcc9440b342e6dea45a7e29fe47918e417b300abce592ee0318c4faaf9af63` |
-| `jeswr-guarded-fetch-0.1.0.tgz` | feat/desktop-auth 225a553 (dist identical at d20ddf6) | `198d0b6b78381df298071345d87d7769888ab467140d94b2ea11417e812d4f97` |
-| `jeswr-model-runtime-0.2.0.tgz` | feat/creative-assets d6dcc9a (main d20ddf6) | `cf164e21246efe5c8ef3455df3f604592bf39eaaa8e7e457e27e48d852f71351` |
-| `jeswr-pod-access-0.1.0.tgz` | feat/pod-media-store ce7d766 | `9295bc1f24ddcaf7dd0e4be2860ebf0a5e1057a533e614de30126f1e1819220c` |
-| `jeswr-pod-auth-0.1.0.tgz` | feat/pod-auth-identity-hook b58caad (draft PR #677) | `b2d2ba406b7f8f36e4295a7fd0fae6f4f6e1a7ea4313635f2e15c3f329db7c2e` |
-| `jeswr-pod-media-loader-0.1.0-fdf084a.tgz` | feat/pod-media-loader fdf084a | `b69d680862d923516b339df849693303ca7b73416f4f3feca8079e9163b3e9fc` |
-| `jeswr-pod-media-store-0.1.0.tgz` | feat/pod-media-store 690ecee7c | `2814fa93aee8e4edb1bf2f986d97b96cd0dbe27c4435ff2dbd39ef2b8032a998` |
-| `jeswr-pod-type-index-0.1.0.tgz` | fix/pod-type-index-vite-regex 2f1ece2 | `ecc187de5fc5bfd202da239ada0a957ce69b067cda31b7deec670d833039d3cf` |
-| `jeswr-rdf-serialize-0.1.0.tgz` | feat/pod-media-store ce7d766 | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
-| `jeswr-reactive-authentication-0.1.5.tgz` | feat/desktop-auth 225a553 | `5acce3f79351b6e7efb69f5e5d1c214fe4ae03f4d35d2bf5d4be9f533e43a0a2` |
-| `jeswr-solid-creative-assets-0.1.0.tgz` | feat/creative-assets d6dcc9a | `228dc2a65acbbde1db2f7ab45484c1ca8c6be8a4bab0690e628e0ed5e3b46e34` |
-| `jeswr-solid-odrl-0.1.0.tgz` | feat/pod-media-store ce7d766 | `1165f1d01c8b021471c374fb446bead14d76a030c6183f74f81f175e5244cea4` |
-| `jeswr-storage-capabilities-0.1.0.tgz` | feat/pod-media-store ce7d766 | `5bea6ce143ea34ad9c5428d08a29dd42908a1ed18caf81ef24f3ec9bea596b72` |
-| `jeswr-storage-client-0.1.0-fdf084a.tgz` | feat/pod-media-loader fdf084a | `a72b3814f2769d25916e6e273f9c7395465a5e8b8129f1c5e3f39cd86c6f87bf` |
-| `jeswr-suite-native-0.1.0.tgz` | feat/desktop-auth 225a553 | `89d27479963625ada5355a62d9a277d18a9f08ebd63948039fe11d3bcd4229a0` |
-| `jeswr-suite-vocab-0.1.0.tgz` | feat/creative-assets d6dcc9a (main d20ddf6) | `f4ed44e367e4344b5bfa97674c6d5cc1fa3dee7c6a9c3711f1a3b345dbc3b4a6` |
-| `solid-agent-notify-0.1.0.tgz` | feat/pod-media-store ce7d766 | `3ed8c7e94a5c0463e166889b43a6b49f0983db18ed43c2ef543f24ce037bb933` |
+| `jeswr-desktop-auth-0.1.0.tgz` | feat/desktop-auth 225a553 (byte-identical to the build) | `75f91bdc463a3a3d0ca96f5dd6e406364dbb71299dd4ed2528a099a6bee070ea` |
+| `jeswr-fetch-rdf-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `9f9ec1acf87b685235d51e7d38b0b5acbf68119e892898ea322ad4938b3202d0` |
+| `jeswr-guarded-fetch-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `278bab83d5624065c36d543f6e527ea287e57de02d4575ffa9131bedae7406d9` |
+| `jeswr-ldp-container-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d); new, a dependency of pod-access | `456e822cd408be2e1017086eaf332bdc4fe29f4e09c43b1f5b1f5ecf82205789` |
+| `jeswr-model-runtime-0.2.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `ff26e87bbe1edd61cadd1ff6df7234260d4178e1ab728ac6f73e4241fdb910d2` |
+| `jeswr-pod-access-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `411056483801db7f0bec5f09bd5f2bd451053e8ed535923b87918057a5e2c399` |
+| `jeswr-pod-auth-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d + draft PR #677 `34d3cd8b`) | `d15c6c060a4bcde13e9cf3d68e5987e635ea8c5a2aebec9acc3f6d6840328472` |
+| `jeswr-pod-media-loader-0.1.0-fdf084a.tgz` | feat/pod-media-loader fdf084a (byte-identical to the build) | `b69d680862d923516b339df849693303ca7b73416f4f3feca8079e9163b3e9fc` |
+| `jeswr-pod-media-store-0.1.0.tgz` | feat/pod-media-store 690ecee7c (same files as the build; manifest dependency key order differs) | `2814fa93aee8e4edb1bf2f986d97b96cd0dbe27c4435ff2dbd39ef2b8032a998` |
+| `jeswr-pod-type-index-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `4d74f78716b8bf8a01f7b2b4f50f3e2130557996d0be4028e4a7748c29959479` |
+| `jeswr-rdf-serialize-0.1.0.tgz` | feat/pod-media-store ce7d766 (byte-identical to the build) | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
+| `jeswr-reactive-authentication-0.1.5-14143e0.tgz` | 14143e09b (byte-identical to the build) | `6e877ba9633aab98dfd9940705157dd2501a238865d41d09f4079d6336f922fb` |
+| `jeswr-solid-creative-assets-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d + draft PR #772 `3c6f1cdb` + `184abdc7`) | `0898941ff5fd7b2200c41c0849ceede1f584eed2b87dc7ea29e47c0f25ead812` |
+| `jeswr-solid-odrl-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `5f16bfefefba8196180ec2ee257ab32dba91989bc21bd992da8695b69379f8d8` |
+| `jeswr-storage-capabilities-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `525244a1c2a117e3193e56f90b03dec0c68d269a52d5a25719598a758df888ed` |
+| `jeswr-storage-client-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `56eb26835d964bc191d1eb98ec4f86a65a82cead735f75ae578c1595eb718190` |
+| `jeswr-suite-native-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `c7307f28c7861918338c037fc1f226535c31792bdc6ae966abe4d47104a8c2fd` |
+| `jeswr-suite-vocab-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `e7751c368215e3213d58c3cefd22f638409375ecf13cae8eaad4c44a27046021` |
+| `solid-agent-notify-0.1.0-961a8a9.tgz` | build 961a8a95e (main 1164871d) | `7ccbb27dc4ee7e143e34b7bcfc48a4149964a0e936d894a49a00b7c579b53655` |
+
+The table this replaced (the integration of sign-in-fixes, pod-mirror-fixes and pod-gallery) is
+in git history; its files are listed by name in the sections above and below.
+
+## Re-vendor at SDK draft PR #690 (`14143e09b`)
+
+Three tarballs were re-packed so the app gets pod-auth's `nonInteractiveFetch`, the typed replay
+cap (`ReplayBodyTooLargeError`), `identity.storageDiscovery` (the credential boundary learned from
+the WebID server's storage description when the profile has no `pim:storage`), the storage
+client's `allow` fix and `parentOf({ signal })`, and the reactive-authentication engine changes
+under them. #690 (`claude/project-thread-jn2p5t` at `14143e09b`) does not contain the two draft
+branches the replaced tarballs needed, so the build commit is a local, unpushed one on top of it:
+
+1. `git merge origin/feat/pod-auth-identity-hook` (`b58caad`, draft PR #677, `PodAuthOptions.fetch`).
+   Six files conflicted, all in `packages/pod-auth`; every conflict was resolved by keeping both
+   sides: the union of the `AUTHORED-BY` lines, both import blocks in `index.ts`, and the export
+   list `AmbiguousIssuerError, InjectedFetchError, InvalidInjectedResponseError,
+   OwnershipChangedError`. No code line of either side was dropped. Result: `330d69c2d`.
+2. `git diff 8a51401fb origin/feat/pod-media-loader -- packages/storage-client | git apply --3way`
+   (the optional `ReadResult.contentLength` from `fdf084a` that the vendored media loader reads;
+   applies cleanly). Result: `324f75d24`.
+
+**Known open review finding.** An adversarial review of `14143e09b` found a high-severity issue
+in the new storage discovery: on a Community Solid Server with the default root-storage
+configuration, pod-auth learns the origin root `/` as the credential boundary. It was fixed on the same SDK
+branch in `7c09caa78`, and pod-auth was re-vendored from it (see below); the `14143e0` pod-auth
+build described here is gone. (The test server used for ArtCraft's webview runs uses per-pod storage, which this does
+not affect.)
+
+At that commit the pod-auth (944), storage-client (1305) and reactive-authentication (623) test
+suites pass. Built and packed as before, in a scratch worktree, with Node 24:
+
+```sh
+pnpm install --frozen-lockfile --filter "@jeswr/pod-auth..." --filter "@jeswr/storage-client..." \
+  --filter "@jeswr/pod-type-index..." --filter "@jeswr/pod-access..." --filter "@jeswr/solid-sdk-workspace"
+pnpm exec turbo run build --concurrency=2 --filter "@jeswr/pod-auth..." --filter "@jeswr/storage-client..."
+for p in pod-auth reactive-authentication storage-client; do (cd packages/$p && pnpm pack --pack-destination <dir>); done
+# then rename each to <name>-<version>-14143e0.tgz
+```
+
+Only these three are replaced. Every other tarball is kept, for one of two reasons:
+
+- `desktop-auth`, `pod-media-store`, `pod-media-loader` and `solid-creative-assets` do not exist
+  at `14143e09b`; they come from the draft branches named in the table. Their manifests name
+  `@jeswr/storage-client` and the others by plain version. `@jeswr/storage-client` is not in
+  `overrides`: it is a top-level `file:` dependency of `frontend/package.json`, and npm dedupes
+  those plain-version references to that single top-level copy (the lockfile has no nested
+  `@jeswr/*/node_modules/@jeswr/*` entry). The packages that are not top-level dependencies are
+  mapped to their tarballs by `overrides`. Every name they import from `@jeswr/storage-client` (root and `/helpers`) is still
+  exported by the new build.
+- The rest (`guarded-fetch`, `storage-capabilities`, `pod-type-index`, `pod-access`, `fetch-rdf`,
+  `model-runtime`, `rdf-serialize`, `suite-vocab`, `solid-odrl`, `solid-agent-notify`,
+  `suite-native`) either did not change in #690 or changed only in ways the app does not need
+  (`pod-type-index` gained an abort option and, on main, a generated model needing newer
+  `model-runtime` and `suite-vocab`, which the kept `solid-creative-assets` was not built
+  against). Every name the new pod-auth and storage-client import from `guarded-fetch`,
+  `storage-capabilities`, `fetch-rdf`, `rdf-serialize` and `reactive-authentication` is exported
+  by the vendored copy.
+
+No package manifest's dependencies changed, so no third-party package enters the production
+closure. The lockfile integrity values are the real SHA-512 of the new files. These replace the
+older `pod-auth`, `reactive-authentication` and `storage-client` builds listed above; the
+current-set table above carries the new names and hashes. Replace them with merged builds when
+#677, #690 and the loader's storage-client change land.
+
+### pod-auth re-packed at `7c09caa78` (review fix)
+
+The review finding above was fixed on the same SDK branch in `7c09caa78` ("fail closed in
+WebID-document storage discovery; prefer the nearest storage": on CSS's default configuration a
+user now learns `/alice/`, never `/`; unreadable, contradictory or failed evidence gives
+`source: "none"` with the new reasons `storage-unconfirmed` and `discovery-failed`, and
+`storage-ineligible` gains `declaredBy`). The local build branch was brought up to it with
+`git merge origin/claude/project-thread-jn2p5t` (result `8362139e6`). One file conflicted,
+`packages/pod-auth/src/boundary.ts`: the fix moved the storage description read into
+`readStorageDescription`; the resolution takes the fix's version and keeps #677's rule there that
+a refusal by the injected fetch (`injectedFetchFailure`) is rethrown rather than read as "no
+roots" or a transient failure. The pod-auth suite (964 tests) passes at that commit. Only
+`jeswr-pod-auth-0.1.0-14143e0.tgz` was replaced, by `jeswr-pod-auth-0.1.0-7c09caa.tgz` (its
+manifest and dependencies are unchanged; only `dist/boundary.js` and `dist/types.d.ts` differ,
+plus the README and skill). The reactive-authentication and storage-client tarballs from
+`14143e0` are unchanged: the fix touches neither.
+
+It was packed once more from `c86c6eab7` ("never widen past a passed container in WebID-document
+storage discovery"), merged into the same local build branch without conflicts (result
+`80eacc891`; #677's rethrow of host refusals is still in `readStorageDescription`). The pod-auth
+suite (979 tests) passes there. Behaviour that matters here: on a server whose storage description
+claims each pod root itself (CSS's file-based configuration, as on the webview test server), a
+profile without `pim:storage` now learns no storage at all (`source: "none"`), on purpose, because
+that case cannot be told apart from an attack; only CSS's default layout (a typed pod container
+under a claimed origin root) is discovered. `jeswr-pod-auth-0.1.0-7c09caa.tgz` is replaced by
+`jeswr-pod-auth-0.1.0-c86c6ea.tgz`, SHA-256 `9da5779d304951aa834fcc3714e97b102f3d93298aa2985f15900296e2198dbd`; manifest and dependencies unchanged.
+
+### pod-auth re-packed at `eb76ddf75` (origin root never a boundary)
+
+`eb76ddf75` ("never learn the origin root as a user's storage boundary") refuses the origin root
+at every step of the storage-description walk: a WebID document stored directly in an
+origin-root storage no longer makes the whole origin the credential boundary; it gives
+`source: "none"` with reason `no-storage-declared`. Following the recipe above, a scratch SDK
+worktree at `eb76ddf75` merged the previous local build commit `80eacc891` (which carries #677,
+the `contentLength` patch and the earlier conflict resolutions) without conflicts; the result is
+`f44edab4d`, whose tree differs from `80eacc891` only by `eb76ddf75`'s own change. The pod-auth suite
+(981 tests) passes there with coverage off, and `tsc --noEmit` is clean. With coverage on, the
+package's 100% threshold is not met (statements 99.95%, branches 99.93%); this was not
+investigated. `jeswr-pod-auth-0.1.0-c86c6ea.tgz` is replaced by `jeswr-pod-auth-0.1.0-eb76ddf.tgz`.
+Against it only `dist/boundary.js` (and its maps) and the README differ; the manifest is
+identical.
+
+The local build commit is not pushed to the SDK. To make the build reproducible it is saved as a
+git bundle, `solid-sdk-artcraft-vendor-eb76ddf.bundle` in the project files
+(`/mnt/project-files/artcraft/vendor-builds/`, SHA-256
+`487b5806dd81491bc4b626a719b4acfc5de8492926247dd46104754686c200e3`). It holds the ref
+`refs/heads/artcraft-vendor-eb76ddf` at `f44edab4d` and the four local commits under it
+(`330d69c2d`, `324f75d24`, `8362139e6`, `80eacc891`). Its prerequisites are all on pushed SDK
+branches: `eb76ddf75`, `c86c6eab7`, `7c09caa78` and `14143e09b` on `claude/project-thread-jn2p5t`,
+and `b58caad06` on `feat/pod-auth-identity-hook`.
+
+```sh
+# in a clone of jeswr/solid-sdk that has both branches fetched
+git bundle verify <path>/solid-sdk-artcraft-vendor-eb76ddf.bundle
+git fetch <path>/solid-sdk-artcraft-vendor-eb76ddf.bundle artcraft-vendor-eb76ddf
+git worktree add ../vendor-build FETCH_HEAD   # f44edab4d
+cd ../vendor-build
+pnpm install --frozen-lockfile --filter "@jeswr/pod-auth..." --filter "@jeswr/solid-sdk-workspace"
+pnpm exec turbo run build --filter "@jeswr/pod-auth..."
+(cd packages/pod-auth && pnpm pack --pack-destination <dir>)   # then rename to jeswr-pod-auth-0.1.0-eb76ddf.tgz
+```
+
+## Creative-assets re-vendor at `357ecc641` (preserving edit)
+
+`jeswr-solid-creative-assets-0.1.0-357ecc6.tgz` replaces `jeswr-solid-creative-assets-0.1.0.tgz` (its
+hash, `228dc2a6...`, is superseded). It was packed from the SDK branch `claude/project-thread-jqgvf9`
+at `357ecc641` and adds `editAssetDocument` and `AssetEditRefusedError`: a change to a stored
+description's name or thumbnail that keeps every other statement, and refuses (by throwing) a
+description it cannot edit safely. SHA-256
+`ad0ddb18ceddccb366859dbc9aa12714c78eb9f91095b01c3c701d5579acadb9`.
+
+**Caveat.** This commit is on a draft PR (772, stacked on draft PR 663) that is not merged. Pinned
+code is normally merged upstream first (AGENTS rule 10); this one is not yet, and the pod mirror's
+write-back of renames and the late thumbnail backfill depend on it. Replace it with the merged build
+when those land.
+
+## Re-vendor at main `1164871d`
+
+The SDK draft PRs most of these tarballs were packed from have merged: `feat/desktop-auth`,
+`feat/creative-assets`, `feat/pod-media-store` (through `690ecee7c`), `feat/pod-media-loader`
+(`fdf084a`), `fix/pod-type-index-vite-regex`, and #690 with its review fixes (`14143e09b` to
+`eb76ddf75`) are all ancestors of SDK `main` at `1164871d` ("Merge pull request #778"). Two
+branches ArtCraft needs are still unmerged drafts, so the build commit is again a local, unpushed
+one, made in a scratch worktree from `origin/main`:
+
+1. `git merge origin/feat/pod-auth-identity-hook` (draft PR #677 at `34d3cd8b`, which already
+   merges main; `PodAuthOptions.fetch`, `InjectedFetchError`, `InvalidInjectedResponseError`).
+   No conflicts. #677's rule that a refusal by the injected fetch is rethrown in
+   `readStorageDescription` (`boundary.ts`) is present. Result `b3bb0df3`.
+2. `git merge origin/claude/project-thread-jqgvf9` (draft PR #772 at `3c6f1cdb`;
+   `editAssetDocument`, `AssetEditRefusedError`). No conflicts. Result `9dc8335d`.
+3. `git merge origin/claude/project-thread-n0xwt3` (`184abdc7`, #772's follow-up fix: trim
+   `encodingFormat` again after control characters are stripped; it touches only
+   `packages/solid-creative-assets`). No conflicts. Result `961a8a95e`, the build commit.
+
+The `contentLength` patch that earlier builds applied by hand to storage-client is on main
+(`fdf084a`), so it is not re-applied.
+
+The build is saved as `solid-sdk-artcraft-vendor-961a8a9.bundle` in the project files
+(`/mnt/project-files/artcraft/vendor-builds/`, SHA-256
+`aaad9d20299ce363469cc91099b000f763bbf3c637fac98bc0603585a1fb9a4a`). It holds
+`refs/heads/artcraft-vendor-961a8a9` at `961a8a95e` and the three merge commits above; its
+prerequisites are `1164871d` (main), `34d3cd8b` (`feat/pod-auth-identity-hook`), `3c6f1cdb`
+(`claude/project-thread-jqgvf9`) and `184abdc7` (`claude/project-thread-n0xwt3`), all pushed.
+
+```sh
+# in a clone of jeswr/solid-sdk with those four refs fetched, Node 24 and corepack pnpm
+git bundle verify <path>/solid-sdk-artcraft-vendor-961a8a9.bundle
+git fetch <path>/solid-sdk-artcraft-vendor-961a8a9.bundle artcraft-vendor-961a8a9
+git worktree add ../vendor-build FETCH_HEAD   # 961a8a95e
+cd ../vendor-build
+pkgs="desktop-auth fetch-rdf guarded-fetch ldp-container model-runtime pod-access pod-auth pod-media-loader
+  pod-media-store pod-type-index rdf-serialize reactive-authentication solid-creative-assets solid-odrl
+  storage-capabilities storage-client suite-native suite-vocab solid-agent-notify"
+filters=$(for p in $pkgs; do printf -- '--filter %s... ' "$(node -p "require('./packages/$p/package.json').name")"; done)
+pnpm install --frozen-lockfile $filters --filter @jeswr/solid-sdk-workspace
+pnpm exec turbo run build --concurrency=2 $filters
+for p in $pkgs; do (cd packages/$p && pnpm pack --pack-destination <dir>); done
+# then rename each replaced file to <name>-<version>-961a8a9.tgz
+```
+
+Every package was packed and compared with the vendored file. `pnpm pack` is deterministic
+except for the order of the `workspace:` dependencies it rewrites in the packed `package.json`,
+which can differ between runs.
+
+- **Kept** (the build packs them to the same bytes): `desktop-auth`, `pod-media-loader`
+  (`-fdf084a`), `rdf-serialize`, `reactive-authentication` (`-14143e0`). `pod-media-store` is
+  also kept: its packed files are identical and only the dependency key order of its manifest
+  differs.
+- **Replaced** by `-961a8a9` builds: `fetch-rdf`, `guarded-fetch`, `model-runtime`,
+  `pod-access`, `pod-auth` (was `-eb76ddf`), `pod-type-index`, `solid-creative-assets` (was
+  `-357ecc6`), `solid-odrl`, `storage-capabilities`, `storage-client` (was `-14143e0`),
+  `suite-native`, `suite-vocab`, `solid-agent-notify`.
+- **Added**: `jeswr-ldp-container-0.1.0-961a8a9.tgz` (`@jeswr/ldp-container`, MIT,
+  `securityCritical` in the SDK, the shared LDP container-listing helper). `pod-access` now
+  depends on it; it is mapped through `overrides`.
+
+Manifest changes in the replaced packages: `pod-access` gains `@jeswr/ldp-container`;
+`pod-type-index` gains `@jeswr/model-runtime` (its generated model); `suite-native` gains a
+`./push` export. No third-party dependency range changed.
+
+Licence check against the allowlist quoted above (`standards/licences.md`, fetched 2026-11-25):
+no new third-party package enters the production closure. `@jeswr/ldp-container` (MIT) depends
+on `@solid/object` `^0.6.0` (MIT) and `n3` `^2.0.3` (MIT), both already in the closure and
+resolved to the existing hoisted copies (0.6.0 and 2.13.12); its other dependencies are vendored
+`@jeswr` packages. The lockfile gained only the `node_modules/@jeswr/ldp-container` entry; the
+integrity values are the real SHA-512 of the files.
+
+Package test suites at the build (`pnpm --filter <pkg> test`, Node 24.23.0; all except
+`solid-creative-assets` ran at `9dc8335d`, which differs from the build only in that package):
+desktop-auth 170, fetch-rdf 205, guarded-fetch 1109 (1 skipped), ldp-container 82,
+model-runtime 1300, pod-auth 1099, pod-media-loader 508, pod-media-store 504 (5 skipped),
+pod-type-index 299, rdf-serialize 501, reactive-authentication 623, solid-creative-assets 138,
+solid-odrl 943, storage-capabilities 572, storage-client 1368, suite-native 620, suite-vocab 49,
+solid-agent-notify 901, all passing. **pod-access: 1607 pass, 21 fail**, all in
+`src/roles/securing-residue.test.ts` (added by SDK #687): each expects `checkOwnerOnly` to
+answer `{ private: true }` and gets `no-wac-evidence`. The same failures occur on plain `main`
+(neither draft branch touches pod-access or its dependencies). They are a semantic conflict
+between #687 and #669 (merged minutes apart): #669's WAC evidence gate needs a `WAC-Allow`
+header that #687's new test pod does not send; #669 updated the older fixtures
+(`test/roles-helpers.ts`) but could not update the new file. The fixture, not the gate, looks
+at fault, but this is not fixed here; it needs an SDK fix on main.
+
+One behaviour change mattered to ArtCraft's tests. #677 as merged with main now refuses, with
+`InvalidInjectedResponseError("unverifiable-url")`, a `Response` from the injected fetch that has
+no final `url` when pod-auth did not ask to follow redirects (it used to skip the redirect check
+then). The platform `fetch` that pod-session hands pod-auth always sets `url`, so the app is
+not affected, but the two specs that drive real pod-auth against its in-memory provider
+(`libs/pod-session/src/lib/sign-in.integration.spec.ts` and
+`apps/artcraft/app/src/pod/background-read.spec.ts`) returned `new Response(...)` objects
+without one and ended in `invalid-response`. Their fetch stubs now set the final URL as the
+platform would (`withFinalUrl`).
+
+**Caveat.** `pod-auth` and `solid-creative-assets` still carry code from unmerged draft PRs
+(#677 and #772 with `184abdc7`). Pinned code is normally merged upstream first (AGENTS rule 10).
+Replace them with main builds when those land.

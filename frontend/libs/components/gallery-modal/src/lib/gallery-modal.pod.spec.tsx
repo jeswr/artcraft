@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { PodGalleryProvider, type PodGalleryAccess } from "@storyteller/pod-gallery";
+import { PodGalleryProvider, type PodGalleryAccess, type PodGallerySignedOut } from "@storyteller/pod-gallery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { galleryModalVisibleViewMode } from "./galleryModalSignals";
 import { asset, page, pngFiles, testPod } from "./pod/podTestKit";
@@ -182,6 +182,91 @@ describe("what the gallery lets go of", () => {
     );
     expect(pod.objectUrls.revokeObjectURL).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("My pod")).toBeNull();
+    expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
+  });
+
+  it("says why the pod cannot be read as the person when no storage was found, offers no sign-in, and reads nothing", async () => {
+    const pod = testPod([page([asset(1)])], { files: pngFiles(1) });
+    const open = vi.fn(async () => pod.library);
+    const sentence = "ArtCraft cannot make requests to your pod as you: the reason Settings gives.";
+    render(
+      <PodGalleryProvider access={{ sessionKey: KEY, open, storageUnknown: sentence }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "My pod" }));
+    await act(async () => undefined);
+    expect(screen.getByRole("alert").textContent).toContain(sentence);
+    // Signing in again cannot help here, so neither the words nor the button are offered.
+    expect(screen.queryByText(/Sign in to your pod again/)).toBeNull();
+    expect(screen.queryByText(/Couldn't read your pod library/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    // Nothing is read from the pod as nobody, and the panel's code is not loaded.
+    expect(open).not.toHaveBeenCalled();
+    expect(world.panelLoads).toBe(0);
+    // Still My pod, not the ArtCraft library behind it.
+    expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("All Assets", { selector: "button" })).toBeNull();
+  });
+
+  it("keeps My pod when the session ends there, says to sign in again and offers it, and releases the pictures", async () => {
+    const pod = testPod([page([asset(1), asset(2)])], { files: pngFiles(2) });
+    const { rerender } = render(
+      <PodGalleryProvider access={accessFor(pod)}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "My pod" }));
+    await waitFor(() => expect(pod.tileCounts.acquired).toBe(2));
+    // The gate ended the session: no access to the pod, but the window can sign in again.
+    const signedOut: PodGallerySignedOut = { signInAgain: vi.fn() };
+    rerender(
+      <PodGalleryProvider access={null} signedOut={signedOut}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(pod.objectUrls.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("alert").textContent).toMatch(/Sign in to your pod again/);
+    // Not the ArtCraft library behind it.
+    expect(screen.queryByText("All Assets", { selector: "button" })).toBeNull();
+    expect(signedOut.signInAgain).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(signedOut.signInAgain).toHaveBeenCalledTimes(1);
+    // While the app asks, the button waits and says so; an answer is written where the person looks.
+    rerender(
+      <PodGalleryProvider access={null} signedOut={{ ...signedOut, asking: true }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("button", { name: "Sign in again" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("pod-signed-out-status").textContent).toMatch(/dialog/);
+    // The status line is its own live region, outside the alert, so its changes do not re-announce the alert.
+    expect(screen.getByRole("alert").contains(screen.getByTestId("pod-signed-out-status"))).toBe(false);
+    rerender(
+      <PodGalleryProvider access={null} signedOut={{ ...signedOut, problem: "Out of tries.", canPress: false }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(screen.getByTestId("pod-signed-out-status").textContent).toBe("Out of tries.");
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    // A sign-in in progress replaces "Sign in again" with its own step and next click.
+    const press = vi.fn();
+    rerender(
+      <PodGalleryProvider access={null} signedOut={{ ...signedOut, step: { status: "Nothing has started yet.", action: { label: "Continue sign-in", press } } }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("pod-sign-in-step-status").textContent).toBe("Nothing has started yet.");
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    expect(press).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue sign-in" }));
+    expect(press).toHaveBeenCalledTimes(1);
+    // The person can still go to the ArtCraft library.
+    fireEvent.click(screen.getByRole("button", { name: "ArtCraft library" }));
     expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
   });
 });

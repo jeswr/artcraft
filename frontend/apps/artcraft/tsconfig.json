@@ -4,7 +4,8 @@
     "env.d.ts",
     "app/**/*.js",
     "app/**/*.ts",
-    "app/**/*.tsx"
+    "app/**/*.tsx",
+    "scripts/check-tla-chunks.mjs"
   ],
   "compilerOptions": {
     "lib": [
@@ -83,6 +84,9 @@
     },
     {
       "path": "../../libs/pod-gallery"
+    },
+    {
+      "path": "../../libs/pod-relay"
     },
     {
       "path": "../../libs/pod-mirror-ui"

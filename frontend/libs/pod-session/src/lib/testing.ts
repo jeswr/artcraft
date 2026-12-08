@@ -1,13 +1,15 @@
 import type { PodGate } from '@storyteller/pod-mode';
-import type { PendingSignIn, PendingStore } from './pending.js';
-import type { Marker, MarkerValue, PodAuthPort, PodModePort } from './pod-session.js';
+import type { HintStore, PendingSignIn, PendingStore, SignInHint } from './pending.js';
+import type { Marker, MarkerValue, PodAuthPort, PodModePort, SignedInIdentity } from './pod-session.js';
 import type { AddOriginResult } from '@storyteller/pod-mode';
 
 export type FakeAuth = PodAuthPort & {
   calls: string[];
   loginHints: ({ issuer: string } | { webId: string })[];
-  /** Resolves a pending login. */
-  finish(webId: string | null): void;
+  /** Resolves a pending login, optionally with pod-auth's storage discovery. */
+  finish(webId: string | null, storageDiscovery?: SignedInIdentity['storageDiscovery']): void;
+  /** Emits pod-auth's `expired` event. */
+  expire(): void;
   /** Rejects a pending login. */
   fail(error: unknown): void;
 };
@@ -16,12 +18,21 @@ export type FakeAuth = PodAuthPort & {
 export function fakeAuth(options: { restored?: string | null; restoredWithoutWebId?: boolean; restoreError?: unknown; logoutError?: unknown } = {}): FakeAuth {
   const calls: string[] = [];
   const loginHints: ({ issuer: string } | { webId: string })[] = [];
-  let resolve: (v: { webId: string | null }) => void = () => undefined;
+  let resolve: (v: SignedInIdentity) => void = () => undefined;
   let reject: (e: unknown) => void = () => undefined;
+  const expired = new Set<() => void>();
   const auth: FakeAuth = {
     calls,
+    on(_event, handler) {
+      expired.add(handler);
+      return () => expired.delete(handler);
+    },
+    expire: () => {
+      for (const handler of [...expired]) handler();
+    },
     loginHints,
     fetch: (async () => new Response('ok')) as typeof fetch,
+    nonInteractiveFetch: (async () => new Response('ok')) as typeof fetch,
     login(hint, { signal }) {
       calls.push('login');
       loginHints.push(hint);
@@ -44,7 +55,7 @@ export function fakeAuth(options: { restored?: string | null; restoredWithoutWeb
     dispose() {
       calls.push('dispose');
     },
-    finish: (webId) => resolve({ webId }),
+    finish: (webId, storageDiscovery) => resolve(storageDiscovery ? { webId, storageDiscovery } : { webId }),
     fail: (error) => reject(error),
   };
   return auth;
@@ -61,6 +72,10 @@ export type FakePodMode = PodModePort & {
   fresh: string | null;
   /** What the shell's native dialog answers. */
   answer: 'requested' | 'declined' | 'too-fast' | 'throws';
+  /** What the shell answers to "sign in again": an answer, or the word it rejects with. */
+  againAnswer: 'requested' | 'declined' | 'too-fast' | 'busy' | 'cooling_down' | 'too_many_prompts';
+  /** Whether the window has a shell that can be asked to sign in again. */
+  againAvailable: boolean;
   /** Make the shell's leave request fail. */
   leaveFails: boolean;
   consumeFails: boolean;
@@ -74,7 +89,9 @@ export type FakePodMode = PodModePort & {
 };
 
 export function fakePodMode(
-  initial: Partial<Pick<FakePodMode, 'podWindow' | 'shell' | 'flagged' | 'issuer' | 'fresh' | 'answer' | 'leaveFails' | 'consumeFails' | 'listed' | 'addAnswer'>> = {},
+  initial: Partial<
+    Pick<FakePodMode, 'podWindow' | 'shell' | 'flagged' | 'issuer' | 'fresh' | 'answer' | 'leaveFails' | 'consumeFails' | 'listed' | 'addAnswer' | 'againAnswer' | 'againAvailable'>
+  > = {},
 ): FakePodMode {
   const mode: FakePodMode = {
     podWindow: false,
@@ -83,6 +100,8 @@ export function fakePodMode(
     issuer: null,
     fresh: null,
     answer: 'requested',
+    againAnswer: 'requested',
+    againAvailable: true,
     leaveFails: false,
     consumeFails: false,
     log: [],
@@ -128,6 +147,15 @@ export function fakePodMode(
     async requestReload() {
       mode.log.push('reload');
     },
+    get requestSignInAgain() {
+      if (!mode.againAvailable) return undefined;
+      return async () => {
+        mode.log.push('sign-in-again');
+        const answer = mode.againAnswer;
+        if (answer === 'busy' || answer === 'cooling_down' || answer === 'too_many_prompts') throw answer;
+        return answer;
+      };
+    },
     async leave() {
       if (mode.leaveFails) throw new Error('shell refused');
       mode.log.push('left');
@@ -156,6 +184,17 @@ export function memoryPending(initial: PendingSignIn | null = null): PendingStor
     value: initial,
     get: () => store.value,
     set: (v: PendingSignIn | null) => {
+      store.value = v;
+    },
+  };
+  return store;
+}
+
+export function memoryHint(initial: SignInHint | null = null): HintStore & { value: SignInHint | null } {
+  const store = {
+    value: initial,
+    get: () => store.value,
+    set: (v: SignInHint | null) => {
       store.value = v;
     },
   };

@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodSessionConfig } from './config.js';
 import { createPodSession, localStorageMarker, type PodSessionDeps } from './pod-session.js';
 import { StorageOriginRefused } from './storage-origins.js';
+import { STORAGE_UNKNOWN_TEXT } from './messages.js';
 import type { PodSessionState } from './state.js';
-import type { PendingSignIn } from './pending.js';
-import { fakeAuth, fakePodMode, memoryMarker, memoryPending } from './testing.js';
+import type { PendingSignIn, SignInHint } from './pending.js';
+import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryPending } from './testing.js';
 import type { WipeOutcome } from './wipe.js';
 
 const ISSUER = 'https://login.example';
@@ -36,6 +37,10 @@ function setup(options: {
   pending?: PendingSignIn | null;
   listed?: string[];
   addAnswer?: Parameters<typeof fakePodMode>[0]['addAnswer'];
+  /** What the last successful sign-in typed. */
+  signedIn?: SignInHint | null;
+  againAnswer?: NonNullable<Parameters<typeof fakePodMode>[0]>['againAnswer'];
+  againAvailable?: boolean;
 } = {}) {
   const podMode = fakePodMode({
     podWindow: options.podWindow ?? false,
@@ -46,10 +51,13 @@ function setup(options: {
     consumeFails: options.consumeFails ?? false,
     answer: options.answer ?? 'requested',
     leaveFails: options.leaveFails ?? false,
+    againAnswer: options.againAnswer ?? 'requested',
+    againAvailable: options.againAvailable ?? true,
     ...(options.listed || options.addAnswer ? { listed: options.listed ?? [], addAnswer: options.addAnswer ?? 'requested' } : {}),
   });
   const pending = memoryPending(options.pending !== undefined ? options.pending : options.fresh ? { hint: { kind: 'issuer', issuer: options.fresh } } : null);
   const marker = memoryMarker(options.marker ?? null);
+  const signedIn = memoryHint(options.signedIn ?? null);
   const auth = options.auth ?? fakeAuth();
   const order: string[] = [];
   const createAuth = vi.fn((_options?: { fetch?: typeof fetch }) => {
@@ -68,11 +76,12 @@ function setup(options: {
     podMode,
     marker,
     pending,
+    signedIn,
     selfTest: options.selfTest ?? (async () => ({ ok: true })),
   });
   const states: PodSessionState[] = [];
   session.subscribe((s) => states.push(s));
-  return { session, podMode, marker, pending, auth, createAuth, wipeStores, order, states };
+  return { session, podMode, marker, pending, signedIn, auth, createAuth, wipeStores, order, states };
 }
 
 describe('connect', () => {
@@ -164,6 +173,76 @@ describe('start in a pod window', () => {
     await started;
     expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
     expect(t.session.getFetch()).toBe(t.auth.fetch);
+  });
+
+  it('gives background readers no fetch when pod-auth has no non-interactive one, never the interactive fetch', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    delete (t.auth as { nonInteractiveFetch?: typeof fetch }).nonInteractiveFetch;
+    await t.session.start();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await started;
+    expect(t.session.getFetch()).not.toBeNull();
+    expect(t.session.getBackgroundFetch()).toBeNull();
+  });
+
+  it('hands background readers the fetch that never asks for the person', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    expect(t.session.getBackgroundFetch()).toBeNull();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await started;
+    expect(t.session.getBackgroundFetch()).toBe(t.auth.nonInteractiveFetch);
+    expect(t.session.getBackgroundFetch()).not.toBe(t.session.getFetch());
+    // Its reads answer 401 instead of asking for the person; when pod-auth then reports the
+    // stored sign-in gone, the session ends as it would after a refused browser request.
+    t.auth.expire();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
+    expect(t.session.getBackgroundFetch()).toBeNull();
+  });
+
+  it('says when pod-auth found no storage for the WebID, and why', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID, { source: 'none', reason: 'no-storage-declared' });
+    await started;
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, storageUnknown: 'no-storage-declared' });
+  });
+
+  it('keeps a failed discovery apart from a profile that names no storage', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID, { source: 'none', reason: 'discovery-failed' });
+    await started;
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, storageUnknown: 'discovery-failed' });
+  });
+
+  it('tells an ineligible storage the server named apart from one the profile named', async () => {
+    const reasonFor = async (declaredBy: string) => {
+      const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+      await t.session.start();
+      const started = t.session.beginSignIn();
+      await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+      t.auth.finish(WEBID, { source: 'none', reason: 'storage-ineligible', declaredBy });
+      await started;
+      const state = t.session.getState();
+      return state.kind === 'connected' ? state.storageUnknown : undefined;
+    };
+    const byProfile = await reasonFor('profile');
+    const byServer = await reasonFor('server');
+    expect(byProfile).toBeDefined();
+    expect(byServer).toBeDefined();
+    expect(byServer).not.toBe(byProfile);
+    // The profile names no storage in the server case, so its sentence must not send the person to it.
+    expect(STORAGE_UNKNOWN_TEXT[byServer!]).not.toMatch(/your profile names/);
+    expect(STORAGE_UNKNOWN_TEXT[byProfile!]).toMatch(/your profile names/);
   });
 
   it('restores a remembered session when no sign-in was asked for', async () => {
@@ -1165,5 +1244,272 @@ describe('a typed address the app answers too fast', () => {
     await t.session.connect(PROFILE);
     expect(t.session.getState()).toEqual({ kind: 'error', error: 'approval-too-fast' });
     expect(t.pending.value).toBeNull();
+  });
+});
+
+describe('signing in again in a pod window', () => {
+  /** A pod window whose restored session the gate has just ended (a background read's refresh failed). */
+  async function ended(options: Parameters<typeof setup>[0] = {}) {
+    const t = setup({ podWindow: true, issuer: ISSUER, auth: fakeAuth({ restored: WEBID }), ...options });
+    await t.session.start();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+    const options_ = t.createAuth.mock.calls.at(-1)![0] as { authorizeSignIn?: () => void };
+    expect(() => options_.authorizeSignIn!()).toThrow();
+    return t;
+  }
+
+  it('is offered once the gate has ended the session, and asks the app only on the click', async () => {
+    const t = await ended();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
+    expect(t.session.canSignInAgain()).toBe(true);
+    expect(t.podMode.log).not.toContain('sign-in-again');
+    await t.session.signInAgain();
+    expect(t.podMode.log).toContain('sign-in-again');
+    // The rebuilt window offers "Continue sign-in" from this hint, for the recorded issuer only.
+    expect(t.pending.value).toEqual({ hint: { kind: 'issuer', issuer: ISSUER } });
+    expect(t.session.getState()).toEqual({ kind: 'connecting', issuer: ISSUER });
+    // Nothing is built, wiped or opened by the request itself.
+    expect(t.auth.calls).not.toContain('login');
+    expect(t.wipeStores).not.toHaveBeenCalled();
+  });
+
+  it('is offered in the last state a subscriber is told about when the start settles, without a later change', async () => {
+    for (const auth of [fakeAuth(), fakeAuth({ restoreError: new Error('boom') })]) {
+      const t = setup({ podWindow: true, issuer: ISSUER, auth });
+      // What a view rendering on each notification would read, as the app's views do.
+      const seen: boolean[] = [];
+      t.session.subscribe(() => seen.push(t.session.canSignInAgain()));
+      await t.session.start();
+      expect(seen.at(-1)).toBe(true);
+    }
+  });
+
+  it('is offered in a pod window with nothing to restore, and Try again leads back to it', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, auth: fakeAuth({ restoreError: new Error('boom') }) });
+    await t.session.start();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+    expect(t.session.canSignInAgain()).toBe(true);
+    const nothing = setup({ podWindow: true, issuer: ISSUER });
+    await nothing.session.start();
+    expect(nothing.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(nothing.session.canSignInAgain()).toBe(true);
+  });
+
+  it('the allowed request leads, in the rebuilt window, to a sign-in that waits for the click', async () => {
+    const t = await ended();
+    await t.session.signInAgain();
+    // The rebuilt window: the shell's one-shot grant for the recorded issuer, the same page storage.
+    const podMode = fakePodMode({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    const auth = fakeAuth();
+    const next = createPodSession({ config: CONFIG, createAuth: () => auth, wipeStores: async () => 'wiped', podMode, marker: memoryMarker(), pending: t.pending, signedIn: t.signedIn, selfTest: async () => ({ ok: true }) });
+    await next.start();
+    expect(next.getState()).toEqual({ kind: 'ready-to-sign-in', issuer: ISSUER });
+    expect(auth.calls).toEqual([]);
+    const done = next.beginSignIn();
+    await vi.waitFor(() => expect(auth.calls).toContain('login'));
+    expect(auth.loginHints).toEqual([{ issuer: ISSUER }]);
+    auth.finish(WEBID);
+    await done;
+    expect(next.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('asks pod-auth the way the person signed in last time when that was for this address', async () => {
+    const t = await ended({ issuer: 'https://pod.example', signedIn: { kind: 'webid', webId: WEBID } });
+    await t.session.signInAgain();
+    expect(t.pending.value).toEqual({ hint: { kind: 'webid', webId: WEBID } });
+    // A remembered hint for another address is not used: the grant can only be for the recorded issuer.
+    const other = await ended({ signedIn: { kind: 'webid', webId: WEBID } });
+    await other.session.signInAgain();
+    expect(other.pending.value).toEqual({ hint: { kind: 'issuer', issuer: ISSUER } });
+  });
+
+  it.each([
+    ['declined', { kind: 'disconnected', outcome: 'declined' }],
+    ['too-fast', { kind: 'error', error: 'approval-too-fast' }],
+    ['busy', { kind: 'error', error: 'sign-in-again-wait' }],
+    ['cooling_down', { kind: 'error', error: 'sign-in-again-wait' }],
+    ['too_many_prompts', { kind: 'error', error: 'sign-in-again-limit' }],
+  ] as const)('an app answer of %s leaves no hint behind and says so', async (againAnswer, expected) => {
+    const t = await ended({ againAnswer });
+    await t.session.signInAgain();
+    expect(t.session.getState()).toEqual(expected);
+    expect(t.pending.value).toBeNull();
+    expect(t.session.canSignInAgain()).toBe(againAnswer !== 'too_many_prompts');
+  });
+
+  it('is not offered without a shell, without a recorded issuer, outside pod mode, while connected or after a refused address', async () => {
+    const noShell = await ended({ againAvailable: false });
+    expect(noShell.session.canSignInAgain()).toBe(false);
+    await noShell.session.signInAgain();
+    expect(noShell.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
+    const noIssuer = setup({ podWindow: true, issuer: null });
+    await noIssuer.session.start();
+    expect(noIssuer.session.canSignInAgain()).toBe(false);
+    const ordinary = setup();
+    await ordinary.session.start();
+    expect(ordinary.session.canSignInAgain()).toBe(false);
+    const connected = setup({ podWindow: true, issuer: ISSUER, auth: fakeAuth({ restored: WEBID }) });
+    await connected.session.start();
+    expect(connected.session.canSignInAgain()).toBe(false);
+    await connected.session.signInAgain();
+    expect(connected.podMode.log).not.toContain('sign-in-again');
+    const refused = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER], auth: fakeAuth({ restoreError: refusal('declined') }) });
+    await refused.session.start();
+    expect(refused.session.getState()).toEqual({ kind: 'error', error: 'origin-declined' });
+    expect(refused.session.canSignInAgain()).toBe(false);
+  });
+
+  it('is not offered before the window has finished starting', () => {
+    const t = setup({ podWindow: true, issuer: ISSUER });
+    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(t.session.canSignInAgain()).toBe(false);
+  });
+
+  it('remembers what the person typed for a successful sign-in, and forgets it on leaving', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    const done = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await done;
+    expect(t.signedIn.value).toEqual({ kind: 'issuer', issuer: ISSUER });
+    await t.session.leave();
+    expect(t.signedIn.value).toBeNull();
+  });
+});
+
+describe('a background read to an address the window does not list', () => {
+  const FILES = 'https://files.example';
+
+  async function connected(options: Parameters<typeof setup>[0] = {}) {
+    const auth = fakeAuth();
+    const inner = vi.fn(async () => new Response('ok'));
+    auth.nonInteractiveFetch = inner as unknown as typeof fetch;
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, listed: [ISSUER], auth, ...options });
+    await t.session.start();
+    const started = t.session.beginSignIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await started;
+    expect(t.session.getState().kind).toBe('connected');
+    return { ...t, inner };
+  }
+
+  it('is refused at once without asking the app, so no dialog opens, and the session records the address', async () => {
+    const t = await connected();
+    const read = t.session.getBackgroundFetch('gallery')!;
+    const error = await read(`${FILES}/alice/library/`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(StorageOriginRefused);
+    expect((error as StorageOriginRefused).reason).toBe('needs-approval');
+    // No request to the app means no native dialog: nobody pressed anything.
+    expect(t.podMode.requested).toEqual([]);
+    expect(t.podMode.log).not.toContain('add-origin');
+    expect(t.inner).not.toHaveBeenCalled();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'] } });
+  });
+
+  it('still reads a listed address as before', async () => {
+    const t = await connected();
+    const response = await t.session.getBackgroundFetch('mirror')!(`${ISSUER}/alice/`);
+    expect(response.status).toBe(200);
+    expect(t.inner).toHaveBeenCalledTimes(1);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('names every reader that was refused for the same address, and asks nothing for any of them', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/b`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/c`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['mirror', 'gallery'] } });
+    expect(t.podMode.requested).toEqual([]);
+  });
+
+  it('asks the app only on the Allow click, for the storage, and drops the approval when it is allowed', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES]);
+    expect(t.podMode.purposes).toEqual(['storage']);
+    // The app reloads the window; one that is still here can reach the address now.
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+    expect((await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`)).status).toBe(200);
+    expect(t.podMode.requested).toEqual([FILES]);
+  });
+
+  it('says asking while the dialog is open', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    const answers: unknown[] = [];
+    t.session.subscribe((s) => answers.push(s.kind === 'connected' ? s.approval?.answer : null));
+    await t.session.allowBlockedOrigin();
+    expect(answers[0]).toBe('asking');
+  });
+
+  it('after a decline asks no more, and later reads are refused without asking', async () => {
+    const t = await connected({ addAnswer: 'declined' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'], answer: 'declined' } });
+    await t.session.allowBlockedOrigin();
+    const error = await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch((e: unknown) => e);
+    expect((error as StorageOriginRefused).reason).toBe('declined');
+    expect(t.podMode.requested).toEqual([FILES]);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery', 'mirror'], answer: 'declined' } });
+  });
+
+  it('takes a later final refusal for the same address as the answer, so Allow is not offered on stale wording', async () => {
+    const t = await connected({ addAnswer: 'declined' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'] } });
+    // The gate learns the answer through the interactive fetch, not through the Allow click.
+    await t.session.getFetch()!(`${FILES}/a`).catch(() => undefined);
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID, approval: { origin: FILES, readers: ['gallery'], answer: 'declined' } });
+  });
+
+  it('forgets the refused reader once a read to that address gets through, so a later pause is not blamed on it', async () => {
+    const t = await connected();
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`).catch(() => undefined);
+    expect(t.session.getState()).toMatchObject({ approval: { readers: ['mirror'] } });
+    // Allowed some other way (another pod window session, the interactive fetch), then the mirror reads again.
+    await t.session.getFetch()!(`${FILES}/a`);
+    await t.session.getBackgroundFetch('mirror')!(`${FILES}/a`);
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('lets the person press again after an answer that came too fast, and stops at the app limit', async () => {
+    const t = await connected({ addAnswer: 'too-fast' });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'too-fast' } });
+    t.podMode.addAnswer = new Error('too_many_prompts');
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES, FILES]);
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'limit' } });
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([FILES, FILES]);
+  });
+
+  it('keeps a busy app answer open for another press', async () => {
+    const t = await connected({ addAnswer: new Error('busy') });
+    await t.session.getBackgroundFetch('gallery')!(`${FILES}/a`).catch(() => undefined);
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toMatchObject({ approval: { answer: 'busy' } });
+    t.podMode.addAnswer = 'requested';
+    await t.session.allowBlockedOrigin();
+    expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
+  });
+
+  it('asks nothing when no background read was refused', async () => {
+    const t = await connected();
+    await t.session.allowBlockedOrigin();
+    expect(t.podMode.requested).toEqual([]);
+  });
+
+  it('leaves the interactive fetch as it was: a request the person made still asks', async () => {
+    const t = await connected();
+    await t.session.getFetch()!(`${FILES}/a`);
+    expect(t.podMode.requested).toEqual([FILES]);
   });
 });

@@ -24,6 +24,16 @@ export type PodSessionErrorKind =
   | 'sign-in-timed-out'
   | 'sign-in-failed'
   | 'restore-failed'
+  /**
+   * The connected session could not renew its token without the person (a refresh that failed, a
+   * provider with no refresh token), so ArtCraft stopped using it rather than open the browser on
+   * its own. The way back is "Sign in again".
+   */
+  | 'session-ended'
+  /** ArtCraft is not ready to ask about signing in again yet (a dialog is open, or it waits after a refusal). */
+  | 'sign-in-again-wait'
+  /** ArtCraft has asked about signing in again as often as it does in one run. */
+  | 'sign-in-again-limit'
   /** The person declined (or the app already refused) an address pod-auth needed to read. */
   | 'origin-declined'
   /** This pod-mode session has used up the addresses it may ask about. */
@@ -74,7 +84,13 @@ export type PodSessionState =
    * is open, so a text never names the wrong address; it is absent while pod-auth is still reading.
    */
   | { kind: 'signing-in'; issuer: string; provider?: string }
-  | { kind: 'connected'; webId: string }
+  /**
+   * `storageUnknown`: pod-auth found no storage for this WebID, so no pod request carries the
+   * person's credentials (see `StorageUnknownReason`). Absent when it found one.
+   * `approval`: a background read was refused because its address is not one this window may
+   * contact; Settings offers to allow it. Absent while no background read has been refused.
+   */
+  | { kind: 'connected'; webId: string; storageUnknown?: StorageUnknownReason; approval?: OriginApproval }
   | { kind: 'leaving'; step: 'revoking' | 'clearing' | 'reloading' }
   /**
    * Disconnected on this device: the stored sign-in data is gone, but the provider could not
@@ -83,3 +99,45 @@ export type PodSessionState =
   | { kind: 'signed-out-locally' }
   | { kind: 'error'; error: PodSessionErrorKind }
   | { kind: 'unsupported'; reason: UnsupportedReason };
+
+/**
+ * Why pod-auth found no storage for the signed-in WebID. `no-storage-declared`: the profile has
+ * no `pim:storage` and the server that holds it declares none either. `profile-redirected`: the
+ * profile was served from another address, which cannot speak for the WebID's storage.
+ * `storage-unconfirmed`: what that server says about the storage contradicts itself, so pod-auth
+ * did not guess. `discovery-failed`: that server could not be asked (no answer, or an error); the
+ * next sign-in or restore asks again. `storage-ineligible`: the storage the profile names is not
+ * one ArtCraft may send credentials to (for example not HTTPS). `server-storage-ineligible`: the
+ * profile names none, and the one the server that holds it names is not eligible either.
+ */
+export type StorageUnknownReason =
+  | 'no-storage-declared'
+  | 'profile-redirected'
+  | 'storage-unconfirmed'
+  | 'discovery-failed'
+  | 'storage-ineligible'
+  | 'server-storage-ineligible';
+
+/** A background reader of the pod: "My pod" in the gallery, or the copy to the pod. */
+export type BackgroundReader = 'gallery' | 'mirror';
+
+/**
+ * A background read (the gallery, the mirror) needed an address this window's policy does not list.
+ * Background reads never ask the app themselves, so nothing was sent there and no dialog opened;
+ * Settings names the address and asks only when the person presses Allow.
+ */
+export type OriginApproval = {
+  /** The bare origin the read needed. */
+  origin: string;
+  /** Which background readers were refused, so each says so only when it was one of them. */
+  readers: readonly BackgroundReader[];
+  /**
+   * After a press of Allow: `asking` while the app's dialog is open; `too-fast` (press again),
+   * `busy` (wait a moment, then press again) and `failed` change nothing; `declined` and `limit`
+   * are final for this window. Also `declined` or `limit` when a background read met an address
+   * the window already may not ask about. Absent before any press.
+   */
+  answer?: OriginApprovalAnswer;
+};
+
+export type OriginApprovalAnswer = 'asking' | 'too-fast' | 'busy' | 'failed' | 'declined' | 'limit';

@@ -1,6 +1,7 @@
 import { CloseButton } from "@storyteller/ui-close-button";
 import { Modal } from "@storyteller/ui-modal";
 import type { ReactNode } from "react";
+import { SIGN_IN_STEP_TITLE, SIGNED_OUT_DETAIL, SIGNED_OUT_TITLE, STORAGE_UNKNOWN_TITLE } from "./podMessages";
 
 /**
  * The header of the "My pod" view (source switch, title, controls, close) around its body. The
@@ -35,6 +36,94 @@ export function PodSkeleton({ columns }: { columns: number }) {
       {Array.from({ length: columns * 3 }, (_, index) => (
         <div key={index} className="aspect-square animate-pulse bg-white/[0.06]" />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The body of "My pod" while the account is connected but no pod request can carry its credentials
+ * (no storage was found for the WebID). The sentence is the one Settings shows, passed in by the
+ * app. No button: neither retrying nor signing in again helps.
+ */
+export function PodStorageUnknown({ sentence }: { sentence: string }) {
+  return (
+    <div className="flex h-64 items-center justify-center px-6" data-testid="pod-storage-unknown">
+      <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center text-sm">
+        <div className="text-base-fg/70">{STORAGE_UNKNOWN_TITLE}</div>
+        <div className="text-xs text-base-fg/60">{sentence}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The body of "My pod" while the session has ended: says so where the person is looking, and
+ * offers the way back. The button only asks the app; the browser opens after later clicks.
+ */
+export function PodSignedOut({
+  onSignInAgain,
+  asking = false,
+  problem = null,
+  canPress = true,
+  step = null,
+}: {
+  onSignInAgain: () => void;
+  /** The app is asking in its dialog: the button waits and says so. */
+  asking?: boolean;
+  /** What came of the last press, when it did not lead to a sign-in. */
+  problem?: string | null;
+  /** False when pressing again cannot help: no button. */
+  canPress?: boolean;
+  /** A sign-in in progress: shown instead of "Sign in again", with its next click when it is the person's. */
+  step?: { status: string; action?: { label: string; press(): void } | null } | null;
+}) {
+  if (step) {
+    return (
+      <div className="flex h-64 items-center justify-center px-6" data-testid="pod-sign-in-step">
+        <div className="flex max-w-sm flex-col items-center gap-3 text-center text-sm">
+          <div className="text-base-fg/70">{SIGN_IN_STEP_TITLE}</div>
+          {/* Announced when it changes: each step of the sign-in is said where the person is looking. */}
+          <div role="status" aria-live="polite" className="text-xs text-base-fg/60" data-testid="pod-sign-in-step-status">
+            {step.status}
+          </div>
+          {/* No autofocus: a stray Enter must not move the sign-in on. */}
+          {step.action && (
+            <button
+              type="button"
+              className="rounded-[3px] bg-ui-controls px-3 py-1.5 text-sm font-medium text-base-fg hover:bg-ui-controls/80"
+              onClick={step.action.press}
+            >
+              {step.action.label}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-64 items-center justify-center px-6" data-testid="pod-signed-out">
+      <div className="flex max-w-sm flex-col items-center gap-3 text-center text-sm">
+        <div role="alert" className="flex flex-col items-center gap-3">
+          <div className="text-base-fg/70">{SIGNED_OUT_TITLE}</div>
+          <div className="text-xs text-base-fg/60">{SIGNED_OUT_DETAIL}</div>
+        </div>
+        {/* Announced when it changes: the answer to a press is shown here, where the person is looking.
+            Outside the alert, so a change re-announces only this line, not the whole alert. */}
+        <div role="status" aria-live="polite" className="text-xs text-amber-300" data-testid="pod-signed-out-status">
+          {asking ? "Waiting for your answer in ArtCraft's dialog." : problem}
+        </div>
+        {/* No autofocus: a stray Enter must not start a sign-in. */}
+        {(canPress || asking) && (
+          <button
+            type="button"
+            className="rounded-[3px] bg-ui-controls px-3 py-1.5 text-sm font-medium text-base-fg hover:bg-ui-controls/80 disabled:opacity-60"
+            onClick={onSignInAgain}
+            disabled={asking}
+          >
+            Sign in again
+          </button>
+        )}
+      </div>
     </div>
   );
 }

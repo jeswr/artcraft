@@ -2,12 +2,13 @@ import { Button } from "@storyteller/ui-button";
 import { LoadingSpinner } from "@storyteller/ui-loading-spinner";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
-import { podAssetKey, usePodAssets, type PodAsset, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
+import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
 import { RefreshCwIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
 import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
+import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
 import { describeListError, EMPTY_DETAIL, EMPTY_TITLE, VIEW_ONLY_NOTE } from "./podMessages";
 
@@ -23,6 +24,8 @@ export interface PodGalleryPanelProps {
   maxColumns: number;
   gridColumns: number;
   imageFit: "cover" | "contain";
+  /** Something was added to the ArtCraft library from here: the hosted view refreshes when it is shown again. */
+  onImported?: () => void;
 }
 
 /** How close to the end of the list (in pixels) the next page is asked for. */
@@ -37,8 +40,10 @@ const FALLBACK_HEIGHT = 600;
  * than the tile loader has room for). View only. Mounted only while the gallery is open on this
  * source and a pod is connected; unmounting releases every picture it holds.
  */
-export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit }: PodGalleryPanelProps) {
+export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit, onImported }: PodGalleryPanelProps) {
   const { state, loadMore, refresh } = usePodAssets(access);
+  // A read was refused for an address this window may not contact yet: said here, allowed in Settings.
+  const blocked = usePodGalleryBlocked();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ scrollTop: 0, width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT });
   const [open, setOpen] = useState<{ asset: PodAsset; opener: HTMLElement } | null>(null);
@@ -75,7 +80,23 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     if (ready?.hasMore && !ready.loadingMore && !ready.loadMoreFailed && (ready.items.length === 0 || layout.total - view.height < LOAD_MORE_DISTANCE)) loadMore();
   }, [ready, layout.total, view.height, loadMore]);
 
-  const closeViewer = useCallback(() => setOpen(null), []);
+  // What an import says (progress, the question, the result), spoken through the one live region below.
+  const [importNotice, setImportNotice] = useState("");
+  const closeViewer = useCallback(() => {
+    setOpen(null);
+    setImportNotice("");
+  }, []);
+  // The outcome of an upload ended by closing the viewer is spoken here; one ended by closing the whole
+  // gallery arrives after this panel (and its region) is gone, so it goes to a region on the page.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    prepareOutsideRegion();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const announceImport = useCallback((text: string) => (mounted.current ? setImportNotice(text) : speakOutside(text)), []);
   // A reload starts a new list: the item that was open belongs to the old one.
   useEffect(() => {
     if (state.status !== "ready") setOpen(null);
@@ -96,16 +117,23 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [],
   );
-  const announcement =
-    state.status === "loading"
+  const listed =
+    ready && ready.items.length === 0
+      ? EMPTY_TITLE
+      : ready
+        ? `${ready.items.length} ${ready.items.length === 1 ? "item" : "items"} loaded${ready.hasMore ? ", more available" : ""}`
+        : "";
+  // The refusal is spoken through this one region, which exists from the start: a status line that
+  // mounts already filled is often not announced.
+  const announcement = importNotice
+    ? importNotice
+    : state.status === "loading"
       ? "Loading your pod library"
       : state.status === "error"
-        ? describeListError(state.error).title
-        : ready && ready.items.length === 0
-          ? EMPTY_TITLE
-          : ready
-            ? `${ready.items.length} ${ready.items.length === 1 ? "item" : "items"} loaded${ready.hasMore ? ", more available" : ""}`
-            : "";
+        ? (blocked ?? describeListError(state.error).title)
+        : blocked && listed
+          ? `${listed}. ${blocked}`
+          : listed;
 
   const controls = (
     <>
@@ -148,8 +176,13 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         <p className="px-4 pt-3 text-xs text-base-fg/70" data-testid="pod-view-only">
           {VIEW_ONLY_NOTE}
         </p>
+        {blocked && state.status !== "error" && (
+          <p className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
+            {blocked}
+          </p>
+        )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
-        {state.status === "error" && <ListError kind={state.error} onRetry={refresh} />}
+        {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
         {ready && ready.items.length === 0 && ready.hasMore && (
           <div className="flex justify-center py-12">
             <LoadingSpinner className="h-8 w-8" />
@@ -212,18 +245,27 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} />}
+      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} onImported={onImported} announce={announceImport} />}
     </PodPanelFrame>
   );
 }
 
-function ListError({ kind, onRetry }: { kind: Parameters<typeof describeListError>[0]; onRetry: () => void }) {
+/** A failed listing. While a read was refused for an address, that is the reason given, not a generic one. */
+function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describeListError>[0]; blocked: string | null; onRetry: () => void }) {
   const { title, detail } = describeListError(kind);
   return (
     <div className="flex h-64 items-center justify-center px-6" role="alert">
       <div className="flex max-w-xs flex-col items-center gap-3 text-center text-sm">
-        <div className="text-base-fg/70">{title}</div>
-        <div className="text-xs text-base-fg/60">{detail}</div>
+        {blocked ? (
+          <div className="text-base-fg/70" data-testid="pod-blocked">
+            {blocked}
+          </div>
+        ) : (
+          <>
+            <div className="text-base-fg/70">{title}</div>
+            <div className="text-xs text-base-fg/60">{detail}</div>
+          </>
+        )}
         <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={onRetry}>
           Retry
         </button>

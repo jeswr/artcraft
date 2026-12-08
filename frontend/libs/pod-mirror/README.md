@@ -85,6 +85,78 @@ cursor and continues after an interruption. A missing copy is requeued and writt
 deleted; the check costs one description read per saved item per pass, paced by `podCheckPaceMs`.
 A copy deleted elsewhere is found at the next pass, not at once.
 
+## Edits of a saved item (write-back)
+
+A rename in ArtCraft is announced as the source event `{ type: 'edited', token }`. The mirror puts a
+durable `edit` marker on the item's journal record (so it survives a restart, going offline, signing
+out of the pod and an exposure pause), re-reads the hosted item when it runs, and writes the
+changed name with the store's conditional `update`. The marker is removed only once the pod
+confirmed the update or the stored description already says it; the last written name
+(`writtenName`) is kept so an unchanged title costs no pod request.
+
+- The description is edited in place by an injected `editDescription` (the model package's
+  `editAssetDocument` signature), so statements other apps wrote are kept and a lost race re-runs on
+  the fresh body. Without one nothing is written: the item shows "update failed" (`unsupported`).
+- The verification pass compares each hosted item's name with `writtenName` (no extra request) and
+  marks differences, which catches edits made while ArtCraft was closed or on another device. A
+  record from before this existed has no `writtenName`: the pod check, which already reads every
+  description, finds it, and the hosted name becomes its starting point. When the pod's name differs
+  from the hosted one, the pod is left alone (a hosted rename from before the upgrade cannot be told
+  from another app's rename on the pod, and overwriting the person's pod data on a guess is the worse
+  mistake); only a later hosted rename is written. Until a pod check has run it, such a record is
+  left alone.
+- The marker carries a generation: an attempt clears only the marker it started from, so a rename
+  made while another is being written is written next. An editor's "nothing to change" is believed
+  only when the description already carries the target name. An editor that refuses or throws ends
+  the update (`edit-refused`, `unexpected`); `unsupported` and `shared-copy` are shown as "not
+  copied" and have no retry button; they are tried again when ArtCraft starts with an editor, and a
+  `shared-copy` one when the item it shared the copy with is removed.
+- A description shared by several hosted items is never renamed (`shared-copy`). A 404 on the
+  update is retried a few times, then shown as `description-gone`; nothing is recreated or deleted
+  (only the pod check, with its second opinion, ever queues a copy again).
+- An import twin (an item added from the pod with "Add to ArtCraft library") is never written: its
+  pod item is the person's own original ("Your pod keeps the original"). This holds for every route:
+  the `edited` event, the verification pass's catch-up, an edit announced before the import was
+  recorded (the marker is dropped when the twin is adopted or recorded), and a marker a twin carries
+  from an older build (dropped unwritten when it comes up). A twin has no `writtenName`. Renaming
+  the item in ArtCraft changes only the hosted copy.
+- Only the title is written. Visibility is not (the app never writes access rules).
+- Journal: new optional fields on the item record, no IndexedDB version change; older records
+  simply lack them.
+
+## Items added from the pod (import twins)
+
+The pod gallery's "Add to ArtCraft library" (`@storyteller/pod-relay`) uploads a pod item and records
+the hosted item as the TWIN of that pod item (`recordImportTwin`). The mirror never copies a twin to
+the pod, never deletes its pod item and never renames it (see write-back above).
+
+A twin counts as saved ("Saved to pod"): its bytes are on the pod, as the person's original. The relay
+writes the twin straight into the journal, so a running mirror takes that row into memory when its walk
+(or "copy my existing library") meets the token, and the count is the same before and after a restart. Only a twin row is taken in that way: any other row
+another writer made (another window's mirror copying the item) is left to that writer, so the item is
+not copied twice. Such a row is counted by this window only after its next start, so with two windows
+open this window's "Saved to pod" can lag behind; nothing is lost or copied twice.
+
+- When the mirror had already started copying the hosted item before the twin was recorded, the copy
+  it made is not wanted. It is listed in the journal (`AccountState.createdStrayCopies`) and removed through
+  the same pairing check as any removal: a copy another record of any account pairs with, or that a
+  put of the same bytes is writing, is kept (and stays listed). A removal that fails stays listed and
+  is tried again whenever the store is opened (start, reconnect). `recordImportTwin` lists the copy
+  when it replaces a saved row of the mirror's own; the mirror running in that window still pairs the
+  copy until it restarts, so that copy is removed at the next start. Only a copy the mirror's own put
+  CREATED is ever listed: the saved row names the address its put created (`createdCopyAt`), and the
+  copy is listed only while the row still points at that address. A pod item the put found already
+  there (equal bytes stored earlier, possibly by the person), a row another build moved to a different
+  address, and a row saved by an older build that does not say (no field, or the interim
+  `createdCopy: true`) are left alone: a leftover copy is better than a deleted original. The stray
+  list older builds kept (`strayCopies`) could hold items their put found already there and cannot be
+  checked again, so it is never read or removed.
+- Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
+  copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
+  and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
+  the library, an unreadable description) adopts without the check, because adopting writes nothing to
+  the pod; the pod check flags the original later if it is in fact gone.
+
 ## Copy my existing library
 
 Pause stops the walk and every import item that has not started uploading: those wait as `pending`

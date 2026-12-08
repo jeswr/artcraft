@@ -4,6 +4,7 @@ import type {
   Pagination,
   PaginationInfinite,
 } from "@storyteller/ui-pagescene";
+import { notifyHostedMediaRenamed } from "@storyteller/api";
 import { ApiManager, ApiResponse } from "./ApiManager";
 import { authentication } from "~/signals";
 import type { Property } from "csstype";
@@ -271,10 +272,11 @@ export class MediaFilesApi extends ApiManager {
         BadInput?: string;
       }
     >({ endpoint, body })
-      .then((response) => ({
-        success: response.success ?? false,
-        errorMessage: response.BadInput,
-      }))
+      .then((response) => {
+        const success = response.success ?? false;
+        if (success) notifyHostedMediaRenamed(mediaToken);
+        return { success, errorMessage: response.BadInput };
+      })
       .catch((err) => {
         return { success: false, errorMessage: err.message };
       });
