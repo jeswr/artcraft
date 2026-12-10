@@ -43,14 +43,14 @@ describe("opening the pod library for viewing", () => {
     expect(podFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("cannot write: the exposure probe says unknown and the library offers only list and get", async () => {
+  it("cannot write: the exposure probe says unknown and the library offers only reads (list, get and the folder listings)", async () => {
     const store = fakeStore();
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: store });
     const library = await build(() => someFetch());
     const deps = sdk.openCreativeAssetStore.mock.calls[0]?.[0] as { exposure: (url: string) => Promise<string>; allowUnknownExposureFor?: unknown };
     await expect(deps.exposure(`${ROOT}creative-assets/`)).resolves.toBe("unknown");
     expect(deps.allowUnknownExposureFor).toBeUndefined();
-    expect(Object.keys(library.source).sort()).toEqual(["get", "list"]);
+    expect(Object.keys(library.source).sort()).toEqual(["folders", "get", "list", "listFolder"]);
   });
 
   it("builds a tile loader for thumbnails and a viewer loader for originals, scoped to the library the store found", async () => {

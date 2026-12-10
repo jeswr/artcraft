@@ -37,6 +37,52 @@ renders or loads.
   releases on unmount, retries `over-budget` by itself three times) and `usePodOriginal` (the viewer's
   file with its sniffed type).
 - `PodSourceSwitch`: the "ArtCraft library" / "My pod" switch; renders nothing without a pod.
+- Folders (`PodFolder`, `PodFolderRef`, `source.folders`, `source.listFolder`): see below.
+
+## Folders
+
+The library is laid out as `@jeswr/pod-media-store` writes it: a folder per year, a folder per month
+inside it (`<library>/<yyyy>/<mm>/`), and the items in the month folders. Those are the folders "My
+pod" offers, because they are the only ones the store reads items from: any other container in the
+library (an album someone made by hand, a folder another app wrote) is not shown, and its contents
+are not counted.
+
+- The library view shows its year folders above the grid, which still lists every item, newest
+  first. A year shows its month folders; a month shows its own items, paged by `usePodAssets`
+  exactly like the library (the same page size, empty and error states, "load more" back-off and
+  Retry). Each folder starts afresh: a back-off or cursor of one folder never carries over.
+- A path above the folder ("Library", then each folder opened) leads back. The folder buttons and
+  the path are ordinary buttons, so Tab, Enter and Space work. Moving to another folder moves focus
+  to its first folder or tile, or to its empty or error state, and the live region says where the
+  person is ("2026, June: 12 items loaded").
+- Leaving a folder unmounts its tiles, so every thumbnail hold is released (`PodFolders.spec.tsx`
+  counts them); the tile loader's limits are the same in every folder.
+- Addresses come from listings only. `PodFolderRef` is opaque like `PodAssetRef`, and only the source
+  that listed it can open it. A folder is opened only when that source listed it from the library
+  the store has resolved now (or from a year it listed), and on Solid only when its address is
+  exactly `<parent><yyyy>/` or `<parent><mm>/` (same origin, no query, fragment, credentials, dot
+  segments or encoded delimiters). Anything else, a forged object, another library's folder or a
+  month asked for its sub-folders, is answered `not-found` without a request. A month's items are
+  read with `store.get`, which checks again that each description is a direct child of a shard of
+  the library and that its media are inside it. Cursors are keys the source handed out for that
+  folder, never parsed.
+- On LWS, where addresses are opaque, the path check cannot apply: a folder is opened when the
+  source listed it and the storage client says the address is within the storage; `store.get`
+  still proves each item's containment with `parentOf`. No LWS pod was available to test this.
+- Session problems inside a folder are reported as in the library ("Sign in to your pod again").
+
+How it is built, and the SDK gap: the vendored store (`@jeswr/pod-media-store`, SDK `398313c`) lists
+only the whole library and has no listing per folder, and its cursor is internal. The folder view
+(`folders.ts`) therefore lists containers with the storage client (`list`, `listAll`, through the
+runtime's listing cache) and pages a month itself, the way the store pages a shard: members newest
+first by modification time, description types only (an untyped member only while it is at most
+1 MiB), `store.get` four at a time. The page size and the counting of unreadable descriptions match
+the store's. A `listShards()` and a `list({ shard })` in the store would remove this copy.
+
+Requests (from `gallery-runtime.http.spec.ts`): after the library's first page, listing its year
+and month folders costs no request (the store already listed them, and the listings are cached).
+A month's first page lists that month (also cached after the library page) and reads one
+description per item; its later pages read only descriptions.
 
 ## Rules kept
 
