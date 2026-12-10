@@ -14,6 +14,10 @@ export const NAME_HEADER = "x-pod-name";
  * extra copy of it is made), and the suggested name travels in the `x-pod-name` header,
  * percent-encoded. No URL and no path is sent: Rust never fetches anything (it has no pod
  * credentials) and the place to save is chosen in its own dialog. Over the cap nothing is sent.
+ *
+ * The app's refusals are words: `too_large`, `write_failed` (nothing left behind), `not_allowed` and
+ * `malformed` (the request was refused before anything was written). Anything else, including an
+ * IPC error, is `unknown`: the app may already have written the file.
  */
 export function createTauriPodDiskSaver(call: Invoke = (command, body, options) => invoke(command, body, options)): PodDiskSaver {
   return {
@@ -23,11 +27,21 @@ export function createTauriPodDiskSaver(call: Invoke = (command, body, options) 
       try {
         answer = await call(SAVE_COMMAND, bytes, { headers: { [NAME_HEADER]: encodeURIComponent(suggestedName) } });
       } catch (error) {
-        return error === "too_large" ? "too-large" : "failed";
+        switch (error) {
+          case "too_large":
+            return "too-large";
+          case "write_failed":
+            return "failed";
+          case "not_allowed":
+          case "malformed":
+            return "refused";
+          default:
+            return "unknown";
+        }
       }
       if (answer === "saved") return "saved";
       if (answer === "cancelled") return "cancelled";
-      return "failed";
+      return "unknown";
     },
   };
 }

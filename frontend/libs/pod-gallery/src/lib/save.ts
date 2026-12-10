@@ -7,9 +7,22 @@ import type { PodAsset } from './types.js';
 
 /**
  * A closed set: no message, URL or server text. `sign-in`: the pod session ended or was refused.
- * `write-failed`: the app could not write the file. `unavailable`: this library cannot save.
+ * `write-failed`: the app could not write the file (nothing was saved). `write-unconfirmed`: the app
+ * gave no clear answer, so the file may or may not have been written. `unavailable`: this library
+ * or window cannot save (nothing was saved).
  */
-export type PodSaveErrorKind = 'offline' | 'sign-in' | 'forbidden' | 'not-found' | 'too-large' | 'busy' | 'failed' | 'write-failed' | 'unavailable' | 'aborted';
+export type PodSaveErrorKind =
+  | 'offline'
+  | 'sign-in'
+  | 'forbidden'
+  | 'not-found'
+  | 'too-large'
+  | 'busy'
+  | 'failed'
+  | 'write-failed'
+  | 'write-unconfirmed'
+  | 'unavailable'
+  | 'aborted';
 
 export type PodSaveResult = { ok: true; outcome: 'saved' | 'cancelled' } | { ok: false; error: PodSaveErrorKind };
 
@@ -47,7 +60,8 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
   try {
     answer = await saver.save({ bytes, suggestedName });
   } catch {
-    return { ok: false, error: 'write-failed' };
+    // The request may have reached the app and the file may be in place: do not say nothing was saved.
+    return { ok: false, error: 'write-unconfirmed' };
   }
   switch (answer) {
     case 'saved':
@@ -55,7 +69,11 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
       return { ok: true, outcome: answer };
     case 'too-large':
       return { ok: false, error: 'too-large' };
-    default:
+    case 'failed':
       return { ok: false, error: 'write-failed' };
+    case 'refused':
+      return { ok: false, error: 'unavailable' };
+    default:
+      return { ok: false, error: 'write-unconfirmed' };
   }
 }

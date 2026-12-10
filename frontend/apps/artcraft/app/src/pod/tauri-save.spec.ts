@@ -11,7 +11,7 @@ describe("the app's pod file saver", () => {
     const bytes = Uint8Array.from([1, 2, 3]);
     expect(await saver.save({ bytes, suggestedName: "Été 50%.png" })).toBe("saved");
     expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("cancelled");
-    expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("failed");
+    expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("unknown");
     const [command, body, options] = call.mock.calls[0]!;
     expect(command).toBe(SAVE_COMMAND);
     // The very bytes the page read: no framed copy.
@@ -31,5 +31,9 @@ describe("the app's pod file saver", () => {
       });
     expect(await refusing("too_large").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("too-large");
     expect(await refusing("write_failed").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("failed");
+    expect(await refusing("not_allowed").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("refused");
+    expect(await refusing("malformed").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("refused");
+    // An IPC failure is not a known write failure: the file may be in place.
+    expect(await refusing("ipc down").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("unknown");
   });
 });

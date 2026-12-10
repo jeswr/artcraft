@@ -101,8 +101,15 @@ describe('saving a pod item to the computer', () => {
 
   it('reports a failed write as such, and offers nothing for a library without a save loader', async () => {
     const t = setup(PNG);
-    t.save.mockRejectedValueOnce(new Error('ipc'));
+    t.save.mockResolvedValueOnce('failed');
     expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'write-failed' });
+    t.save.mockResolvedValueOnce('refused');
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'unavailable' });
+    // No clear answer: the file may be in place, so this is not reported as nothing saved.
+    t.save.mockResolvedValueOnce('unknown');
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'write-unconfirmed' });
+    t.save.mockRejectedValueOnce(new Error('ipc'));
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'write-unconfirmed' });
     const { saveLoader: _none, ...without } = t.library;
     expect(await savePodOriginal(without, asset(1), t.saver)).toEqual({ ok: false, error: 'unavailable' });
   });

@@ -1,7 +1,8 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { PodDiskSaver } from "@storyteller/pod-gallery";
+import { POD_SAVE_MAX_BYTES, type PodDiskSaver } from "@storyteller/pod-gallery";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { describeSaveError } from "./podMessages";
 import { mount } from "./podMount";
 import { asset, contentUrl, page, png, pngFiles, testPod } from "./podTestKit";
 
@@ -80,11 +81,32 @@ describe("saving a pod item to the computer", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it("does not claim nothing was saved when the app gave no clear answer", async () => {
+    const pod = setup();
+    const save = vi.fn(async () => {
+      throw new Error("ipc");
+    });
+    mount(pod, { diskSaver: { save } as PodDiskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(within(dialog).getByTestId("pod-save-status").textContent).toMatch(/couldn't tell whether the file was saved/));
+    expect(within(dialog).getByTestId("pod-save-status").textContent).not.toMatch(/Nothing was saved/);
+  });
+
   it("is not offered when the app gives no saver", async () => {
     const pod = setup();
     mount(pod);
     const dialog = await openItem("Sunset.jpg");
     expect(within(dialog).queryByRole("button", { name: SAVE })).toBeNull();
+  });
+});
+
+describe("what a failed save says", () => {
+  it("is true whenever the session ended, before or after the read, and says nothing was saved only when that is known", () => {
+    expect(describeSaveError("sign-in", POD_SAVE_MAX_BYTES)).toBe("Sign in to your pod again. Your pod session ended, so nothing was saved.");
+    expect(describeSaveError("write-failed", POD_SAVE_MAX_BYTES)).toMatch(/Nothing was saved\.$/);
+    expect(describeSaveError("unavailable", POD_SAVE_MAX_BYTES)).toMatch(/Nothing was saved\.$/);
+    expect(describeSaveError("write-unconfirmed", POD_SAVE_MAX_BYTES)).not.toMatch(/Nothing was saved/);
   });
 });
 

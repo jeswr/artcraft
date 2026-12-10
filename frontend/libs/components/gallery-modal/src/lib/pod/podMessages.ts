@@ -116,7 +116,7 @@ export const SAVED_TEXT = "Saved to your computer.";
 export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): string {
   switch (kind) {
     case "sign-in":
-      return `${SESSION_ENDED_MEDIA}. Your pod session ended before the file was read, so nothing was saved.`;
+      return `${SESSION_ENDED_MEDIA}. Your pod session ended, so nothing was saved.`;
     case "too-large":
       return `This file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB, the most ArtCraft saves from your pod. Nothing was saved.`;
     case "offline":
@@ -129,8 +129,11 @@ export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): str
       return "ArtCraft is still reading another file from your pod. Nothing was saved; try again in a moment.";
     case "write-failed":
       return "ArtCraft couldn't write the file to your computer. Nothing was saved.";
+    case "write-unconfirmed":
+      // The request may have reached the app and the file may be in place.
+      return "ArtCraft couldn't tell whether the file was saved. Check the place you chose before trying again.";
     case "unavailable":
-      return "Saving pod items isn't available in this window.";
+      return "Saving pod items isn't available in this window. Nothing was saved.";
     default:
       return "Couldn't read this file from your pod. Nothing was saved.";
   }

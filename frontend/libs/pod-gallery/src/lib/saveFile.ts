@@ -21,9 +21,11 @@ export interface PodSaveFile {
 /**
  * What the app answers: `cancelled` when the person closed its save dialog without choosing a place
  * (not an error), `too-large` when the bytes are over its own limit, `failed` when the file could
- * not be written (nothing is left behind).
+ * not be written (nothing is left behind), `refused` when the app would not take the request at all
+ * (nothing was written), and `unknown` when no clear answer came back (the request failed in
+ * transit, or the answer was not one of these), so the file may or may not have been written.
  */
-export type PodDiskSaveAnswer = 'saved' | 'cancelled' | 'too-large' | 'failed';
+export type PodDiskSaveAnswer = 'saved' | 'cancelled' | 'too-large' | 'failed' | 'refused' | 'unknown';
 
 /**
  * The app's way to put bytes on disk: it shows the native save dialog and writes what it was given
