@@ -63,19 +63,17 @@ export type BoardContentResult =
   | { ok: false; reason: 'hosted-url' };
 
 const MEDIA_BUCKET = 'vocodes-public';
-const SERVICE_DOMAINS = ['storyteller.ai', 'fakeyou.com'];
-const SITE_DOMAINS = [...SERVICE_DOMAINS, 'getartcraft.com', 'artcraft.ai'];
+const SITE_DOMAINS = ['storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai'];
 export const HOSTED_MEDIA_HOSTS: readonly string[] = [
   ...SITE_DOMAINS.flatMap((domain) => ['cdn', 'media', 'api', 'upload', 'storage'].map((service) => `${service}.${domain}`)),
-  'cdn-2.fakeyou.com', 'frontend-cdn.fakeyou.com', `${MEDIA_BUCKET}.storage.googleapis.com`,
+  'studio.storyteller.ai', 'cdn-2.fakeyou.com', 'frontend-cdn.fakeyou.com', `${MEDIA_BUCKET}.storage.googleapis.com`,
 ];
 export const HOSTED_MEDIA_PREFIXES: readonly string[] = [`storage.googleapis.com/${MEDIA_BUCKET}`];
-const WEBSITE_PREFIXES = new Set(['', 'www.', 'app.', 'desktop.', 'studio.']);
-const MEDIA_SERVICE = /(?:^|\.)(?:cdn[a-z0-9-]*|[a-z0-9-]*-cdn|storage)\./;
+const WEBSITE_PREFIXES = new Set(['', 'www.', 'app.', 'desktop.']);
 
 // Consume the authority, but only look ahead at its path. A second address embedded in
 // the first one's path or query must still be examined in its own right.
-const URL_CANDIDATES = /((?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?\/{2,}[^/\s<>"'`()[\]{},?#]+|(?<![a-z0-9./-])(?:[a-z0-9-]+\.)+[a-z0-9-]+\.?(?=[:/?#]))(?=([^\s<>"'`()[\]{},?#]*))/gi;
+const URL_CANDIDATES = /((?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?\/{2,}[^/\s<>"'`()[\]{},?#]+|(?<![a-z0-9./-])(?:[a-z0-9-]+\.)+[a-z0-9-]+\.*(?=[:/?#]))(?=([^\s<>"'`()[\]{},?#]*))/gi;
 
 function hostedCandidate(candidate: string): boolean {
   try {
@@ -83,13 +81,12 @@ function hostedCandidate(candidate: string): boolean {
     if (address.startsWith('//')) address = `https:${address}`;
     else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `https://${address}`;
     const url = new URL(address);
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const host = url.hostname.toLowerCase().replace(/\.+$/, '');
     if (HOSTED_MEDIA_HOSTS.includes(host)) return true;
     const site = SITE_DOMAINS.find((domain) => host === domain || host.endsWith(`.${domain}`));
     if (site) {
-      if (SERVICE_DOMAINS.includes(site) && !WEBSITE_PREFIXES.has(host.slice(0, -site.length))) return true;
-      // The app shares /media/<token>. An m_ segment elsewhere can be an ordinary website slug.
-      return MEDIA_SERVICE.test(host) || /^\/media\//i.test(url.pathname.replace(/\/{2,}/g, '/'));
+      if (host !== 'studio.fakeyou.com' && !WEBSITE_PREFIXES.has(host.slice(0, -site.length))) return true;
+      return /^\/(?:media|v1\/media_files)\//i.test(url.pathname.replace(/\/{2,}/g, '/'));
     }
     return (host.endsWith('.googleapis.com') || host === 'storage.cloud.google.com')
       && url.pathname.split('/').includes(MEDIA_BUCKET);

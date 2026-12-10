@@ -242,17 +242,22 @@ function BoardAction({ action, boards, boardId }: {
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
 }) {
-  const [error, setError] = useState<{ action: BoardCopyAction; message: string }>();
-  if (!action || (action === 'assign' && !boards.assign)) return null;
+  const [feedback, setFeedback] = useState<'rechecking' | { action: BoardCopyAction; message: string }>();
+  const recheckStatus = feedback === 'rechecking' ? <span role="status">ArtCraft requested another check of the pod copy.</span> : null;
+  if (!action) return recheckStatus;
+  if (action === 'assign' && !boards.assign) return null;
   const run = async () => {
     if (action === 'assign') return boards.assign?.(boardId);
-    setError(undefined);
+    setFeedback(undefined);
     try {
-      if (await boards.retry(boardId, action) === 'conflict-changed') {
-        setError({ action, message: 'The pod copy changed again. Check it, then choose Replace again.' });
+      const result = await boards.retry(boardId, action);
+      if (result === 'conflict-changed') {
+        setFeedback({ action, message: 'The pod copy changed again. Check it, then choose Replace again.' });
+      } else if (result === 'rechecking') {
+        setFeedback(result);
       }
     } catch {
-      setError({ action, message: RECORD_ERROR });
+      setFeedback({ action, message: RECORD_ERROR });
     }
   };
   return (
@@ -265,7 +270,8 @@ function BoardAction({ action, boards, boardId }: {
       >
         {action === 'assign' ? 'Copy to my pod' : action === 'replace' ? 'Replace pod copy' : 'Retry'}
       </button>
-      {error?.action === action && <span role="alert">{error.message}</span>}
+      {action === 'replace' && recheckStatus}
+      {feedback && feedback !== 'rechecking' && feedback.action === action && <span role="alert">{feedback.message}</span>}
     </>
   );
 }

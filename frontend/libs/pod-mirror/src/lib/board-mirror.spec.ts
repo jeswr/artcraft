@@ -239,12 +239,23 @@ describe('BoardMirror', () => {
     if (!changed.ok) throw new Error(changed.error.reason);
     // Another window revised the conflict. Older records may be missing the validators.
     await h.journal.patch(WEB_ID, ROOT, 'b1', { conflictVersion: recorded ? changed.value.version : undefined });
-    await expect(h.mirror.retry('b1', 'replace')).resolves.toBe('conflict-changed');
+    await expect(h.mirror.retry('b1', 'replace')).resolves.toBe(recorded ? 'conflict-changed' : 'rechecking');
     await h.settle(0);
     expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Changed again' } } });
     await h.mirror.retry('b1', 'replace');
     await h.settle(0);
     expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local replacement' } } });
+  });
+
+  it('ignores a late Replace when there is no longer a conflict', async () => {
+    const h = await conflictingBoard();
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const put = vi.spyOn(h.store, 'put');
+    await expect(h.mirror.retry('b1', 'replace')).resolves.toBeUndefined();
+    await h.settle(0);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it.each(['name', 'hasPart'])('preserves a description-only edit to %s until Replace', async (field) => {

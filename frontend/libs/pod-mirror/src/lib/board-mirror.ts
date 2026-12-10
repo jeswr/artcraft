@@ -61,6 +61,8 @@ export interface BoardMirrorOptions {
 
 export type BoardCopyFailure = 'conflict' | 'too-large' | 'invalid' | 'forbidden' | 'store' | 'unreadable' | 'damaged-record';
 
+export type BoardRetryResult = void | 'conflict-changed' | 'rechecking';
+
 /** Where one board's pod copy stands. */
 export type BoardCopyState =
   /** D1: not copied. `none`: no ArtCraft account recorded (assign it to copy it); `other`: another account's board. */
@@ -189,25 +191,27 @@ export class BoardMirror {
   }
 
   /** The person's retry: clears a failure or a pause and writes now. A conflict requires an explicit Replace. */
-  async retry(boardId: string, action: 'retry' | 'replace' = 'retry'): Promise<void | 'conflict-changed'> {
+  async retry(boardId: string, action: 'retry' | 'replace' = 'retry'): Promise<BoardRetryResult> {
     const state = this.states.get(boardId);
-    const conflict = state?.kind === 'failed' && state.reason === 'conflict' ? this.writeConflicts.get(boardId) : undefined;
-    let staleChoice = false;
-    if (conflict) {
-      if (action === 'retry') return;
-      const { applied, current } = await this.o.journal.resolveConflict(conflict, 'replace');
-      if (!applied) {
-        if (current?.state === 'active' && current.ownerId === this.o.account.ownerId && current.lastError === 'conflict' && current.conflictVersion) {
+    const isConflict = state?.kind === 'failed' && state.reason === 'conflict';
+    const conflict = isConflict ? this.writeConflicts.get(boardId) : undefined;
+    let result: BoardRetryResult = undefined;
+    if (action === 'replace') {
+      if (!isConflict) return;
+      const decision = conflict && await this.o.journal.resolveConflict(conflict, 'replace');
+      if (!decision?.applied) {
+        const current = decision?.current;
+        if (conflict?.conflictVersion && current?.state === 'active' && current.ownerId === this.o.account.ownerId && current.lastError === 'conflict' && current.conflictVersion) {
           this.writeConflicts.set(boardId, current);
           return 'conflict-changed';
         }
         // The row disappeared, was resolved elsewhere, or predates recorded validators.
         // Recheck normally. This click did not grant permission to overwrite.
         this.writeConflicts.delete(boardId);
-        staleChoice = true;
+        result = 'rechecking';
       }
-    } else if (action === 'replace') {
-      return 'conflict-changed';
+    } else if (conflict) {
+      return;
     } else if (this.store) {
       await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, {
         attempts: 0, nextAttemptAt: undefined,
@@ -221,7 +225,7 @@ export class BoardMirror {
     this.changed();
     if (!this.store) void this.prepare();
     this.pump();
-    if (staleChoice) return 'conflict-changed';
+    return result;
   }
 
   /**

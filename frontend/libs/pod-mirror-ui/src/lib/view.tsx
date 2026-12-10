@@ -1,4 +1,4 @@
-import type { BoardCopyState, BoardMirrorSummary, ItemState, MirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -20,7 +20,7 @@ export interface BoardCopyView {
   summary(): BoardMirrorSummary;
   subscribe(listener: () => void): () => void;
   /** Only the Replace action authorizes overwriting the version that prompted it. */
-  retry(boardId: string, action: 'retry' | 'replace'): Promise<void | 'conflict-changed'>;
+  retry(boardId: string, action: 'retry' | 'replace'): Promise<BoardRetryResult>;
   keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */

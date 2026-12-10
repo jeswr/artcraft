@@ -342,11 +342,26 @@ describe('BoardPodState with the board copier', () => {
     render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
     const replace = screen.getByRole('button', { name: 'Replace pod copy' });
     await act(async () => { fireEvent.click(replace); });
-    // Rechecking a conflict without validators temporarily removes the action.
     act(() => boards.set({ kind: 'saving' }));
     act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
     expect(screen.getByRole('alert').textContent).toBe('The pod copy changed again. Check it, then choose Replace again.');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('announces the requested recheck while Replace is unavailable and when it returns', async () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    const retry = vi.fn().mockImplementation(async () => {
+      boards.set({ kind: 'waiting', attempts: 0 });
+      return 'rechecking';
+    });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
