@@ -1,0 +1,294 @@
+// @vitest-environment jsdom
+// AUTHORED-BY Claude Opus 5.5
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
+import { planBoardPodCopy } from '@storyteller/pod-mirror';
+import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
+
+afterEach(cleanup);
+
+const ITEMS = [
+  { id: 'a', kind: 'image', mediaId: 'm_1' },
+  { id: 'b', kind: 'video', mediaId: 'm_2' },
+  { id: 'c', kind: 'text' },
+];
+
+describe('BoardPodState', () => {
+  it('renders nothing without a pod, or for a board with no pictures or videos', () => {
+    const alone = render(<BoardPodState items={ITEMS} />);
+    expect(alone.container.innerHTML).toBe('');
+    const { view } = fakeView({});
+    const textOnly = render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={[{ id: 'c', kind: 'text' }]} />
+      </PodMirrorViewProvider>,
+    );
+    expect(textOnly.container.innerHTML).toBe('');
+  });
+
+  it('says the board itself is not on the pod even when every item is, and follows the mirror', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const explanation = () => screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    const before = explanation();
+    expect(before).toMatch(/waiting/);
+    expect(before).toMatch(/no pod copy recorded/); // m_2 has no record
+    act(() => {
+      fake.set('m_1', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/a', thumbnail: 'none' });
+      fake.set('m_2', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/b', thumbnail: 'none' });
+    });
+    const after = explanation();
+    expect(after).not.toEqual(before);
+    expect(after).not.toMatch(/waiting/);
+    expect(after).toMatch(/board itself is not copied/);
+  });
+
+  it('says copying is not running when the mirror is unavailable, never a count (review 1)', () => {
+    const fake = fakeView({});
+    fake.view.unavailable = true;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    expect(button.textContent).toBe('Pod copying not running');
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/not running on this computer/);
+    expect(text).not.toMatch(/Copy my existing library|not copied yet|0 of/);
+  });
+
+  it('shows no check mark when every item is saved, says what it counts, and explains on focus (review 3)', () => {
+    const saved = (n: string): ItemState => ({ kind: 'saved', descriptionUrl: `https://pod.example/lib/2026/12/${n}`, thumbnail: 'none' });
+    const fake = fakeView({ m_1: saved('a'), m_2: saved('b') });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'Pictures and videos on pod: 2/2' });
+    expect(button.querySelector('.lucide-cloud-check')).toBeNull();
+    expect(button.querySelector('.lucide-cloud')).not.toBeNull();
+    // The explanation is the button's description, and is shown when the button gets focus.
+    const explanation = screen.getByTestId('board-pod-state-explanation');
+    expect(button.getAttribute('aria-describedby')).toBe(explanation.id);
+    expect(explanation.textContent).toMatch(/board itself is not copied to your pod yet/);
+    expect(explanation.dataset.open).toBe('false');
+    act(() => button.focus());
+    expect(explanation.dataset.open).toBe('true');
+    act(() => button.blur());
+    expect(explanation.dataset.open).toBe('false');
+    fireEvent.click(button);
+    expect(explanation.dataset.open).toBe('true');
+    fireEvent.keyDown(button, { key: 'Escape' });
+    expect(explanation.dataset.open).toBe('false');
+  });
+
+  it('keeps the explanation open after a pointer enters, focuses and clicks the button', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    fireEvent.mouseEnter(button);
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(screen.getByRole('tooltip').dataset.open).toBe('true');
+  });
+
+  it('uses Escape to dismiss the focused explanation before board shortcuts run', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const focused = screen.getByRole('button');
+    act(() => focused.focus());
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.dataset.open).toBe('true');
+
+    const onDocumentKey = vi.fn();
+    const onWindowKey = vi.fn();
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    document.addEventListener('keydown', onDocumentKey, options);
+    window.addEventListener('keydown', onWindowKey, options);
+    try {
+      fireEvent.keyDown(focused, { key: 'Escape' });
+      expect([tooltip.dataset.open, onDocumentKey.mock.calls.length, onWindowKey.mock.calls.length]).toEqual(['false', 0, 0]);
+
+      fireEvent.keyDown(focused, { key: 'Escape' });
+      expect(onDocumentKey).toHaveBeenCalledTimes(1);
+      expect(onWindowKey).toHaveBeenCalledTimes(1);
+    } finally {
+      listeners.abort();
+    }
+  });
+
+  it('dismisses a hovered explanation while letting Escape reach the focused input', () => {
+    const { view } = fakeView({});
+    const onEscape = vi.fn();
+    render(
+      <PodMirrorViewProvider view={view}>
+        <input
+          aria-label="Board text"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') onEscape();
+          }}
+        />
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Board text' });
+    act(() => input.focus());
+    fireEvent.mouseEnter(screen.getByRole('button'));
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.dataset.open).toBe('true');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(tooltip.dataset.open).toBe('false');
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('keeps the explanation open over the tooltip and when the pointer leaves a focused button', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    fireEvent.mouseEnter(button);
+    const tooltip = screen.getByRole('tooltip');
+    fireEvent.mouseLeave(button, { relatedTarget: tooltip });
+    expect(tooltip.dataset.open).toBe('true');
+    fireEvent.mouseLeave(tooltip);
+    expect(tooltip.dataset.open).toBe('false');
+
+    act(() => button.focus());
+    fireEvent.mouseLeave(button);
+    expect(tooltip.dataset.open).toBe('true');
+    act(() => button.blur());
+    expect(tooltip.dataset.open).toBe('false');
+  });
+
+  it('describes the button with a tooltip without announcing an expanded state', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    expect(button.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
+    act(() => button.focus());
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
+  });
+
+  it('says why waiting items are not being saved while the mirror is paused (review 8)', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    fake.paused('offline');
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/1 paused, not yet saved: waiting for a connection/);
+    expect(text).not.toMatch(/waiting to be saved/);
+  });
+
+  it('is not a live region (review 9)', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[aria-live]')).toBeNull();
+  });
+});
+
+describe('describeBoardPodState', () => {
+  const plan = (states: Record<string, ItemState>, items: { id: string; kind: string; mediaId?: string | null }[]) =>
+    describeBoardPodState(planBoardPodCopy(items, (t) => states[t]));
+
+  it('does not claim a cause for an item the record knows nothing about (review 2)', () => {
+    const { label } = plan({}, [{ id: 'a', kind: 'image', mediaId: 'm_x' }]);
+    expect(label).toMatch(/1 with no pod copy recorded on this computer/);
+    expect(label).not.toMatch(/older than/);
+    expect(label).toMatch(/can copy them/);
+  });
+
+  it('calls an item without a hosted token not uploaded yet (review 5)', () => {
+    const { label } = plan({}, [{ id: 'a', kind: 'image', mediaId: null }]);
+    expect(label).toMatch(/1 not uploaded to ArtCraft yet, so not on your pod/);
+    expect(label).not.toMatch(/not in your ArtCraft library/);
+  });
+
+  it('explains skipped and deleted items, and counts a hosted-deleted skip as deleted (review 6)', () => {
+    const { label } = plan(
+      {
+        big: { kind: 'skipped', reason: 'too-large' },
+        podLimit: { kind: 'skipped', reason: 'too-large-for-pod' },
+        badDate: { kind: 'skipped', reason: 'bad-date' },
+        gone: { kind: 'skipped', reason: 'hosted-deleted' },
+        rm: { kind: 'removing', attempts: 0 },
+      },
+      [
+        { id: 'a', kind: 'image', mediaId: 'big' },
+        { id: 'b', kind: 'image', mediaId: 'gone' },
+        { id: 'c', kind: 'image', mediaId: 'rm' },
+        { id: 'd', kind: 'video', mediaId: 'podLimit' },
+        { id: 'e', kind: 'image', mediaId: 'badDate' },
+      ],
+    );
+    expect(label).toContain('3 not copied (the item in your library says why)');
+    expect(label).toMatch(/2 deleted from ArtCraft/);
+  });
+
+  it('does not call a saved item with an unusable address waiting (review 7)', () => {
+    const text = plan({ bad: { kind: 'saved', descriptionUrl: 'not a url', thumbnail: 'none' } }, [{ id: 'a', kind: 'image', mediaId: 'bad' }]);
+    expect(text.label).not.toMatch(/waiting/);
+    expect(text.label).toMatch(/1 with a damaged record on this computer/);
+    expect(text.problem).toBe(true);
+  });
+});
+
+function fakeView(states: Record<string, ItemState>) {
+  const listeners = new Set<() => void>();
+  let summary = { paused: null } as unknown as MirrorSummary;
+  const view: PodMirrorView = {
+    stateOf: (token) => states[token],
+    summary: () => summary,
+    subscribe: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    retry: async () => undefined,
+    retryAllFailed: async () => 0,
+    recheckExposure: () => undefined,
+    confirmPrivate: async () => false,
+    forgetAccount: async () => undefined,
+    removeGoneFromPod: async () => 0,
+  };
+  return {
+    view,
+    paused: (reason: PauseReason | null) => {
+      summary = { paused: reason } as unknown as MirrorSummary;
+    },
+    set: (token: string, state: ItemState) => { states[token] = state; for (const l of listeners) l(); },
+  };
+}

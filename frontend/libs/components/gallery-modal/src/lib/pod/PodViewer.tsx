@@ -1,10 +1,11 @@
-import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
-import { usePodMedia, usePodOriginal } from "@storyteller/pod-gallery/media";
+import { podAssetKey, type PodAsset, type PodLibrary, usePodDiskSaver } from "@storyteller/pod-gallery";
+import { PodImage, type PodImageView, type PodMotionView, PodOriginal, type PodOriginalView, usePrefersReducedMotion } from "@storyteller/pod-gallery/media";
 import { usePodImport } from "@storyteller/pod-relay";
-import { BoxIcon, ImageOffIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { BoxIcon, ImageOffIcon, PlayIcon, SparklesIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PodImportAction } from "./PodImportAction";
-import { assetLabel, noDrag } from "./PodTile";
+import { PodSaveAction } from "./PodSaveAction";
+import { assetLabel, kindWord, motionHiddenNote } from "./PodTile";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
 
 /** Tab stays inside the viewer: from its last control to its first, back, and in from outside. */
@@ -25,7 +26,11 @@ function keepFocusInside(event: globalThis.KeyboardEvent, root: HTMLElement | nu
   }
 }
 
-/** The actions the ArtCraft library offers that a pod item cannot have yet, each turned off with the reason. */
+/**
+ * The actions the ArtCraft library offers that a pod item cannot have yet, each turned off with the reason.
+ * Sharing and copying a link are not in this list on purpose: a pod item has no hosted page to link to, so
+ * those are not offered at all, not even turned off.
+ */
 const DISABLED_ACTIONS = ["Use in a generation", "Add to a scene or board", "Delete"] as const;
 
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -35,6 +40,8 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * the element is chosen from the type the loader SNIFFED in the bytes, never from what the pod
  * declares. A 3D model shows its thumbnail only: its bytes are not given to a 3D loader.
  * Everything the pod wrote about the item (name, description, prompt) is shown as text.
+ * When the system asks for reduced motion, an animated picture opens on its first frame (or a
+ * placeholder where no frame can be drawn) with a "Play animation" toggle; otherwise it plays.
  *
  * It is a modal dialog: focus moves in, Tab stays inside, Escape closes only this view (it is
  * caught before the gallery's own Escape handling), and focus goes back to the tile that opened it.
@@ -59,6 +66,8 @@ export function PodViewer({
   const [detail, setDetail] = useState(asset);
   // An upload ended by closing this view is spoken through the panel's live region, which outlives it.
   const importer = usePodImport(detail, onImported, announce);
+  // Offered only when the app can save files and the library has a loader for whole files.
+  const saver = usePodDiskSaver();
   // Escape answers a question being asked ("no") before it closes the view.
   const importerRef = useRef(importer);
   importerRef.current = importer;
@@ -111,7 +120,7 @@ export function PodViewer({
       className="absolute inset-0 z-[60] flex flex-col bg-ui-background/95 text-base-fg backdrop-blur-sm sm:flex-row"
     >
       <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-        <PodFullMedia library={library} asset={detail} />
+        <PodFullMedia key={podAssetKey(detail.ref)} library={library} asset={detail} />
       </div>
       <aside className="flex w-full flex-col gap-3 overflow-y-auto border-t border-ui-panel-border bg-ui-panel p-4 sm:w-72 sm:border-l sm:border-t-0">
         <div className="flex items-start justify-between gap-2">
@@ -122,6 +131,7 @@ export function PodViewer({
         </div>
         <dl className="flex flex-col gap-2 text-sm">
           <Detail term="Created" value={detail.createdAt ? dayHeading(detail.createdAt) : null} />
+          {detail.kind === "model3d" && <Detail term="Kind" value={kindWord(detail)} />}
           <Detail term="Type" value={detail.declaredType} />
           <Detail term="Description" value={detail.description} multiline />
           <Detail term="Prompt" value={detail.prompt} multiline />
@@ -130,6 +140,7 @@ export function PodViewer({
           {VIEW_ONLY_NOTE}
         </p>
         {importer.available && <PodImportAction importer={importer} announce={announce} />}
+        {saver && library.saveLoader && <PodSaveAction library={library} asset={detail} saver={saver} announce={announce} />}
         <div className="flex flex-col gap-2">
           {DISABLED_ACTIONS.map((action) => (
             // aria-disabled, not disabled: still reachable by keyboard, so the reason is too.
@@ -155,44 +166,83 @@ function Detail({ term, value, multiline }: { term: string; value: string | null
 }
 
 function PodFullMedia({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
+  const reduce = usePrefersReducedMotion();
+  const [choice, setChoice] = useState<boolean>();
+  const play = choice ?? !reduce;
+  const systemPause = choice === undefined && reduce;
+  const playback = play ? "play" : "pause";
+  function withControls(view: PodMotionView, body: ReactNode) {
+    return <MotionToggle view={view} play={play} setPlay={setChoice} systemPause={systemPause}>{body}</MotionToggle>;
+  }
+
   // A model is shown by its thumbnail only; its file is never read here.
-  if (asset.kind === "model3d") return <ModelPreview library={library} asset={asset} />;
-  return <OriginalMedia library={library} asset={asset} />;
-}
-
-function ModelPreview({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
-  const media = usePodMedia(library.viewerLoader, asset.thumbnail);
-  if (media.status === "ready" && media.url) {
-    return <img src={media.url} alt={assetLabel(asset)} {...noDrag} className="max-h-full max-w-full object-contain" />;
-  }
-  if (media.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-  if (media.status === "error" || media.status === "over-budget") {
-    return <Problem code={media.status === "over-budget" ? "over-budget" : media.error?.code} onRetry={media.retry} ended={mayBeSessionEnd(media.error?.code) && library.sessionEnded?.() === true} />;
-  }
-  return <Problem text="3D preview isn't available for pod items yet" icon="model" />;
-}
-
-function OriginalMedia({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
-  const original = usePodOriginal(library.viewerLoader, asset.content);
-  const label = assetLabel(asset);
-  if (original.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-  if (original.status === "error" || !original.url) return <Problem code={original.error?.code} onRetry={original.retry} ended={mayBeSessionEnd(original.error?.code) && library.sessionEnded?.() === true} />;
-  const type = original.contentType ?? "";
-  if (type.startsWith("image/")) return <img src={original.url} alt={label} {...noDrag} className="max-h-full max-w-full object-contain" />;
-  if (type.startsWith("video/")) {
+  if (asset.kind === "model3d") {
     return (
-      // eslint-disable-next-line jsx-a11y/media-has-caption -- the pod's own file; there is no caption track to offer
-      <video src={original.url} controls controlsList="nodownload noremoteplayback" disablePictureInPicture disableRemotePlayback {...noDrag} className="max-h-full max-w-full" aria-label={label} />
+      <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={assetLabel(asset)} playback={playback} className="max-h-full max-w-full object-contain">
+        {(media) => withControls(media, modelPreviewBody(library, asset, media))}
+      </PodImage>
     );
   }
-  if (type.startsWith("audio/")) {
-    return <audio src={original.url} controls controlsList="nodownload noremoteplayback" {...noDrag} aria-label={label} />;
-  }
-  return <Problem text="This file type can't be previewed" />;
+  return (
+    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} playback={playback} className="max-h-full max-w-full object-contain">
+      {(media) => withControls(media, originalBody(library, media))}
+    </PodOriginal>
+  );
 }
 
-function Problem({ code, text, icon = "error", onRetry, ended }: { code?: Parameters<typeof describeMediaError>[0] | undefined; text?: string; icon?: "error" | "model"; onRetry?: () => void; ended?: boolean }) {
-  const Icon = icon === "error" ? ImageOffIcon : BoxIcon;
+function MotionToggle({ view, play, setPlay, systemPause, children }: { view: PodMotionView; play: boolean; setPlay: (next: boolean) => void; systemPause: boolean; children: ReactNode }) {
+  const noteId = useId();
+  if (!view.canToggleAnimation) return <>{children}</>;
+  let note: string | undefined;
+  if (view.motionStilled) {
+    note = systemPause ? "Showing the first frame because reduced motion is on" : "Showing the first frame while playback is paused";
+    if (view.motionStilled === "unchecked") note += "; it may be animated";
+  }
+  let hidden: string | undefined;
+  if (view.motionHidden) {
+    hidden = systemPause ? motionHiddenNote(view.motionHidden) : view.motionHidden === "animated" ? "Animation paused" : "Image hidden while playback is paused. It may be animated.";
+  }
+  return (
+    <div className="flex max-h-full max-w-full flex-col items-center gap-2">
+      {hidden ? <Problem text={hidden} /> : children}
+      {note && (
+        <p id={noteId} className="text-xs text-base-fg/70">
+          {note}
+        </p>
+      )}
+      <button
+        type="button"
+        aria-pressed={play}
+        aria-describedby={note ? noteId : undefined}
+        onClick={() => setPlay(!play)}
+        className="flex items-center gap-1.5 rounded-[3px] bg-ui-controls/60 px-3 py-1.5 text-sm hover:bg-ui-controls aria-pressed:bg-ui-controls aria-pressed:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <PlayIcon className="text-xs" aria-hidden="true" />
+        Play animation
+        <span aria-hidden="true">{play ? "On" : "Off"}</span>
+      </button>
+    </div>
+  );
+}
+
+function modelPreviewBody(library: PodLibrary, asset: PodAsset, media: PodImageView): ReactNode {
+  if (media.status === "ready" && media.media) return media.media;
+  if (media.status === "loading") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+  if (media.status === "error" || media.status === "over-budget") {
+    return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
+  }
+  return <Problem text="3D preview isn't available for pod items yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
+}
+
+function originalBody(library: PodLibrary, original: PodOriginalView): ReactNode {
+  if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+  if (original.status !== "ready") return <Problem code={original.errorCode} onRetry={original.retry} ended={mayBeSessionEnd(original.errorCode) && library.sessionEnded?.() === true} />;
+  if (original.kind === "audio") return <div className="w-full max-w-md">{original.media}</div>;
+  return original.media ?? <Problem text="This file type can't be previewed" />;
+}
+
+function Problem({ code, text, icon = "error", onRetry, ended }: { code?: Parameters<typeof describeMediaError>[0] | undefined; text?: string; icon?: "error" | "model" | "splat"; onRetry?: () => void; ended?: boolean }) {
+  const Icon = icon === "error" ? ImageOffIcon : icon === "splat" ? SparklesIcon : BoxIcon;
   const message = ended ? SESSION_ENDED_MEDIA : (text ?? describeMediaError(code ?? "failed"));
   return (
     <div className="flex h-48 w-48 flex-col items-center justify-center gap-2 bg-black/30 px-3 text-center text-sm text-white/80" data-testid="pod-viewer-placeholder" role="status">

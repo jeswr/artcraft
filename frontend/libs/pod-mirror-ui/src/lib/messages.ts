@@ -91,6 +91,11 @@ export function describePodState(state: ItemState, paused: PauseReason | null = 
   }
 }
 
+/** The short words for a pause, as an item's badge shows them after "Paused, not yet saved to pod: ". */
+export function pauseReasonText(reason: PauseReason): string {
+  return PAUSES[reason];
+}
+
 /** The sentence for a pause, as the settings line shows it. */
 export function describePause(reason: PauseReason): string {
   switch (reason) {

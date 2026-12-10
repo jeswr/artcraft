@@ -1,55 +1,9 @@
 // @vitest-environment node
-import { createTypeIndex } from "@jeswr/pod-type-index";
-import { createMemoryJournal, type ExposureCheck } from "@jeswr/pod-media-store";
-import { createMemoryStorage } from "@jeswr/storage-client/memory";
-import { openCreativeAssetStore } from "@storyteller/pod-mirror";
 import { describe, expect, it } from "vitest";
-import { HTTP_POD_ROOT, httpPod } from "./__fixtures__/http-pod";
+import { HTTP_POD_ROOT } from "./__fixtures__/http-pod";
+import { scenario, WEB_ID } from "./__fixtures__/seeded-pod";
 import { PAGE_SIZE } from "@storyteller/pod-gallery";
 import { buildPodLibrary } from "./gallery-runtime";
-
-/** A PNG header with a real IHDR (16x16), enough for the store's type check. */
-function png(seed: number): Uint8Array {
-  const bytes = new Uint8Array(40);
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 16, 0, 0, 0, 16, 8, 2, 0, 0, 0]);
-  for (let i = 29; i < 40; i++) bytes[i] = (seed * 31 + i) & 0xff;
-  return bytes;
-}
-
-const WEB_ID = `${HTTP_POD_ROOT}profile/card#me`;
-
-async function seedProfile(storage: ReturnType<typeof createMemoryStorage>, typeIndex: string | null) {
-  const links = typeIndex ? `<${WEB_ID}> <http://www.w3.org/ns/solid/terms#publicTypeIndex> <${typeIndex}>.` : "";
-  await storage.write(`${HTTP_POD_ROOT}profile/card`, `<${WEB_ID}> a <http://xmlns.com/foaf/0.1/Person>. ${links}`, { contentType: "text/turtle", ifMatch: "*" });
-}
-
-async function scenario(kind: "empty" | "index-only" | "populated", count = 3) {
-  const data = createMemoryStorage({ protocol: "solid", root: HTTP_POD_ROOT });
-  const indexUrl = `${HTTP_POD_ROOT}settings/publicTypeIndex.ttl`;
-  await seedProfile(data, kind === "index-only" ? indexUrl : null);
-  if (kind === "index-only") {
-    await data.write(indexUrl, `<> a <http://www.w3.org/ns/solid/terms#TypeIndex>, <http://www.w3.org/ns/solid/terms#ListedDocument>.`, { contentType: "text/turtle", ifMatch: "*" });
-  }
-  if (kind === "populated") {
-    const typeIndex = createTypeIndex({ storage: data, features: data.features, profile: WEB_ID });
-    {
-      const exposure: ExposureCheck = async () => "private";
-      const writer = await openCreativeAssetStore({ storage: data, features: data.features, typeIndex, exposure, journal: createMemoryJournal() });
-      if (!writer.ok) throw new Error(`seed store did not open: ${writer.error.kind}`);
-      for (let n = 1; n <= count; n++) {
-        const put = await writer.value.put({
-          bytes: new Blob([png(n)]),
-          contentType: "image/png",
-          extension: ".png",
-          createdAt: new Date(Date.UTC(2026, 5, 1, 10, 0, n)),
-          description: { kind: "image", name: `Item ${n}`, dateCreated: new Date(Date.UTC(2026, 5, 1, 10, 0, n)) },
-        });
-        if (!put.ok) throw new Error(`seed put failed: ${put.error.kind}`);
-      }
-    }
-  }
-  return httpPod(data);
-}
 
 async function readEverything(pod: Awaited<ReturnType<typeof scenario>>) {
   const library = await buildPodLibrary({ getFetch: () => pod.fetch, getSessionKey: () => WEB_ID, webId: WEB_ID, signal: new AbortController().signal });
@@ -145,5 +99,79 @@ describe("the loaders and the session's state", () => {
     down = true;
     await library.tileLoader.acquire(SOMEWHERE);
     expect(library.sessionEnded?.()).toBe(false);
+  });
+});
+
+describe("folders of the pod library", () => {
+  // Items 1..6: odd ones in May 2026, even ones in June 2026.
+  const across = () => scenario("populated", 6, (n) => (n % 2 === 0 ? 5 : 4));
+  const openOn = (pod: Awaited<ReturnType<typeof scenario>>, getFetch: () => typeof fetch | null = () => pod.fetch) =>
+    buildPodLibrary({ getFetch, getSessionKey: () => WEB_ID, webId: WEB_ID, signal: new AbortController().signal });
+  async function monthsOf(library: Awaited<ReturnType<typeof openOn>>) {
+    const listed = await library.source.list({});
+    if (!listed.ok) throw new Error("list failed");
+    const years = await library.source.folders!(null);
+    if (!years.ok) throw new Error("years failed");
+    const months = await library.source.folders!(years.value[0]!.ref);
+    if (!months.ok) throw new Error("months failed");
+    return { years: years.value, months: months.value };
+  }
+
+  it("offers the year and month folders the library holds, newest first, from listings the library page already made", async () => {
+    const pod = await across();
+    const library = await openOn(pod);
+    await library.source.list({});
+    const before = pod.requests.length;
+    const years = await library.source.folders!(null);
+    const months = years.ok ? await library.source.folders!(years.value[0]!.ref) : null;
+    expect(years.ok && years.value.map((folder) => folder.name)).toEqual(["2026"]);
+    expect(months?.ok && months.value.map((folder) => folder.name)).toEqual(["June", "May"]);
+    // The library page listed the library, the year and the months: folders cost no request of their own.
+    expect(pod.requests.length).toBe(before);
+  });
+
+  it("lists only the opened month's items, paging within it", async () => {
+    const pod = await across();
+    const library = await openOn(pod);
+    const { months } = await monthsOf(library);
+    const may = months.find((folder) => folder.name === "May")!;
+    const names: (string | null)[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page = await library.source.listFolder!(may.ref, { cursor, limit: 2 });
+      if (!page.ok) throw new Error(`folder page failed: ${page.error}`);
+      names.push(...page.value.items.map((item) => item.name));
+      cursor = page.value.next;
+      pages++;
+    } while (cursor !== null);
+    expect(pages).toBeGreaterThan(1);
+    expect(names).toEqual(["Item 5", "Item 3", "Item 1"]);
+    // Only reads: listing and opening folders writes nothing.
+    expect(pod.requests.filter((request) => !READ_ONLY.has(request.method))).toEqual([]);
+  });
+
+  it("refuses a folder another library listed, without a request", async () => {
+    const pod = await across();
+    const library = await openOn(pod);
+    const other = await openOn(pod);
+    const { months } = await monthsOf(other);
+    const before = pod.requests.length;
+    const page = await library.source.listFolder!(months[0]!.ref, {});
+    const inner = await library.source.folders!(months[0]!.ref);
+    expect(page.ok ? "ok" : page.error).toBe("not-found");
+    expect(inner.ok ? "ok" : inner.error).toBe("not-found");
+    expect(pod.requests.length).toBe(before);
+  });
+
+  it("says to sign in again when the session ends inside a folder", async () => {
+    const pod = await across();
+    let ended = false;
+    const library = await openOn(pod, () => (ended ? null : pod.fetch));
+    const { months } = await monthsOf(library);
+    library.invalidateListing?.(); // a refresh: the folder is listed afresh
+    ended = true;
+    const page = await library.source.listFolder!(months[0]!.ref, {});
+    expect(page.ok ? "ok" : page.error).toBe("sign-in");
   });
 });

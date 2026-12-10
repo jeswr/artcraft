@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodGalleryAccess } from './context.js';
+import type { PodFolder, PodFolderRef } from './folder.js';
 import { PodLibraryOpenError } from './library.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import { asset, fakeLibrary, fakeSource, page } from './testing.js';
@@ -65,6 +67,27 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.current.state.status === 'ready' && view.current.state.items.length).toBe(2));
   });
 
+  it('stops paging when a continuation contains only duplicate descriptions and offers another cursor', async () => {
+    const source = fakeSource([page([asset(1)], 'c2'), page([asset(1)], 'c3', 2)]);
+    const view = harness(accessFor(fakeLibrary(source)));
+    await waitFor(() => expect(view.current.state.status).toBe('ready'));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: false, unreadable: 2, items: [{ name: 'Item 1' }] }));
+    act(() => view.current.loadMore({ force: true }));
+    expect(source.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a cursor from an empty continuation and loads the items beyond it', async () => {
+    const source = fakeSource([page([asset(1)], 'c2'), page([], 'c3', 2), page([asset(0)])]);
+    const view = harness(accessFor(fakeLibrary(source)));
+    await waitFor(() => expect(view.current.state.status).toBe('ready'));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: true, unreadable: 2, loadingMore: false }));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: false, items: [{ name: 'Item 1' }, { name: 'Item 0' }] }));
+    expect(source.list.mock.calls[2]?.[0]).toMatchObject({ cursor: 'c3' });
+  });
+
   it('reads an empty library as ready with nothing in it', async () => {
     const view = harness(accessFor(fakeLibrary(fakeSource([page([])]))));
     await waitFor(() => expect(view.current.state.status).toBe('ready'));
@@ -78,6 +101,58 @@ describe('listing the pod library', () => {
     expect(library.invalidateListing).toHaveBeenCalledTimes(1);
     act(() => view.current.refresh());
     await waitFor(() => expect(library.invalidateListing).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the cached listings when the folder changes: only a mount or a refresh drops them', async () => {
+    const source = Object.assign(fakeSource([page([asset(1)]), page([asset(1)])]), {
+      listFolder: vi.fn(async () => page([asset(2)])),
+    });
+    const library = Object.assign(fakeLibrary(source), { invalidateListing: vi.fn() });
+    const access = accessFor(library);
+    const month: PodFolder = { ref: Object.freeze({}) as PodFolder['ref'], kind: 'month', name: 'June' };
+    const view = renderHook(({ folder }: { folder: PodFolder | null }) => usePodAssets(access, folder), { initialProps: { folder: null as PodFolder | null } });
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    expect(library.invalidateListing).toHaveBeenCalledTimes(1);
+    view.rerender({ folder: month });
+    await waitFor(() => expect(source.listFolder).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    view.rerender({ folder: null });
+    await waitFor(() => expect(source.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    expect(library.invalidateListing).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.refresh());
+    await waitFor(() => expect(library.invalidateListing).toHaveBeenCalledTimes(2));
+  });
+
+  it("never shows the old folder's items under the new folder, not even for the render before the new one loads", async () => {
+    let finish!: (value: ReturnType<typeof page>) => void;
+    const monthPage = new Promise<ReturnType<typeof page>>((resolve) => {
+      finish = resolve;
+    });
+    const source = Object.assign(fakeSource([page([asset(1)], 'c2')]), { listFolder: vi.fn((_folder: unknown, _options: unknown) => monthPage) });
+    const access = accessFor(fakeLibrary(source));
+    const month: PodFolder = { ref: Object.freeze({}) as PodFolder['ref'], kind: 'month', name: 'June' };
+    const seen: { folder: PodFolder | null; status: string; items: number }[] = [];
+    const view = renderHook(
+      ({ folder }: { folder: PodFolder | null }) => {
+        const assets = usePodAssets(access, folder);
+        seen.push({ folder, status: assets.state.status, items: assets.state.status === 'ready' ? assets.state.items.length : 0 });
+        return assets;
+      },
+      { initialProps: { folder: null as PodFolder | null } },
+    );
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    seen.length = 0;
+    view.rerender({ folder: month });
+    // A load-more request while the first month page is busy has no effect.
+    act(() => view.result.current.loadMore({ force: true }));
+    expect(seen.filter((entry) => entry.folder === month).map((entry) => entry.status)).not.toContain('ready');
+    expect(view.result.current.state.status).toBe('loading');
+    await act(async () => finish(page([asset(2), asset(3)])));
+    await waitFor(() => expect(view.result.current.state.status === 'ready' && view.result.current.state.items.length).toBe(2));
+    expect(seen.filter((entry) => entry.folder === month && entry.status === 'ready').every((entry) => entry.items === 2)).toBe(true);
+    expect(source.listFolder).toHaveBeenCalledTimes(1);
+    expect(source.listFolder.mock.calls[0]?.[1]).toMatchObject({ cursor: null });
   });
 
   it('does not retry a failed "load more" on every scroll event: it backs off, then doubles, and a click skips it', async () => {
@@ -191,5 +266,100 @@ describe('listing the pod library', () => {
       const state = latest.current?.state;
       expect(state?.status === 'ready' && state.items[0]?.name).toBe('Item 7');
     });
+  });
+});
+
+describe('listing a folder of the pod library', () => {
+  const year = { ref: Object.freeze({}) as PodFolderRef, kind: 'year' as const, name: '2026' };
+  const june = { ref: Object.freeze({}) as PodFolderRef, kind: 'month' as const, name: 'June' };
+  const may = { ref: Object.freeze({}) as PodFolderRef, kind: 'month' as const, name: 'May' };
+
+  function folderHarness(access: PodGalleryAccess, initial: PodFolder | null) {
+    const latest: { current: PodAssets | null } = { current: null };
+    function Probe({ folder }: { folder: PodFolder | null }) {
+      latest.current = usePodAssets(access, folder);
+      return null;
+    }
+    const view = render(<Probe folder={initial} />);
+    return { latest: latest as { current: PodAssets }, show: (folder: PodFolder | null) => view.rerender(<Probe folder={folder} />) };
+  }
+
+  it('routes an outstanding cursor to its own folder during navigation and discards its late answer', async () => {
+    let finish!: (value: ReturnType<typeof page>) => void;
+    const late = new Promise<ReturnType<typeof page>>((resolve) => { finish = resolve; });
+    const source = {
+      ...fakeSource([page([])]),
+      listFolder: vi.fn(async (ref: PodFolderRef, { cursor }: { cursor?: string | null }) => {
+        if (cursor === 'june-2') return late;
+        if (ref === june.ref) return page([asset(1)], 'june-2');
+        return cursor ? page([asset(4)]) : page([asset(3)], 'may-2');
+      }),
+    };
+    const access = accessFor(fakeLibrary(source));
+    const view = renderHook(({ folder }: { folder: PodFolder }) => {
+      const assets = usePodAssets(access, folder);
+      // The render shows May, but June still owns the cursor until the passive effects run.
+      useLayoutEffect(() => {
+        if (folder === may) assets.loadMore();
+      }, [folder, assets.loadMore]);
+      return assets;
+    }, { initialProps: { folder: june as PodFolder } });
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    view.rerender({ folder: may });
+    await waitFor(() => expect(view.result.current.state).toMatchObject({ items: [{ name: 'Item 3' }] }));
+    await act(async () => finish(page([asset(2)], 'june-3')));
+    act(() => view.result.current.loadMore());
+    await waitFor(() => expect(view.result.current.state).toMatchObject({ items: [{ name: 'Item 3' }, { name: 'Item 4' }], hasMore: false }));
+    expect(source.listFolder.mock.calls.map(([ref, { cursor }]) => [ref === june.ref ? 'June' : 'May', cursor])).toEqual([
+      ['June', null], ['June', 'june-2'], ['May', null], ['May', 'may-2'],
+    ]);
+  });
+
+  it("lists the library's folders with its items, a year's months without items, and pages a month on its own", async () => {
+    const source = {
+      ...fakeSource([page([asset(1)])]),
+      folders: vi.fn(async (parent: PodFolderRef | null) => ({ ok: true as const, value: parent === null ? [year] : [june, may] })),
+      listFolder: vi.fn(async (_folder: PodFolderRef, { cursor }: { cursor?: string | null }) => (cursor ? page([asset(5)]) : page([asset(6)], 'f2'))),
+    };
+    const { latest, show } = folderHarness(accessFor(fakeLibrary(source)), null);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.folders).toEqual([year]));
+    show(year);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.folders).toEqual([june, may]));
+    expect(latest.current.state.status === 'ready' && latest.current.state.items).toEqual([]);
+    show(june);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(1));
+    act(() => latest.current.loadMore());
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(2));
+    expect(source.listFolder.mock.calls.map((call) => [call[0], call[1].cursor])).toEqual([
+      [june.ref, null],
+      [june.ref, 'f2'],
+    ]);
+    expect(source.list).toHaveBeenCalledTimes(1); // the library's own listing is not asked for a folder
+  });
+
+  it("backs off after a folder's failed page, and starts afresh in the next folder", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const pages = new Map([
+        [june.ref, [page([asset(1)], 'j2'), { ok: false as const, error: 'offline' as const }]],
+        [may.ref, [page([asset(2)], 'm2'), page([asset(3)])]],
+      ]);
+      const source = {
+        ...fakeSource([page([])]),
+        listFolder: vi.fn(async (folder: PodFolderRef, { cursor }: { cursor?: string | null }) => pages.get(folder)![cursor ? 1 : 0]!),
+      };
+      const { latest, show } = folderHarness(accessFor(fakeLibrary(source)), june);
+      await waitFor(() => expect(latest.current.state.status).toBe('ready'));
+      act(() => latest.current.loadMore());
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.loadMoreFailed).toBe(true));
+      act(() => latest.current.loadMore()); // inside the back-off: not asked
+      expect(source.listFolder).toHaveBeenCalledTimes(2);
+      show(may);
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.map((item) => item.name)).toEqual(['Item 2']));
+      act(() => latest.current.loadMore()); // a new folder carries no back-off of the last one
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

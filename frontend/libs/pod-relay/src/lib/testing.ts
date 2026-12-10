@@ -41,6 +41,7 @@ export function podItem(n: number, overrides: Partial<PodAsset> = {}): PodAsset 
     prompt: null,
     createdAt: null,
     declaredType: 'image/png',
+    modelForm: null,
     content,
     thumbnail: null,
     ...overrides,

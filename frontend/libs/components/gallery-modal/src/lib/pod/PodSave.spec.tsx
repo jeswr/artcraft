@@ -1,0 +1,127 @@
+// AUTHORED-BY Claude Opus 5.5
+import { POD_SAVE_MAX_BYTES, type PodDiskSaver } from "@storyteller/pod-gallery";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { describeSaveError } from "./podMessages";
+import { mount } from "./podMount";
+import { asset, contentUrl, page, png, pngFiles, testPod } from "./podTestKit";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const SAVE = "Save to your computer";
+
+function saver(answer: Awaited<ReturnType<PodDiskSaver["save"]>> = "saved") {
+  const save = vi.fn(async (_file: Parameters<PodDiskSaver["save"]>[0]) => answer);
+  return { save, diskSaver: { save } as PodDiskSaver };
+}
+
+async function openItem(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name }));
+  const dialog = await screen.findByRole("dialog", { name });
+  await waitFor(() => expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
+  return dialog;
+}
+
+function setup(over: Parameters<typeof testPod>[1] = {}, items = [asset(1, { name: "Sunset.jpg", declaredType: "video/mp4" })]) {
+  const pod = testPod([page(items)], { files: pngFiles(1), ...over });
+  vi.stubGlobal("fetch", pod.fetchSavedBlob);
+  return pod;
+}
+
+describe("saving a pod item to the computer", () => {
+  it("hands the app the file's bytes with a name typed by the sniffed bytes, then says it was saved", async () => {
+    const pod = setup();
+    const { save, diskSaver } = saver();
+    mount(pod, { diskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(within(dialog).getByTestId("pod-save-status").textContent).toBe("Saved to your computer."));
+    const file = save.mock.calls[0]![0];
+    // Named from the item, typed by what the bytes are (a PNG), not by the name or the declared video type.
+    expect(file.suggestedName).toBe("Sunset.png");
+    expect(Array.from(file.bytes)).toEqual(Array.from(png(1)));
+    // Read from the pod through the save loader, which keeps nothing afterwards.
+    expect(pod.reads.filter((url) => url === contentUrl(1)).length).toBeGreaterThan(1);
+    expect(pod.saveLoader.stats().entries).toBe(0);
+  });
+
+  it("does not report closing the save dialog as an error", async () => {
+    const pod = setup();
+    const { save, diskSaver } = saver("cancelled");
+    mount(pod, { diskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(dialog).queryByTestId("pod-save-status")).toBeNull());
+    expect(within(dialog).getByRole("button", { name: SAVE }).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("refuses a file over the cap with a sentence that says nothing was saved", async () => {
+    const pod = setup({ save: { maxBytes: 8 } });
+    const { save, diskSaver } = saver();
+    mount(pod, { diskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(within(dialog).getByTestId("pod-save-status").textContent).toMatch(/larger than .*Nothing was saved/));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("asks the person to sign in to the pod again, and saves nothing, when the session has ended", async () => {
+    const pod = setup();
+    const { save, diskSaver } = saver();
+    mount(pod, { diskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    pod.session.ended = true;
+    pod.storage.read.mockRejectedValueOnce(Object.assign(new Error("unauthorized"), { status: 401 }));
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(within(dialog).getByTestId("pod-save-status").textContent).toMatch(/^Sign in to your pod again/));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("does not claim nothing was saved when the app gave no clear answer", async () => {
+    const pod = setup();
+    const save = vi.fn(async () => {
+      throw new Error("ipc");
+    });
+    mount(pod, { diskSaver: { save } as PodDiskSaver });
+    const dialog = await openItem("Sunset.jpg");
+    fireEvent.click(within(dialog).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(within(dialog).getByTestId("pod-save-status").textContent).toMatch(/couldn't tell whether the file was saved/));
+    expect(within(dialog).getByTestId("pod-save-status").textContent).not.toMatch(/Nothing was saved/);
+  });
+
+  it("is not offered when the app gives no saver", async () => {
+    const pod = setup();
+    mount(pod);
+    const dialog = await openItem("Sunset.jpg");
+    expect(within(dialog).queryByRole("button", { name: SAVE })).toBeNull();
+  });
+});
+
+describe("what a failed save says", () => {
+  it("is true whenever the session ended, before or after the read, and says nothing was saved only when that is known", () => {
+    expect(describeSaveError("sign-in", POD_SAVE_MAX_BYTES)).toBe("Sign in to your pod again. Your pod session ended, so nothing was saved.");
+    expect(describeSaveError("write-failed", POD_SAVE_MAX_BYTES)).toMatch(/Nothing was saved\.$/);
+    expect(describeSaveError("unavailable", POD_SAVE_MAX_BYTES)).toBe("ArtCraft couldn't start this save. Nothing was saved.");
+    expect(describeSaveError("write-unconfirmed", POD_SAVE_MAX_BYTES)).not.toMatch(/Nothing was saved/);
+  });
+});
+
+// A guard, not evidence of a removal: the pod viewer and panel never had a share, link or copy-link
+// action. It checks the whole document, so a menu portaled outside the panel is covered too.
+describe("hosted-only actions on a pod item", () => {
+  it("stay absent: no share, link or copy-link action anywhere in the document, not even turned off", async () => {
+    const pod = setup({}, [asset(1)]);
+    const { diskSaver } = saver();
+    mount(pod, { diskSaver });
+    const dialog = await openItem("Item 1");
+    const names = Array.from(document.body.querySelectorAll("button, [role=button], [role=menuitem], a")).map((node) => `${node.textContent ?? ""} ${node.getAttribute("aria-label") ?? ""}`);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) expect(name).not.toMatch(/share|link|copy|public|publish/i);
+    // No anchor at all: nothing in the viewer points at a hosted page.
+    expect(dialog.querySelector("a")).toBeNull();
+  });
+});

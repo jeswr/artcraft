@@ -2,7 +2,7 @@ import type { PodAsset } from "@storyteller/pod-gallery";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MOUNTED_TILES, PodLibraryOpenError } from "@storyteller/pod-gallery";
-import { asset, contentUrl, page, png, pngFiles, testPod, thumbUrl } from "./podTestKit";
+import { asset, contentUrl, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
 afterEach(() => {
@@ -41,6 +41,57 @@ describe("the My pod panel: the grid", () => {
     mount(pod);
     await waitFor(() => expect(screen.getAllByTestId("pod-generic-tile")).toHaveLength(2));
     expect(pod.reads).toEqual([]);
+  });
+
+  it("tells a mesh from a Gaussian splat on a generic tile, from the description alone", async () => {
+    const pod = testPod([
+      page([
+        asset(1, { kind: "model3d", thumbnail: null, name: null, modelForm: "mesh" }),
+        asset(2, { kind: "model3d", thumbnail: null, name: null, modelForm: "splat" }),
+        asset(3, { kind: "model3d", thumbnail: null, name: "Fox", modelForm: "splat" }),
+        asset(4, { kind: "model3d", thumbnail: null, name: null, modelForm: null }),
+      ]),
+    ]);
+    mount(pod);
+    await waitFor(() => expect(screen.getAllByTestId("pod-generic-tile")).toHaveLength(4));
+    expect(screen.getByRole("button", { name: "3D mesh" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gaussian splat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fox" }).textContent).toContain("Gaussian splat");
+    // The kind word under a name is read out as the tile's description, not only shown.
+    expect(screen.getByRole("button", { name: "Fox", description: "Gaussian splat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "3D model" })).toBeTruthy();
+    expect(pod.reads).toEqual([]);
+  });
+
+  it("with reduced motion, says a thumbnail whose bytes could not be checked may be animated, not that it is", async () => {
+    reducedMotion(true);
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+    try {
+      const pod = testPod([page([asset(1)])], { files: pngFiles(1, false) });
+      mount(pod);
+      const tile = await screen.findByRole("button", { name: "Item 1", description: "Not shown because reduced motion is on and it may be animated" });
+      expect(tile.textContent).not.toContain("Animated;");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("with reduced motion, shows an animated thumbnail it cannot freeze as the generic tile, and a still one as itself", async () => {
+    reducedMotion(true);
+    const files = pngFiles(2, false);
+    files.set(thumbUrl(1), { bytes: loopingGif() });
+    files.set(thumbUrl(2), { bytes: stillPng(102) });
+    const pod = testPod([page([asset(1), asset(2)])], { files });
+    serveBlobs(pod);
+    try {
+      const { container } = mount(pod);
+      await waitFor(() => expect(container.querySelectorAll("img")).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Item 1" }).querySelector("[data-testid=pod-generic-tile]")).not.toBeNull());
+      expect(screen.getByRole("button", { name: "Item 1", description: "Animated; not played because reduced motion is on" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Item 2" }).querySelector("img")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("says the items are view-only", async () => {

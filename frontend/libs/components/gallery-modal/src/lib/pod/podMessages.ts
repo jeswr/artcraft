@@ -1,5 +1,6 @@
 import type { MediaErrorCode } from "@jeswr/pod-media-loader";
 import type { PodAssetsErrorKind } from "@storyteller/pod-gallery";
+import type { PodSaveErrorKind } from "@storyteller/pod-gallery/media";
 
 /** Why pod items cannot be used yet. Shown wherever an action is turned off for a pod item. */
 export const VIEW_ONLY_NOTE =
@@ -46,8 +47,13 @@ export function isRetryable(code: MediaErrorCode | undefined): boolean {
   return code === "over-budget" || code === "offline" || code === "failed" || code === "forbidden";
 }
 
+export const LISTING_LOOP_TITLE = "Your pod's listing of this folder repeats itself, so loading stopped";
+export const REFRESH_LIST_DETAIL = "Use Refresh list to try again.";
+
 export function describeListError(kind: PodAssetsErrorKind): { title: string; detail: string } {
   switch (kind) {
+    case "listing-loop":
+      return { title: LISTING_LOOP_TITLE, detail: REFRESH_LIST_DETAIL };
     case "offline":
       return { title: "Your pod can't be reached", detail: "Check your connection. This list reloads when you're back online, or when you press Retry." };
     case "sign-in":
@@ -79,6 +85,10 @@ export const STORAGE_UNKNOWN_TITLE = "Your pod can't be read as you";
 export const SIGN_IN_STEP_TITLE = "Finish signing in to your pod";
 
 export const EMPTY_TITLE = "Nothing in your pod yet";
+/** A folder of the pod library with nothing in it that this view can show. */
+export const EMPTY_FOLDER_TITLE = "Nothing in this folder";
+/** The first step of the folder path: the whole pod library. */
+export const LIBRARY_ROOT_LABEL = "Library";
 export const EMPTY_DETAIL =
   "ArtCraft saves a copy of new generations, uploads and edits to your pod while it is connected. Settings, under Solid pod, shows what has been copied so far.";
 
@@ -104,4 +114,36 @@ export function dayHeading(createdAt: string | null, now: Date = new Date()): st
     day: "numeric",
     ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
   });
+}
+
+/** "Save to your computer" in the pod viewer. Each sentence says plainly whether anything was saved. */
+export const SAVE_LABEL = "Save to your computer";
+export const SAVING_TEXT = "Reading the file from your pod. ArtCraft then asks where to save it";
+export const SAVED_TEXT = "Saved to your computer.";
+
+/** What a failed save says, per closed kind. `maxBytes` is the cap the file was measured against. */
+export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): string {
+  switch (kind) {
+    case "sign-in":
+      return `${SESSION_ENDED_MEDIA}. Your pod session ended, so nothing was saved.`;
+    case "too-large":
+      return `This file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB, the most ArtCraft saves from your pod. Nothing was saved.`;
+    case "offline":
+      return "Can't reach your pod. Nothing was saved.";
+    case "forbidden":
+      return "Your pod refused access to this file. Nothing was saved.";
+    case "not-found":
+      return "File not found in your pod. Nothing was saved.";
+    case "busy":
+      return "ArtCraft is still reading another file from your pod. Nothing was saved; try again in a moment.";
+    case "write-failed":
+      return "ArtCraft couldn't write the file to your computer. Nothing was saved.";
+    case "write-unconfirmed":
+      // The request may have reached the app and the file may be in place.
+      return "ArtCraft couldn't tell whether the file was saved. Check the place you chose before trying again.";
+    case "unavailable":
+      return "ArtCraft couldn't start this save. Nothing was saved.";
+    default:
+      return "Couldn't read this file from your pod. Nothing was saved.";
+  }
 }

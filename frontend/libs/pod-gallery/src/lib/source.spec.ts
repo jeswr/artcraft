@@ -3,7 +3,7 @@ import type { AssetDescription } from '@jeswr/solid-creative-assets';
 import { describe, expect, it, vi } from 'vitest';
 import { unwrapPodMediaAddress } from './address.js';
 import { podAssetDescriptionUrl } from './ref.js';
-import { createPodLibrarySource, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, PAGE_SIZE, type ReadOnlyAssetStore } from './source.js';
+import { createPodLibrarySource, MAX_NAME_LENGTH, modelFormOf, MAX_TEXT_LENGTH, PAGE_SIZE, type ReadOnlyAssetStore } from './source.js';
 
 const LIB = 'https://pod.example/creative-assets/';
 
@@ -118,5 +118,37 @@ describe('the pod library source', () => {
   it('exposes no way to write, delete or import', () => {
     const source = createPodLibrarySource(storeWith({ ok: true, value: { items: [], next: null, skipped } }));
     expect(Object.keys(source).sort()).toEqual(['get', 'list']);
+  });
+});
+
+describe('telling a mesh from a Gaussian splat', () => {
+  it('reads the declared type, then the file name\'s extension, and nothing else', async () => {
+    const model = (n: number, encodingFormat: string | undefined, file: string) =>
+      item(n, { kind: 'model3d', asset: { contentUrl: `${LIB}2026/06/${file}`, ...(encodingFormat ? { encodingFormat } : {}) } }, { binaryUrl: `${LIB}2026/06/${file}` });
+    const store = storeWith({
+      ok: true,
+      value: {
+        items: [
+          model(1, 'model/gltf-binary', 'b1.glb'),
+          model(2, 'application/x-gaussian-splat', 'b2.bin'),
+          model(3, 'application/octet-stream', 'b3.spz'),
+          model(4, 'application/octet-stream', 'b4.ply'),
+          model(5, undefined, 'b5.fbx'),
+          model(6, 'application/octet-stream', 'b6'),
+          item(7),
+        ],
+        next: null,
+        skipped,
+      },
+    });
+    const result = await createPodLibrarySource(store).list({});
+    if (!result.ok) throw new Error('expected a page');
+    expect(result.value.items.map((asset) => asset.modelForm)).toEqual(['mesh', 'splat', 'splat', null, 'mesh', null, null]);
+  });
+
+  it('lets a declared mesh type win over a splat-looking name, and ignores a query or fragment', () => {
+    expect(modelFormOf('model/gltf-binary', `${LIB}x.ply`)).toBe('mesh');
+    expect(modelFormOf(undefined, `${LIB}x.bin?name=a.glb`)).toBeNull();
+    expect(modelFormOf(undefined, 'not a url')).toBeNull();
   });
 });

@@ -7,10 +7,11 @@ import { BoardGridView } from "./grid/BoardGridView";
 import { PresentationView } from "./grid/PresentationView";
 import { useBoardLibraryStore } from "./boards/BoardLibraryStore";
 import { useActiveBoard } from "./boards/boardSelectors";
-import type { ViewMode } from "./boards/boardTypes";
+import type { Board, ViewMode } from "./boards/boardTypes";
 import type { MoodboardAdapter } from "./adapter";
 import { Moodboard } from "./canvas/Moodboard";
 import { BoardPicker } from "./BoardPicker";
+import { boardStatusFor } from "./boardStatus";
 import {
   useMoodboardSync,
   type MoodboardSaveStatus,
@@ -23,13 +24,22 @@ interface Props {
   // actions (pricing/credits/task queue/profile) here, mirroring the 3D and
   // video editors. Tauri leaves it unset.
   topBarEndSlot?: ReactNode;
+  // Host status for the active board, shown in the top-right cluster before
+  // Save (the desktop app shows how much of the board is on the person's pod).
+  // Called only while a board is active, and only in Grid view: the canvas is
+  // a separate document whose nodes are not board items (see boardStatus.ts).
+  boardStatusSlot?: (board: Board) => ReactNode;
 }
 
 // Root moodboard surface. Switches how the board is rendered — Grid (virtualized
 // masonry) vs Canvas (freeform Konva planning) — plus a transient Presentation
 // overlay. Fills its parent; the host app sizes the container. Platform seams
 // (upload, library picker, send-to-generation) arrive via the adapter.
-export const MoodboardWorkspace = ({ adapter, topBarEndSlot }: Props) => {
+export const MoodboardWorkspace = ({
+  adapter,
+  topBarEndSlot,
+  boardStatusSlot,
+}: Props) => {
   const viewMode = useBoardLibraryStore((s) => s.viewMode);
   const setViewMode = useBoardLibraryStore((s) => s.setViewMode);
   const board = useActiveBoard();
@@ -66,6 +76,7 @@ export const MoodboardWorkspace = ({ adapter, topBarEndSlot }: Props) => {
         saveStatus={syncEnabled ? status : null}
         onSave={syncEnabled ? saveNow : undefined}
         endSlot={topBarEndSlot}
+        status={boardStatusFor(viewMode, board, boardStatusSlot)}
       />
       <Cheatsheet
         surface={viewMode === "grid" ? "moodboard-grid" : "moodboard"}
@@ -184,14 +195,17 @@ const TopRightCluster = ({
   saveStatus,
   onSave,
   endSlot,
+  status,
 }: {
   onPresent: () => void;
   saveStatus: MoodboardSaveStatus | null;
   onSave?: () => void;
   endSlot?: ReactNode;
+  status?: ReactNode;
 }) => (
   <div className="pointer-events-none absolute right-3 top-3 z-40 flex items-center gap-2">
     <div className="glass pointer-events-auto flex items-center rounded-xl border border-ui-divider p-0.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45)]">
+      {status}
       {saveStatus !== null && onSave && (
         <SaveButton status={saveStatus} onSave={onSave} />
       )}
