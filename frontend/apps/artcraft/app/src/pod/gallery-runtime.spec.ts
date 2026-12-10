@@ -11,7 +11,8 @@ vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }
 vi.mock("@jeswr/pod-media-loader", () => ({ createMediaLoader: sdk.createMediaLoader }));
 vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore, DEFAULT_MAX_BYTES: 50 * 1024 * 1024 }));
 
-import { MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES } from "@storyteller/pod-gallery";
+import { MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES, type PodAsset } from "@storyteller/pod-gallery";
+import { mintPodMediaAddress, savePodOriginal } from "@storyteller/pod-gallery/media";
 import { buildPodLibrary, IMPORT_LIMITS, SAVE_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
 
 const WEB_ID = "https://alice.example/profile/card#me";
@@ -87,6 +88,32 @@ describe("opening the pod library for viewing", () => {
       expect(scope(`${ROOT}creative-assets/2026/06/a.png`)).toBe(true);
       expect(scope(`${ROOT}profile/card`)).toBe(false);
       expect((options!.getSessionKey as () => string)()).toBe(WEB_ID);
+    }
+  });
+
+  it("refuses, in the save loader's scope, an address minted from a hosted URL, so nothing is fetched or saved", async () => {
+    // `mintPodMediaAddress` is public, so hosted code could brand any URL: the scope is what stops it.
+    const actual = await vi.importActual<typeof import("@jeswr/pod-media-loader")>("@jeswr/pod-media-loader");
+    sdk.createMediaLoader.mockImplementation(((options: Parameters<typeof actual.createMediaLoader>[0]) => actual.createMediaLoader(options)) as never);
+    sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: fakeStore() });
+    const read = vi.fn();
+    sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT, read, readStream: read, fetch: read }, features: { protocol: "solid" } });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const library = await build(() => someFetch());
+      const hosted = { ref: "x", kind: "image", name: "a", description: null, prompt: null, createdAt: null, declaredType: null, content: mintPodMediaAddress("https://cdn.example/media/abc.png"), thumbnail: null } as unknown as PodAsset;
+      const save = vi.fn();
+      const result = await savePodOriginal(library, hosted, { save });
+      expect(result.ok).toBe(false);
+      // The refusal is the scope's, not some other failure.
+      const direct = await library.saveLoader!.acquire("https://cdn.example/media/abc.png", { inert: true });
+      expect(direct.ok ? null : direct.error.code).toBe("out-of-scope");
+      expect(save).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
