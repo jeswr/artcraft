@@ -29,6 +29,10 @@ beforeEach(() => {
   sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT }, features: { protocol: "solid" } });
 });
 
+/** The source's methods that only read: listing the library, one item, and the folder listings. */
+const READ_ONLY_SOURCE_KEYS = new Set(["list", "get", "folders", "listFolder"]);
+const WRITE_LIKE = /put|update|remove|delete|write|attach|withdraw|resume|sweep|ensure|import|create|move|copy/i;
+
 describe("opening the pod library for viewing", () => {
   it("uses the session's fetch for the pod client and the type index, and nothing else", async () => {
     const podFetch = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
@@ -50,7 +54,11 @@ describe("opening the pod library for viewing", () => {
     const deps = sdk.openCreativeAssetStore.mock.calls[0]?.[0] as { exposure: (url: string) => Promise<string>; allowUnknownExposureFor?: unknown };
     await expect(deps.exposure(`${ROOT}creative-assets/`)).resolves.toBe("unknown");
     expect(deps.allowUnknownExposureFor).toBeUndefined();
-    expect(Object.keys(library.source).sort()).toEqual(["folders", "get", "list", "listFolder"]);
+    // Every method is a known read, and none is named like a write: a write method added later fails here.
+    const keys = Object.keys(library.source);
+    expect(keys.filter((key) => !READ_ONLY_SOURCE_KEYS.has(key))).toEqual([]);
+    expect(keys.filter((key) => WRITE_LIKE.test(key))).toEqual([]);
+    expect(keys).toEqual(expect.arrayContaining(["folders", "get", "list", "listFolder"]));
   });
 
   it("builds a tile loader for thumbnails and a viewer loader for originals, scoped to the library the store found", async () => {
