@@ -542,6 +542,14 @@ export class PodMirror {
     return this.verifying;
   }
 
+  /**
+   * True when the person confirmed `url` (or a container above it) as private for a pod that cannot
+   * say. The board copier passes this to its own store, so one confirmation covers both.
+   */
+  isExposureConfirmed(url: string): boolean {
+    return this.isConfirmed(url);
+  }
+
   stateOf(token: string): ItemState | undefined {
     return this.states.get(token);
   }
