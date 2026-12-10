@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { CloudAlertIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
 import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, type PauseReason, planBoardPodCopy } from '@storyteller/pod-mirror';
-import { useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
 import { usePodMirrorSummary, usePodMirrorView } from './view.js';
 
@@ -35,7 +35,7 @@ export function describeBoardPodState(
   const notUploaded = count('not-uploaded');
   if (notUploaded > 0) parts.push(`${notUploaded} not uploaded to ArtCraft yet, so not on your pod`);
   const skipped = count('skipped');
-  if (skipped > 0) parts.push(`${skipped} not copied on purpose (the item in your library says why)`);
+  if (skipped > 0) parts.push(`${skipped} not copied (the item in your library says why)`);
   const deleted = count('deleted');
   if (deleted > 0) parts.push(`${deleted} deleted from ArtCraft`);
   const unusable = count('unusable-record');
@@ -81,19 +81,34 @@ const MEDIA_KINDS = new Set(['image', 'video']);
 function Explained({ short, label, Icon }: { short: string; label: string; Icon: LucideIcon }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    // Hover can show the explanation with focus elsewhere. Handle Escape before board shortcuts.
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener('keydown', dismissOnEscape, true);
+    return () => document.removeEventListener('keydown', dismissOnEscape, true);
+  }, [open]);
+
   return (
-    <span className="relative flex" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+    <span
+      className="relative flex"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={(event) => {
+        if (!event.currentTarget.contains(document.activeElement)) setOpen(false);
+      }}
+    >
       <button
         type="button"
         data-testid="board-pod-state"
         aria-describedby={id}
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOpen(true)}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setOpen(false);
-        }}
         className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-base-fg/70 hover:text-base-fg focus-visible:outline focus-visible:outline-2"
       >
         <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -104,13 +119,11 @@ function Explained({ short, label, Icon }: { short: string; label: string; Icon:
         role="tooltip"
         data-testid="board-pod-state-explanation"
         data-open={open}
-        className={
-          open
-            ? 'absolute right-0 top-full z-50 mt-2 w-72 rounded-lg border border-ui-divider bg-ui-panel p-2.5 text-xs text-base-fg shadow-lg'
-            : 'sr-only'
-        }
+        className={open ? 'absolute right-0 top-full z-50 w-72 pt-2' : 'sr-only'}
       >
-        {label}
+        <span className="block rounded-lg border border-ui-divider bg-ui-panel p-2.5 text-xs text-base-fg shadow-lg">
+          {label}
+        </span>
       </span>
     </span>
   );

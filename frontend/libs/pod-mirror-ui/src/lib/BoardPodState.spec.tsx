@@ -2,7 +2,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
 import { planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
@@ -90,6 +90,89 @@ describe('BoardPodState', () => {
     expect(explanation.dataset.open).toBe('false');
   });
 
+  it('keeps the explanation open after a pointer enters, focuses and clicks the button', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    fireEvent.mouseEnter(button);
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(screen.getByRole('tooltip').dataset.open).toBe('true');
+  });
+
+  it.each(['focus', 'hover'])('uses Escape to dismiss the %s explanation before board shortcuts run', (trigger) => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <button type="button">Other board control</button>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByTestId('board-pod-state');
+    const focused = trigger === 'focus' ? button : screen.getByRole('button', { name: 'Other board control' });
+    act(() => focused.focus());
+    if (trigger === 'hover') fireEvent.mouseEnter(button);
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.dataset.open).toBe('true');
+
+    const onDocumentKey = vi.fn();
+    const onWindowKey = vi.fn();
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    document.addEventListener('keydown', onDocumentKey, options);
+    window.addEventListener('keydown', onWindowKey, options);
+    try {
+      fireEvent.keyDown(focused, { key: 'Escape' });
+      expect([tooltip.dataset.open, onDocumentKey.mock.calls.length, onWindowKey.mock.calls.length]).toEqual(['false', 0, 0]);
+
+      fireEvent.keyDown(focused, { key: 'Escape' });
+      expect(onDocumentKey).toHaveBeenCalledTimes(1);
+      expect(onWindowKey).toHaveBeenCalledTimes(1);
+    } finally {
+      listeners.abort();
+    }
+  });
+
+  it('keeps the explanation open over the tooltip and when the pointer leaves a focused button', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    fireEvent.mouseEnter(button);
+    const tooltip = screen.getByRole('tooltip');
+    fireEvent.mouseLeave(button, { relatedTarget: tooltip });
+    expect(tooltip.dataset.open).toBe('true');
+    fireEvent.mouseLeave(tooltip);
+    expect(tooltip.dataset.open).toBe('false');
+
+    act(() => button.focus());
+    fireEvent.mouseLeave(button);
+    expect(tooltip.dataset.open).toBe('true');
+    act(() => button.blur());
+    expect(tooltip.dataset.open).toBe('false');
+  });
+
+  it('describes the button with a tooltip without announcing an expanded state', () => {
+    const { view } = fakeView({});
+    render(
+      <PodMirrorViewProvider view={view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    expect(button.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
+    act(() => button.focus());
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
+  });
+
   it('says why waiting items are not being saved while the mirror is paused (review 8)', () => {
     const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
     fake.paused('offline');
@@ -136,6 +219,8 @@ describe('describeBoardPodState', () => {
     const { label } = plan(
       {
         big: { kind: 'skipped', reason: 'too-large' },
+        podLimit: { kind: 'skipped', reason: 'too-large-for-pod' },
+        badDate: { kind: 'skipped', reason: 'bad-date' },
         gone: { kind: 'skipped', reason: 'hosted-deleted' },
         rm: { kind: 'removing', attempts: 0 },
       },
@@ -143,9 +228,11 @@ describe('describeBoardPodState', () => {
         { id: 'a', kind: 'image', mediaId: 'big' },
         { id: 'b', kind: 'image', mediaId: 'gone' },
         { id: 'c', kind: 'image', mediaId: 'rm' },
+        { id: 'd', kind: 'video', mediaId: 'podLimit' },
+        { id: 'e', kind: 'image', mediaId: 'badDate' },
       ],
     );
-    expect(label).toMatch(/1 not copied on purpose/);
+    expect(label).toContain('3 not copied (the item in your library says why)');
     expect(label).toMatch(/2 deleted from ArtCraft/);
   });
 
