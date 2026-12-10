@@ -26,6 +26,8 @@ export type PodAssetsState =
       folders: readonly PodFolder[];
     };
 
+const LOADING: PodAssetsState = Object.freeze({ status: 'loading' });
+
 /** After a failed "load more", scrolling does not try again for this long, doubling up to the cap. */
 export const RETRY_BACKOFF_MS = 2000;
 export const RETRY_BACKOFF_CAP_MS = 30_000;
@@ -55,12 +57,22 @@ export interface PodAssets {
  * every item.
  */
 export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null = null): PodAssets {
-  const [state, setState] = useState<PodAssetsState>({ status: 'loading' });
+  // The state is tagged with the folder it was loaded for: after a switch, until the new folder's
+  // run settles, the hook answers "loading" rather than the old folder's items under the new path.
+  const [tagged, setTagged] = useState<{ folder: PodFolder | null; value: PodAssetsState }>({ folder, value: LOADING });
+  const setState = useCallback((value: PodAssetsState) => setTagged({ folder, value }), [folder]);
+  const updateReady = useCallback(
+    (change: (current: Extract<PodAssetsState, { status: 'ready' }>) => PodAssetsState) =>
+      setTagged((current) => (current.value.status === 'ready' ? { ...current, value: change(current.value) } : current)),
+    [],
+  );
   const [generation, setGeneration] = useState(0);
   const cursorRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const libraryRef = useRef<PodLibrary | null>(null);
+  /** The folder the cursor belongs to: "load more" pages it, never a folder switched to since. */
+  const loadedFolderRef = useRef<PodFolder | null>(null);
   const failuresRef = useRef(0);
   const notBeforeRef = useRef(0);
   /** The mount, refresh or account the container listings were last dropped for. */
@@ -71,10 +83,11 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     abortRef.current = abort;
     cursorRef.current = null;
     libraryRef.current = null;
+    loadedFolderRef.current = null;
     failuresRef.current = 0;
     notBeforeRef.current = 0;
     busyRef.current = true;
-    setState({ status: 'loading' });
+    setState(LOADING);
     void (async () => {
       try {
         const library = await access.open();
@@ -94,6 +107,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
         if (!inner.ok) return setState({ status: 'error', error: inner.error });
         cursorRef.current = first.value.next;
         libraryRef.current = library;
+        loadedFolderRef.current = folder;
         setState({
           status: 'ready',
           library,
@@ -114,10 +128,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
       }
     })();
     return () => abort.abort();
-  }, [access, generation, folder]);
-
-  const folderRef = useRef(folder);
-  folderRef.current = folder;
+  }, [access, generation, folder, setState]);
   const loadMore = useCallback((options?: { force?: boolean }) => {
     const cursor = cursorRef.current;
     const abort = abortRef.current;
@@ -125,43 +136,40 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     if (busyRef.current || cursor === null || !abort || !library || abort.signal.aborted) return;
     if (!options?.force && Date.now() < notBeforeRef.current) return;
     busyRef.current = true;
-    setState((current) => (current.status === 'ready' ? { ...current, loadingMore: true, loadMoreFailed: false, loadMoreError: null } : current));
+    updateReady((current) => ({ ...current, loadingMore: true, loadMoreFailed: false, loadMoreError: null }));
     void (async () => {
       try {
-        const page = await listPage(library, folderRef.current, cursor, abort.signal);
+        const page = await listPage(library, loadedFolderRef.current, cursor, abort.signal);
         if (abort.signal.aborted) return;
         if (!page.ok) {
           failuresRef.current += 1;
           notBeforeRef.current = Date.now() + Math.min(RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS * 2 ** (failuresRef.current - 1));
           const error = page.error;
-          setState((current) => (current.status === 'ready' ? { ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: error } : current));
+          updateReady((current) => ({ ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: error }));
           return;
         }
         failuresRef.current = 0;
         cursorRef.current = page.value.next;
-        setState((current) =>
-          current.status === 'ready'
-            ? {
-                ...current,
-                items: mergeById(current.items, page.value.items),
-                hasMore: page.value.next !== null,
-                loadingMore: false,
-                unreadable: current.unreadable + page.value.unreadable,
-              }
-            : current,
-        );
+        updateReady((current) => ({
+          ...current,
+          items: mergeById(current.items, page.value.items),
+          hasMore: page.value.next !== null,
+          loadingMore: false,
+          unreadable: current.unreadable + page.value.unreadable,
+        }));
       } catch {
         if (abort.signal.aborted) return;
         failuresRef.current += 1;
         notBeforeRef.current = Date.now() + Math.min(RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS * 2 ** (failuresRef.current - 1));
-        setState((current) => (current.status === 'ready' ? { ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: 'failed' } : current));
+        updateReady((current) => ({ ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: 'failed' }));
       } finally {
         if (abortRef.current === abort) busyRef.current = false;
       }
     })();
-  }, []);
+  }, [updateReady]);
 
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
+  const state = tagged.folder === folder ? tagged.value : LOADING;
 
   // Back online after an offline failure: try again once, without a click.
   const offline = state.status === 'error' && state.error === 'offline';

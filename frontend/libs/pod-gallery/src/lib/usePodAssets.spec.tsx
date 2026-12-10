@@ -102,6 +102,37 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(library.invalidateListing).toHaveBeenCalledTimes(2));
   });
 
+  it("never shows the old folder's items under the new folder, not even for the render before the new one loads", async () => {
+    let finish!: (value: ReturnType<typeof page>) => void;
+    const monthPage = new Promise<ReturnType<typeof page>>((resolve) => {
+      finish = resolve;
+    });
+    const source = Object.assign(fakeSource([page([asset(1)], 'c2')]), { listFolder: vi.fn((_folder: unknown, _options: unknown) => monthPage) });
+    const access = accessFor(fakeLibrary(source));
+    const month: PodFolder = { ref: Object.freeze({}) as PodFolder['ref'], kind: 'month', name: 'June' };
+    const seen: { folder: PodFolder | null; status: string; items: number }[] = [];
+    const view = renderHook(
+      ({ folder }: { folder: PodFolder | null }) => {
+        const assets = usePodAssets(access, folder);
+        seen.push({ folder, status: assets.state.status, items: assets.state.status === 'ready' ? assets.state.items.length : 0 });
+        return assets;
+      },
+      { initialProps: { folder: null as PodFolder | null } },
+    );
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    seen.length = 0;
+    view.rerender({ folder: month });
+    // "Load more" before the month has loaded must not page the library's cursor into the month.
+    act(() => view.result.current.loadMore({ force: true }));
+    expect(seen.filter((entry) => entry.folder === month).map((entry) => entry.status)).not.toContain('ready');
+    expect(view.result.current.state.status).toBe('loading');
+    await act(async () => finish(page([asset(2), asset(3)])));
+    await waitFor(() => expect(view.result.current.state.status === 'ready' && view.result.current.state.items.length).toBe(2));
+    expect(seen.filter((entry) => entry.folder === month && entry.status === 'ready').every((entry) => entry.items === 2)).toBe(true);
+    expect(source.listFolder).toHaveBeenCalledTimes(1);
+    expect(source.listFolder.mock.calls[0]?.[1]).toMatchObject({ cursor: null });
+  });
+
   it('does not retry a failed "load more" on every scroll event: it backs off, then doubles, and a click skips it', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
