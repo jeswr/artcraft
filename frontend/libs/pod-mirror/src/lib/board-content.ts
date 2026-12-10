@@ -63,10 +63,14 @@ export type BoardContentResult =
   | { ok: false; reason: 'hosted-url' };
 
 const MEDIA_BUCKET = 'vocodes-public';
+const SITE_DOMAINS = ['storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai'];
 export const HOSTED_MEDIA_HOSTS: readonly string[] = [
-  'storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai', `${MEDIA_BUCKET}.storage.googleapis.com`,
+  ...SITE_DOMAINS.flatMap((domain) => ['cdn', 'media', 'api', 'upload', 'storage'].map((service) => `${service}.${domain}`)),
+  'cdn-2.fakeyou.com', 'frontend-cdn.fakeyou.com', `${MEDIA_BUCKET}.storage.googleapis.com`,
 ];
 export const HOSTED_MEDIA_PREFIXES: readonly string[] = [`storage.googleapis.com/${MEDIA_BUCKET}`];
+const MEDIA_SERVICE = /^(?:cdn[a-z0-9-]*|storage)\./;
+const MEDIA_PATH = /^\/media\/|\/m_[a-z0-9_-]+(?:\/|$)/i;
 
 // Consume the authority, but only look ahead at its path. A second address embedded in
 // the first one's path or query must still be examined in its own right.
@@ -79,7 +83,10 @@ function hostedCandidate(candidate: string): boolean {
     else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `https://${address}`;
     const url = new URL(address);
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
-    if (HOSTED_MEDIA_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return true;
+    if (HOSTED_MEDIA_HOSTS.includes(host)) return true;
+    if (SITE_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
+      return MEDIA_SERVICE.test(host) || MEDIA_PATH.test(url.pathname);
+    }
     return (host.endsWith('.googleapis.com') || host === 'storage.cloud.google.com')
       && url.pathname.split('/').includes(MEDIA_BUCKET);
   } catch {
@@ -92,6 +99,7 @@ export function containsHostedMediaUrl(text: string): boolean {
   let variant = text;
   for (let round = 0; round <= 3; round++) {
     variant = variant.normalize('NFKC').replace(/[。．｡]/g, '.').replace(/\\\//g, '/').replace(/\\/g, '/');
+    variant = variant.replace(/\b(https?|wss?|ftp):\/(?!\/)/gi, '$1://');
     for (const [, authority, path] of variant.matchAll(URL_CANDIDATES)) {
       if (hostedCandidate(authority + path)) return true;
     }

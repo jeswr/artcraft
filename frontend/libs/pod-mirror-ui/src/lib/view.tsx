@@ -19,8 +19,8 @@ export interface BoardCopyView {
   stateOf(boardId: string): BoardCopyState | undefined;
   summary(): BoardMirrorSummary;
   subscribe(listener: () => void): () => void;
-  /** Writes the board again now; after a conflict it replaces the pod's copy. */
-  retry(boardId: string): Promise<void>;
+  /** Only the Replace action authorizes overwriting the version that prompted it. */
+  retry(boardId: string, action: 'retry' | 'replace'): Promise<void>;
   keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */

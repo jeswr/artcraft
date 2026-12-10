@@ -188,17 +188,20 @@ export class BoardMirror {
     return () => this.listeners.delete(listener);
   }
 
-  /** The person's retry: clears a failure or a pause and writes now. After a conflict it replaces the pod's copy. */
-  async retry(boardId: string): Promise<void> {
+  /** The person's retry: clears a failure or a pause and writes now. A conflict requires an explicit Replace. */
+  async retry(boardId: string, action: 'retry' | 'replace' = 'retry'): Promise<void> {
     const state = this.states.get(boardId);
     const conflict = state?.kind === 'failed' && state.reason === 'conflict' ? this.writeConflicts.get(boardId) : undefined;
-    try {
-      if (conflict) await this.o.journal.resolveConflict(conflict, 'replace');
-      else if (this.store) {
-        await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, { attempts: 0, nextAttemptAt: undefined, lastError: undefined });
-      }
-    } catch {
-      return; // Keep the action available if the local decision could not be recorded.
+    if (conflict) {
+      if (action === 'retry') return;
+      await this.o.journal.resolveConflict(conflict, 'replace');
+    } else if (action === 'replace') {
+      return;
+    } else if (this.store) {
+      await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, {
+        attempts: 0, nextAttemptAt: undefined,
+        ...(state?.kind === 'failed' && state.reason === 'unreadable' ? { lastError: undefined } : {}),
+      });
     }
     this.due.delete(boardId);
     this.blocked = null;
@@ -478,7 +481,7 @@ export class BoardMirror {
       const hash = await jsonHash(JSON.stringify(current.value.content));
       // Recovering a delete never adopts a newly observed validator for a confirmed copy.
       // Only a recognisable interrupted put can advance that pairing.
-      if (hash === row.writingJsonHash || (row.state === 'active' && hash === row.writtenJsonHash)) {
+      if (!row.conflictVersion && (hash === row.writingJsonHash || (row.state === 'active' && hash === row.writtenJsonHash))) {
         patch.version = current.value.version;
         patch.writtenJsonHash = hash;
       }
@@ -525,7 +528,7 @@ export class BoardMirror {
     for (const row of rows) if (row.ownerId === this.o.account.ownerId && row.state === 'active' && row.writing === undefined && (byBoard.get(row.boardId)?.updatedAt ?? -1) < row.updatedAt) byBoard.set(row.boardId, row);
     for (const [boardId, row] of byBoard) {
       const board = this.o.boards.get(boardId);
-      if (!board || ownerOf(board, this.o.account.ownerId) || !row.writtenHash) continue;
+      if (!board || ownerOf(board, this.o.account.ownerId) || !row.writtenHash || row.conflictVersion || row.confirmed === 'replace') continue;
       const content = await this.project(board, row.storageRoot);
       if (content.ok && content.hash === row.writtenHash) this.states.set(boardId, { kind: 'saved' });
     }
@@ -558,7 +561,7 @@ export class BoardMirror {
       this.states.set(boardId, { kind: 'failed', reason: 'unreadable' });
       return;
     }
-    if (row && row.writing === undefined && row.writtenHash === content.hash && row.confirmed !== 'replace') {
+    if (row && row.writing === undefined && row.writtenHash === content.hash && !row.conflictVersion && row.confirmed !== 'replace') {
       this.states.set(boardId, { kind: 'saved' });
       return;
     }
@@ -591,6 +594,11 @@ export class BoardMirror {
     await withCopyLock(copyId, async () => {
       const current = await this.o.journal.get(webId, store.root, boardId);
       if (!current || current.copyId !== copyId || current.state === 'deleting' || current.ownerId !== this.o.account.ownerId) return;
+      if (current.lastError === 'conflict' && current.conflictVersion && !current.confirmed) {
+        this.writeConflicts.set(boardId, current);
+        this.states.set(boardId, { kind: 'failed', reason: 'conflict' });
+        return;
+      }
       if (current.writing !== undefined) {
         const recovered = await this.recoverRow(current, store, signal);
         if (recovered === 'wait') {
@@ -625,16 +633,26 @@ export class BoardMirror {
           signal,
         });
       };
-      let result = await put(writing.version);
-      if (!result) return;
-      if (!result.ok && result.error.kind === 'conflict' && result.error.reason !== 'description-pending' && result.error.reason !== 'reentrant') {
-        const resolved = await this.resolveConflict(writing, store, signal);
-        if (typeof resolved === 'object' && 'kind' in resolved) return this.writeFailed(writing, resolved, signal);
-        if (resolved !== 'unresolved') {
-          result = await put(resolved === 'missing' ? undefined : resolved);
-          if (!result) return;
+      const replacing = writing.confirmed === 'replace';
+      // Legacy Replace decisions have no validators. A create-only put cannot overwrite an existing copy.
+      let result = await put(replacing ? writing.conflictVersion : writing.version);
+      let retried = false;
+      while (result && !result.ok && result.error.kind === 'conflict' && result.error.reason !== 'description-pending' && result.error.reason !== 'reentrant') {
+        const remote = await store.docs.get(copyId, signal);
+        if (remote.ok) {
+          const hash = await jsonHash(JSON.stringify(remote.value.content));
+          if (replacing || retried || (hash !== writing.writtenJsonHash && hash !== writing.writingJsonHash)) {
+            return this.writeFailed(writing, result.error, signal, remote.value.version);
+          }
+        } else {
+          if (remote.error.kind !== 'not-found') return this.writeFailed(writing, remote.error, signal);
+          if (replacing || retried) break;
         }
+        // Retry once for our own write or a missing copy. A create will fail if a copy reappears.
+        retried = true;
+        result = await put(remote.ok ? remote.value.version : undefined);
       }
+      if (!result) return;
       if (!result.ok) return this.writeFailed(writing, result.error, signal);
       await this.o.journal.patch(webId, store.root, boardId, {
         version: result.value.version,
@@ -645,6 +663,7 @@ export class BoardMirror {
         writingJsonHash: undefined,
         boardName: content.name,
         confirmed: undefined,
+        conflictVersion: undefined,
         writing: undefined,
         attempts: 0,
         lastError: undefined,
@@ -657,25 +676,7 @@ export class BoardMirror {
     });
   }
 
-  /**
-   * A conditional write was refused. The copy is the board's own (its random key is known only here),
-   * so the pod's current validators are taken when it holds the last confirmed or in-flight JSON,
-   * or when the person has explicitly chosen to replace a conflicting copy.
-   * Otherwise something else changed the pod copy and it is not overwritten. A copy deleted on the
-   * pod is created again (mirror first).
-   */
-  private async resolveConflict(row: BoardRecord, store: Store, signal: AbortSignal): Promise<ProjectVersion | 'missing' | 'unresolved' | MediaStoreError> {
-    const current = await store.docs.get(row.copyId, signal);
-    if (current.ok) {
-      const hash = await jsonHash(JSON.stringify(current.value.content));
-      if (row.confirmed === 'replace' || hash === row.writtenJsonHash || hash === row.writingJsonHash) return current.value.version;
-      return 'unresolved';
-    }
-    if (current.error.kind === 'not-found') return 'missing';
-    return current.error;
-  }
-
-  private async writeFailed(row: BoardRecord, error: MediaStoreError, signal: AbortSignal): Promise<void> {
+  private async writeFailed(row: BoardRecord, error: MediaStoreError, signal: AbortSignal, conflictVersion?: ProjectVersion): Promise<void> {
     const boardId = row.boardId;
     const settle = (patch: BoardRecordPatch) => this.o.journal.patch(row.webId, row.storageRoot, boardId, { ...patch, updatedAt: this.o.now() });
     if (error.kind === 'exposed') {
@@ -704,8 +705,8 @@ export class BoardMirror {
             ? 'invalid'
             : null;
     if (terminal) {
-      await settle({ lastError: terminal, attempts: row.attempts + 1, confirmed: undefined });
-      if (terminal === 'conflict') this.writeConflicts.set(boardId, row);
+      const failed = await settle({ lastError: terminal, attempts: row.attempts + 1, confirmed: undefined, conflictVersion });
+      if (terminal === 'conflict' && failed) this.writeConflicts.set(boardId, failed);
       this.states.set(boardId, { kind: 'failed', reason: terminal });
       return;
     }

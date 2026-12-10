@@ -67,9 +67,10 @@ export async function boardCopyStatus(boardId: string, ownerId: string): Promise
   }
 }
 
-/** Record the owner’s delete even when a copier has yet to create its first pairing. */
+/** Without a running copier, only an existing journal can have copies to queue. */
 export async function recordBoardDeletion(boardId: string, ownerId: string, boardName: string): Promise<void> {
-  const journal = await openBoardJournal();
+  const journal = await openBoardJournal({ existingOnly: true });
+  if (!journal) return;
   try {
     await recordInJournal(journal, boardId, ownerId, boardName);
   } finally {

@@ -249,7 +249,8 @@ sibling, stable names, conditional updates). The local board library is the sour
   retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
   says the library is exposed. A conflicting update is not overwritten unless the pod holds the
-  board's confirmed or in-flight JSON; otherwise the person's retry ("Replace pod copy") replaces it. A copy
+  board's confirmed or in-flight JSON. "Replace pod copy" authorizes a write against the two validators
+  seen in the conflict. If either changes, even during a later retry, ArtCraft asks again. A copy
   deleted on the pod is created again.
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
@@ -257,7 +258,8 @@ sibling, stable names, conditional updates). The local board library is the sour
 - **Deletes (D2).** Before a stamped board leaves the local library, ArtCraft records a durable
   marker for its owner and board ID. It queues that owner's recorded copies across WebIDs and
   storage roots, even while signed out. The marker also blocks a racing first copy. Unstamped
-  boards can be deleted locally. If the marker cannot be written, ArtCraft keeps the local board.
+  boards can be deleted locally. With no copier running and no journal on this computer, an owned
+  board can also be deleted locally. If an existing journal cannot be updated, ArtCraft keeps the local board.
   A damaged pairing is left aside and its pod copy may remain. A missing board alone never queues
   deletion. The copier checks the last known validators when deleting. For a conflict, the person
   can delete the changed copy or keep it on that pod. Keeping it removes only that copy's pending

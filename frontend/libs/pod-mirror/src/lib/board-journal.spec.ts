@@ -9,6 +9,30 @@ const row: BoardRecord = {
 };
 
 describe('the durable board journal', () => {
+  it('accepts Replace only for the observed pair of validators and keeps them across reopen', async () => {
+    const indexedDB = new IDBFactory();
+    const first = { contentEtag: '"content"', descriptionEtag: '"first"' };
+    const later = { ...first, descriptionEtag: '"later"' };
+    const seen = { ...row, lastError: 'conflict', conflictVersion: first };
+    const journal = await openBoardJournal({ indexedDB });
+    await journal.create(seen);
+    const current = await journal.patch(row.webId, row.storageRoot, row.boardId, { conflictVersion: later });
+    if (!current) throw new Error('missing board');
+    await journal.resolveConflict(seen, 'replace');
+    expect(await journal.get(row.webId, row.storageRoot, row.boardId)).toMatchObject({ lastError: 'conflict' });
+    await journal.resolveConflict(current, 'replace');
+    journal.close();
+
+    const reopened = await openBoardJournal({ indexedDB });
+    try {
+      expect(await reopened.get(row.webId, row.storageRoot, row.boardId)).toMatchObject({
+        confirmed: 'replace', conflictVersion: later,
+      });
+    } finally {
+      reopened.close();
+    }
+  });
+
   it('upgrades a v1 journal and tombstones only the board owner across WebIDs and roots', async () => {
     const indexedDB = new IDBFactory();
     const records = [

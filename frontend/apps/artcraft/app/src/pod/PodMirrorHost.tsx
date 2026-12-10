@@ -133,7 +133,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
                 stateOf: (boardId: string) => boardCopier.boards.stateOf(boardId),
                 summary: () => boardCopier.boards.summary(),
                 subscribe: (listener: () => void) => boardCopier.boards.subscribe(listener),
-                retry: (boardId: string) => boardCopier.boards.retry(boardId),
+                retry: (boardId: string, action: "retry" | "replace") => boardCopier.boards.retry(boardId, action),
                 confirmDelete: (boardId, copyId) => boardCopier.boards.confirmDelete(boardId, copyId),
                 keepPodCopy: (boardId, copyId) => boardCopier.boards.keepPodCopy(boardId, copyId),
                 assign: (boardId: string) => boardCopier.assign(boardId),

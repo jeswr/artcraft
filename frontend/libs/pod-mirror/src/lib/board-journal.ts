@@ -27,6 +27,8 @@ export interface BoardRecord {
   version?: ProjectVersion;
   /** The person's explicit decision on this copy, retained across interrupted attempts. */
   confirmed?: 'delete' | 'replace';
+  /** The pod version that prompted Replace. Keep it through retries of that decision. */
+  conflictVersion?: ProjectVersion;
   /** Hash of the last written content (JSON, name, members): equal means nothing to write. */
   writtenHash?: string;
   /** Hash of the last written JSON text alone, to recognise the board's own last write on the pod. */
@@ -98,7 +100,7 @@ function deletionKey(boardId: string, ownerId: string): [string, string] {
 }
 
 function deleting(row: BoardRecord, at: number, boardName?: string): BoardRecord {
-  return { ...row, boardName: boardName ?? row.boardName, state: 'deleting', confirmed: undefined, deleteRequestedAt: at, updatedAt: at, attempts: 0, nextAttemptAt: undefined, lastError: undefined };
+  return { ...row, boardName: boardName ?? row.boardName, state: 'deleting', confirmed: undefined, conflictVersion: undefined, deleteRequestedAt: at, updatedAt: at, attempts: 0, nextAttemptAt: undefined, lastError: undefined };
 }
 
 async function queueDeletion(t: IDBTransaction, boardId: string, ownerId: string, at: number, boardName?: string): Promise<number> {
@@ -142,6 +144,9 @@ function applyChoice(current: BoardRecord | undefined, row: BoardRecord, choice:
   const state = choice === 'replace' ? 'active' : 'deleting';
   if (!current || current.copyId !== row.copyId || current.ownerId !== row.ownerId || current.state !== state || current.lastError !== 'conflict') return current;
   if (choice === 'keep') return undefined;
+  if (choice === 'replace' && (!row.conflictVersion
+    || current.conflictVersion?.contentEtag !== row.conflictVersion.contentEtag
+    || current.conflictVersion?.descriptionEtag !== row.conflictVersion.descriptionEtag)) return current;
   return { ...current, confirmed: choice, lastError: undefined, nextAttemptAt: undefined, attempts: 0 };
 }
 
@@ -162,8 +167,9 @@ function readRecord(value: unknown): BoardRecord | undefined {
   if (!strings.every((s) => s === undefined || typeof s === 'string')) return undefined;
   const hashes = [r.writtenHash, r.writtenJsonHash, r.writingJsonHash];
   if (!hashes.every((s) => s === undefined || (typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)))) return undefined;
-  if (r.version !== undefined) {
-    const validators = [r.version?.contentEtag, r.version?.descriptionEtag];
+  for (const version of [r.version, r.conflictVersion]) {
+    if (version === undefined) continue;
+    const validators = [version?.contentEtag, version?.descriptionEtag];
     if (!validators.every((s) => typeof s === 'string' && /^"[!#-~\x80-\xff]*"$/.test(s))) return undefined;
   }
   return { ...r as BoardRecord, attempts: Math.min(32, Math.max(0, Math.floor(r.attempts))) };

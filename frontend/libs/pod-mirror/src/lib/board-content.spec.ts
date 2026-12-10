@@ -101,6 +101,13 @@ describe('containsHostedMediaUrl', () => {
     'https://example.org/preview/https://reader@vocodes-public.storage.googleapis.com/x',
     'look here: //person@www.googleapis.com/other/../b/vocodes-public/o/x',
     'https://cdn-2.fakeyou.com./x',
+    'https:/cdn-2.fakeyou.com/x',
+    'HTTPS:/cdn-2.fakeyou.com/x',
+    'https:/www.getartcraft.com/media/m_example',
+    'https://www.fakeyou.com/m_example',
+    'https://storage.storyteller.ai/asset',
+    'https://media.artcraft.ai/file',
+    'https://frontend-cdn.fakeyou.com/file',
     String.raw`https:\/\/cdn-2.fakeyou.com\/media\/x.png`,
     'https%253A%252F%252Fcdn-2.fakeyou.com%252Fx',
     'https://getartcraft.com/media/m_x',
@@ -120,5 +127,20 @@ describe('containsHostedMediaUrl', () => {
       'https://other.example/b/vocodes-public/o/x', 'https://www.googleapis.com/other?q=/vocodes-public/x']) {
       expect(containsHostedMediaUrl(text)).toBe(false);
     }
+  });
+
+  it.each([
+    'https://getartcraft.com/download',
+    'https://www.storyteller.ai/pricing',
+    'https://fakeyou.com/',
+    'https://artcraft.ai/blog/post',
+    'see getartcraft.com/download for the app',
+    'https://desktop.getartcraft.com/help',
+    'https:/getartcraft.com/media-kit',
+  ])('preserves an ordinary website link in the board: %s', async (url) => {
+    const built = await buildPodBoardContent(board({
+      itemOrder: ['link'], items: { link: { id: 'link', kind: 'link', url } },
+    }), null, stateOf, ROOT);
+    expect(built.ok && JSON.parse(built.json).board.items.link.url).toBe(url);
   });
 });

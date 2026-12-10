@@ -147,12 +147,16 @@ describe('BoardMirror', () => {
     await h.settle(60 * 60_000);
     expect(h.puts()).toBe(attempts);
     h.failPuts = null;
+    h.journal.failWrites = true;
+    await expect(h.mirror.retry('b1')).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    h.journal.failWrites = false;
     await h.mirror.retry('b1');
     await h.settle(0);
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
   });
 
-  it('does not overwrite a pod copy something else changed, until the person retries', async () => {
+  it('preserves a changed copy until the person chooses Replace and the journal records it', async () => {
     const h = await harness();
     h.source.set(board('b1'));
     await h.start();
@@ -166,6 +170,13 @@ describe('BoardMirror', () => {
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
     expect((await h.docs.get(row.copyId)).ok && (await h.docs.get(row.copyId))).toMatchObject({ value: { description: { name: 'Changed on the pod' } } });
     await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    h.journal.failWrites = true;
+    await expect(h.mirror.retry('b1', 'replace')).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    h.journal.failWrites = false;
+    await h.mirror.retry('b1', 'replace');
     await h.settle(0);
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
     const after = await h.docs.get(row.copyId);
@@ -186,7 +197,7 @@ describe('BoardMirror', () => {
       if (fields.writingJsonHash) h.network.set(false);
       return updated;
     });
-    await h.mirror.retry('b1');
+    await h.mirror.retry('b1', 'replace');
     await h.settle(0);
     expect(h.mirror.summary().paused).toBe('offline');
     expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { content: { foreign: true } } });
@@ -196,6 +207,41 @@ describe('BoardMirror', () => {
     await (await h.restart()).start();
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
     expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { description: { name: 'Replacement' } } });
+  });
+
+  it.each(['scheduled', 'manual'])('requires a fresh Replace for a later pod version on a %s retry', async (retry) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    await foreignEdit(h);
+    h.source.set(board('b1', { name: 'Local replacement' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+
+    h.failPuts = { kind: 'failed', reason: 'storage' };
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    if (retry === 'manual') {
+      for (let i = 0; i < 8; i++) await h.settle(600_000);
+      expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    }
+    const { copyId } = h.journal.rows()[0]!;
+    const seen = await h.docs.get(copyId);
+    if (!seen.ok) throw new Error('missing copy');
+    expect((await h.docs.put({
+      localId: copyId, name: 'Later pod edit', hasPart: [], json: JSON.stringify(seen.value.content),
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: seen.value.version,
+    })).ok).toBe(true);
+
+    h.failPuts = null;
+    if (retry === 'manual') await h.mirror.retry('b1');
+    await h.settle(600_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Later pod edit' } } });
+
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local replacement' } } });
   });
 
   it('recognises its applied edit after the put answer is lost, even after another local edit', async () => {

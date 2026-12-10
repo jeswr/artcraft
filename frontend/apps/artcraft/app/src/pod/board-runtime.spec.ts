@@ -7,10 +7,10 @@ const account = { webId: "https://pod.example/#me", ownerId: "alice" };
 afterEach(() => vi.unstubAllGlobals());
 
 describe("board deletes without a running copier", () => {
-  it("keeps an owned board when IndexedDB cannot record its deletion", async () => {
+  it("allows an owned board to be deleted when IndexedDB is absent", async () => {
     vi.stubGlobal("indexedDB", undefined);
     expect(await boardCopyStatus("b1", account.ownerId)).toBe("none");
-    await expect(recordBoardDeletion("b1", account.ownerId, "Study")).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(recordBoardDeletion("b1", account.ownerId, "Study")).resolves.toBeUndefined();
   });
 
   it.each([true, false])("leaves a never-created database absent (enumeration available: %s)", async (enumerate) => {
@@ -19,11 +19,13 @@ describe("board deletes without a running copier", () => {
     if (!enumerate) Object.defineProperty(factory, "databases", { value: undefined });
     vi.stubGlobal("indexedDB", factory);
     expect(await boardCopyStatus("b1", account.ownerId)).toBe("none");
+    await recordBoardDeletion("b1", account.ownerId, "Study");
     expect(await databases()).toEqual([]);
   });
 
-  it("records a disconnected owner's delete before any copier has opened the journal", async () => {
+  it("records a disconnected owner's delete in an existing journal before the first pairing", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
+    (await openBoardJournal()).close();
     await recordBoardDeletion("b1", account.ownerId, "Study");
     const journal = await openBoardJournal();
     try {

@@ -321,6 +321,19 @@ describe('BoardPodState with the board copier', () => {
     expect(screen.queryByTestId('board-pod-action')).toBeNull();
   });
 
+  it.each([['store', 'Retry'], ['conflict', 'Replace pod copy']] as const)('reports a local record failure for %s and clears it on retry', async (reason, name) => {
+    const fake = fakeView({});
+    const retry = vi.fn().mockRejectedValueOnce(new Error('journal closed')).mockResolvedValue(undefined);
+    fake.view.boards = { ...fakeBoards({ kind: 'failed', reason }).view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    const action = screen.getByRole('button', { name });
+    await act(async () => { fireEvent.click(action); });
+    expect(retry).toHaveBeenCalledWith('b1', reason === 'conflict' ? 'replace' : 'retry');
+    expect(screen.getByRole('alert').textContent).toBe('ArtCraft could not update the local record. Try again.');
+    await act(async () => { fireEvent.click(action); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
     const fake = fakeView({});
     const confirmDelete = vi.fn();
@@ -334,20 +347,27 @@ describe('BoardPodState with the board copier', () => {
     expect(confirmDelete).toHaveBeenCalledWith('b1', 'copy');
   });
 
-  it('explains a paused delete, offers Keep and uses a readable fallback for an unnamed board', () => {
+  it('explains a paused delete, offers Keep and uses a readable fallback for an unnamed board', async () => {
     const fake = fakeView({});
-    const keepPodCopy = vi.fn();
+    const keepPodCopy = vi.fn().mockRejectedValue(new Error('journal closed'));
+    const confirmDelete = vi.fn();
     fake.view.boards = {
-      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, keepPodCopy,
+      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, keepPodCopy, confirmDelete,
       summary: () => ({ version: 1, paused: 'offline', pendingDeletes: 1, deleteConflicts: [{ boardId: 'uuid', copyId: 'copy' }] }),
     };
     render(<PodMirrorViewProvider view={fake.view}><BoardDeleteConflicts /></PodMirrorViewProvider>);
     const remove = screen.getByRole('button', { name: /Delete changed pod copy of a deleted board/ });
-    expect((remove as HTMLButtonElement).disabled).toBe(true);
+    expect(remove.getAttribute('aria-disabled')).toBe('true');
+    remove.focus();
+    expect(document.activeElement).toBe(remove);
     expect(document.getElementById(remove.getAttribute('aria-describedby')!)?.textContent).toContain('waiting for a connection');
     expect(screen.getByRole('status').textContent).not.toContain('uuid');
-    fireEvent.click(screen.getByRole('button', { name: /Keep pod copy/ }));
+    expect(screen.getByRole('status').querySelector('button')).toBeNull();
+    fireEvent.click(remove);
+    expect(confirmDelete).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Keep pod copy/ })); });
     expect(keepPodCopy).toHaveBeenCalledWith('uuid', 'copy');
+    expect(screen.getByRole('status').textContent).toContain('ArtCraft could not update the local record.');
   });
 
   it('explains that a damaged pairing can leave a copy on the pod and offers no Retry', () => {

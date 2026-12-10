@@ -6,6 +6,7 @@ import { pauseReasonText } from './messages.js';
 import { type PodMirrorView, usePodMirrorSummary, usePodMirrorView } from './view.js';
 
 const none = () => () => undefined;
+const RECORD_ERROR = 'ArtCraft could not update the local record. Try again.';
 
 /** What the line says when copying to the pod cannot run on this computer. */
 export const BOARD_POD_UNAVAILABLE = {
@@ -78,7 +79,7 @@ export function describeBoardCopy(
       if (state.reason === 'conflict') {
         return {
           short: 'Board not saved to pod',
-          sentence: "ArtCraft could not verify that the pod copy still matches its last write. \"Replace pod copy\" saves this board over it.",
+          sentence: 'The pod copy may have changed. “Replace pod copy” replaces the version ArtCraft checked. If the copy changes again, ArtCraft will ask again.',
           problem: true,
           saved: false,
           action: 'replace',
@@ -170,20 +171,12 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
   // A check mark only when the board and every picture and video in its grid are on the pod.
   const complete = board.saved && (!plan || plan.mediaSaved === plan.mediaTotal);
   const Icon = problem ? CloudAlertIcon : complete ? CloudCheckIcon : CloudIcon;
-  const act = board.action && boards && boardId ? actionFor(board.action, boards, boardId) : null;
   return (
     <span className="flex items-center gap-1">
       <Explained short={short} label={label} Icon={Icon} />
-      {act ? (
-        <button
-          type="button"
-          data-testid="board-pod-action"
-          onClick={act.run}
-          className="rounded-lg px-2 py-1 text-xs font-medium text-base-fg/80 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
-        >
-          {act.text}
-        </button>
-      ) : null}
+      {board.action && boards && boardId && (
+        <BoardAction key={JSON.stringify([boardId, board.action])} action={board.action} boards={boards} boardId={boardId} />
+      )}
     </span>
   );
 }
@@ -196,6 +189,9 @@ export function BoardDeleteConflicts() {
   useSyncExternalStore(boards?.subscribe ?? none, () => boards?.summary().version ?? 0, () => 0);
   const summary = boards?.summary();
   if (!boards || !summary?.deleteConflicts.length) return null;
+  const conflicts = summary.deleteConflicts.map(({ boardId, copyId, name }) => ({
+    boardId, copyId, board: name?.trim() ? `“${name}”` : 'a deleted board',
+  }));
   const choose = async (boardId: string, copyId: string, choice: 'keep' | 'delete') => {
     setErrorCopyId(undefined);
     try {
@@ -206,41 +202,70 @@ export function BoardDeleteConflicts() {
     }
   };
   return (
-    <div role="status" className="max-h-60 max-w-xs overflow-auto rounded-xl border border-ui-divider bg-ui-panel p-2 text-sm text-base-fg">
-      {summary.paused && <p id={reasonId}>Pod deletion is paused ({pauseReasonText(summary.paused)}).</p>}
-      {summary.deleteConflicts.map(({ boardId, copyId, name }) => {
-        const board = name?.trim() ? `“${name}”` : 'a deleted board';
-        return (
+    <div className="max-h-60 max-w-xs overflow-auto rounded-xl border border-ui-divider bg-ui-panel p-2 text-sm text-base-fg">
+      <div role="status">
+        {summary.paused && <p id={reasonId}>Pod deletion is paused ({pauseReasonText(summary.paused)}).</p>}
+        {conflicts.map(({ copyId, board }) => (
           <div key={copyId}>
             <p>The pod copy of {board} may have changed since ArtCraft last wrote it. Choose whether to keep or delete it.</p>
-            <button
-              type="button"
-              disabled={summary.paused !== null}
-              aria-describedby={summary.paused ? reasonId : undefined}
-              className="rounded px-2 py-1 underline focus-visible:outline"
-              onClick={() => void choose(boardId, copyId, 'delete')}
-            >
-              Delete changed pod copy of {board}
-            </button>
-            <button
-              type="button"
-              aria-label={`Keep pod copy of ${board}`}
-              className="rounded px-2 py-1 underline focus-visible:outline"
-              onClick={() => void choose(boardId, copyId, 'keep')}
-            >
-              Keep pod copy
-            </button>
-            {errorCopyId === copyId && <p>ArtCraft could not update the local record. Try again.</p>}
+            {errorCopyId === copyId && <p>{RECORD_ERROR}</p>}
           </div>
-        );
-      })}
+        ))}
+      </div>
+      {conflicts.map(({ boardId, copyId, board }) => (
+        <div key={copyId}>
+          <button
+            type="button"
+            aria-disabled={summary.paused !== null}
+            aria-describedby={summary.paused ? reasonId : undefined}
+            className="rounded px-2 py-1 underline focus-visible:outline aria-disabled:cursor-not-allowed"
+            onClick={() => { if (!summary.paused) void choose(boardId, copyId, 'delete'); }}
+          >
+            Delete changed pod copy of {board}
+          </button>
+          <button
+            type="button"
+            aria-label={`Keep pod copy of ${board}`}
+            className="rounded px-2 py-1 underline focus-visible:outline"
+            onClick={() => void choose(boardId, copyId, 'keep')}
+          >
+            Keep pod copy
+          </button>
+        </div>
+      ))}
     </div>
   );
 }
 
-function actionFor(action: Exclude<BoardCopyAction, null>, boards: NonNullable<PodMirrorView['boards']>, boardId: string): { text: string; run: () => void } | null {
-  if (action === 'assign') return boards.assign ? { text: 'Copy to my pod', run: () => boards.assign?.(boardId) } : null;
-  return { text: action === 'replace' ? 'Replace pod copy' : 'Retry', run: () => void boards.retry(boardId) };
+function BoardAction({ action, boards, boardId }: {
+  action: Exclude<BoardCopyAction, null>;
+  boards: NonNullable<PodMirrorView['boards']>;
+  boardId: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (action === 'assign' && !boards.assign) return null;
+  const run = async () => {
+    if (action === 'assign') return boards.assign?.(boardId);
+    setFailed(false);
+    try {
+      await boards.retry(boardId, action);
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-pod-action"
+        onClick={run}
+        className="rounded-lg px-2 py-1 text-xs font-medium text-base-fg/80 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+      >
+        {action === 'assign' ? 'Copy to my pod' : action === 'replace' ? 'Replace pod copy' : 'Retry'}
+      </button>
+      {failed && <span role="alert">{RECORD_ERROR}</span>}
+    </>
+  );
 }
 
 const MEDIA_KINDS = new Set(['image', 'video']);
