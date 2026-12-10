@@ -110,13 +110,15 @@ describe("what a failed save says", () => {
   });
 });
 
+// A guard, not evidence of a removal: the pod viewer and panel never had a share, link or copy-link
+// action. It checks the whole document, so a menu portaled outside the panel is covered too.
 describe("hosted-only actions on a pod item", () => {
-  it("offers no share, link or copy-link action in the viewer or on the tiles, not even turned off", async () => {
+  it("stay absent: no share, link or copy-link action anywhere in the document, not even turned off", async () => {
     const pod = setup({}, [asset(1)]);
     const { diskSaver } = saver();
-    const view = mount(pod, { diskSaver });
+    mount(pod, { diskSaver });
     const dialog = await openItem("Item 1");
-    const names = Array.from(view.container.querySelectorAll("button, [role=button], [role=menuitem], a")).map((node) => `${node.textContent ?? ""} ${node.getAttribute("aria-label") ?? ""}`);
+    const names = Array.from(document.body.querySelectorAll("button, [role=button], [role=menuitem], a")).map((node) => `${node.textContent ?? ""} ${node.getAttribute("aria-label") ?? ""}`);
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/share|link|copy|public|publish/i);
     // No anchor at all: nothing in the viewer points at a hosted page.

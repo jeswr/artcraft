@@ -67,7 +67,8 @@ renders or loads.
 - Pod text is rendered as text and nothing in it is followed. Nothing is written to the pod and
   nothing is logged.
 - No share, copy-link or other hosted-only link action is offered for a pod item, not even turned off:
-  a pod item has no hosted page (`PodSave.spec.tsx` checks every control of the panel and viewer).
+  a pod item has no hosted page. None was ever offered; `PodSave.spec.tsx` guards against one
+  appearing by checking every control in the document, portaled menus included.
 - A 3D model's file is read only when the person chooses to save it, and then only as bytes for the
   app to write: it is never given to a 3D loader.
 - Media in the viewer and tiles are not draggable and have no context menu, and a `<video>` has no
