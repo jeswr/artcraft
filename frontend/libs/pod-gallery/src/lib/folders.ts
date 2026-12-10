@@ -50,6 +50,13 @@ const CONCURRENCY = 4;
  * where the storage client rejects only a page that names itself) cannot spin forever.
  */
 export const MAX_LISTING_PAGES_PER_CALL = 50;
+/** The page sizes the store accepts in its own `list`; anything else is refused without a request. */
+const MAX_LIMIT = 200;
+/**
+ * Cursors kept at once. Only the latest cursor of each folder is kept (a newer one replaces it;
+ * a failed page keeps its cursor for the retry), and the oldest folder's goes beyond this.
+ */
+export const MAX_FOLDER_CURSORS = 32;
 
 interface Position {
   readonly folder: PodFolderRef;
@@ -71,7 +78,26 @@ interface Position {
 export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFolderListing, toAsset: (item: MediaItem<AssetDescription>) => PodAsset): PodFolderBrowser {
   const mine = new WeakSet<PodFolderRef>();
   const cursors = new Map<string, Position>();
+  const latest = new Map<PodFolderRef, string>();
   let cursorCount = 0;
+
+  /** A fresh cursor key for `position`, replacing the folder's previous one. */
+  const handOut = (position: Position): string => {
+    const previous = latest.get(position.folder);
+    if (previous !== undefined) cursors.delete(previous);
+    const key = `folder-${++cursorCount}`;
+    cursors.set(key, position);
+    latest.delete(position.folder);
+    latest.set(position.folder, key);
+    while (cursors.size > MAX_FOLDER_CURSORS) {
+      const [oldest] = cursors.keys();
+      if (oldest === undefined) break;
+      const dropped = cursors.get(oldest)!;
+      cursors.delete(oldest);
+      if (latest.get(dropped.folder) === oldest) latest.delete(dropped.folder);
+    }
+    return key;
+  };
 
   /** The folder's address, when this browser made it for the library the store has now. */
   const open = (ref: PodFolderRef, kind: PodFolderKind): string | undefined => {
@@ -115,6 +141,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
   }
 
   async function listFolder(folder: PodFolderRef, { cursor, limit, signal }: { cursor?: string | null; limit: number; signal?: AbortSignal }): Promise<PodSourceResult<PodListPage>> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) return { ok: false, error: 'failed' };
     const url = open(folder, 'month');
     if (url === undefined) return { ok: false, error: 'not-found' };
     let position: Position = { folder, page: null, offset: 0 };
@@ -135,11 +162,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
         // A folder switch aborts the walk; cached listing pages never throw, so check here.
         if (signal?.aborted) return { ok: false, error: 'failed' };
         if (visited.has(page ?? url)) return { ok: false, error: 'failed' };
-        if (visited.size >= MAX_LISTING_PAGES_PER_CALL) {
-          const key = `folder-${++cursorCount}`;
-          cursors.set(key, { folder, page, offset });
-          return { ok: true, value: { items, next: key, unreadable } };
-        }
+        if (visited.size >= MAX_LISTING_PAGES_PER_CALL) return { ok: true, value: { items, next: handOut({ folder, page, offset }), unreadable } };
         visited.add(page ?? url);
         const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
         const candidates: FolderListingEntry[] = [];
@@ -169,9 +192,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
         const nextPage = listed.next?.url ?? null;
         if (items.length >= limit && (index < candidates.length || nextPage !== null)) {
           const resume = index < candidates.length ? { folder, page, offset: index } : { folder, page: nextPage, offset: 0 };
-          const key = `folder-${++cursorCount}`;
-          cursors.set(key, resume);
-          return { ok: true, value: { items, next: key, unreadable } };
+          return { ok: true, value: { items, next: handOut(resume), unreadable } };
         }
         if (nextPage === null) return { ok: true, value: { items, next: null, unreadable } };
         page = nextPage;

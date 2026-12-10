@@ -65,7 +65,8 @@ are not counted.
   month asked for its sub-folders, is answered `not-found` without a request. A month's items are
   read with `store.get`, which checks again that each description is a direct child of a shard of
   the library and that its media are inside it. Cursors are keys the source handed out for that
-  folder, never parsed.
+  folder, never parsed; only each folder's latest is kept (at most 32 folders' at once), and a page
+  size outside the store's 1 to 200 is refused without a request.
 - On LWS, where addresses are opaque, the path check cannot apply: a folder is opened when the
   source listed it and the storage client says the address is within the storage; `store.get`
   still proves each item's containment with `parentOf`. That proof costs a request: for a

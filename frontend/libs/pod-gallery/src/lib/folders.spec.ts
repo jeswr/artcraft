@@ -5,7 +5,7 @@ import type { PodFolderRef } from './folder.js';
 import type { FolderListingEntry, ReadOnlyFolderListing } from './folders.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import { createPodLibrarySource } from './source.js';
-import { MAX_LISTING_PAGES_PER_CALL } from './folders.js';
+import { MAX_FOLDER_CURSORS, MAX_LISTING_PAGES_PER_CALL } from './folders.js';
 
 const LIB = 'https://pod.example/creative-assets/';
 
@@ -198,6 +198,65 @@ describe('folders of the pod library: walking listing pages', () => {
     abort.abort();
     expect(await pod.source.listFolder!(june, { signal: abort.signal })).toEqual({ ok: false, error: 'failed' });
     expect(pod.listed.length).toBe(before);
+  });
+});
+
+describe('folders of the pod library: page sizes and cursors', () => {
+  const month = `${LIB}2026/06/`;
+  const months = Array.from({ length: MAX_FOLDER_CURSORS + 2 }, (_, n) => `${LIB}2026/${String((n % 12) + 1).padStart(2, '0')}/`);
+
+  it('refuses a page size the store would refuse, without a request', async () => {
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(month)], [month]: [resource(`${month}d1`, 'text/turtle', 1)] });
+    const june = await monthRef(pod);
+    const before = pod.listed.length;
+    for (const limit of [0, -1, 201, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(await pod.source.listFolder!(june, { limit })).toEqual({ ok: false, error: 'failed' });
+    }
+    expect(pod.listed.length).toBe(before);
+    expect(pod.store.get).not.toHaveBeenCalled();
+    expect((await pod.source.listFolder!(june, { limit: 200 })).ok).toBe(true);
+  });
+
+  it('keeps only the latest cursor of a folder, and still lets a failed page be retried with its cursor', async () => {
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(month)], [month]: [1, 2, 3].map((n) => resource(`${month}d${n}`, 'text/turtle', n)) });
+    const june = await monthRef(pod);
+    const first = await pod.source.listFolder!(june, { limit: 1 });
+    if (!first.ok || first.value.next === null) throw new Error('expected a cursor');
+    pod.failListing = Object.assign(new Error('down'), { code: 'network' });
+    expect(await pod.source.listFolder!(june, { cursor: first.value.next, limit: 1 })).toEqual({ ok: false, error: 'offline' });
+    pod.failListing = null;
+    const second = await pod.source.listFolder!(june, { cursor: first.value.next, limit: 1 });
+    if (!second.ok || second.value.next === null) throw new Error('expected a cursor');
+    // The first cursor was replaced by the second: it is no longer kept.
+    expect(await pod.source.listFolder!(june, { cursor: first.value.next, limit: 1 })).toEqual({ ok: false, error: 'failed' });
+    expect((await pod.source.listFolder!(june, { cursor: second.value.next, limit: 1 })).ok).toBe(true);
+  });
+
+  it(`keeps cursors for at most ${MAX_FOLDER_CURSORS} folders, dropping the oldest`, async () => {
+    // Twelve months, opened over and over by fresh refs (as a remount would mint): each listing a cursor.
+    const unique = [...new Set(months)];
+    const pod = fakePod({
+      [LIB]: [container(`${LIB}2026/`)],
+      [`${LIB}2026/`]: unique.map((url) => container(url)),
+      ...Object.fromEntries(unique.map((url) => [url, [1, 2].map((n) => resource(`${url}d${n}`, 'text/turtle', n))])),
+    });
+    const handed: { ref: PodFolderRef; next: string }[] = [];
+    for (let round = 0; handed.length < MAX_FOLDER_CURSORS + 2; round++) {
+      const years = await pod.source.folders!(null);
+      const listed = years.ok ? await pod.source.folders!(years.value[0]!.ref) : null;
+      if (!listed?.ok) throw new Error('expected folders');
+      for (const folder of listed.value) {
+        if (handed.length >= MAX_FOLDER_CURSORS + 2) break;
+        const page = await pod.source.listFolder!(folder.ref, { limit: 1 });
+        if (!page.ok || page.value.next === null) throw new Error('expected a cursor');
+        handed.push({ ref: folder.ref, next: page.value.next });
+      }
+    }
+    const usable = async ({ ref, next }: { ref: PodFolderRef; next: string }) => (await pod.source.listFolder!(ref, { cursor: next, limit: 1 })).ok;
+    expect(await usable(handed[0]!)).toBe(false);
+    expect(await usable(handed[1]!)).toBe(false);
+    expect(await usable(handed[2]!)).toBe(true);
+    expect(await usable(handed[handed.length - 1]!)).toBe(true);
   });
 });
 
