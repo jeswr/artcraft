@@ -29,7 +29,6 @@ const MAX_NAME_BYTES: usize = 1024;
 /// The longest name offered in the dialog, in UTF-8 bytes, matching the page's `MAX_SAVE_NAME_BYTES`.
 /// File systems limit a name to 255 bytes (ext4, APFS); a name of 100 CJK characters is about 300.
 const MAX_OFFERED_NAME_BYTES: usize = 200;
-const FALLBACK_NAME: &str = "pod-item.bin";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -120,8 +119,18 @@ pub fn split_body(body: &[u8]) -> Result<(String, &[u8]), SaveError> {
   Ok((clean_file_name(name), file))
 }
 
+/// The extensions a saved file may carry: the types the page's sniffer can name in the bytes, plus
+/// `.bin` for anything else. The page already chooses the extension from the sniffed type; this is
+/// enforced here as well, so no script in the main window can suggest `invoice.pdf.exe` or `x.desktop`.
+const ALLOWED_EXTENSIONS: &[&str] = &[
+  ".png", ".jpg", ".gif", ".webp", ".avif", ".heic", ".mp4", ".m4a", ".mov", ".webm", ".glb", ".mp3", ".wav",
+  ".ogg", ".flac", ".bin",
+];
+const FALLBACK_BASE: &str = "pod-item";
+
 /// The name is only a suggestion in the dialog, but it is cleaned again here: no path separators,
-/// control, bidirectional or zero-width characters, nothing Windows refuses, no leading dot.
+/// control, format, bidirectional or zero-width characters, nothing Windows refuses or treats as a
+/// device, no leading dot, and an extension from `ALLOWED_EXTENSIONS` (anything else becomes `.bin`).
 pub fn clean_file_name(name: &str) -> String {
   let cleaned: String = name
     .chars()
@@ -131,12 +140,35 @@ pub fn clean_file_name(name: &str) -> String {
     .collect::<Vec<_>>()
     .join(" ");
   let trimmed = cleaned.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
-  let short = truncate_utf8(trimmed, MAX_OFFERED_NAME_BYTES).trim_end_matches(['.', ' ']);
-  if short.is_empty() {
-    FALLBACK_NAME.to_string()
-  } else {
-    short.to_string()
+  let (base, extension) = match trimmed.rfind('.') {
+    Some(dot) if dot > 0 => {
+      let extension = trimmed[dot..].to_ascii_lowercase();
+      if ALLOWED_EXTENSIONS.contains(&extension.as_str()) {
+        (&trimmed[..dot], extension)
+      } else {
+        (&trimmed[..dot], ".bin".to_string())
+      }
+    }
+    _ => (trimmed, ".bin".to_string()),
+  };
+  let base = truncate_utf8(base, MAX_OFFERED_NAME_BYTES - extension.len()).trim_end_matches(['.', ' ']);
+  let base = if base.is_empty() { FALLBACK_BASE.to_string() } else { base.to_string() };
+  let base = if is_reserved_on_windows(&base) { format!("{FALLBACK_BASE}-{base}") } else { base };
+  format!("{base}{extension}")
+}
+
+/// Windows treats a name as a device when the part before the FIRST dot is a device name, whatever
+/// follows (`NUL.foo.png`, `com1.tar.png`), including `COM¹` to `LPT³`.
+fn is_reserved_on_windows(base: &str) -> bool {
+  let stem = base.split('.').next().unwrap_or("").trim_end().to_lowercase();
+  if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") {
+    return true;
   }
+  let Some(rest) = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt")) else {
+    return false;
+  };
+  let mut chars = rest.chars();
+  matches!((chars.next(), chars.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
 }
 
 /// The longest prefix of `text` that fits in `max_bytes`, cut on a character boundary.
@@ -243,8 +275,28 @@ mod tests {
 
     #[test]
     fn falls_back_for_an_empty_name_and_shortens_a_long_one() {
-      assert_eq!(clean_file_name(" ... "), FALLBACK_NAME);
+      assert_eq!(clean_file_name(" ... "), "pod-item.bin");
       assert!(clean_file_name(&"a".repeat(1000)).len() <= MAX_OFFERED_NAME_BYTES);
+    }
+
+    #[test]
+    fn keeps_only_an_extension_the_sniffer_could_have_named() {
+      assert_eq!(clean_file_name("Sunset.png"), "Sunset.png");
+      assert_eq!(clean_file_name("Sunset.PNG"), "Sunset.png");
+      assert_eq!(clean_file_name("invoice.pdf.exe"), "invoice.pdf.bin");
+      assert_eq!(clean_file_name("x.desktop"), "x.bin");
+      assert_eq!(clean_file_name("x.lnk"), "x.bin");
+      assert_eq!(clean_file_name("README"), "README.bin");
+    }
+
+    #[test]
+    fn never_offers_a_windows_device_name() {
+      for name in ["CON.png", "nul.foo.png", "com1.tar.png", "LPT9.bin", "COM¹.png", "aux .png", "prn"] {
+        assert!(clean_file_name(name).starts_with("pod-item-"), "{name}");
+      }
+      for name in ["console.png", "com10.png", "nullish.png", "lpt.png"] {
+        assert!(!clean_file_name(name).starts_with("pod-item-"), "{name}");
+      }
     }
 
     #[test]
@@ -254,7 +306,7 @@ mod tests {
       assert!(cjk.starts_with('写'));
       let emoji = clean_file_name(&"🙂".repeat(100));
       assert!(emoji.len() <= MAX_OFFERED_NAME_BYTES);
-      assert!(emoji.chars().all(|c| c == '🙂'));
+      assert!(emoji.strip_suffix(".bin").unwrap().chars().all(|c| c == '🙂'));
     }
   }
 
