@@ -133,6 +133,20 @@ describe('folders of the pod library: unreadable members', () => {
   });
 });
 
+describe('folders of the pod library: names', () => {
+  it('names a Solid folder by its address, as the store does, so a titled year or month container is still offered', async () => {
+    const pod = fakePod({
+      [LIB]: [{ ...container(`${LIB}2026/`), displayName: 'Photos 2026' }, { ...container(`${LIB}2025/`), displayName: '2024' }],
+      [`${LIB}2026/`]: [{ ...container(`${LIB}2026/06/`), displayName: 'Summer' }],
+    });
+    const years = await pod.source.folders!(null);
+    if (!years.ok) throw new Error('expected folders');
+    expect(years.value.map((folder) => folder.name)).toEqual(['2026', '2025']);
+    const months = await pod.source.folders!(years.value[0]!.ref);
+    expect(months.ok && months.value.map((folder) => folder.name)).toEqual(['June']);
+  });
+});
+
 function container(url: string): FolderListingEntry {
   return { url, kind: 'container', contentType: null, size: null, modified: null };
 }

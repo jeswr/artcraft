@@ -88,7 +88,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
       const found: { label: string; url: string }[] = [];
       for await (const entry of listing.listAll(parentUrl, signal ? { signal } : {})) {
         if (entry.kind !== 'container') continue;
-        const label = labelOf(entry);
+        const label = labelOf(entry, listing.protocol);
         if (!pattern.test(label)) continue;
         if (listing.protocol === 'solid' ? !isChild(parentUrl, entry.url, `${label}/`) : !isInside(library, entry.url)) continue;
         found.push({ label, url: entry.url });
@@ -174,8 +174,13 @@ function isCandidate(entry: FolderListingEntry): boolean {
   return DESCRIPTION_TYPES.has(entry.contentType.split(';')[0]!.trim().toLowerCase());
 }
 
-function labelOf(entry: FolderListingEntry): string {
-  if (entry.displayName) return entry.displayName;
+/**
+ * A folder's name as the store reads it: on Solid the address's last segment (a `dct:title` the
+ * listing carries is ignored, as the store ignores it), on LWS, where addresses are opaque, the
+ * listing's display name.
+ */
+function labelOf(entry: FolderListingEntry, protocol: ReadOnlyFolderListing['protocol']): string {
+  if (protocol === 'lws' && entry.displayName) return entry.displayName;
   const segment = entry.url.replace(/\/$/, '').split('/').pop() ?? '';
   try {
     return decodeURIComponent(segment);
