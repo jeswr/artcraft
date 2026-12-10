@@ -21,6 +21,9 @@ const world = vi.hoisted(() => {
 });
 vi.mock("~/signals", () => ({ authentication: { userInfo: world.username } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
+// Use the real lazy entry while isolating the mirror from the other runtimes it exports.
+vi.mock("./gallery-runtime", () => ({ buildPodLibrary: vi.fn() }));
+vi.mock("./relay-runtime", () => ({ startRelay: vi.fn() }));
 vi.mock("./mirror-runtime", () => {
   world.loads++;
   return {
@@ -171,6 +174,17 @@ describe("the host that runs the mirror", () => {
     render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
     await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("unavailable:summary"));
     expect(screen.getByTestId("reason").textContent).toBe("start");
+  });
+
+  it("removes the unavailable view when the pod disconnects after a failed start", async () => {
+    world.startFails = true;
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("unavailable:summary"));
+
+    pod.set({ kind: "disconnected" } as PodSessionState);
+    expect(screen.getByTestId("probe").textContent).toBe("none:-");
+    expect(screen.getByTestId("reason").textContent).toBe("");
   });
 
   it("says the local record could not be opened only when the journal is what failed", async () => {

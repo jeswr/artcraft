@@ -29,7 +29,10 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   const stopped = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
-    if (!webId || !username) return;
+    if (!webId || !username) {
+      setUnavailable(null);
+      return;
+    }
     let cancelled = false;
     let running: { dispose(): Promise<void> } | null = null;
     setUnavailable(null);
