@@ -1,8 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import {
+  type Board,
   MoodboardWorkspace,
   dispatchGalleryMoodboardDrop,
 } from "@storyteller/ui-moodboard";
+import { BoardPodState } from "@storyteller/pod-mirror-ui";
 import {
   GalleryItem,
   onImageDrop,
@@ -14,7 +16,25 @@ import { desktopMoodboardAdapter } from "./desktopMoodboardAdapter";
 // TabBody wraps this in a sized container.
 export const PageMoodboard = () => {
   useGalleryDropBridge();
-  return <MoodboardWorkspace adapter={desktopMoodboardAdapter} />;
+  return (
+    <MoodboardWorkspace
+      adapter={desktopMoodboardAdapter}
+      boardStatusSlot={renderBoardPodState}
+    />
+  );
+};
+
+// How much of the active board is on the person's pod. Renders nothing
+// without a connected pod (design phase 3, first step: the board itself is
+// not copied yet, and the line says so).
+const renderBoardPodState = (board: Board) => <ActiveBoardPodState board={board} />;
+
+const ActiveBoardPodState = ({ board }: { board: Board }) => {
+  const items = useMemo(
+    () => board.itemOrder.map((id) => board.items[id]).filter((item) => Boolean(item)),
+    [board.itemOrder, board.items],
+  );
+  return <BoardPodState items={items} />;
 };
 
 // Bridges gallery-modal's onImageDrop into the moodboard's board-drop event, so
