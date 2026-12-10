@@ -47,8 +47,13 @@ export function isRetryable(code: MediaErrorCode | undefined): boolean {
   return code === "over-budget" || code === "offline" || code === "failed" || code === "forbidden";
 }
 
+export const LISTING_LOOP_TITLE = "Your pod's listing of this folder repeats itself, so loading stopped";
+export const REFRESH_LIST_DETAIL = "Use Refresh list to try again.";
+
 export function describeListError(kind: PodAssetsErrorKind): { title: string; detail: string } {
   switch (kind) {
+    case "listing-loop":
+      return { title: LISTING_LOOP_TITLE, detail: REFRESH_LIST_DETAIL };
     case "offline":
       return { title: "Your pod can't be reached", detail: "Check your connection. This list reloads when you're back online, or when you press Retry." };
     case "sign-in":

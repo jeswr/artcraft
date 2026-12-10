@@ -104,18 +104,15 @@ describe('BoardPodState', () => {
     expect(screen.getByRole('tooltip').dataset.open).toBe('true');
   });
 
-  it.each(['focus', 'hover'])('uses Escape to dismiss the %s explanation before board shortcuts run', (trigger) => {
+  it('uses Escape to dismiss the focused explanation before board shortcuts run', () => {
     const { view } = fakeView({});
     render(
       <PodMirrorViewProvider view={view}>
-        <button type="button">Other board control</button>
         <BoardPodState items={ITEMS} />
       </PodMirrorViewProvider>,
     );
-    const button = screen.getByTestId('board-pod-state');
-    const focused = trigger === 'focus' ? button : screen.getByRole('button', { name: 'Other board control' });
+    const focused = screen.getByRole('button');
     act(() => focused.focus());
-    if (trigger === 'hover') fireEvent.mouseEnter(button);
     const tooltip = screen.getByRole('tooltip');
     expect(tooltip.dataset.open).toBe('true');
 
@@ -135,6 +132,32 @@ describe('BoardPodState', () => {
     } finally {
       listeners.abort();
     }
+  });
+
+  it('dismisses a hovered explanation while letting Escape reach the focused input', () => {
+    const { view } = fakeView({});
+    const onEscape = vi.fn();
+    render(
+      <PodMirrorViewProvider view={view}>
+        <input
+          aria-label="Board text"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') onEscape();
+          }}
+        />
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Board text' });
+    act(() => input.focus());
+    fireEvent.mouseEnter(screen.getByRole('button'));
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.dataset.open).toBe('true');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(tooltip.dataset.open).toBe('false');
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
   });
 
   it('keeps the explanation open over the tooltip and when the pointer leaves a focused button', () => {

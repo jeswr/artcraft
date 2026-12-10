@@ -41,9 +41,12 @@ export interface PodListPage {
   readonly unreadable: number;
 }
 
-/** A closed set: no message, URL or server text. */
-/** `sign-in`: the pod session has ended or was refused; the person has to sign in again. */
-export type PodSourceErrorKind = 'offline' | 'sign-in' | 'forbidden' | 'not-found' | 'failed';
+/**
+ * A closed set: no message, URL or server text.
+ * `sign-in`: the pod session has ended or was refused; the person has to sign in again.
+ * `listing-loop`: a month listing points back to a page it already consumed.
+ */
+export type PodSourceErrorKind = 'offline' | 'sign-in' | 'forbidden' | 'not-found' | 'failed' | 'listing-loop';
 
 export type PodSourceResult<T> = { ok: true; value: T } | { ok: false; error: PodSourceErrorKind };
 

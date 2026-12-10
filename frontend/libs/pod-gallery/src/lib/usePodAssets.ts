@@ -15,8 +15,8 @@ export type PodAssetsState =
       library: PodLibrary;
       items: readonly PodAsset[];
       hasMore: boolean;
-      /** A continuation offered another cursor but added no new items. */
-      pagingStopped: boolean;
+      /** A continuation hit a listing loop or offered another cursor with only duplicate items. */
+      pagingStopped: 'listing-loop' | 'duplicates' | null;
       loadingMore: boolean;
       /** The last "load more" failed; the items already shown stay. */
       loadMoreFailed: boolean;
@@ -119,7 +119,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
           library,
           items: newItems(first.value.items, seenRef.current),
           hasMore: first.value.next !== null,
-          pagingStopped: false,
+          pagingStopped: null,
           loadingMore: false,
           loadMoreFailed: false,
           loadMoreError: null,
@@ -149,6 +149,11 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
         const page = await listPage(library, loadedFolderRef.current, cursor, abort.signal);
         if (abort.signal.aborted) return;
         if (!page.ok) {
+          if (page.error === 'listing-loop') {
+            cursorRef.current = null;
+            updateReady((current) => ({ ...current, hasMore: false, pagingStopped: 'listing-loop', loadingMore: false }));
+            return;
+          }
           failuresRef.current += 1;
           notBeforeRef.current = Date.now() + Math.min(RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS * 2 ** (failuresRef.current - 1));
           const error = page.error;
@@ -157,7 +162,8 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
         }
         failuresRef.current = 0;
         const added = newItems(page.value.items, seenRef.current);
-        const pagingStopped = added.length === 0 && page.value.next !== null;
+        // A month can reach its per-call listing cap without finding any items; its cursor still advances.
+        const pagingStopped = page.value.items.length > 0 && added.length === 0 && page.value.next !== null ? 'duplicates' : null;
         const next = pagingStopped ? null : page.value.next;
         cursorRef.current = next;
         updateReady((current) => ({

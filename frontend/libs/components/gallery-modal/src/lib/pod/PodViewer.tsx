@@ -214,7 +214,6 @@ function MotionToggle({ view, play, setPlay, systemPause, children }: { view: Po
         type="button"
         aria-pressed={play}
         aria-describedby={note ? noteId : undefined}
-        title={play ? "Pause animation" : "Play animation"}
         onClick={() => setPlay(!play)}
         className="flex items-center gap-1.5 rounded-[3px] bg-ui-controls/60 px-3 py-1.5 text-sm hover:bg-ui-controls aria-pressed:bg-ui-controls aria-pressed:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
       >

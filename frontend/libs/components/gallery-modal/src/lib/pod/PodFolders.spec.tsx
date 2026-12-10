@@ -81,6 +81,35 @@ describe("the My pod panel: folders", () => {
     expect(announcement()).toBe("2026, May: Nothing in this folder");
   });
 
+  it("says no viewable items when the folder contains unreadable descriptions", async () => {
+    const user = userEvent.setup();
+    mount(folderPod(new Map([[JUNE.ref, [page([], null, 1)]]])));
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    await screen.findByText("No viewable items", { selector: "div" });
+    expect(screen.getByText("1 file in your pod library can't be shown here.")).toBeTruthy();
+    expect(announcement()).toBe("2026, June: No viewable items");
+  });
+
+  it("announces zero loaded items while the continuation of an empty first page is pending", async () => {
+    const user = userEvent.setup();
+    let release!: (next: PodSourceResult<PodListPage>) => void;
+    const nextPage = new Promise<PodSourceResult<PodListPage>>((resolve) => {
+      release = resolve;
+    });
+    const pod = folderPod();
+    pod.source.listFolder.mockResolvedValueOnce(page([], "june-2")).mockImplementationOnce(() => nextPage);
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    await screen.findByText("Loading more items");
+    expect(announcement()).toBe("2026, June: 0 items loaded");
+
+    release(page([asset(9)]));
+    await screen.findByRole("button", { name: "Item 9" });
+    expect(announcement()).toBe("2026, June: 1 item loaded");
+  });
+
   it.each(["first tile", "Library", "Refresh list"])("respects focus while the next month page loads: %s", async (destination) => {
     const user = userEvent.setup();
     let release!: () => void;
@@ -124,16 +153,41 @@ describe("the My pod panel: folders", () => {
     expect(pod.source.listFolder.mock.calls.map(([, options]) => options.cursor)).toEqual([null, "june-2", "june-2"]);
   });
 
-  it("says paging stopped when a second empty page still has a continuation", async () => {
+  it("loads later items after consecutive empty pages with cursors", async () => {
     const user = userEvent.setup();
     const pod = folderPod(new Map([[JUNE.ref, [page([], "june-2"), page([], "june-3"), page([asset(9)])]]]));
     mount(pod);
     await user.click(await folderButton("2026"));
     await user.click(await folderButton("June"));
-    await screen.findByText(/stopped loading/i, { selector: "[data-pod-focus-target]" });
-    expect(announcement()).toMatch(/June: .*stopped loading/i);
-    expect(pod.source.listFolder).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText("Nothing in this folder")).toBeNull();
+    await screen.findByRole("button", { name: "Item 9" });
+    expect(announcement()).toBe("2026, June: 1 item loaded");
+    expect(pod.source.listFolder.mock.calls.map(([, options]) => options.cursor)).toEqual([null, "june-2", "june-3"]);
+  });
+
+  it("suggests refreshing when a continuation contains only duplicate items", async () => {
+    const user = userEvent.setup();
+    const pod = folderPod(new Map([[JUNE.ref, [page([asset(9)], "june-2"), page([asset(9)], "june-3")]]]));
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    await screen.findByText(/stopped loading.*refresh list to try again/i, { selector: "div" });
+    expect(screen.getAllByRole("button", { name: "Item 9" })).toHaveLength(1);
+    expect(pod.source.listFolder.mock.calls.map(([, options]) => options.cursor)).toEqual([null, "june-2"]);
+  });
+
+  it.each(["the first page", "a continuation"])("explains a listing loop on %s without offering Retry", async (when) => {
+    const user = userEvent.setup();
+    const pages: PodSourceResult<PodListPage>[] = [{ ok: false, error: "listing-loop" }];
+    if (when === "a continuation") pages.unshift(page([asset(9)], "june-2"));
+    const pod = folderPod(new Map([[JUNE.ref, pages]]));
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    await screen.findByText(/your pod's listing of this folder repeats itself, so loading stopped/i, { selector: "div" });
+    expect(announcement()).toMatch(/^2026, June: .*listing of this folder repeats itself/);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    if (when === "a continuation") expect(screen.getByRole("button", { name: "Item 9" })).toBeTruthy();
+    expect(pod.source.listFolder).toHaveBeenCalledTimes(pages.length);
   });
 
   it("says to sign in again when the session has ended inside a folder, with focus on the message", async () => {

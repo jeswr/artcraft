@@ -10,7 +10,7 @@ import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
 import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
-import { describeListError, EMPTY_DETAIL, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, VIEW_ONLY_NOTE } from "./podMessages";
+import { describeListError, EMPTY_DETAIL, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, REFRESH_LIST_DETAIL, VIEW_ONLY_NOTE } from "./podMessages";
 
 export interface PodGalleryPanelProps {
   access: PodGalleryAccess;
@@ -33,7 +33,7 @@ const LOAD_MORE_DISTANCE = 100;
 /** Sizes assumed before the view has been measured (and where nothing can be measured). */
 const FALLBACK_WIDTH = 1000;
 const FALLBACK_HEIGHT = 600;
-const PAGING_STOPPED = "Stopped loading because the last page added no new items.";
+const DUPLICATE_PAGE_TITLE = "Stopped loading because the last page added no new items";
 
 /**
  * The "My pod" source of the gallery: the assets in the person's pod library, newest day first,
@@ -157,7 +157,8 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     [],
   );
   const emptyTitle = ready?.unreadable ? "No viewable items" : folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
-  const listed = ready?.pagingStopped ? PAGING_STOPPED : ready ? describeListed(ready.folders.length, ready.items.length, ready.hasMore, emptyTitle, folder !== null) : "";
+  const stopped = ready?.pagingStopped ? `${ready.pagingStopped === "listing-loop" ? LISTING_LOOP_TITLE : DUPLICATE_PAGE_TITLE}. ${REFRESH_LIST_DETAIL}` : null;
+  const listed = stopped ?? (ready ? describeListed(ready.folders.length, ready.items.length, ready.hasMore, emptyTitle, folder !== null) : "");
   // Inside a folder every announcement says which one, so a move between folders is heard.
   const where = folder ? `${path.map((one) => one.name).join(", ")}: ` : "";
   // The refusal is spoken through this one region, which exists from the start: a status line that
@@ -171,7 +172,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       : state.status === "error"
         ? where + (blocked ?? describeListError(state.error).title)
         : blocked && listed
-          ? `${where}${listed}. ${blocked}`
+          ? `${where}${listed}${stopped ? "" : "."} ${blocked}`
           : where + listed;
 
   const controls = (
@@ -301,8 +302,8 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                 </button>
               </div>
             )}
-            {ready.pagingStopped ? (
-              <div className="flex justify-center py-4 text-xs text-base-fg/70" tabIndex={-1} data-pod-focus-target>{PAGING_STOPPED}</div>
+            {stopped ? (
+              <div className="flex justify-center py-4 text-xs text-base-fg/70" tabIndex={-1} data-pod-focus-target>{stopped}</div>
             ) : !ready.hasMore && <div className="flex justify-center py-4 text-xs text-base-fg/60">No more items</div>}
             {ready.unreadable > 0 && (
               <div className="flex justify-center">
@@ -334,9 +335,11 @@ function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describ
             <div className="text-xs text-base-fg/60">{detail}</div>
           </>
         )}
-        <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={onRetry}>
-          Retry
-        </button>
+        {kind !== "listing-loop" && (
+          <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={onRetry}>
+            Retry
+          </button>
+        )}
       </div>
     </div>
   );

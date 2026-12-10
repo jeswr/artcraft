@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { CloudAlertIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
 import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, type PauseReason, planBoardPodCopy } from '@storyteller/pod-mirror';
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
 import { usePodMirrorSummary, usePodMirrorView } from './view.js';
 
@@ -81,13 +81,14 @@ const MEDIA_KINDS = new Set(['image', 'video']);
 function Explained({ short, label, Icon }: { short: string; label: string; Icon: LucideIcon }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const wrapper = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    // Hover can show the explanation with focus elsewhere. Handle Escape before board shortcuts.
+    // With focus here, dismiss before board shortcuts run. Hover leaves Escape available to the focused control.
     const dismissOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      event.stopPropagation();
+      if (wrapper.current?.contains(document.activeElement)) event.stopPropagation();
       setOpen(false);
     };
     document.addEventListener('keydown', dismissOnEscape, true);
@@ -96,6 +97,7 @@ function Explained({ short, label, Icon }: { short: string; label: string; Icon:
 
   return (
     <span
+      ref={wrapper}
       className="relative flex"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={(event) => {

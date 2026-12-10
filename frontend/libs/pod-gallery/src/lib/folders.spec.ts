@@ -166,7 +166,7 @@ describe('folders of the pod library: walking listing pages', () => {
       [`${month}?page=2`]: { items: [], next: { url: month } },
     });
     const june = await monthRef(pod);
-    expect(await pod.source.listFolder!(june, {})).toEqual({ ok: false, error: 'failed' });
+    expect(await pod.source.listFolder!(june, {})).toEqual({ ok: false, error: 'listing-loop' });
     expect(pod.listed.filter((at) => at.startsWith(month))).toEqual([month, `${month}?page=2`]);
   });
 
@@ -201,7 +201,7 @@ describe('folders of the pod library: walking listing pages', () => {
       expect(result.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([month + name]);
       cursor = result.value.next;
     }
-    expect(await pod.source.listFolder!(june, { limit: 1, cursor })).toEqual({ ok: false, error: 'failed' });
+    expect(await pod.source.listFolder!(june, { limit: 1, cursor })).toEqual({ ok: false, error: 'listing-loop' });
     expect(pod.listed.filter((url) => url.startsWith(month))).toEqual([month, month, second]);
     expect(pod.store.get).toHaveBeenCalledTimes(3);
   });

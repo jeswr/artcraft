@@ -163,7 +163,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
       for (let pagesRead = 0; pagesRead < MAX_LISTING_PAGES_PER_CALL; pagesRead++) {
         // A folder switch aborts the walk; cached listing pages never throw, so check here.
         if (signal?.aborted) return { ok: false, error: 'failed' };
-        if (visited.has(page ?? url)) return { ok: false, error: 'failed' };
+        if (visited.has(page ?? url)) return { ok: false, error: 'listing-loop' };
         const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
         if (signal?.aborted) return { ok: false, error: 'failed' };
         const candidates: FolderListingEntry[] = [];

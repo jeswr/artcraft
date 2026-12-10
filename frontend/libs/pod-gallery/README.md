@@ -84,7 +84,8 @@ are not counted.
   the path are ordinary buttons, so Tab, Enter and Space work. Moving to another folder moves focus
   to its first folder or tile, or to its empty or error state. If there is nothing to focus yet
   and the first page offers a cursor, focus waits on the spinner unless the person moves it. A failed continuation
-  offers Retry even when there are no tiles. The live region includes the folder path
+  offers Retry even when there are no tiles. A detected listing loop stops paging and offers Refresh list
+  to start over. The live region includes the folder path
   ("2026, June: 12 items loaded").
 - Leaving a folder unmounts its tiles, so every thumbnail hold is released (`PodFolders.spec.tsx`
   counts them); the tile loader's limits are the same in every folder.
@@ -122,9 +123,10 @@ following a `next` link back to a consumed page fails before it is read again, e
 call. A cancelled walk cannot replace the current cursor. A `listShards()` and a
 `list({ shard })` in the store would remove this copy.
 
-In both the library and a month, the gallery follows a first-page cursor even if that page has
-no items to show. If a continuation adds no new descriptions and still offers a cursor, the
-gallery stops paging and says why. Later pages may still contain items.
+In both the library and a month, the gallery follows cursors from empty pages. A month can reach
+the per-call cap before finding any viewable items, and later pages may still contain items.
+If a continuation contains only duplicate descriptions and still offers a cursor, the gallery
+stops paging, explains why and suggests using Refresh list.
 
 Requests (from `gallery-runtime.http.spec.ts`, and through the hook the panel uses in
 `gallery-runtime.hook.spec.tsx`): container listings are cached for the gallery session, and only a

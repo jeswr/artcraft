@@ -67,14 +67,25 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.current.state.status === 'ready' && view.current.state.items.length).toBe(2));
   });
 
-  it.each([{ name: 'empty', items: [] }, { name: 'duplicate', items: [asset(1)] }])('stops paging when the continuation is $name and adds no new descriptions', async ({ items }) => {
-    const source = fakeSource([page([asset(1)], 'c2'), page(items, 'c3', 2)]);
+  it('stops paging when a continuation contains only duplicate descriptions and offers another cursor', async () => {
+    const source = fakeSource([page([asset(1)], 'c2'), page([asset(1)], 'c3', 2)]);
     const view = harness(accessFor(fakeLibrary(source)));
     await waitFor(() => expect(view.current.state.status).toBe('ready'));
     act(() => view.current.loadMore());
     await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: false, unreadable: 2, items: [{ name: 'Item 1' }] }));
     act(() => view.current.loadMore({ force: true }));
     expect(source.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a cursor from an empty continuation and loads the items beyond it', async () => {
+    const source = fakeSource([page([asset(1)], 'c2'), page([], 'c3', 2), page([asset(0)])]);
+    const view = harness(accessFor(fakeLibrary(source)));
+    await waitFor(() => expect(view.current.state.status).toBe('ready'));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: true, unreadable: 2, loadingMore: false }));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: false, items: [{ name: 'Item 1' }, { name: 'Item 0' }] }));
+    expect(source.list.mock.calls[2]?.[0]).toMatchObject({ cursor: 'c3' });
   });
 
   it('reads an empty library as ready with nothing in it', async () => {

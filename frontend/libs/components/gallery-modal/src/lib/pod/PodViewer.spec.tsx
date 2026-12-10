@@ -228,6 +228,7 @@ describe("the pod viewer and reduced motion", () => {
     mount(animatedOriginal());
     const { dialog } = await openItem("Item 1");
     const toggle = await within(dialog).findByRole("button", { name: "Play animation", pressed: true });
+    expect(within(dialog).getByRole("button", { name: "Play animation", description: "" })).toBe(toggle);
     expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/);
     expect(toggle.textContent).toContain("On");
     expect(toggle.querySelector(".lucide-play")).not.toBeNull();
