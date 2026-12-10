@@ -140,6 +140,7 @@ describe('the still frame hands out no URL either', () => {
       await waitFor(() => expect(document.querySelector('canvas[data-pod-still-frame]')).not.toBeNull());
       expect(document.querySelector('img')).toBeNull();
       expect(seen.views.at(-1)?.motionHidden).toBe(false);
+      expect(seen.views.at(-1)?.motionStilled).toBe('animated');
       // The frame was drawn from the bitmap where one could be made, else from the decoded image.
       expect(frameSupport.drawn).toHaveLength(1);
       if (bitmap) {
@@ -220,7 +221,7 @@ describe('animated pictures and reduced motion', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(ANIMATED_GIF)));
     const seen = capture<PodImageView>();
     render(<PodImage loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/t.gif')} alt="Loop" reducedMotion="respect">{seen.render}</PodImage>);
-    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe(true));
+    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe('animated'));
     expect(document.querySelector('img')).toBeNull();
     // No frame of it was ever on screen while the bytes were checked.
     expect(seen.views.some((view) => view.media !== null)).toBe(false);
@@ -238,7 +239,8 @@ describe('animated pictures and reduced motion', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('blocked'))));
     const seen = capture<PodImageView>();
     render(<PodImage loader={fakeLoader('image/png').loader} address={mintPodMediaAddress('https://pod.example/t.png')} alt="" reducedMotion="respect">{seen.render}</PodImage>);
-    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe(true));
+    // Unreadable is not "animated": the caller says it may be animated.
+    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe('unchecked'));
   });
 
   it('a URL revoked or purged during the check ends hidden, with no unhandled rejection', async () => {
@@ -247,7 +249,7 @@ describe('animated pictures and reduced motion', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
     const seen = capture<PodImageView>();
     render(<PodImage loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/t.gif')} alt="" reducedMotion="respect">{seen.render}</PodImage>);
-    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBeTruthy());
+    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe('unchecked'));
     expect(seen.views.at(-1)?.media).toBeNull();
     expect(frameSupport.decoded[0]?.getAttribute('src')).toBeNull();
   });
@@ -266,6 +268,32 @@ describe('animated pictures and reduced motion', () => {
     expect(signal?.aborted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(frameSupport.decoded).toEqual([]);
+  });
+
+  it('playAnimation overrides reduced motion: the animation plays and its bytes are not read', async () => {
+    reducedMotion(true);
+    const fetch = vi.fn(async () => new Response(ANIMATED_GIF));
+    vi.stubGlobal('fetch', fetch);
+    const seen = capture<PodOriginalView>();
+    render(<PodOriginal loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/o.gif')} label="Loop" reducedMotion="respect" playAnimation>{seen.render}</PodOriginal>);
+    await screen.findByAltText('Loop');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(seen.views.at(-1)).toMatchObject({ motionHidden: false, motionStilled: false });
+  });
+
+  it('PodOriginal with reducedMotion="respect" holds an animation back like PodImage, and never checks a video', async () => {
+    reducedMotion(true);
+    const fetch = vi.fn(async () => new Response(ANIMATED_GIF));
+    vi.stubGlobal('fetch', fetch);
+    const seen = capture<PodOriginalView>();
+    render(<PodOriginal loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/o.gif')} label="Loop" reducedMotion="respect">{seen.render}</PodOriginal>);
+    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe('animated'));
+    expect(document.querySelector('img')).toBeNull();
+    cleanup();
+    fetch.mockClear();
+    render(<PodOriginal loader={fakeLoader('video/mp4').loader} address={mintPodMediaAddress('https://pod.example/v.mp4')} label="Clip" reducedMotion="respect" />);
+    await screen.findByLabelText('Clip');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('a viewer image (no reducedMotion) plays whatever the system setting', async () => {
