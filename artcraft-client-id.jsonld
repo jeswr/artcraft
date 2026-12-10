@@ -1,0 +1,22 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/solid/oidc-context.jsonld"
+  ],
+  "client_id": "https://jeswr.github.io/artcraft/artcraft-client-id.jsonld",
+  "client_name": "ArtCraft (Solid test build)",
+  "client_uri": "https://jeswr.github.io/artcraft/",
+  "application_type": "native",
+  "redirect_uris": [
+    "ai.artcraft.app:/oauth/callback"
+  ],
+  "scope": "openid webid offline_access",
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "dpop_bound_access_tokens": true
+}
