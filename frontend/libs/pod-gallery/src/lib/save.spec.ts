@@ -32,6 +32,11 @@ describe('the file name offered when saving a pod item', () => {
     expect(podSaveFileName(null, '.png')).toMatch(/^[^.].*\.png$/);
     expect(podSaveFileName('   ...  ', '.png')).toMatch(/^[^.\s].*\.png$/);
     expect(podSaveFileName('CON', '.png').toLowerCase()).not.toBe('con.png');
+    // Windows reads the part before the first dot, and counts superscript digits.
+    expect(podSaveFileName('nul.foo.jpg', '.png')).toBe('pod-item-nul.foo.png');
+    expect(podSaveFileName('COM¹', '.png')).toBe('pod-item-COM¹.png');
+    expect(podSaveFileName('aux .x.tar', '.png')).toBe('pod-item-aux .x.png');
+    expect(podSaveFileName('console', '.png')).toBe('console.png');
     const long = podSaveFileName('a'.repeat(1000), '.png');
     expect(long.length).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
   });

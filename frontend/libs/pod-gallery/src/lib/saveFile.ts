@@ -48,8 +48,12 @@ const FALLBACK_NAME = 'pod-item';
  */
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁦-⁩﻿/\\:*?"<>|]/g;
 
-/** Device names Windows reserves, whatever the extension. */
-const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+/**
+ * Device names Windows reserves. Windows tests the part before the FIRST dot (`NUL.foo.png` and
+ * `com1.tar.png` are devices too), and counts superscript digits (`COM¹`).
+ */
+const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+const isReserved = (base: string) => RESERVED.test((base.split('.')[0] ?? '').trimEnd());
 
 /** A trailing extension the pod's name carries (`.jpg`, `.tar`); replaced by the sniffed one. */
 const TRAILING_EXTENSION = /\.[a-z0-9]{1,5}$/i;
@@ -67,7 +71,7 @@ export function podSaveFileName(name: string | null, sniffedExtension: string | 
   base = base.replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
   base = truncateUtf8(base, MAX_SAVE_NAME_BYTES - extension.length).replace(/[.\s]+$/, '');
   if (base === '') base = FALLBACK_NAME;
-  if (RESERVED.test(base)) base = `${FALLBACK_NAME}-${base}`;
+  if (isReserved(base)) base = `${FALLBACK_NAME}-${base}`;
   return `${base}${extension}`;
 }
 
