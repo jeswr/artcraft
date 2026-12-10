@@ -1,10 +1,10 @@
 import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
-import { PodImage, PodOriginal } from "@storyteller/pod-gallery/media";
+import { PodImage, type PodImageView, type PodMotionView, PodOriginal, type PodOriginalView, usePrefersReducedMotion } from "@storyteller/pod-gallery/media";
 import { usePodImport } from "@storyteller/pod-relay";
-import { BoxIcon, ImageOffIcon, SparklesIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { BoxIcon, ImageOffIcon, PauseIcon, PlayIcon, SparklesIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PodImportAction } from "./PodImportAction";
-import { assetLabel, kindWord } from "./PodTile";
+import { assetLabel, kindWord, motionHiddenNote } from "./PodTile";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
 
 /** Tab stays inside the viewer: from its last control to its first, back, and in from outside. */
@@ -35,6 +35,8 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * the element is chosen from the type the loader SNIFFED in the bytes, never from what the pod
  * declares. A 3D model shows its thumbnail only: its bytes are not given to a 3D loader.
  * Everything the pod wrote about the item (name, description, prompt) is shown as text.
+ * When the system asks for reduced motion, an animated picture opens on its first frame (or a
+ * placeholder where no frame can be drawn) with a "Play animation" toggle; otherwise it plays.
  *
  * It is a modal dialog: focus moves in, Tab stays inside, Escape closes only this view (it is
  * caught before the gallery's own Escape handling), and focus goes back to the tile that opened it.
@@ -156,38 +158,88 @@ function Detail({ term, value, multiline }: { term: string; value: string | null
 }
 
 function PodFullMedia({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
+  // The person's choice to play an animation lasts while this item is open.
+  const [play, setPlay] = useState(false);
+  const content = asset.content;
+  useEffect(() => setPlay(false), [content]);
   // A model is shown by its thumbnail only; its file is never read here.
-  if (asset.kind === "model3d") return <ModelPreview library={library} asset={asset} />;
-  return <OriginalMedia library={library} asset={asset} />;
+  if (asset.kind === "model3d") return <ModelPreview library={library} asset={asset} play={play} setPlay={setPlay} />;
+  return <OriginalMedia library={library} asset={asset} play={play} setPlay={setPlay} />;
 }
 
-function ModelPreview({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
+/**
+ * Under reduced motion, a picture the motion check held back (or one the person has set playing)
+ * gets a "Play animation" toggle, with a note saying why it is still. Otherwise just the media.
+ */
+function MotionToggle({ view, play, setPlay, children }: { view: PodMotionView; play: boolean; setPlay: (next: boolean) => void; children: ReactNode }) {
+  const reduce = usePrefersReducedMotion();
+  const noteId = useId();
+  if (!reduce || !(play || view.motionStilled || view.motionHidden)) return <>{children}</>;
+  const note = view.motionStilled === "animated" ? "Showing the first frame because reduced motion is on" : view.motionStilled === "unchecked" ? "Showing the first frame because reduced motion is on; it may be animated" : null;
+  const Icon = play ? PauseIcon : PlayIcon;
+  return (
+    <div className="flex max-h-full max-w-full flex-col items-center gap-2">
+      {children}
+      {note && (
+        <p id={noteId} className="text-xs text-base-fg/70">
+          {note}
+        </p>
+      )}
+      <button
+        type="button"
+        aria-pressed={play}
+        aria-describedby={note ? noteId : undefined}
+        onClick={() => setPlay(!play)}
+        className="flex items-center gap-1.5 rounded-[3px] bg-ui-controls/60 px-3 py-1.5 text-sm hover:bg-ui-controls focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <Icon className="text-xs" aria-hidden="true" />
+        Play animation
+      </button>
+    </div>
+  );
+}
+
+function ModelPreview({ library, asset, play, setPlay }: { library: PodLibrary; asset: PodAsset; play: boolean; setPlay: (next: boolean) => void }) {
   const label = assetLabel(asset);
   return (
-    <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={label} className="max-h-full max-w-full object-contain">
-      {(media) => {
-        if (media.status === "ready" && media.media) return media.media;
-        if (media.status === "loading") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-        if (media.status === "error" || media.status === "over-budget") {
-          return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
-        }
-        return <Problem text="3D preview isn't available for pod items yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
-      }}
+    <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={label} reducedMotion="respect" playAnimation={play} className="max-h-full max-w-full object-contain">
+      {(media) => (
+        <MotionToggle view={media} play={play} setPlay={setPlay}>
+          {modelPreviewBody(library, asset, media)}
+        </MotionToggle>
+      )}
     </PodImage>
   );
 }
 
-function OriginalMedia({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
+function modelPreviewBody(library: PodLibrary, asset: PodAsset, media: PodImageView): ReactNode {
+  if (media.status === "ready" && media.media) return media.media;
+  if (media.motionHidden) return <Problem text={motionHiddenNote(media.motionHidden)} />;
+  if (media.status === "loading") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+  if (media.status === "error" || media.status === "over-budget") {
+    return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
+  }
+  return <Problem text="3D preview isn't available for pod items yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
+}
+
+function OriginalMedia({ library, asset, play, setPlay }: { library: PodLibrary; asset: PodAsset; play: boolean; setPlay: (next: boolean) => void }) {
   return (
-    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} className="max-h-full max-w-full object-contain">
-      {(original) => {
-        if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-        if (original.status !== "ready") return <Problem code={original.errorCode} onRetry={original.retry} ended={mayBeSessionEnd(original.errorCode) && library.sessionEnded?.() === true} />;
-        if (original.kind === "audio") return <div className="w-full max-w-md">{original.media}</div>;
-        return original.media ?? <Problem text="This file type can't be previewed" />;
-      }}
+    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} reducedMotion="respect" playAnimation={play} className="max-h-full max-w-full object-contain">
+      {(original) => (
+        <MotionToggle view={original} play={play} setPlay={setPlay}>
+          {originalBody(library, original)}
+        </MotionToggle>
+      )}
     </PodOriginal>
   );
+}
+
+function originalBody(library: PodLibrary, original: PodOriginalView): ReactNode {
+  if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+  if (original.status !== "ready") return <Problem code={original.errorCode} onRetry={original.retry} ended={mayBeSessionEnd(original.errorCode) && library.sessionEnded?.() === true} />;
+  if (original.kind === "audio") return <div className="w-full max-w-md">{original.media}</div>;
+  if (original.motionHidden) return <Problem text={motionHiddenNote(original.motionHidden)} />;
+  return original.media ?? <Problem text="This file type can't be previewed" />;
 }
 
 function Problem({ code, text, icon = "error", onRetry, ended }: { code?: Parameters<typeof describeMediaError>[0] | undefined; text?: string; icon?: "error" | "model" | "splat"; onRetry?: () => void; ended?: boolean }) {

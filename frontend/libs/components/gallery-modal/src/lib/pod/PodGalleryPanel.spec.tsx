@@ -2,7 +2,7 @@ import type { PodAsset } from "@storyteller/pod-gallery";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MOUNTED_TILES, PodLibraryOpenError } from "@storyteller/pod-gallery";
-import { asset, contentUrl, page, png, pngFiles, testPod, thumbUrl } from "./podTestKit";
+import { asset, contentUrl, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
 afterEach(() => {
@@ -64,7 +64,7 @@ describe("the My pod panel: the grid", () => {
   });
 
   it("with reduced motion, says a thumbnail whose bytes could not be checked may be animated, not that it is", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    reducedMotion(true);
     vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
     try {
       const pod = testPod([page([asset(1)])], { files: pngFiles(1, false) });
@@ -77,31 +77,12 @@ describe("the My pod panel: the grid", () => {
   });
 
   it("with reduced motion, shows an animated thumbnail it cannot freeze as the generic tile, and a still one as itself", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    reducedMotion(true);
     const files = pngFiles(2, false);
-    const loop = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x21, 0xff, 11, ...Array.from("NETSCAPE2.0", (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0];
-    loop.push(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0, 0x3b);
-    files.set(thumbUrl(1), { bytes: Uint8Array.from(loop) });
-    // A still PNG: its header, then image data before any animation control chunk.
-    files.set(thumbUrl(2), { bytes: Uint8Array.from([...png(102).subarray(0, 33), 0, 0, 0, 1, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0, 0]) });
-    const blobs = new Map<string, Blob>();
+    files.set(thumbUrl(1), { bytes: loopingGif() });
+    files.set(thumbUrl(2), { bytes: stillPng(102) });
     const pod = testPod([page([asset(1), asset(2)])], { files });
-    pod.objectUrls.createObjectURL.mockImplementation(((blob: Blob) => {
-      const url = `blob:test/${blobs.size + 1}`;
-      blobs.set(url, blob);
-      return url;
-    }) as never);
-    // The page reads a blob: URL back as the bytes the loader made it from.
-    const bytesOf = (blob: Blob) =>
-      new Promise<Uint8Array>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-        reader.readAsArrayBuffer(blob);
-      });
-    vi.stubGlobal("fetch", async (url: string) => {
-      const blob = blobs.get(url);
-      return new Response(blob ? await bytesOf(blob) : new Uint8Array(0));
-    });
+    serveBlobs(pod);
     try {
       const { container } = mount(pod);
       await waitFor(() => expect(container.querySelectorAll("img")).toHaveLength(1));
