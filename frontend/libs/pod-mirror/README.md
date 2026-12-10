@@ -245,19 +245,20 @@ sibling, stable names, conditional updates). The local board library is the sour
   others carry a status (`pending`, `failed`, `not-queued`, `not-copied` with a reason). Every string
   is checked with `containsHostedMediaUrl`: one hosted media address refuses the whole board, and
   the board line says so. `hasPart` is the saved members.
-- **Writes.** Debounced (2 s), skipped when the hash of JSON, name and members is unchanged,
+- **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
   retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
   says the library is exposed. A conflicting update is not overwritten unless the pod holds the
-  board's own last write; otherwise the person's retry ("Replace pod copy") replaces it. A copy
+  board's confirmed or in-flight JSON; otherwise the person's retry ("Replace pod copy") replaces it. A copy
   deleted on the pod is created again.
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
   progress within ten debounce intervals is left to that writer.
-- **Deletes (D2).** Only an explicit delete in ArtCraft removes a pod copy: `recordDelete` (or
-  `recordBoardDeletion` when no copier runs) turns every row of the board into a tombstone before
-  the board leaves `localStorage`, and a failure keeps the board. Tombstones are carried out when
-  copying runs for that pod and kept until the pod delete succeeds. A board missing from the
-  library never deletes anything.
+- **Deletes (D2).** An explicit local delete records a marker for the signed-in WebID, ArtCraft
+  owner and board before the board leaves the library. The marker blocks a racing first copy.
+  Existing rows for that pairing become pending deletes across storage roots. Other accounts keep
+  their copies. Without either sign-in, deletion affects only the local board. A journal failure
+  keeps the local board. A missing board alone never queues deletion. The copier passes the last
+  known validators and retains a changed copy until the person explicitly confirms its deletion.
 - **No read-back (D3).** Nothing opens boards from the pod yet, and the UI does not suggest that the
   pod copy restores a board.

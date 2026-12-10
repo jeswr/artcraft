@@ -88,8 +88,23 @@ describe('containsHostedMediaUrl', () => {
     }
   });
 
+  it.each([
+    'https://cdn-2.fakeyou.com./x',
+    String.raw`https:\/\/cdn-2.fakeyou.com\/media\/x.png`,
+    'https%253A%252F%252Fcdn-2.fakeyou.com%252Fx',
+    'https://getartcraft.com/media/m_x',
+    'https://api.getartcraft.com/v1/media',
+    'https://cdn.artcraft.ai/placeholder',
+    '99%: https%25253A%25252F%25252Fcdn.storyteller.ai%25252Fx',
+    'https://upload.storyteller.ai./media/x',
+    'https://desktop.getartcraft.com/media/x',
+    'https://storage.googleapis.com./vocodes-public/x',
+  ])('refuses hosted media in %s', (text) => {
+    expect(containsHostedMediaUrl(text)).toBe(true);
+  });
+
   it('leaves other addresses and prose alone', () => {
-    for (const text of ['https://example.org/storyteller.ai', 'made with storyteller.ai today', 'https://notstoryteller.ai.example/x', 'storage.googleapis.com/other-bucket/x']) {
+    for (const text of ['https://example.org/storyteller.ai', 'made with storyteller.ai today', 'https://notstoryteller.ai.example/x', 'storage.googleapis.com/other-bucket/x', 'https://getartcraft.com.example/media/x', 'https://cdn.artcraft.ai.example/media/x']) {
       expect(containsHostedMediaUrl(text)).toBe(false);
     }
   });

@@ -78,7 +78,7 @@ export function describeBoardCopy(
       if (state.reason === 'conflict') {
         return {
           short: 'Board not saved to pod',
-          sentence: "This board's copy on your pod was changed outside ArtCraft, so ArtCraft did not overwrite it. \"Replace pod copy\" saves this board over it.",
+          sentence: "ArtCraft could not verify that the pod copy still matches its last write. \"Replace pod copy\" saves this board over it.",
           problem: true,
           saved: false,
           action: 'replace',
@@ -97,7 +97,7 @@ export function describeBoardCopy(
       return state.owner === 'none'
         ? {
             short: 'Board not copied to pod',
-            sentence: 'This board was made without signing in to ArtCraft, so it is not copied to your pod. "Copy to my pod" copies it with your account.',
+            sentence: 'No ArtCraft account is recorded for this board, so it is not copied to your pod. "Copy to my pod" copies it with your account.',
             problem: false,
             saved: false,
             action: 'assign',
@@ -111,6 +111,8 @@ const FAILURES: Record<Exclude<Extract<BoardCopyState, { kind: 'failed' }>['reas
   invalid: 'ArtCraft could not write it in the pod format',
   forbidden: 'your pod refused the write',
   store: 'it failed several times',
+  unreadable: 'ArtCraft could not read the pod copy after an interrupted update',
+  'damaged-record': 'the record for this copy on this computer is damaged',
 };
 
 /**
@@ -177,6 +179,31 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
         </button>
       ) : null}
     </span>
+  );
+}
+
+/** A local board has already gone, so its delete conflict belongs outside the active board line. */
+export function BoardDeleteConflicts() {
+  const boards = usePodMirrorView()?.boards;
+  useSyncExternalStore(boards?.subscribe ?? none, () => boards?.summary().version ?? 0, () => 0);
+  const summary = boards?.summary();
+  if (!boards || !summary?.deleteConflicts.length) return null;
+  return (
+    <div className="max-h-60 max-w-xs overflow-auto rounded-xl border border-ui-divider bg-ui-panel p-2 text-sm text-base-fg">
+      {summary.deleteConflicts.map(({ boardId, copyId, name }) => (
+        <div key={copyId}>
+          <p role="status">The pod copy of “{name}” changed since ArtCraft last wrote it. ArtCraft kept the copy.</p>
+          <button
+            type="button"
+            disabled={summary.paused !== null}
+            className="rounded px-2 py-1 underline focus-visible:outline"
+            onClick={() => void boards.confirmDelete(boardId, copyId)}
+          >
+            Delete changed pod copy of “{name}”
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }
 

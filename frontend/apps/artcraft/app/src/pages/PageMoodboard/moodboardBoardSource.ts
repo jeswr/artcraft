@@ -11,11 +11,25 @@ export function moodboardSource(): BoardSource {
     canvasFor: (boardId) => getCanvasSnapshotForBoard(boardId),
     subscribe(listener) {
       const offBoards = useBoardLibraryStore.subscribe((next, previous) => {
-        if (next.boards !== previous.boards) listener();
+        const changed = new Set<string>();
+        if (next.boards !== previous.boards) {
+          for (const id of [...Object.keys(next.boards), ...Object.keys(previous.boards)]) {
+            if (next.boards[id] !== previous.boards[id]) changed.add(id);
+          }
+        }
+        if (next.activeBoardId !== previous.activeBoardId) {
+          if (previous.activeBoardId) changed.add(previous.activeBoardId);
+          if (next.activeBoardId) changed.add(next.activeBoardId);
+        }
+        if (changed.size) listener([...changed]);
       });
       // The live canvas is the active board's canvas (D4).
       const offCanvas = useMoodboardStore.subscribe((next, previous) => {
-        if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder) listener();
+        if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder || next.viewport !== previous.viewport
+          || next.canvasSize !== previous.canvasSize || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
+          const id = useBoardLibraryStore.getState().activeBoardId;
+          if (id) listener([id]);
+        }
       });
       return () => {
         offBoards();

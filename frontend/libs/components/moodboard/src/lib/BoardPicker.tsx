@@ -8,6 +8,7 @@ import {
   getCanvasForBoard,
   switchActiveBoard,
 } from "./persistence/canvasBridge";
+import { boardDeletePrompt } from "./boards/boardHooks";
 import { deleteBoardEverywhere } from "./persistence/moodboardSync";
 
 // Board switcher for the workspace's top-left cluster. Lists every board in
@@ -52,7 +53,7 @@ export const BoardPicker = () => {
   const handleDelete = async (boardId: string) => {
     const board = boards[boardId];
     if (!board) return;
-    if (!window.confirm(`Delete "${board.name}"? This can't be undone.`)) {
+    if (!window.confirm(boardDeletePrompt(boardId, board.name))) {
       return;
     }
     const wasActive = activeBoardId === boardId;

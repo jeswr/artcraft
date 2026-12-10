@@ -13,6 +13,8 @@ export interface BoardPodHooks {
    * happen elsewhere (the pod copy's removal). A refusal keeps the board.
    */
   beforeDelete?: (boardId: string) => Promise<BoardDeleteGuardResult>;
+  /** Describes what happens to this board's pod copies in the delete confirmation. */
+  deleteNotice?: (boardId: string) => string;
 }
 
 let hooks: BoardPodHooks = {};
@@ -32,6 +34,11 @@ export function currentBoardOwnerId(): string | null {
   }
 }
 
+export function boardDeletePrompt(boardId: string, name: string): string {
+  const prompt = `Delete "${name}"? This can't be undone.`;
+  return hooks.deleteNotice ? `${prompt} ${hooks.deleteNotice(boardId)}` : prompt;
+}
+
 export async function guardBoardDelete(boardId: string): Promise<BoardDeleteGuardResult> {
   if (!hooks.beforeDelete) return { ok: true };
   try {
@@ -42,4 +49,4 @@ export async function guardBoardDelete(boardId: string): Promise<BoardDeleteGuar
 }
 
 export const BOARD_DELETE_NOT_RECORDED =
-  "This board was not deleted: ArtCraft could not record that its copy on your pod should be removed. Try again; if it keeps failing, restart ArtCraft.";
+  "ArtCraft kept this board because it could not update the local record for pod copies. Try again or restart ArtCraft.";

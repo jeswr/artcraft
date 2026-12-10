@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { BoardMirror, openBoardJournal, type PodMirror, recordBoardDeletion as recordInJournal } from "@storyteller/pod-mirror";
+import { type BoardAccount, BoardMirror, openBoardJournal, type PodMirror, recordBoardDeletion as recordInJournal } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { assignBoardToAccount, lateBoardSource } from "./board-seams";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
@@ -58,14 +58,13 @@ export async function startBoardMirror({ session, webId, ownerId, mirror }: Boar
 }
 
 /**
- * Records the person's delete of a board when no copier is running (D2): every journal row of the
- * board becomes a tombstone, carried out the next time copying runs for that pod. Throws when the
- * journal cannot be opened or written, so the board is kept.
+ * Queue deletion of this account's copies in an existing journal while the copier is stopped.
  */
-export async function recordBoardDeletion(boardId: string): Promise<void> {
-  const journal = await openBoardJournal();
+export async function recordBoardDeletion(boardId: string, account: BoardAccount): Promise<void> {
+  const journal = await openBoardJournal({ existingOnly: true });
+  if (!journal) return;
   try {
-    await recordInJournal(journal, boardId);
+    await recordInJournal(journal, boardId, account);
   } finally {
     journal.close();
   }

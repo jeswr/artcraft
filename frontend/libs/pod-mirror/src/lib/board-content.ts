@@ -66,32 +66,31 @@ export type BoardContentResult =
  * Hosts whose URLs are ArtCraft's hosted media (CDN, API, storage bucket). A URL on any of them, or
  * on a subdomain, counts as hosted. `storage.googleapis.com` counts only under the media bucket.
  */
-export const HOSTED_MEDIA_HOSTS: readonly string[] = ['storyteller.ai', 'fakeyou.com'];
+export const HOSTED_MEDIA_HOSTS: readonly string[] = ['storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai'];
 export const HOSTED_MEDIA_PREFIXES: readonly string[] = ['storage.googleapis.com/vocodes-public'];
 
-const HOSTS = `((?:[a-z0-9-]+\\.)*(?:${HOSTED_MEDIA_HOSTS.map((h) => h.replace(/\./g, '\\.')).join('|')}))`;
-/** A hosted host after `//` (any URL), or at a word start and followed by a path, port, query or fragment. */
-const HOST_PATTERNS = [new RegExp(`//${HOSTS}(?![a-z0-9.-])`, 'i'), new RegExp(`(?:^|[^a-z0-9./-])${HOSTS}[/:?#]`, 'i')];
+// These domains also appear in the desktop client's ARTCRAFT_DOMAINS.
+const HOSTS = `(?:[a-z0-9-]+\\.)*(?:${HOSTED_MEDIA_HOSTS.map((h) => h.replace(/\./g, '\\.')).join('|')})\\.?`;
+const HOST_PATTERNS = [
+  new RegExp(`//${HOSTS}(?![a-z0-9.-])`, 'i'),
+  new RegExp(`(?:^|[^a-z0-9./-])${HOSTS}[/:?#]`, 'i'),
+  ...HOSTED_MEDIA_PREFIXES.map((prefix) => {
+    const [host, bucket] = prefix.split('/');
+    return new RegExp(`(?:^|[^a-z0-9.-])${host.replace(/\./g, '\\.')}\\.?(?::\\d+)?/${bucket}(?:[/?#]|$)`, 'i');
+  }),
+];
 
-/**
- * True when `text` holds a URL on ArtCraft's hosted media origins (D5). It looks for a hosted host
- * name after `//`, or followed by a path, port, query or fragment (with no scheme), also in
- * percent-encoded text, and for the media bucket's path. A mention of the host name in prose
- * ("made with storyteller.ai today") does not count; an address does.
- */
+/** Recognise addresses in prose, including pasted JSON and nested percent encoding. */
 export function containsHostedMediaUrl(text: string): boolean {
-  const variants = [text];
-  if (text.includes('%')) {
-    try {
-      variants.push(decodeURIComponent(text));
-    } catch {
-      variants.push(text.replace(/%2f/gi, '/').replace(/%3a/gi, ':'));
-    }
-  }
-  for (const variant of variants) {
-    const lower = variant.toLowerCase();
-    if (HOSTED_MEDIA_PREFIXES.some((prefix) => lower.includes(prefix))) return true;
-    if (HOST_PATTERNS.some((pattern) => pattern.test(lower))) return true;
+  let variant = text;
+  for (let round = 0; round <= 3; round++) {
+    variant = variant.replace(/\\\//g, '/');
+    if (HOST_PATTERNS.some((pattern) => pattern.test(variant))) return true;
+    if (round === 3 || !variant.includes('%')) break;
+    // Decode URL syntax even if some other part of the prose contains a stray percent.
+    const decoded = variant.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    if (decoded === variant) break;
+    variant = decoded;
   }
   return false;
 }

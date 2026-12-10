@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { BoardSource } from "@storyteller/pod-mirror";
+import type { BoardAccount, BoardSource } from "@storyteller/pod-mirror";
 import type { BoardDeleteGuardResult } from "@storyteller/ui-moodboard";
 
 /**
@@ -50,7 +50,7 @@ export function assignBoardToAccount(boardId: string, ownerId: string): void {
 }
 
 /** The running board copier, if any; registered by `PodMirrorHost`. */
-export interface BoardDeleteRecorder {
+export interface BoardDeleteRecorder extends BoardAccount {
   recordDelete(boardId: string): Promise<void>;
 }
 
@@ -60,18 +60,29 @@ export function setRunningBoardCopier(copier: BoardDeleteRecorder | null): void 
   running = copier;
 }
 
+function ownsBoard(boardId: string, account: BoardAccount | null): account is BoardAccount {
+  return !!account && lateBoardSource.get(boardId)?.ownerId === account.ownerId;
+}
+
+export function boardDeleteNotice(boardId: string, account: BoardAccount | null): string {
+  return ownsBoard(boardId, account)
+    ? "ArtCraft will queue any copies of this board on your signed-in pod for deletion. Other accounts’ pod copies are kept."
+    : "All pod copies of this board are kept.";
+}
+
 /**
  * The moodboard's delete guard (D2): records durably that the board's pod copy must be removed,
  * before the board leaves `localStorage`. Through the running copier when there is one, else
  * straight into its journal (the pod runtime chunk is loaded for that), so a delete made while
  * copying is paused, offline or not started is kept. A failure keeps the board, with the reason.
  */
-export async function guardBoardDelete(boardId: string, notRecorded: string): Promise<BoardDeleteGuardResult> {
+export async function guardBoardDelete(boardId: string, account: BoardAccount | null, notRecorded: string): Promise<BoardDeleteGuardResult> {
+  if (!ownsBoard(boardId, account)) return { ok: true };
   try {
-    if (running) await running.recordDelete(boardId);
+    if (running?.webId === account.webId && running.ownerId === account.ownerId) await running.recordDelete(boardId);
     else {
       const { recordBoardDeletion } = await import("./pod-runtimes");
-      await recordBoardDeletion(boardId);
+      await recordBoardDeletion(boardId, account);
     }
     return { ok: true };
   } catch {

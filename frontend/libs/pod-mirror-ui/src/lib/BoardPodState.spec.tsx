@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
+import { BoardDeleteConflicts, BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
 import { planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
@@ -311,6 +311,7 @@ describe('BoardPodState with the board copier', () => {
         <BoardPodState items={ITEMS} boardId="b1" />
       </PodMirrorViewProvider>,
     );
+    expect(screen.getByRole('tooltip').textContent).toContain('No ArtCraft account is recorded for this board');
     fireEvent.click(screen.getByRole('button', { name: 'Copy to my pod' }));
     expect(boards.assigned).toEqual(['b1']);
     act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
@@ -318,6 +319,19 @@ describe('BoardPodState with the board copier', () => {
     expect(boards.retried).toEqual(['b1']);
     act(() => boards.set({ kind: 'not-owned', owner: 'other' }));
     expect(screen.queryByTestId('board-pod-action')).toBeNull();
+  });
+
+  it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
+    const fake = fakeView({});
+    const confirmDelete = vi.fn();
+    fake.view.boards = {
+      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, confirmDelete,
+      summary: () => ({ version: 1, paused: null, pendingDeletes: 1, deleteConflicts: [{ boardId: 'b1', copyId: 'copy', name: 'Study' }] }),
+    };
+    render(<PodMirrorViewProvider view={fake.view}><BoardDeleteConflicts /></PodMirrorViewProvider>);
+    expect(screen.getByRole('status').textContent).toMatch(/changed since ArtCraft last wrote it/);
+    fireEvent.click(screen.getByRole('button', { name: /Delete changed pod copy of “Study”/ }));
+    expect(confirmDelete).toHaveBeenCalledWith('b1', 'copy');
   });
 
   it('gives the reason for a refused board and a pause, never success (D5)', () => {
@@ -343,7 +357,8 @@ function fakeBoards(initial: BoardCopyState) {
     },
     view: {
       stateOf: () => state,
-      summary: () => ({ version: 0, paused: null, pendingDeletes: 0 }),
+      summary: () => ({ version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [] }),
+      confirmDelete: async () => undefined,
       subscribe: (l: () => void) => {
         listeners.add(l);
         return () => listeners.delete(l);
