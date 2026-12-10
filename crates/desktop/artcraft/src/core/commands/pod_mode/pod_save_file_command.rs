@@ -67,7 +67,7 @@ impl SaveError {
 
 #[tauri::command]
 pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) -> Result<SaveOutcome, String> {
-  if window.label() != MAIN_WINDOW_NAME {
+  if !allowed(window.label()) {
     return Err(SaveError::NotAllowed.as_str().to_string());
   }
   let InvokeBody::Raw(bytes) = request.body() else {
@@ -106,6 +106,11 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
       Err(SaveError::WriteFailed.as_str().to_string())
     }
   }
+}
+
+/// Only the main window may save: the sign-in and other windows never can.
+pub fn allowed(label: &str) -> bool {
+  label == MAIN_WINDOW_NAME
 }
 
 /// Refuses a file over the cap.
@@ -405,6 +410,47 @@ mod tests {
     write_replacing(&target, b"new bytes").unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new bytes");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn only_the_main_window_may_save() {
+    assert!(allowed(MAIN_WINDOW_NAME));
+    for label in ["", "login", "oauth", "main2", "Main"] {
+      assert!(!allowed(label), "{label}");
+    }
+  }
+
+  #[test]
+  fn writes_an_empty_file() {
+    let dir = scratch_dir("empty");
+    let target = dir.join("empty.bin");
+    write_replacing(&target, b"").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn leaves_nothing_behind_when_the_folder_does_not_exist() {
+    let dir = scratch_dir("missing-folder");
+    let target = dir.join("gone").join("out.png");
+    assert_eq!(write_replacing(&target, b"bytes").unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn removes_its_temporary_file_when_the_rename_fails() {
+    let dir = scratch_dir("rename-fails");
+    // The chosen place is a folder with something in it: the temporary file is written, the rename
+    // onto the folder fails, and only the folder is left.
+    let target = dir.join("taken");
+    fs::create_dir_all(target.join("inside")).unwrap();
+    assert!(write_replacing(&target, b"bytes").is_err());
+    let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("taken")]);
+    assert!(target.join("inside").is_dir());
     fs::remove_dir_all(&dir).unwrap();
   }
 
