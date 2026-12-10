@@ -81,8 +81,8 @@ the store's. A `listShards()` and a `list({ shard })` in the store would remove 
 
 Requests (from `gallery-runtime.http.spec.ts`): after the library's first page, listing its year
 and month folders costs no request (the store already listed them, and the listings are cached).
-A month's first page lists that month (also cached after the library page) and reads one
-description per item; its later pages read only descriptions.
+A month's first page lists that month (no request when the library's pages already reached it)
+and reads one description per item; its later pages read only descriptions.
 
 ## Rules kept
 
