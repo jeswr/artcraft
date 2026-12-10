@@ -44,6 +44,12 @@ const DESCRIPTION_TYPES = new Set(['text/turtle', 'application/ld+json', 'applic
 const MAX_UNTYPED_BYTES = 1024 * 1024;
 /** Description reads in flight for one page, as the store's own listing does. */
 const CONCURRENCY = 4;
+/**
+ * Listing pages walked by one `listFolder` call. A month that needs more ends the call with a
+ * cursor at the next listing page, so a long walk is bounded and a `next` link that loops (LWS,
+ * where the storage client rejects only a page that names itself) cannot spin forever.
+ */
+export const MAX_LISTING_PAGES_PER_CALL = 50;
 
 interface Position {
   readonly folder: PodFolderRef;
@@ -122,8 +128,19 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
     let unreadable = 0;
     let page = position.page;
     let offset = position.offset;
+    /** Listing pages read in this call: a page seen twice is a loop in the `next` links. */
+    const visited = new Set<string>();
     try {
       for (;;) {
+        // A folder switch aborts the walk; cached listing pages never throw, so check here.
+        if (signal?.aborted) return { ok: false, error: 'failed' };
+        if (visited.has(page ?? url)) return { ok: false, error: 'failed' };
+        if (visited.size >= MAX_LISTING_PAGES_PER_CALL) {
+          const key = `folder-${++cursorCount}`;
+          cursors.set(key, { folder, page, offset });
+          return { ok: true, value: { items, next: key, unreadable } };
+        }
+        visited.add(page ?? url);
         const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
         const candidates: FolderListingEntry[] = [];
         for (const entry of listed.items) {

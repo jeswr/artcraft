@@ -5,6 +5,7 @@ import type { PodFolderRef } from './folder.js';
 import type { FolderListingEntry, ReadOnlyFolderListing } from './folders.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import { createPodLibrarySource } from './source.js';
+import { MAX_LISTING_PAGES_PER_CALL } from './folders.js';
 
 const LIB = 'https://pod.example/creative-assets/';
 
@@ -155,6 +156,51 @@ describe('folders of the pod library: unreadable members', () => {
   });
 });
 
+describe('folders of the pod library: walking listing pages', () => {
+  const month = `${LIB}2026/06/`;
+  const layout = { [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(month)] };
+
+  it('fails a month whose listing pages loop (A to B to A) instead of walking them forever', async () => {
+    const pod = fakePod(layout, {
+      [month]: { items: [], next: { url: `${month}?page=2` } },
+      [`${month}?page=2`]: { items: [], next: { url: month } },
+    });
+    const june = await monthRef(pod);
+    expect(await pod.source.listFolder!(june, {})).toEqual({ ok: false, error: 'failed' });
+    expect(pod.listed.filter((at) => at.startsWith(month))).toEqual([month, `${month}?page=2`]);
+  });
+
+  it('stops at the page cap with a cursor that resumes the walk where it stopped', async () => {
+    const pageUrl = (n: number) => (n === 0 ? month : `${month}?page=${n}`);
+    const paged: Record<string, { items: FolderListingEntry[]; next: { url: string } | null }> = {};
+    const total = MAX_LISTING_PAGES_PER_CALL + 2;
+    for (let n = 0; n < total; n++) paged[pageUrl(n)] = { items: n === total - 1 ? [resource(`${month}d1`, 'text/turtle', 1)] : [], next: n === total - 1 ? null : { url: pageUrl(n + 1) } };
+    const pod = fakePod(layout, paged);
+    const june = await monthRef(pod);
+    const first = await pod.source.listFolder!(june, {});
+    if (!first.ok || first.value.next === null) throw new Error('expected a cursor at the cap');
+    expect(first.value.items).toEqual([]);
+    expect(pod.listed.filter((at) => at.startsWith(month))).toHaveLength(MAX_LISTING_PAGES_PER_CALL);
+    const second = await pod.source.listFolder!(june, { cursor: first.value.next });
+    if (!second.ok) throw new Error('expected a page');
+    expect(second.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([`${month}d1`]);
+    expect(second.value.next).toBeNull();
+  });
+
+  it('stops walking when the signal is aborted, even when every page comes from a cache', async () => {
+    const abort = new AbortController();
+    const pod = fakePod(layout, {
+      [month]: { items: [], next: { url: `${month}?page=2` } },
+      [`${month}?page=2`]: { items: [], next: null },
+    });
+    const june = await monthRef(pod);
+    const before = pod.listed.length;
+    abort.abort();
+    expect(await pod.source.listFolder!(june, { signal: abort.signal })).toEqual({ ok: false, error: 'failed' });
+    expect(pod.listed.length).toBe(before);
+  });
+});
+
 describe('folders of the pod library: names', () => {
   it('names a Solid folder by its address, as the store does, so a titled year or month container is still offered', async () => {
     const pod = fakePod({
@@ -184,7 +230,8 @@ async function monthRef(pod: ReturnType<typeof fakePod>): Promise<PodFolderRef> 
   return months.value[0].ref;
 }
 
-function fakePod(containers: Record<string, FolderListingEntry[]>) {
+/** `paged`: listing pages by address (the container for the first), each with its `next` link. */
+function fakePod(containers: Record<string, FolderListingEntry[]>, paged: Record<string, { items: FolderListingEntry[]; next: { url: string } | null }> = {}) {
   const listed: string[] = [];
   const state: { failListing: Error | null } = { failListing: null };
   const read = (container: string) => {
@@ -197,7 +244,13 @@ function fakePod(containers: Record<string, FolderListingEntry[]>) {
   const listing: ReadOnlyFolderListing = {
     protocol: 'solid',
     isWithinStorage: (url) => url.startsWith('https://pod.example/'),
-    list: async (container) => ({ items: read(container), next: null }),
+    list: async (container, options) => {
+      const at = options?.cursor?.url ?? container;
+      const known = paged[at];
+      if (!known) return { items: read(container), next: null };
+      listed.push(at);
+      return known;
+    },
     async *listAll(container) {
       yield* read(container);
     },

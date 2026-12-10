@@ -78,7 +78,10 @@ runtime's listing cache) and pages a month itself, the way the store pages a sha
 first by modification time, description types only (an untyped member only while it is at most
 1 MiB), `store.get` four at a time. The page size and the counting of unreadable descriptions match
 the store's: a refused, unparseable or out-of-scope description is counted, one still being written
-(an upload in progress) is skipped without being counted, and only an unreachable pod fails the page. A `listShards()` and a `list({ shard })` in the store would remove this copy.
+(an upload in progress) is skipped without being counted, and only an unreachable pod fails the page.
+Unlike the store's own walk, one call reads at most 50 listing pages (it then hands back a cursor
+where it stopped), fails when a `next` link leads back to a page it has read, and stops as soon as
+its signal is aborted, since cached listing pages never reach the network to notice. A `listShards()` and a `list({ shard })` in the store would remove this copy.
 
 Requests (from `gallery-runtime.http.spec.ts`, and through the hook the panel uses in
 `gallery-runtime.hook.spec.tsx`): container listings are cached for the gallery session, and only a
