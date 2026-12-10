@@ -12,7 +12,8 @@ renders or loads.
   private `WeakMap`). Every hosted media token, reference image, delete id, lightbox source and
   generation input in the app is a `string`, so a pod item handed to any of them does not compile
   (`ref.spec.ts` and `address.spec.ts` pin this with `@ts-expect-error`). The only things that can
-  open an address are the hooks in `@storyteller/pod-gallery/media`, which hand it to a media loader.
+  open an address are the components in `@storyteller/pod-gallery/media`, which hand it to a media
+  loader and draw the element themselves.
   The package index exports no accessor that returns a raw URL (`address.spec.ts` checks the export
   list). There is no way to turn an item into a hosted token here; that is the later, explicit
   import step.
@@ -47,9 +48,23 @@ renders or loads.
   WebID) and purge themselves when it changes; the controller does not rely on that alone.
 - `usePodAssets`: paging, empty and error states, refresh, a retry when the network returns, and a
   back-off after a failed "load more" (2 s, doubling to 30 s; the Retry button skips it).
-- `@storyteller/pod-gallery/media`: `usePodMedia` (the loader's `useMedia`: acquires on mount,
-  releases on unmount, retries `over-budget` by itself three times) and `usePodOriginal` (the viewer's
-  file with its sniffed type).
+- `PodAsset.modelForm`: for a 3D item, `mesh` or `splat` when its description says which, else
+  `null`. It comes from the declared type (`model/gltf-binary` and other glTF/OBJ/FBX types are a
+  mesh; a type naming a splat, such as `application/x-gaussian-splat`, is a splat), then from the
+  extension of the file's name (`.glb`, `.gltf`, `.fbx`, `.obj` mesh; `.splat`, `.spz` splat: the
+  mirror stores SPZ as `application/octet-stream`, told apart only by that extension). A `.ply`
+  file gives no answer, since PLY is also a mesh and point-cloud format, so a PLY with no
+  splat-specific declared type is "3D model". It is a best guess and display only (glTF can also
+  carry a splat, `KHR_gaussian_splatting`): the tile's icon and word ("3D mesh", "Gaussian splat",
+  or "3D model" when unknown). The model's file is never read for it.
+- `@storyteller/pod-gallery/media`: `PodImage` (one picture, such as a thumbnail) and `PodOriginal`
+  (the viewer's file: `<img>`, `<video>` or `<audio>` by its sniffed type). Each acquires on mount
+  and releases on unmount through the loader's `useMedia` (which retries `over-budget` by itself
+  three times), and hands its child function a status, an error code, `retry` and the element to
+  place, never the URL. The string-returning hooks behind them (`usePodMedia`, `usePodOriginal`) are
+  internal and not exported; `media.spec.tsx` checks the export list and walks every value the
+  components hand out, element props included, for a `blob:` string. Also exported:
+  `detectAnimation` and `usePrefersReducedMotion`.
 - `PodSourceSwitch`: the "ArtCraft library" / "My pod" switch; renders nothing without a pod.
 
 ## Rules kept
@@ -78,9 +93,31 @@ renders or loads.
   remote-playback entry in its controls list).
 - Closing the gallery frees the pictures: the panel purges and resumes both loaders when it
   unmounts, so every blob URL is revoked (released holds alone would leave them cached).
-- The hooks return the `blob:` URL as a plain string, so the compile-time guarantee ends there: no
-  code passes it to hosted code today, and a `blob:` URL is fetchable by same-origin code. Closing
-  that would take `PodImage`/`PodVideo` components that keep the URL to themselves (not done).
+- With the library's own `library.tileLoader` or `library.viewerLoader`, the render-prop views,
+  element props and component output carry no blob URL. Code that holds a loader can already
+  call `acquire`, and a supplied loader can see both the requested pod address and the resulting
+  blob URL. The playing element takes a sealed token. A layout effect sets its DOM `src` and
+  clears it on cleanup. Same-origin code can read the mounted element's `src` and fetch the URL.
+  A still-frame canvas also takes a token. Its bitmap or decoded image stays in a private map.
+  `media.spec.tsx` walks the views and props, calls function elements recursively, and checks
+  their results or errors for blob URLs.
+- Tiles check for motion when the system requests reduced motion. The viewer checks every
+  picture it opens, including a 3D item's preview thumbnail. The check reads up to 64 KiB from
+  the loader's blob URL. The pod-mode CSP admits `blob:` in `connect-src`. `detectAnimation`
+  identifies GIF, WebP, APNG and AVIF animations from those bytes. Still pictures display normally.
+- The viewer's **Play animation** toggle is available when the bytes show an animation or the
+  check is inconclusive. It starts on unless the system requests reduced motion. Its visible
+  On/Off indicator and `aria-pressed` state follow playback. An explicit choice lasts while the
+  item is open, including when its description refreshes.
+- While paused, the viewer shows the first frame on a canvas (`motionStilled`) or a placeholder
+  if the webview cannot draw it (`motionHidden`). The message distinguishes a manual pause
+  from the system preference. For inconclusive bytes, it says the picture may be animated.
+  Tiles under reduced motion also show a first frame when possible, or a generic tile with the
+  item's name and an `aria-describedby` note. A paused picture stays hidden until the check
+  finishes, and loading placeholders pulse only under `motion-safe`.
+- The viewer reuses its byte check and first frame across playback changes. When the URL changes
+  or the component unmounts, pending reads are aborted, bitmaps are closed, and fallback images
+  have their `src` cleared.
 - A key map (`podAssetKey`) lives at module level; it is cleared when a library is torn down
   (sign-out, account change).
 
@@ -139,7 +176,8 @@ mirror's already-opened, read-only client, and this change does not touch `pod-m
 `package.json` declares none: like its sibling libraries it uses `react` and the `@jeswr/*`
 packages (`pod-media-loader`, `pod-media-store`, `solid-creative-assets`, all vendored under
 `frontend/vendor/solid`) from the single `frontend/package.json`. Only types are imported from
-the store and model packages; the loader's React hook is imported by `./media` only.
+the store and model packages; the loader's React hook is imported by `./media` only (through
+`PodMedia.tsx`).
 
 ## Chunks
 
@@ -149,5 +187,6 @@ hooks, source mapper and switch, and the gallery's small header frame and error 
 hook are in the `PodGalleryPanel` chunk; the store, SDK client and runtime are in the
 `gallery-runtime` chunk. Both load only when "My pod" is first chosen.
 
-Not verified here (needs a real webview): `blob:` images and video under the pod-mode CSP, the
-CORS behaviour of `auth.fetch`, and how the webview copes with the loaders' limits on a real pod.
+The tests exercise first-frame drawing and cleanup with stubbed decoding, bitmap and canvas APIs.
+Real webview image decoding, rendering under the pod-mode CSP, CORS behaviour of `auth.fetch`,
+and loader limits on a real pod still need webview verification.

@@ -4,6 +4,13 @@ import type { PodAssetRef } from './ref.js';
 export type PodAssetKind = 'image' | 'video' | 'model3d';
 
 /**
+ * What a 3D item is, from its description only (its declared type and the extension of its file's
+ * name); the model's file is never read. `null` when the description does not say, or for an item
+ * that is not 3D. Display only: it picks the tile's icon and word.
+ */
+export type PodModelForm = 'mesh' | 'splat';
+
+/**
  * One item of the pod library as the gallery shows it. Every string that came from the pod
  * (`name`, `description`, `prompt`, `declaredType`) is untrusted text: render it as text, never
  * as markup, and never follow a URL found in it. `content` and `thumbnail` are the addresses the
@@ -19,6 +26,8 @@ export interface PodAsset {
   readonly createdAt: string | null;
   /** The type the description declares. Display only: the loader's sniffed type decides what is shown. */
   readonly declaredType: string | null;
+  /** For a `model3d` item: mesh or Gaussian splat, when the description says which. */
+  readonly modelForm: PodModelForm | null;
   readonly content: PodMediaAddress;
   readonly thumbnail: PodMediaAddress | null;
 }

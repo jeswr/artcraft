@@ -2,7 +2,7 @@ import type { ListPage, MediaItem, MediaStoreErrorKind, Result } from '@jeswr/po
 import type { AssetDescription } from '@jeswr/solid-creative-assets';
 import { mintPodMediaAddress } from './address.js';
 import { mintPodAssetRef, podAssetDescriptionUrl } from './ref.js';
-import type { PodAsset, PodLibrarySource, PodSourceErrorKind, PodSourceResult } from './types.js';
+import type { PodAsset, PodLibrarySource, PodModelForm, PodSourceErrorKind, PodSourceResult } from './types.js';
 
 /** Items per request. The store reads one description document per item, so this is also the cost. */
 export const PAGE_SIZE = 50;
@@ -63,9 +63,45 @@ export function toPodAsset(item: MediaItem<AssetDescription>): PodAsset {
     prompt: clip(value.generation?.prompt, MAX_TEXT_LENGTH),
     createdAt: created && !Number.isNaN(created.getTime()) ? created.toISOString() : null,
     declaredType: clip(asset.encodingFormat, 100),
+    modelForm: value.kind === 'model3d' ? modelFormOf(asset.encodingFormat, item.binaryUrl) : null,
     content: mintPodMediaAddress(item.binaryUrl),
     thumbnail: item.thumbnailUrl ? mintPodMediaAddress(item.thumbnailUrl) : null,
   };
+}
+
+const MESH_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj']);
+// PLY is a general mesh and point-cloud format, so a `.ply` name says nothing either way.
+const SPLAT_EXTENSIONS = new Set(['splat', 'spz']);
+const MESH_TYPES = new Set(['model/gltf-binary', 'model/gltf+json', 'model/obj', 'model/vnd.fbx', 'application/x-fbx', 'application/fbx']);
+
+/**
+ * Mesh or splat from what the description says: its declared type first (a `model/*` glTF or OBJ
+ * type, or a type naming a Gaussian splat such as `application/x-gaussian-splat`), then the
+ * extension of the file's name (the mirror stores SPZ splats as `application/octet-stream`, told
+ * apart only by that extension; a `.ply` file may be a mesh, a point cloud or a splat, so it gives
+ * no answer). The file itself is never read. Both steps are a best guess for display only: glTF
+ * can also carry a splat (`KHR_gaussian_splatting`).
+ */
+export function modelFormOf(declared: string | undefined, fileUrl: string): PodModelForm | null {
+  const type = declared?.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (MESH_TYPES.has(type)) return 'mesh';
+  if (type.includes('splat')) return 'splat';
+  const extension = extensionOf(fileUrl);
+  if (extension && MESH_EXTENSIONS.has(extension)) return 'mesh';
+  if (extension && SPLAT_EXTENSIONS.has(extension)) return 'splat';
+  return null;
+}
+
+function extensionOf(url: string): string | null {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : null;
 }
 
 /** Bidirectional controls can reorder the text around them; pod text is shown in reading order. */

@@ -34,7 +34,7 @@ export function PodSkeleton({ columns }: { columns: number }) {
   return (
     <div className="grid gap-1.5 p-4" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }} aria-hidden="true" data-testid="pod-skeleton">
       {Array.from({ length: columns * 3 }, (_, index) => (
-        <div key={index} className="aspect-square animate-pulse bg-white/[0.06]" />
+        <div key={index} className="aspect-square motion-safe:animate-pulse bg-white/[0.06]" />
       ))}
     </div>
   );

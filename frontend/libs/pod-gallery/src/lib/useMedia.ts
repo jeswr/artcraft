@@ -1,3 +1,4 @@
+// The string-returning hooks below are internal: only `PodMedia.tsx` uses them. Do not export them from `media.ts`.
 import type { MediaError, MediaLoader } from '@jeswr/pod-media-loader';
 import { useMedia } from '@jeswr/pod-media-loader/react';
 import { useCallback, useEffect, useState } from 'react';

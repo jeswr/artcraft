@@ -44,6 +44,7 @@ export function asset(n: number, over: Partial<PodAsset> = {}): PodAsset {
     prompt: null,
     createdAt: "2026-06-01T10:00:00.000Z",
     declaredType: "image/png",
+    modelForm: null,
     content: mintPodMediaAddress(`${POD}b${n}.png`),
     thumbnail: mintPodMediaAddress(`${POD}b${n}-thumb.png`),
     ...over,
@@ -171,4 +172,41 @@ export function pngFiles(count: number, originals = true): Map<string, FakeFile>
     if (originals) files.set(contentUrl(n), { bytes: png(n) });
   }
   return files;
+}
+
+/** A whole still PNG by its bytes: the header, then image data before any animation control chunk. */
+export function stillPng(seed = 1): Uint8Array {
+  return Uint8Array.from([...png(seed).subarray(0, 33), 0, 0, 0, 1, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0, 0]);
+}
+
+/** A GIF that loops (a NETSCAPE2.0 extension) with one 1x1 image: animated by its bytes. */
+export function loopingGif(): Uint8Array {
+  const out = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x21, 0xff, 11, ...Array.from("NETSCAPE2.0", (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0];
+  out.push(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0, 0x3b);
+  return Uint8Array.from(out);
+}
+
+/** Lets the page read a loader's `blob:` URL back (the reduced-motion check does): each URL fetches the bytes it was made from. */
+export function serveBlobs(pod: ReturnType<typeof testPod>) {
+  const blobs = new Map<string, Blob>();
+  pod.objectUrls.createObjectURL.mockImplementation(((blob: Blob) => {
+    const url = `blob:test/${blobs.size + 1}`;
+    blobs.set(url, blob);
+    return url;
+  }) as never);
+  const bytesOf = (blob: Blob) =>
+    new Promise<Uint8Array>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.readAsArrayBuffer(blob);
+    });
+  vi.stubGlobal("fetch", async (url: string) => {
+    const blob = blobs.get(url);
+    return new Response(blob ? await bytesOf(blob) : new Uint8Array(0));
+  });
+}
+
+/** The system asks for reduced motion (or not). */
+export function reducedMotion(on: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: on && query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
 }

@@ -1,8 +1,20 @@
 /**
- * The only way to turn a pod item's media address into something on screen: through a media
- * loader. This entry point is separate from the package index so that the code that can see a
- * raw address (and the loader's React hook) is only imported by the gallery's lazy chunk.
+ * Media components acquire through the library's trusted loader and return views with sealed
+ * elements. Their props and render output carry no blob URL. The loader and the mounted DOM
+ * element have access to it. This entry point keeps the loader hook in the gallery's lazy chunk.
  */
 export { mintPodMediaAddress, type PodMediaAddress } from './lib/address.js';
-export { usePodMedia, usePodOriginal, type PodOriginal, type PodOriginalStatus } from './lib/useMedia.js';
+export {
+  PodImage,
+  PodOriginal,
+  usePrefersReducedMotion,
+  type PodImageView,
+  type PodMediaStatus,
+  type PodMediaView,
+  type PodMotionHold,
+  type PodMotionView,
+  type PodOriginalKind,
+  type PodOriginalView,
+} from './lib/PodMedia.js';
+export { detectAnimation, type Animation } from './lib/animation.js';
 export { savePodOriginal, type PodSaveErrorKind, type PodSaveResult } from './lib/save.js';

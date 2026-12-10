@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asset, contentUrl, gifBomb, mp4, page, png, pngFiles, testPod, thumbUrl } from "./podTestKit";
+import { asset, contentUrl, gifBomb, loopingGif, mp4, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
 afterEach(cleanup);
@@ -190,5 +190,115 @@ describe("the pod viewer", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(pod.viewerCounts.released).toBe(pod.viewerCounts.acquired);
     expect(pod.viewerCounts.acquired).toBe(1);
+  });
+});
+
+describe("the pod viewer and reduced motion", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+    vi.restoreAllMocks();
+  });
+
+  function animatedOriginal(get?: () => Promise<ReturnType<typeof asset>>) {
+    const files = pngFiles(1);
+    files.set(contentUrl(1), { bytes: loopingGif() });
+    const pod = testPod([page([asset(1)])], { files, get });
+    serveBlobs(pod);
+    return pod;
+  }
+
+  it("keeps the playback choice when a delayed description refresh returns a fresh address", async () => {
+    reducedMotion(true);
+    let finish!: (value: ReturnType<typeof asset>) => void;
+    const detail = new Promise<ReturnType<typeof asset>>((resolve) => { finish = resolve; });
+    mount(animatedOriginal(() => detail));
+    const { dialog } = await openItem("Item 1");
+    const toggle = await within(dialog).findByRole("button", { name: "Play animation" });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(dialog.querySelector("img")).not.toBeNull());
+    await act(async () => finish(asset(1, { description: "Updated description" })));
+    expect(within(dialog).getByText("Updated description")).toBeTruthy();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelector("img")).not.toBeNull();
+  });
+
+  it("plays by default without reduced motion and lets the person pause and resume", async () => {
+    reducedMotion(false);
+    mount(animatedOriginal());
+    const { dialog } = await openItem("Item 1");
+    const toggle = await within(dialog).findByRole("button", { name: "Play animation", pressed: true });
+    expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/);
+    expect(toggle.textContent).toContain("On");
+    expect(toggle.querySelector(".lucide-play")).not.toBeNull();
+    toggle.focus();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(within(dialog).getByText("Animation paused")).toBeTruthy());
+    expect(dialog.querySelector("img")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.textContent).toContain("Off");
+    expect(toggle.querySelector(".lucide-play")).not.toBeNull();
+    expect(document.activeElement).toBe(toggle);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("with reduced motion, holds an animation it cannot freeze back and plays it only through the toggle", async () => {
+    reducedMotion(true);
+    mount(animatedOriginal());
+    const { dialog } = await openItem("Item 1");
+    const toggle = await within(dialog).findByRole("button", { name: "Play animation" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(dialog.querySelector("img")).toBeNull();
+    expect(within(dialog).getByTestId("pod-viewer-placeholder").textContent).toContain("Animated; not played because reduced motion is on");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
+    expect(within(dialog).getByRole("button", { name: "Play animation" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Play animation" }));
+    await waitFor(() => expect(dialog.querySelector("img")).toBeNull());
+    expect(within(dialog).getByRole("button", { name: "Play animation" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("with reduced motion, shows an animation's first frame where it can be drawn, says why, and offers the toggle", async () => {
+    reducedMotion(true);
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: async () => undefined });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({ drawImage: () => undefined })) as never);
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close: () => undefined }));
+    mount(animatedOriginal());
+    const { dialog } = await openItem("Item 1");
+    await waitFor(() => expect(dialog.querySelector("canvas[data-pod-still-frame]")).not.toBeNull());
+    expect(dialog.querySelector("img")).toBeNull();
+    const toggle = within(dialog).getByRole("button", { name: "Play animation", description: "Showing the first frame because reduced motion is on" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(dialog.querySelector("img")).not.toBeNull());
+    expect(dialog.querySelector("canvas")).toBeNull();
+  });
+
+  it.each([true, false])("shows a still picture with no toggle when reduced motion is %s", async (reduce) => {
+    reducedMotion(reduce);
+    const files = pngFiles(1);
+    files.set(contentUrl(1), { bytes: stillPng(1) });
+    const pod = testPod([page([asset(1)])], { files });
+    serveBlobs(pod);
+    mount(pod);
+    const { dialog } = await openItem("Item 1");
+    await waitFor(() => expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
+    expect(within(dialog).queryByRole("button", { name: "Play animation" })).toBeNull();
+  });
+
+  it("with reduced motion, says a picture whose bytes could not be decided may be animated, and offers the toggle", async () => {
+    reducedMotion(true);
+    // A PNG cut off before its image data: neither still nor animated can be told.
+    const pod = testPod([page([asset(1)])], { files: pngFiles(1) });
+    serveBlobs(pod);
+    mount(pod);
+    const { dialog } = await openItem("Item 1");
+    const toggle = await within(dialog).findByRole("button", { name: "Play animation" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const placeholder = within(dialog).getByTestId("pod-viewer-placeholder");
+    expect(placeholder.textContent).toContain("Not shown because reduced motion is on and it may be animated");
+    expect(placeholder.textContent).not.toContain("Animated;");
   });
 });
