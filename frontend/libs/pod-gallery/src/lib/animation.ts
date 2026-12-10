@@ -105,12 +105,17 @@ function png(bytes: Uint8Array): Animation {
   return 'unknown';
 }
 
+/**
+ * The `avis` brand anywhere in the `ftyp` box's compatible brands (the loader admits an AVIF with
+ * it anywhere in that list). A box size that cannot be an `ftyp` box (0, meaning "to the end of
+ * the file", 1, meaning a 64-bit size, or fewer than 16 bytes), or a box that runs past the bytes
+ * given, is `unknown`.
+ */
 function avif(bytes: Uint8Array): Animation {
-  if (bytes.length < 12) return 'unknown';
-  const size = Math.min(u32(bytes, 0), bytes.length, 256);
-  for (let at = 8; at + 4 <= size; at += 4) {
-    if (at === 12) continue; // the minor version, not a brand
-    if (ascii(bytes, at, 'avis')) return 'animated';
-  }
+  if (bytes.length < 16) return 'unknown';
+  const size = u32(bytes, 0);
+  if (size < 16 || size > bytes.length) return 'unknown';
+  if (ascii(bytes, 8, 'avis')) return 'animated';
+  for (let at = 16; at + 4 <= size; at += 4) if (ascii(bytes, at, 'avis')) return 'animated';
   return 'still';
 }

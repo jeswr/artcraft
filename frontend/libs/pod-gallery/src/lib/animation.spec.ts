@@ -70,3 +70,55 @@ describe('telling an animation from a still picture by its bytes', () => {
     expect(detectAnimation(new Uint8Array(0))).toBe('still');
   });
 });
+
+describe('hostile or broken bytes', () => {
+  it('AVIF: the image-sequence brand is found anywhere in the brand list, not only in its first 256 bytes', () => {
+    const many = Array.from({ length: 90 }, () => 'mif1');
+    expect(detectAnimation(ftyp('avif', ...many, 'avis'))).toBe('animated');
+    expect(detectAnimation(ftyp('avif', ...many))).toBe('still');
+  });
+
+  it('AVIF: a box size of 0, 1, under 16 or past the bytes given is not called still', () => {
+    const box = ftyp('avif', 'avif', 'mif1');
+    for (const size of [0, 1, 8, 15, box.length + 4]) {
+      const bytes = Uint8Array.from(box);
+      bytes.set(be32(size), 0);
+      expect(detectAnimation(bytes)).toBe('unknown');
+    }
+    expect(detectAnimation(box.subarray(0, 12))).toBe('unknown');
+  });
+
+  it('PNG: a chunk length of 0xFFFFFFFF, a truncated chunk header and zero-length chunks end in unknown', () => {
+    const header = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    expect(detectAnimation(Uint8Array.from([...header, ...be32(0xffffffff), ...text('tEXt'), 1, 2, 3]))).toBe('unknown');
+    expect(detectAnimation(Uint8Array.from([...header, 0, 0, 0, 13, ...text('IH')]))).toBe('unknown');
+    const empty: number[] = [];
+    for (let i = 0; i < 1000; i++) empty.push(0, 0, 0, 0, ...text('zzZz'), 0, 0, 0, 0);
+    expect(detectAnimation(Uint8Array.from([...header, ...empty]))).toBe('unknown');
+  });
+
+  it('GIF: an extension with no terminator, or a run of bare extension introducers, is unknown', () => {
+    const head = gif(0, false, false);
+    expect(detectAnimation(Uint8Array.from([...head, 0x21, 0xfe, 5, 1, 2, 3, 4, 5, 9, 1]))).toBe('unknown');
+    expect(detectAnimation(Uint8Array.from([...head, ...new Array(4096).fill(0x21)]))).toBe('unknown');
+    expect(detectAnimation(Uint8Array.from([...head, 0x21]))).toBe('unknown');
+  });
+
+  it('WebP: a chunk size of 0xFFFFFFFF or a truncated chunk header is unknown', () => {
+    const riff = [...text('RIFF'), 0, 0, 0, 0, ...text('WEBP')];
+    expect(detectAnimation(Uint8Array.from([...riff, ...text('ICCP'), 0xff, 0xff, 0xff, 0xff, 1, 2]))).toBe('unknown');
+    expect(detectAnimation(Uint8Array.from([...riff, ...text('VP8')]))).toBe('unknown');
+    expect(detectAnimation(Uint8Array.from([...riff, ...text('VP8X'), 10, 0, 0, 0]))).toBe('unknown');
+  });
+
+  it('never throws and always answers one of the three values on random bytes under each header', () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0xff);
+    const heads = [text('GIF89a'), [...text('RIFF'), 0, 0, 0, 0, ...text('WEBP')], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], [0, 0, 0, 0, ...text('ftyp')]];
+    for (let round = 0; round < 2000; round++) {
+      const head = heads[round % heads.length] as number[];
+      const tail = Array.from({ length: round % 300 }, random);
+      expect(['animated', 'still', 'unknown']).toContain(detectAnimation(Uint8Array.from([...head, ...tail])));
+    }
+  });
+});
