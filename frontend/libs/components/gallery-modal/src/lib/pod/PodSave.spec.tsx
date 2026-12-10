@@ -105,7 +105,7 @@ describe("what a failed save says", () => {
   it("is true whenever the session ended, before or after the read, and says nothing was saved only when that is known", () => {
     expect(describeSaveError("sign-in", POD_SAVE_MAX_BYTES)).toBe("Sign in to your pod again. Your pod session ended, so nothing was saved.");
     expect(describeSaveError("write-failed", POD_SAVE_MAX_BYTES)).toMatch(/Nothing was saved\.$/);
-    expect(describeSaveError("unavailable", POD_SAVE_MAX_BYTES)).toMatch(/Nothing was saved\.$/);
+    expect(describeSaveError("unavailable", POD_SAVE_MAX_BYTES)).toBe("ArtCraft couldn't start this save. Nothing was saved.");
     expect(describeSaveError("write-unconfirmed", POD_SAVE_MAX_BYTES)).not.toMatch(/Nothing was saved/);
   });
 });

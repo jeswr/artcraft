@@ -21,6 +21,13 @@ describe("the app's pod file saver", () => {
     expect(decodeURIComponent(options.headers[NAME_HEADER]!)).toBe("Été 50%.png");
   });
 
+  it("refuses a name that cannot be encoded before sending anything to the app", async () => {
+    const call = vi.fn(async () => "saved");
+    const saver = createTauriPodDiskSaver(call);
+    expect(await saver.save({ bytes: new Uint8Array(1), suggestedName: "pic\uD800ture.png" })).toBe("refused");
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it("sends nothing over the cap, and reports the app's refusals plainly", async () => {
     const call = vi.fn(async () => "saved");
     expect(await createTauriPodDiskSaver(call).save({ bytes: new Uint8Array(POD_SAVE_MAX_BYTES + 1), suggestedName: "a.bin" })).toBe("too-large");

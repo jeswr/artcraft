@@ -133,7 +133,7 @@ export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): str
       // The request may have reached the app and the file may be in place.
       return "ArtCraft couldn't tell whether the file was saved. Check the place you chose before trying again.";
     case "unavailable":
-      return "Saving pod items isn't available in this window. Nothing was saved.";
+      return "ArtCraft couldn't start this save. Nothing was saved.";
     default:
       return "Couldn't read this file from your pod. Nothing was saved.";
   }

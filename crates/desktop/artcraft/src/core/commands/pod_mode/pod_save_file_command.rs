@@ -6,7 +6,8 @@
 //!
 //! The request body is the file itself, unframed. The suggested name travels in the `x-pod-name`
 //! request header, percent-encoded (`encodeURIComponent`). The file is written from the borrowed
-//! body, never copied.
+//! body on Tauri's default multi-thread runtime. A current-thread runtime copies the body for the
+//! blocking worker.
 //!
 //! The size cap is checked here only after Tauri has read the whole body into memory: that is how
 //! its IPC works, and only code in the main window can send one. The page checks the cap before it
@@ -25,6 +26,8 @@ use tauri::ipc::Request;
 use tauri::Manager;
 use tauri::WebviewWindow;
 use tauri_plugin_dialog::DialogExt;
+use tokio::runtime::Handle;
+use tokio::runtime::RuntimeFlavor;
 
 use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
 
@@ -77,7 +80,6 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
   let name = suggested_name(request.headers().get(NAME_HEADER).map(|value| value.as_bytes())).map_err(|e| e.as_str().to_string())?;
   let app = window.app_handle().clone();
 
-  // Only the dialog runs on the blocking pool; the bytes stay where Tauri put them.
   let shown = tauri::async_runtime::spawn_blocking(move || {
     let builder = app.dialog().file().set_file_name(name);
     let builder = match app.get_webview_window(MAIN_WINDOW_NAME) {
@@ -96,9 +98,7 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
     return Err(SaveError::WriteFailed.as_str().to_string());
   };
 
-  // Written from the borrowed body: the async runtime is told this thread blocks, instead of the
-  // bytes being copied to move them onto the blocking pool.
-  match tokio::task::block_in_place(|| write_replacing(&path, bytes)) {
+  match write_saved_file(path, bytes).await {
     Ok(()) => Ok(SaveOutcome::Saved),
     Err(error) => {
       // The kind only: the path is the person's and stays out of the log.
@@ -106,6 +106,18 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
       Err(SaveError::WriteFailed.as_str().to_string())
     }
   }
+}
+
+async fn write_saved_file(path: PathBuf, bytes: &[u8]) -> io::Result<()> {
+  if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
+    return tokio::task::block_in_place(|| write_replacing(&path, bytes));
+  }
+
+  // A current-thread runtime cannot block in place. Its blocking worker needs owned bytes.
+  let bytes = bytes.to_vec();
+  tokio::task::spawn_blocking(move || write_replacing(&path, &bytes))
+    .await
+    .map_err(io::Error::other)?
 }
 
 /// Only the main window may save: the sign-in and other windows never can.
@@ -189,9 +201,10 @@ pub fn clean_file_name(name: &str) -> String {
     }
     _ => (trimmed, ".bin".to_string()),
   };
-  let base = truncate_utf8(base, MAX_OFFERED_NAME_BYTES - extension.len()).trim_end_matches(['.', ' ']);
-  let base = if base.is_empty() { FALLBACK_BASE.to_string() } else { base.to_string() };
-  let base = if is_reserved_on_windows(&base) { format!("{FALLBACK_BASE}-{base}") } else { base };
+  let prefixed = is_reserved_on_windows(base).then(|| format!("{FALLBACK_BASE}-{base}"));
+  let base = truncate_utf8(prefixed.as_deref().unwrap_or(base), MAX_OFFERED_NAME_BYTES - extension.len())
+    .trim_end_matches(['.', ' ']);
+  let base = if base.is_empty() { FALLBACK_BASE } else { base };
   format!("{base}{extension}")
 }
 
@@ -199,7 +212,7 @@ pub fn clean_file_name(name: &str) -> String {
 /// follows (`NUL.foo.png`, `com1.tar.png`), including `COM¹` to `LPT³`.
 fn is_reserved_on_windows(base: &str) -> bool {
   let stem = base.split('.').next().unwrap_or("").trim_end().to_lowercase();
-  if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") {
+  if matches!(stem.as_str(), "con" | "conin$" | "conout$" | "prn" | "aux" | "nul") {
     return true;
   }
   let Some(rest) = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt")) else {
@@ -322,6 +335,16 @@ mod tests {
       assert_eq!(suggested_name(Some(b"%C3%89t%C3%A9%20photo.png")).unwrap(), "\u{c9}t\u{e9} photo.png");
       // Separators sent encoded are still removed after decoding.
       assert_eq!(suggested_name(Some(b"..%2F..%2Fetc%2Fpasswd.png")).unwrap(), "etc passwd.png");
+      assert_eq!(suggested_name(Some(b"a%00b.png")).unwrap(), "a b.png");
+      assert_eq!(suggested_name(Some(b"caf\xc3\xa9.png")).unwrap(), "caf\u{e9}.png");
+    }
+
+    #[test]
+    fn refuses_invalid_utf8_in_the_name_header() {
+      assert_eq!(suggested_name(Some(b"%C0%AF")), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"%ED%A0%80")), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"%E2%82")), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"a\xffb.png")), Err(SaveError::Malformed));
     }
 
     #[test]
@@ -385,12 +408,23 @@ mod tests {
 
     #[test]
     fn never_offers_a_windows_device_name() {
-      for name in ["CON.png", "nul.foo.png", "com1.tar.png", "LPT9.bin", "COM¹.png", "aux .png", "prn"] {
+      for name in [
+        "CON.png", "nul.foo.png", "com1.tar.png", "LPT9.bin", "COM¹.png", "aux .png", "prn",
+        "CoNiN$.png", "conout$.photo.png",
+      ] {
         assert!(clean_file_name(name).starts_with("pod-item-"), "{name}");
       }
       for name in ["console.png", "com10.png", "nullish.png", "lpt.png"] {
         assert!(!clean_file_name(name).starts_with("pod-item-"), "{name}");
       }
+    }
+
+    #[test]
+    fn includes_the_windows_device_name_prefix_in_the_byte_limit() {
+      let name = clean_file_name(&format!("NUL.{}.png", "写".repeat(100)));
+      assert!(name.len() <= MAX_OFFERED_NAME_BYTES, "{}", name.len());
+      let stem = name.strip_prefix("pod-item-NUL.").unwrap().strip_suffix(".png").unwrap();
+      assert!(!stem.is_empty() && stem.chars().all(|c| c == '写'));
     }
 
     #[test]
@@ -404,12 +438,21 @@ mod tests {
     }
   }
 
-  #[test]
-  fn writes_through_a_temporary_file_and_leaves_nothing_else_behind() {
+  #[tokio::test(flavor = "current_thread")]
+  async fn writes_a_file_on_a_current_thread_runtime() {
+    let dir = scratch_dir("current-thread");
+    let target = dir.join("out.png");
+    write_saved_file(target.clone(), b"bytes").await.unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"bytes");
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+  async fn writes_through_a_temporary_file_and_leaves_nothing_else_behind() {
     let dir = scratch_dir("replace");
     let target = dir.join("out.png");
     fs::write(&target, b"old").unwrap();
-    write_replacing(&target, b"new bytes").unwrap();
+    write_saved_file(target.clone(), b"new bytes").await.unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new bytes");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(&dir).unwrap();

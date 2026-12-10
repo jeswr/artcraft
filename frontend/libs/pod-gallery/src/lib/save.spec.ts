@@ -25,6 +25,12 @@ describe('the file name offered when saving a pod item', () => {
     for (const char of invisible) expect(podSaveFileName(`pho${char}to`, '.png'), `U+${char.codePointAt(0)!.toString(16)}`).toBe('pho to.png');
   });
 
+  it('removes a lone surrogate and preserves a valid surrogate pair in the suggested name', () => {
+    const name = podSaveFileName('pic\uD800ture 🙂', '.png');
+    expect(name).toBe('pic ture 🙂.png');
+    expect(decodeURIComponent(encodeURIComponent(name))).toBe(name);
+  });
+
   it('takes its extension from the sniffed type, not from the name or the declared type', () => {
     expect(podSaveFileName('holiday.exe', '.png')).toBe('holiday.png');
     expect(podSaveFileName('clip', '.mp4')).toBe('clip.mp4');
@@ -44,6 +50,17 @@ describe('the file name offered when saving a pod item', () => {
     expect(podSaveFileName('console', '.png')).toBe('console.png');
     const long = podSaveFileName('a'.repeat(1000), '.png');
     expect(long.length).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
+  });
+
+  it('prefixes both Windows console device names', () => {
+    expect(podSaveFileName('CoNiN$', '.png')).toBe('pod-item-CoNiN$.png');
+    expect(podSaveFileName('conout$.photo.jpg', '.png')).toBe('pod-item-conout$.photo.png');
+  });
+
+  it('includes the Windows device-name prefix in the byte limit', () => {
+    const name = podSaveFileName(`NUL.${'写'.repeat(100)}.jpg`, '.png');
+    expect(new TextEncoder().encode(name).byteLength).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
+    expect(name).toMatch(/^pod-item-NUL\.写+\.png$/u);
   });
 
   it('limits the name in bytes, not characters, so a long non-Latin name still fits the file system', () => {

@@ -8,8 +8,8 @@ import type { PodAsset } from './types.js';
 /**
  * A closed set: no message, URL or server text. `sign-in`: the pod session ended or was refused.
  * `write-failed`: the app could not write the file (nothing was saved). `write-unconfirmed`: the app
- * gave no clear answer, so the file may or may not have been written. `unavailable`: this library
- * or window cannot save (nothing was saved).
+ * gave no clear answer, so the file may or may not have been written. `unavailable`: the save could
+ * not start (nothing was saved).
  */
 export type PodSaveErrorKind =
   | 'offline'

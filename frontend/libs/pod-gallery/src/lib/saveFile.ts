@@ -48,16 +48,17 @@ const FALLBACK_NAME = 'pod-item';
  * (`Cf`: bidirectional controls that can make a name read differently from what it is, zero-width
  * characters, the soft hyphen, word joiners, invisible operators, interlinear annotations and tag
  * characters), line and paragraph separators, other characters that render as nothing (combining
- * grapheme joiner, Hangul fillers, variation selectors), path separators and the characters Windows
- * does not allow in a file name. Written as escapes so the pattern can be read.
+ * grapheme joiner, Hangul fillers, variation selectors), lone UTF-16 surrogates (`Cs`), path
+ * separators and the characters Windows does not allow in a file name. Written as escapes so the
+ * pattern can be read.
  */
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}/\\:*?"<>|]/gu;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}/\\:*?"<>|]/gu;
 
 /**
  * Device names Windows reserves. Windows tests the part before the FIRST dot (`NUL.foo.png` and
  * `com1.tar.png` are devices too), and counts superscript digits (`COM¹`).
  */
-const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+const RESERVED = /^(con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
 const isReserved = (base: string) => RESERVED.test((base.split('.')[0] ?? '').trimEnd());
 
 /** A trailing extension the pod's name carries (`.jpg`, `.tar`); replaced by the sniffed one. */
@@ -74,9 +75,9 @@ export function podSaveFileName(name: string | null, sniffedExtension: string | 
   base = base.replace(TRAILING_EXTENSION, '');
   // Leading dots would hide the file; trailing dots and spaces are dropped by Windows.
   base = base.replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+  if (isReserved(base)) base = `${FALLBACK_NAME}-${base}`;
   base = truncateUtf8(base, MAX_SAVE_NAME_BYTES - extension.length).replace(/[.\s]+$/, '');
   if (base === '') base = FALLBACK_NAME;
-  if (isReserved(base)) base = `${FALLBACK_NAME}-${base}`;
   return `${base}${extension}`;
 }
 

@@ -16,16 +16,23 @@ export const NAME_HEADER = "x-pod-name";
  * credentials) and the place to save is chosen in its own dialog. Over the cap nothing is sent.
  *
  * The app's refusals are words: `too_large`, `write_failed` (nothing left behind), `not_allowed` and
- * `malformed` (the request was refused before anything was written). Anything else, including an
- * IPC error, is `unknown`: the app may already have written the file.
+ * `malformed` (the request was refused before anything was written). A name that cannot be encoded
+ * is refused locally. An unrecognized IPC error or answer is `unknown`: the app may already have
+ * written the file.
  */
 export function createTauriPodDiskSaver(call: Invoke = (command, body, options) => invoke(command, body, options)): PodDiskSaver {
   return {
     async save({ bytes, suggestedName }): Promise<PodDiskSaveAnswer> {
       if (bytes.byteLength > POD_SAVE_MAX_BYTES) return "too-large";
+      let encodedName: string;
+      try {
+        encodedName = encodeURIComponent(suggestedName);
+      } catch {
+        return "refused";
+      }
       let answer: unknown;
       try {
-        answer = await call(SAVE_COMMAND, bytes, { headers: { [NAME_HEADER]: encodeURIComponent(suggestedName) } });
+        answer = await call(SAVE_COMMAND, bytes, { headers: { [NAME_HEADER]: encodedName } });
       } catch (error) {
         switch (error) {
           case "too_large":
