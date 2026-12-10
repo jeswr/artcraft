@@ -27,14 +27,63 @@ function fakeLoader(contentType = 'image/png') {
   return { loader, holds };
 }
 
-/** Every string reachable from a value, through objects, arrays and React element props. */
+/**
+ * Every string reachable from a value, through objects, arrays and React element props. A DOM
+ * element's URL lives in prototype accessors that `Object.values` does not list, so `src`,
+ * `currentSrc` and the `src` attribute are read from any element found.
+ */
 function strings(value: unknown, seen = new Set<unknown>()): string[] {
   if (typeof value === 'string') return [value];
-  if (value === null || typeof value !== 'object' || seen.has(value)) return [];
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return [];
   seen.add(value);
   if (isValidElement(value)) return strings((value as { props: unknown }).props, seen);
-  return Object.values(value as Record<string, unknown>).flatMap((v) => strings(v, seen));
+  const found: string[] = [];
+  if (typeof Element !== 'undefined' && value instanceof Element) {
+    const node = value as Element & { src?: unknown; currentSrc?: unknown };
+    found.push(...strings(node.src, seen), ...strings(node.currentSrc, seen), ...strings(node.getAttribute('src'), seen));
+  }
+  return [...found, ...Object.values(value as Record<string, unknown>).flatMap((v) => strings(v, seen))];
 }
+
+/**
+ * Lets jsdom reach the still-frame path: `decode()` resolves, a 2D canvas draws, and (unless
+ * `bitmap` is false) `createImageBitmap` makes a bitmap. Returns what was drawn and decoded.
+ */
+function stubFrameSupport({ bitmap = true, decode = async () => undefined }: { bitmap?: boolean; decode?: () => Promise<void> } = {}) {
+  const drawn: unknown[] = [];
+  const decoded: HTMLImageElement[] = [];
+  const bitmaps: { width: number; height: number; close: ReturnType<typeof vi.fn> }[] = [];
+  Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+    configurable: true,
+    value(this: HTMLImageElement) {
+      decoded.push(this);
+      return decode();
+    },
+  });
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => ({ drawImage: (source: unknown) => void drawn.push(source) })) as never);
+  if (bitmap) {
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => {
+      const made = { width: 4, height: 3, close: vi.fn() };
+      bitmaps.push(made);
+      return made;
+    }));
+  } else vi.stubGlobal('createImageBitmap', undefined);
+  return {
+    drawn,
+    decoded,
+    bitmaps,
+    restore() {
+      Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+      getContext.mockRestore();
+    },
+  };
+}
+
+let frameSupport: ReturnType<typeof stubFrameSupport> | null = null;
+afterEach(() => {
+  frameSupport?.restore();
+  frameSupport = null;
+});
 
 function capture<V>(): { views: V[]; render: (view: V) => ReactNode } {
   const views: V[] = [];
@@ -77,6 +126,39 @@ describe('the media entry point hands out no URL', () => {
     await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
     expect(seen.views.at(-1)?.kind).toBe('video');
     for (const view of seen.views) expect(strings(view).filter((s) => s.startsWith('blob:'))).toEqual([]);
+  });
+});
+
+describe('the still frame hands out no URL either', () => {
+  for (const bitmap of [true, false]) {
+    it(`with reduced motion, an animation's first frame (${bitmap ? 'an ImageBitmap' : 'the sealed image'}) is drawn on a canvas and no view, prop or element carries the blob URL`, async () => {
+      reducedMotion(true);
+      frameSupport = stubFrameSupport({ bitmap });
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(ANIMATED_GIF)));
+      const seen = capture<PodImageView>();
+      render(<PodImage loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/t.gif')} alt="Loop" reducedMotion="respect">{seen.render}</PodImage>);
+      await waitFor(() => expect(document.querySelector('canvas[data-pod-still-frame]')).not.toBeNull());
+      expect(document.querySelector('img')).toBeNull();
+      expect(seen.views.at(-1)?.motionHidden).toBe(false);
+      // The frame was drawn from the bitmap where one could be made, else from the decoded image.
+      expect(frameSupport.drawn).toHaveLength(1);
+      if (bitmap) {
+        expect(frameSupport.drawn[0]).toBe(frameSupport.bitmaps[0]);
+        // The decoded image no longer holds the URL.
+        expect(frameSupport.decoded[0]?.getAttribute('src')).toBeNull();
+      } else expect(frameSupport.drawn[0]).toBe(frameSupport.decoded[0]);
+      for (const view of seen.views) expect(strings(view).filter((s) => s.startsWith('blob:'))).toEqual([]);
+      const canvas = document.querySelector('canvas') as HTMLCanvasElement;
+      expect(canvas.getAttribute('src')).toBeNull();
+      expect(canvas.outerHTML).not.toContain('blob:');
+      expect(canvas.getAttribute('aria-label')).toBe('Loop');
+    });
+  }
+
+  it('the walker does find a URL held by an element prop (so the tests above can fail)', () => {
+    const image = new Image();
+    image.src = BLOB;
+    expect(strings({ props: { image } })).toContain(BLOB);
   });
 });
 
@@ -157,6 +239,33 @@ describe('animated pictures and reduced motion', () => {
     const seen = capture<PodImageView>();
     render(<PodImage loader={fakeLoader('image/png').loader} address={mintPodMediaAddress('https://pod.example/t.png')} alt="" reducedMotion="respect">{seen.render}</PodImage>);
     await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBe(true));
+  });
+
+  it('a URL revoked or purged during the check ends hidden, with no unhandled rejection', async () => {
+    reducedMotion(true);
+    frameSupport = stubFrameSupport({ decode: () => Promise.reject(new DOMException('revoked', 'EncodingError')) });
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
+    const seen = capture<PodImageView>();
+    render(<PodImage loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/t.gif')} alt="" reducedMotion="respect">{seen.render}</PodImage>);
+    await waitFor(() => expect(seen.views.at(-1)?.motionHidden).toBeTruthy());
+    expect(seen.views.at(-1)?.media).toBeNull();
+    expect(frameSupport.decoded[0]?.getAttribute('src')).toBeNull();
+  });
+
+  it('stops the check on unmount: the fetch is aborted and no decode starts', async () => {
+    reducedMotion(true);
+    frameSupport = stubFrameSupport();
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+    }));
+    const view = render(<PodImage loader={fakeLoader('image/gif').loader} address={mintPodMediaAddress('https://pod.example/t.gif')} alt="" reducedMotion="respect" />);
+    await waitFor(() => expect(signal).toBeDefined());
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(frameSupport.decoded).toEqual([]);
   });
 
   it('a viewer image (no reducedMotion) plays whatever the system setting', async () => {

@@ -123,7 +123,7 @@ export function PodImage({
   if (status === 'ready') {
     if (motion.state === 'checking' || source === null) status = 'loading';
     else if (motion.state === 'play') media = <PodImg source={source} alt={alt} className={className} />;
-    else if (motion.state === 'frame') media = <StillFrame image={motion.image} alt={alt} className={className} />;
+    else if (motion.state === 'frame') media = <StillFrame frame={motion.frame} alt={alt} className={className} />;
   }
   const errorCode = loaded.status === 'over-budget' ? 'over-budget' : loaded.status === 'error' ? (loaded.error?.code ?? 'failed') : undefined;
   return <>{children({ status, errorCode, retry: loaded.retry, media, motionHidden: status === 'ready' && motion.state === 'hidden' })}</>;
@@ -164,38 +164,53 @@ export function PodOriginal({
   return <>{children({ status, errorCode, retry: original.retry, media, kind })}</>;
 }
 
-/** The first frame of an animation, drawn once. No URL is kept on the element. */
-function StillFrame({ image, alt, className }: { image: HTMLImageElement; alt: string; className?: string }) {
+/**
+ * A decoded first frame behind an opaque token. The drawable (an `ImageBitmap`, which carries no
+ * URL, or where that cannot be made the decoded `HTMLImageElement`, whose `src` IS the URL) sits
+ * in a module-private map, so neither reaches the caller through the element's props.
+ */
+interface SealedFrame {
+  readonly frame: true;
+}
+const sealedFrames = new WeakMap<SealedFrame, { readonly drawable: CanvasImageSource; readonly width: number; readonly height: number }>();
+
+/** The first frame of an animation, drawn once. No URL is kept on the element or in its props. */
+function StillFrame({ frame, alt, className }: { frame: SealedFrame; alt: string; className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const node = canvas.current;
-    if (!node) return;
-    node.width = image.naturalWidth;
-    node.height = image.naturalHeight;
-    node.getContext('2d')?.drawImage(image, 0, 0);
-  }, [image]);
+    const sealed = sealedFrames.get(frame);
+    if (!node || !sealed) return;
+    node.width = sealed.width;
+    node.height = sealed.height;
+    node.getContext('2d')?.drawImage(sealed.drawable, 0, 0);
+  }, [frame]);
   return <canvas ref={canvas} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} {...noDrag} className={className} data-pod-still-frame />;
 }
 
-type Motion = { state: 'none' } | { state: 'checking' } | { state: 'play' } | { state: 'frame'; image: HTMLImageElement } | { state: 'hidden' };
+type Motion = { state: 'none' } | { state: 'checking' } | { state: 'play' } | { state: 'frame'; frame: SealedFrame } | { state: 'hidden' };
 
-/** Without reduced motion every picture plays; with it, an animation becomes a still frame or nothing. */
+/**
+ * Without reduced motion every picture plays; with it, an animation becomes a still frame or
+ * nothing. The check stops (its `fetch` aborted, no decode started) once the URL changes, reduced
+ * motion is turned off or the component unmounts.
+ */
 function useMotionCheck(url: string | undefined, reduce: boolean): Motion {
   const [checked, setChecked] = useState<{ url: string; motion: Motion } | null>(null);
   useEffect(() => {
     if (url === undefined || !reduce) return;
-    let live = true;
+    const abort = new AbortController();
     void (async () => {
-      const prefix = await readPrefix(url);
+      const prefix = await readPrefix(url, abort.signal);
+      if (abort.signal.aborted) return;
       // Unreadable bytes are treated like an animation: no motion is shown when it is not known.
       const animation = prefix ? detectAnimation(prefix) : 'unknown';
-      if (animation === 'still') return live && setChecked({ url, motion: { state: 'play' } });
-      const image = await firstFrame(url);
-      if (live) setChecked({ url, motion: image ? { state: 'frame', image } : { state: 'hidden' } });
+      if (animation === 'still') return setChecked({ url, motion: { state: 'play' } });
+      const frame = await firstFrame(url, abort.signal);
+      if (abort.signal.aborted) return;
+      setChecked({ url, motion: frame ? { state: 'frame', frame } : { state: 'hidden' } });
     })();
-    return () => {
-      live = false;
-    };
+    return () => abort.abort();
   }, [url, reduce]);
   if (url === undefined) return { state: 'none' };
   if (!reduce) return { state: 'play' };
@@ -203,9 +218,9 @@ function useMotionCheck(url: string | undefined, reduce: boolean): Motion {
 }
 
 /** The first bytes of a `blob:` URL the loader holds (same origin; `connect-src` admits `blob:`). */
-async function readPrefix(url: string): Promise<Uint8Array | null> {
+async function readPrefix(url: string, signal: AbortSignal): Promise<Uint8Array | null> {
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, { signal });
     const reader = response.body?.getReader();
     if (!reader) return new Uint8Array(await response.arrayBuffer()).subarray(0, ANIMATION_PREFIX_BYTES);
     const chunks: Uint8Array[] = [];
@@ -231,30 +246,51 @@ async function readPrefix(url: string): Promise<Uint8Array | null> {
   }
 }
 
-/** The decoded picture, for one canvas draw; null where decoding or a 2D canvas is not available. */
-async function firstFrame(url: string): Promise<HTMLImageElement | null> {
+/**
+ * The decoded picture, sealed for one canvas draw; null where decoding or a 2D canvas is not
+ * available, the URL no longer decodes (revoked or purged), or the check was stopped. Where the
+ * webview can make an `ImageBitmap`, the frame is kept as that and the image's `src` is cleared,
+ * so nothing that holds the frame holds the URL.
+ */
+async function firstFrame(url: string, signal: AbortSignal): Promise<SealedFrame | null> {
   if (typeof HTMLImageElement === 'undefined' || typeof HTMLImageElement.prototype.decode !== 'function') return null;
   if (typeof HTMLCanvasElement === 'undefined' || !hasCanvas2d()) return null;
   const image = new Image();
+  const forget = () => image.removeAttribute('src');
   image.src = url;
   try {
     await image.decode();
-    return image;
   } catch {
+    forget();
     return null;
   }
-}
-
-let canvas2d: boolean | undefined;
-function hasCanvas2d(): boolean {
-  if (canvas2d === undefined) {
+  if (signal.aborted) return forget(), null;
+  let sealed: { drawable: CanvasImageSource; width: number; height: number } = { drawable: image, width: image.naturalWidth, height: image.naturalHeight };
+  if (typeof createImageBitmap === 'function') {
     try {
-      canvas2d = document.createElement('canvas').getContext('2d') !== null;
+      const bitmap = await createImageBitmap(image);
+      sealed = { drawable: bitmap, width: bitmap.width, height: bitmap.height };
+      forget();
     } catch {
-      canvas2d = false;
+      // Keep the decoded image itself; it stays sealed in the module map.
     }
   }
-  return canvas2d;
+  if (signal.aborted) {
+    if (sealed.drawable !== image) (sealed.drawable as ImageBitmap).close?.();
+    forget();
+    return null;
+  }
+  const token = Object.freeze({}) as SealedFrame;
+  sealedFrames.set(token, sealed);
+  return token;
+}
+
+function hasCanvas2d(): boolean {
+  try {
+    return document.createElement('canvas').getContext('2d') !== null;
+  } catch {
+    return false;
+  }
 }
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
