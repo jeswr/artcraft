@@ -334,6 +334,22 @@ describe('BoardPodState with the board copier', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('announces a stale Replace and clears the message on the next choice', async () => {
+    const fake = fakeView({});
+    const retry = vi.fn().mockResolvedValueOnce('conflict-changed').mockResolvedValue(undefined);
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    const replace = screen.getByRole('button', { name: 'Replace pod copy' });
+    await act(async () => { fireEvent.click(replace); });
+    // Rechecking a conflict without validators temporarily removes the action.
+    act(() => boards.set({ kind: 'saving' }));
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    expect(screen.getByRole('alert').textContent).toBe('The pod copy changed again. Check it, then choose Replace again.');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
     const fake = fakeView({});
     const confirmDelete = vi.fn();

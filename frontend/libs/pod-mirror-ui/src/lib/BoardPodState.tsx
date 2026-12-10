@@ -96,7 +96,7 @@ export function describeBoardCopy(
     case 'refused':
       return {
         short: 'Board not copied to pod',
-        sentence: 'This board is not copied to your pod because a text, a link or the canvas contains an ArtCraft media address. Remove the address to copy the board; nothing else is changed.',
+        sentence: 'This board contains an ArtCraft media address or another hosted address ArtCraft excludes from pod copies. Remove the address to copy the board to your pod.',
         problem: true,
         saved: false,
         action: null,
@@ -174,8 +174,8 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
   return (
     <span className="flex items-center gap-1">
       <Explained short={short} label={label} Icon={Icon} />
-      {board.action && boards && boardId && (
-        <BoardAction key={JSON.stringify([boardId, board.action])} action={board.action} boards={boards} boardId={boardId} />
+      {!board.saved && boards && boardId && (
+        <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} />
       )}
     </span>
   );
@@ -238,19 +238,21 @@ export function BoardDeleteConflicts() {
 }
 
 function BoardAction({ action, boards, boardId }: {
-  action: Exclude<BoardCopyAction, null>;
+  action: BoardCopyAction;
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  if (action === 'assign' && !boards.assign) return null;
+  const [error, setError] = useState<{ action: BoardCopyAction; message: string }>();
+  if (!action || (action === 'assign' && !boards.assign)) return null;
   const run = async () => {
     if (action === 'assign') return boards.assign?.(boardId);
-    setFailed(false);
+    setError(undefined);
     try {
-      await boards.retry(boardId, action);
+      if (await boards.retry(boardId, action) === 'conflict-changed') {
+        setError({ action, message: 'The pod copy changed again. Check it, then choose Replace again.' });
+      }
     } catch {
-      setFailed(true);
+      setError({ action, message: RECORD_ERROR });
     }
   };
   return (
@@ -263,7 +265,7 @@ function BoardAction({ action, boards, boardId }: {
       >
         {action === 'assign' ? 'Copy to my pod' : action === 'replace' ? 'Replace pod copy' : 'Retry'}
       </button>
-      {failed && <span role="alert">{RECORD_ERROR}</span>}
+      {error?.action === action && <span role="alert">{error.message}</span>}
     </>
   );
 }

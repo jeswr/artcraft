@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash } from './board-content.js';
+import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash, matchesBoardDescription } from './board-content.js';
 import type { BoardAccount, BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
 import { backoffDelay } from './mirror.js';
 import type { ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
@@ -189,14 +189,25 @@ export class BoardMirror {
   }
 
   /** The person's retry: clears a failure or a pause and writes now. A conflict requires an explicit Replace. */
-  async retry(boardId: string, action: 'retry' | 'replace' = 'retry'): Promise<void> {
+  async retry(boardId: string, action: 'retry' | 'replace' = 'retry'): Promise<void | 'conflict-changed'> {
     const state = this.states.get(boardId);
     const conflict = state?.kind === 'failed' && state.reason === 'conflict' ? this.writeConflicts.get(boardId) : undefined;
+    let staleChoice = false;
     if (conflict) {
       if (action === 'retry') return;
-      await this.o.journal.resolveConflict(conflict, 'replace');
+      const { applied, current } = await this.o.journal.resolveConflict(conflict, 'replace');
+      if (!applied) {
+        if (current?.state === 'active' && current.ownerId === this.o.account.ownerId && current.lastError === 'conflict' && current.conflictVersion) {
+          this.writeConflicts.set(boardId, current);
+          return 'conflict-changed';
+        }
+        // The row disappeared, was resolved elsewhere, or predates recorded validators.
+        // Recheck normally. This click did not grant permission to overwrite.
+        this.writeConflicts.delete(boardId);
+        staleChoice = true;
+      }
     } else if (action === 'replace') {
-      return;
+      return 'conflict-changed';
     } else if (this.store) {
       await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, {
         attempts: 0, nextAttemptAt: undefined,
@@ -210,6 +221,7 @@ export class BoardMirror {
     this.changed();
     if (!this.store) void this.prepare();
     this.pump();
+    if (staleChoice) return 'conflict-changed';
   }
 
   /**
@@ -481,9 +493,19 @@ export class BoardMirror {
       const hash = await jsonHash(JSON.stringify(current.value.content));
       // Recovering a delete never adopts a newly observed validator for a confirmed copy.
       // Only a recognisable interrupted put can advance that pairing.
-      if (!row.conflictVersion && (hash === row.writingJsonHash || (row.state === 'active' && hash === row.writtenJsonHash))) {
+      const inFlight = hash === row.writingJsonHash;
+      const ownJson = inFlight || (row.state === 'active' && hash === row.writtenJsonHash);
+      const complete = ownJson && matchesBoardDescription(current.value.content, current.value.description);
+      // A skipped rollback can leave our new JSON with the unchanged, previously checked description.
+      const torn = rollbackSkipped && inFlight && current.value.version.descriptionEtag === row.version?.descriptionEtag;
+      const replaced = row.confirmed === 'replace' && inFlight && complete;
+      if (replaced || (!row.conflictVersion && (complete || torn))) {
         patch.version = current.value.version;
         patch.writtenJsonHash = hash;
+        if (replaced) {
+          patch.conflictVersion = undefined;
+          patch.confirmed = undefined;
+        }
       }
       if (rollbackSkipped && row.state === 'active') {
         this.due.delete(row.boardId);
@@ -641,12 +663,13 @@ export class BoardMirror {
         const remote = await store.docs.get(copyId, signal);
         if (remote.ok) {
           const hash = await jsonHash(JSON.stringify(remote.value.content));
-          if (replacing || retried || (hash !== writing.writtenJsonHash && hash !== writing.writingJsonHash)) {
+          const ownJson = hash === writing.writtenJsonHash || hash === writing.writingJsonHash;
+          if (replacing || retried || !ownJson || !matchesBoardDescription(remote.value.content, remote.value.description)) {
             return this.writeFailed(writing, result.error, signal, remote.value.version);
           }
         } else {
           if (remote.error.kind !== 'not-found') return this.writeFailed(writing, remote.error, signal);
-          if (replacing || retried) break;
+          if (retried) break;
         }
         // Retry once for our own write or a missing copy. A create will fail if a copy reappears.
         retried = true;
@@ -736,7 +759,7 @@ export class BoardMirror {
   private async resolveDeleteConflict(boardId: string, copyId: string, choice: 'delete' | 'keep'): Promise<void> {
     const row = this.deletes.get(boardId);
     if (row?.copyId !== copyId || row.lastError !== 'conflict') return;
-    const current = await this.o.journal.resolveConflict(row, choice);
+    const { current } = await this.o.journal.resolveConflict(row, choice);
     if (this.deletes.get(boardId)?.copyId !== copyId) return;
     if (current?.state === 'deleting' && current.ownerId === this.o.account.ownerId) this.deletes.set(boardId, current);
     else this.deletes.delete(boardId);

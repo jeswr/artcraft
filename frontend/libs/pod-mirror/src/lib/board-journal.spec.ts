@@ -18,9 +18,9 @@ describe('the durable board journal', () => {
     await journal.create(seen);
     const current = await journal.patch(row.webId, row.storageRoot, row.boardId, { conflictVersion: later });
     if (!current) throw new Error('missing board');
-    await journal.resolveConflict(seen, 'replace');
+    expect(await journal.resolveConflict(seen, 'replace')).toMatchObject({ applied: false, current: { conflictVersion: later } });
     expect(await journal.get(row.webId, row.storageRoot, row.boardId)).toMatchObject({ lastError: 'conflict' });
-    await journal.resolveConflict(current, 'replace');
+    expect(await journal.resolveConflict(current, 'replace')).toMatchObject({ applied: true });
     journal.close();
 
     const reopened = await openBoardJournal({ indexedDB });

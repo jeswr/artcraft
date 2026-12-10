@@ -20,7 +20,7 @@ export interface BoardCopyView {
   summary(): BoardMirrorSummary;
   subscribe(listener: () => void): () => void;
   /** Only the Replace action authorizes overwriting the version that prompted it. */
-  retry(boardId: string, action: 'retry' | 'replace'): Promise<void>;
+  retry(boardId: string, action: 'retry' | 'replace'): Promise<void | 'conflict-changed'>;
   keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */

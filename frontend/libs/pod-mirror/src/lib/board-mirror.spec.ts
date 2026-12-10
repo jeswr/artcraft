@@ -183,6 +183,95 @@ describe('BoardMirror', () => {
     expect(after.ok && after.value.description.name).toBe('Local edit');
   });
 
+  it.each([false, true])('recovers a landed Replace after restart (later pod rename: %s)', async (renamed) => {
+    const h = await conflictingBoard();
+    const put = h.store.put.bind(h.store);
+    vi.spyOn(h.store, 'put').mockImplementationOnce(async (input) => {
+      expect((await put(input)).ok).toBe(true);
+      return { ok: false, error: { kind: 'offline', reason: 'storage' } };
+    });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    await h.mirror.stop();
+    const { copyId } = h.journal.rows()[0]!;
+    if (renamed) {
+      const landed = await h.docs.get(copyId);
+      if (!landed.ok) throw new Error(landed.error.reason);
+      expect((await h.docs.put({ localId: copyId, name: 'Renamed on pod', json: JSON.stringify(landed.value.content),
+        hasPart: [], dateCreated: new Date(), dateModified: new Date(), ifMatch: landed.value.version })).ok).toBe(true);
+    }
+    h.source.set(board('b1', { name: 'After restart' }));
+    await (await h.restart()).start();
+    if (renamed) {
+      expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+      expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Renamed on pod' } } });
+      return;
+    }
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'After restart' } } });
+    expect(h.journal.rows()[0]!.confirmed).toBeUndefined();
+    expect(h.journal.rows()[0]!.conflictVersion).toBeUndefined();
+  });
+
+  it.each([false, true])('uses a create-only put when the Replace target disappears (reappears: %s)', async (reappears) => {
+    const h = await conflictingBoard();
+    const { copyId } = h.journal.rows()[0]!;
+    expect((await h.docs.delete(copyId, {})).ok).toBe(true);
+    const put = h.store.put.bind(h.store);
+    const attempts = vi.spyOn(h.store, 'put').mockImplementation(async (input) => {
+      if (reappears && !input.ifMatch) {
+        expect((await h.docs.put({ ...input, name: 'Reappeared' })).ok).toBe(true);
+      }
+      return put(input);
+    });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(attempts.mock.calls.map(([input]) => input.ifMatch)).toEqual([expect.any(Object), undefined]);
+    expect(h.mirror.stateOf('b1')).toEqual(reappears ? { kind: 'failed', reason: 'conflict' } : { kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: reappears ? 'Reappeared' : 'Local replacement' } } });
+  });
+
+  it.each([true, false])('refreshes a stale Replace choice before accepting a second click (recorded validators: %s)', async (recorded) => {
+    const h = await conflictingBoard();
+    const { copyId, conflictVersion } = h.journal.rows()[0]!;
+    const changed = await h.docs.put({ localId: copyId, name: 'Changed again', hasPart: [], json: '{}',
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: conflictVersion });
+    if (!changed.ok) throw new Error(changed.error.reason);
+    // Another window revised the conflict. Older records may be missing the validators.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { conflictVersion: recorded ? changed.value.version : undefined });
+    await expect(h.mirror.retry('b1', 'replace')).resolves.toBe('conflict-changed');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Changed again' } } });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local replacement' } } });
+  });
+
+  it.each(['name', 'hasPart'])('preserves a description-only edit to %s until Replace', async (field) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    const got = await h.docs.get(copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    const description = {
+      name: field === 'name' ? 'Pod title' : 'Colour studies',
+      hasPart: field === 'hasPart' ? [`${ROOT}member#it`] : [],
+    };
+    expect((await h.docs.put({ localId: copyId, ...description, json: JSON.stringify(got.value.content),
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: got.value.version })).ok).toBe(true);
+    h.source.set(board('b1', { name: 'Local edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    const preserved = await h.docs.get(copyId);
+    if (!preserved.ok) throw new Error(preserved.error.reason);
+    expect(preserved.value.description.name).toBe(description.name);
+    expect(preserved.value.description.hasPart ?? []).toEqual(description.hasPart);
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local edit' } } });
+  });
+
   it('retains Replace permission when copying pauses just before the put', async () => {
     const h = await harness();
     h.source.set(board('b1'));
@@ -602,6 +691,17 @@ describe('BoardMirror', () => {
 });
 
 // ---- helpers ---------------------------------------------------------------------------
+
+async function conflictingBoard() {
+  const h = await harness();
+  h.source.set(board('b1'));
+  await h.start();
+  await foreignEdit(h);
+  h.source.set(board('b1', { name: 'Local replacement' }));
+  await h.settle(DEBOUNCE);
+  expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+  return h;
+}
 
 async function foreignEdit(h: Awaited<ReturnType<typeof harness>>) {
   const row = h.journal.rows()[0]!;

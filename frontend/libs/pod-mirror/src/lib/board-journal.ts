@@ -78,7 +78,7 @@ export interface BoardJournal {
   markDeleting(boardId: string, ownerId: string, at: number, boardName?: string): Promise<number>;
   copyStatus(boardId: string, ownerId: string): Promise<BoardCopyRecordStatus>;
   /** Applies the choice only while this particular copy still has the matching conflict. */
-  resolveConflict(row: BoardRecord, choice: ConflictChoice): Promise<BoardRecord | undefined>;
+  resolveConflict(row: BoardRecord, choice: ConflictChoice): Promise<{ applied: boolean; current: BoardRecord | undefined }>;
   /** Wakes an idle copier when another connection records a board delete. */
   onExternalDelete?(listener: () => void): () => void;
   /** Called once if the connection closes under it (another window upgraded the database). */
@@ -333,12 +333,12 @@ export async function openBoardJournal(options: OpenBoardJournalOptions & { exis
       const key = keyOf(row.webId, row.storageRoot, row.boardId);
       const current = readRecord(await request(store.get(key)));
       const next = applyChoice(current, row, choice);
-      if (next === current) return current;
+      if (next === current) return { applied: false, current };
       if (next) store.put(next);
       else store.delete(key);
       await done(t);
       notifyChange();
-      return next;
+      return { applied: true, current: next };
     },
     async markDeleting(boardId, ownerId, at, boardName) {
       const t = tx('readwrite', [BOARDS, DELETED]);
@@ -412,9 +412,10 @@ export function createMemoryBoardJournal(): BoardJournal & { failWrites: boolean
       const key = k(row.webId, row.storageRoot, row.boardId);
       const current = rows.get(key);
       const next = applyChoice(current, row, choice);
+      if (next === current) return { applied: false, current };
       if (next) rows.set(key, next);
       else rows.delete(key);
-      return next;
+      return { applied: true, current: next };
     },
     async markDeleting(boardId: string, ownerId: string, at: number, boardName?: string) {
       journal.guard();
