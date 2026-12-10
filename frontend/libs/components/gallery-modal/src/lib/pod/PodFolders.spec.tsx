@@ -81,6 +81,28 @@ describe("the My pod panel: folders", () => {
     expect(announcement()).toBe("2026, May: Nothing in this folder");
   });
 
+  it("keeps focus in the panel when a month's first page has nothing showable, and moves it to the first item once one arrives", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pod = folderPod(new Map([[JUNE.ref, [page([], "june-2", 3), page([asset(9)])]]]));
+    const listFolder = pod.source.listFolder.getMockImplementation()!;
+    pod.source.listFolder.mockImplementation(async (ref, options) => {
+      if (options.cursor === "june-2") await held;
+      return listFolder(ref, options);
+    });
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    // The first page held nothing showable and more is coming: focus waits on the spinner, not the page.
+    await waitFor(() => expect(document.activeElement?.hasAttribute("data-pod-focus-provisional")).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+    release();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 9" })));
+  });
+
   it("says to sign in again when the session has ended inside a folder, with focus on the message", async () => {
     const user = userEvent.setup();
     mount(folderPod(new Map([[JUNE.ref, [{ ok: false, error: "sign-in" }]]])));

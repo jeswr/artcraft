@@ -95,10 +95,12 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   }, []);
   useEffect(() => {
     if (!focusPending.current || state.status === "loading") return;
-    focusPending.current = false;
     const node = scrollRef.current;
     const target = node?.querySelector<HTMLElement>("[data-pod-folder], [data-pod-tile] > button, [data-pod-focus-target]");
-    target?.focus();
+    if (!target) return; // nothing to focus yet: keep waiting rather than leave focus on the page
+    target.focus();
+    // The spinner of a first page with nothing showable holds focus only until the next page arrives.
+    if (!target.hasAttribute("data-pod-focus-provisional")) focusPending.current = false;
   }, [state]);
 
   const ready = state.status === "ready" ? state : null;
@@ -234,8 +236,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
         {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
         {ready && ready.items.length === 0 && ready.hasMore && (
-          <div className="flex justify-center py-12">
+          <div className="flex justify-center py-12 outline-none" tabIndex={-1} data-pod-focus-target data-pod-focus-provisional>
             <LoadingSpinner className="h-8 w-8" />
+            <span className="sr-only">Loading more items</span>
           </div>
         )}
         {ready && ready.items.length === 0 && !ready.hasMore && ready.folders.length === 0 && (
