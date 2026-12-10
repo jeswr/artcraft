@@ -159,28 +159,49 @@ fn is_unsafe(c: char) -> bool {
 
 /// Writes to a temporary file beside the target and renames it into place, so a failed write leaves
 /// neither a partial file nor a damaged earlier one.
+///
+/// The temporary file is always a NEW file (`create_new`: never an existing file or a symlink, which
+/// would be truncated or written through), with a random name retried on a collision, so two saves
+/// to the same place never share one. The rename replaces the chosen file (or a symlink there) with a
+/// regular file and does not keep its permissions, extended attributes or hard links: the person
+/// confirmed replacing it in the dialog.
 fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-  let partial = partial_path(path)?;
+  write_replacing_with(path, bytes, rand::random::<u32>)
+}
+
+/// How many random temporary names are tried before giving up.
+const PARTIAL_ATTEMPTS: usize = 16;
+
+fn write_replacing_with(path: &Path, bytes: &[u8], mut suffix: impl FnMut() -> u32) -> io::Result<()> {
+  let (partial, mut file) = create_partial(path, &mut suffix)?;
   let result = (|| {
-    let mut file = fs::File::create(&partial)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
     fs::rename(&partial, path)
   })();
   if result.is_err() {
+    // Only the file this call created is removed.
     let _ = fs::remove_file(&partial);
   }
   result
 }
 
-/// A short temporary name beside the target whose length does not grow with the target's, so any
-/// name the person chose that the file system accepts also leaves room for the temporary file.
-fn partial_path(path: &Path) -> io::Result<PathBuf> {
+/// Creates a short temporary name beside the target whose length does not grow with the target's, so
+/// any name the person chose that the file system accepts also leaves room for the temporary file.
+fn create_partial(path: &Path, suffix: &mut impl FnMut() -> u32) -> io::Result<(PathBuf, fs::File)> {
   if path.file_name().is_none() {
     return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
   }
-  Ok(path.with_file_name(format!(".artcraft-{:08x}.partial", rand::random::<u32>())))
+  for _ in 0..PARTIAL_ATTEMPTS {
+    let partial = path.with_file_name(format!(".artcraft-{:08x}.partial", suffix()));
+    match fs::OpenOptions::new().write(true).create_new(true).open(&partial) {
+      Ok(file) => return Ok((partial, file)),
+      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+      Err(error) => return Err(error),
+    }
+  }
+  Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary name"))
 }
 
 #[cfg(test)]
@@ -256,6 +277,36 @@ mod tests {
     write_replacing(&target, b"bytes").unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"bytes");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn never_writes_through_or_over_an_existing_temporary_name() {
+    let dir = scratch_dir("existing-partial");
+    let outside = scratch_dir("existing-partial-outside").join("victim");
+    fs::write(&outside, b"keep me").unwrap();
+    // The first two names are taken: one by a symlink to a file elsewhere, one by a regular file.
+    std::os::unix::fs::symlink(&outside, dir.join(".artcraft-00000001.partial")).unwrap();
+    fs::write(dir.join(".artcraft-00000002.partial"), b"someone else's").unwrap();
+    let mut next = [1u32, 2, 3].into_iter();
+    let target = dir.join("out.png");
+    write_replacing_with(&target, b"new bytes", || next.next().unwrap()).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new bytes");
+    assert_eq!(fs::read(&outside).unwrap(), b"keep me");
+    assert_eq!(fs::read(dir.join(".artcraft-00000002.partial")).unwrap(), b"someone else's");
+    assert!(!dir.join(".artcraft-00000003.partial").exists());
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(outside.parent().unwrap()).unwrap();
+  }
+
+  #[test]
+  fn gives_up_when_every_temporary_name_is_taken() {
+    let dir = scratch_dir("all-taken");
+    fs::write(dir.join(".artcraft-00000007.partial"), b"x").unwrap();
+    let error = write_replacing_with(&dir.join("out.png"), b"new", || 7).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert!(!dir.join("out.png").exists());
     fs::remove_dir_all(&dir).unwrap();
   }
 
