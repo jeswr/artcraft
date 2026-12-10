@@ -1,9 +1,60 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>ArtCraft Solid test build</title><meta name="robots" content="noindex"></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ArtCraft with Solid pods (test build)</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1b1b1f; --bg:#fbfbfd; --muted:#5b5b66; --accent:#3b5bdb; --card:#ffffff; --line:#e3e3ea; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#ececf1; --bg:#121216; --muted:#a3a3b2; --accent:#8ea2ff; --card:#1b1b21; --line:#2c2c35; } }
+  body { margin:0; font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  h1 { font-size: 2rem; line-height:1.2; margin:0 0 .5rem; }
+  .lede { color: var(--muted); font-size: 1.1rem; margin: 0 0 2rem; }
+  .download { display:inline-block; background:var(--accent); color:#fff; padding:.8rem 1.3rem; border-radius:.6rem; text-decoration:none; font-weight:600; }
+  @media (prefers-color-scheme: dark) { .download { color:#0e0e12; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:.8rem; padding:1.25rem 1.5rem; margin:1.5rem 0; }
+  h2 { font-size:1.15rem; margin:0 0 .5rem; }
+  ul { padding-left:1.2rem; margin:.25rem 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:.92em; overflow-wrap:anywhere; }
+  a { color: var(--accent); }
+  .small { color:var(--muted); font-size:.9rem; }
+</style>
+</head>
 <body>
-<h1>ArtCraft Solid test build</h1>
-<p>This page hosts the Solid-OIDC Client Identifier Document for an unofficial test build of ArtCraft with Solid pod support, built from <a href="https://github.com/jeswr/artcraft/tree/solid/integration">jeswr/artcraft solid/integration</a>.</p>
-<p><a href="artcraft-client-id.jsonld">artcraft-client-id.jsonld</a></p>
+<main>
+  <h1>ArtCraft with Solid pods</h1>
+  <p class="lede">An unofficial test build of the ArtCraft desktop app that keeps a copy of your creations in your own Solid pod.</p>
+
+  <p><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-test-2026-12-10/ArtCraft-Solid-0.42.1-2d38f5b-x86_64.AppImage">Download for Linux (x86_64, AppImage)</a></p>
+  <p class="small">All files and notes: <a href="https://github.com/jeswr/artcraft/releases/tag/solid-test-2026-12-10">release page</a>. SHA-256 <code>f188474b655fec14e43b0e625ec328f7ca9145ca6914df32f661bae1301fa6df</code></p>
+
+  <div class="card">
+    <h2>What it does</h2>
+    <ul>
+      <li>Sign in to your Solid pod from the app, through your system browser.</li>
+      <li>Copy every image, video and 3D item in your ArtCraft library to your pod.</li>
+      <li>Browse "My pod" by year and month, including animations and 3D files.</li>
+      <li>Save a pod item to disk, or add it to your ArtCraft library.</li>
+      <li>Copy mood boards to your pod.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Run it</h2>
+    <ul>
+      <li>Download the AppImage, then run <code>chmod +x ArtCraft-Solid-*.AppImage</code> and open it.</li>
+      <li>Choose "Enter Solid pod mode" to connect a pod. That also registers the sign-in link handler.</li>
+      <li>You still need an ArtCraft account for the hosted library.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Status</h2>
+    <p>This is a test build. It has only had a launch test so far, and there are no macOS or Windows builds yet. Source: <a href="https://github.com/jeswr/artcraft/tree/solid/integration">jeswr/artcraft, branch solid/integration</a>.</p>
+    <p class="small">Solid sign-in identity document: <a href="artcraft-client-id.jsonld">artcraft-client-id.jsonld</a></p>
+  </div>
+</main>
 </body>
 </html>
