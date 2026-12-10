@@ -2,7 +2,7 @@ import { createMediaLoader } from "@jeswr/pod-media-loader";
 import { createMemoryJournal } from "@jeswr/pod-media-store";
 import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient, type StorageClient } from "@jeswr/storage-client";
-import { createPodLibrarySource, MAX_MOUNTED_TILES, PodLibraryOpenError, type PodLibrary, type PodLibrarySource } from "@storyteller/pod-gallery";
+import { createPodLibrarySource, MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES, PodLibraryOpenError, type PodLibrary, type PodLibrarySource } from "@storyteller/pod-gallery";
 import { DEFAULT_MAX_BYTES, openCreativeAssetStore } from "@storyteller/pod-mirror";
 import { profileDocumentOf } from "./mirror-store";
 
@@ -56,6 +56,20 @@ export const IMPORT_LIMITS = {
   budgetWaitMs: 30_000,
 } as const;
 
+/**
+ * Limits for reading one whole file to save it to the person's computer: the save cap, one read at a
+ * time, nothing kept after the read (`savePodOriginal` drops the entry).
+ */
+export const SAVE_LIMITS = {
+  maxBytes: POD_SAVE_MAX_BYTES,
+  maxTotalBytes: POD_SAVE_MAX_BYTES * 2,
+  maxEntries: 2,
+  assumedBytes: 1024 * 1024,
+  maxPixels: 64_000_000,
+  maxConcurrent: 1,
+  budgetWaitMs: 30_000,
+} as const;
+
 type ClientParts = Awaited<ReturnType<typeof createPodClient>>;
 
 /** What the session can say about itself, shared by the fetch wrapper and the source wrapper. */
@@ -76,8 +90,9 @@ export interface OpenLibraryDeps {
 }
 
 /**
- * Builds the pod library for viewing: the media store for listing and two media loaders (small
- * thumbnails for the grid, originals for the viewer) over one storage client. Read only by
+ * Builds the pod library for viewing: the media store for listing and the media loaders (small
+ * thumbnails for the grid, originals for the viewer, and whole-file reads for an import and for a
+ * save to the computer) over one storage client. Read only by
  * construction: the store is wrapped by a source that has no write method, its delete journal is
  * in memory and never read, and its exposure probe answers "unknown", which makes any write the
  * store might be asked to do refuse. Container listings are cached for the life of the library
@@ -100,9 +115,11 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
   const tileLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...TILE_LIMITS, allow: [...TILE_LIMITS.allow] });
   const viewerLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...VIEWER_LIMITS });
   const importLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...IMPORT_LIMITS });
+  const saveLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...SAVE_LIMITS });
   return {
     source: sessionAware(createPodLibrarySource(store), problem),
     importLoader,
+    saveLoader,
     sessionEnded: () => problem.rejected,
     tileLoader,
     viewerLoader,

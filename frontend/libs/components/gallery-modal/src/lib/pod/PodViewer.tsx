@@ -1,9 +1,10 @@
-import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
+import { type PodAsset, type PodLibrary, usePodDiskSaver } from "@storyteller/pod-gallery";
 import { usePodMedia, usePodOriginal } from "@storyteller/pod-gallery/media";
 import { usePodImport } from "@storyteller/pod-relay";
 import { BoxIcon, ImageOffIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PodImportAction } from "./PodImportAction";
+import { PodSaveAction } from "./PodSaveAction";
 import { assetLabel, noDrag } from "./PodTile";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
 
@@ -25,7 +26,11 @@ function keepFocusInside(event: globalThis.KeyboardEvent, root: HTMLElement | nu
   }
 }
 
-/** The actions the ArtCraft library offers that a pod item cannot have yet, each turned off with the reason. */
+/**
+ * The actions the ArtCraft library offers that a pod item cannot have yet, each turned off with the reason.
+ * Sharing and copying a link are not in this list on purpose: a pod item has no hosted page to link to, so
+ * those are not offered at all, not even turned off.
+ */
 const DISABLED_ACTIONS = ["Use in a generation", "Add to a scene or board", "Delete"] as const;
 
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -59,6 +64,8 @@ export function PodViewer({
   const [detail, setDetail] = useState(asset);
   // An upload ended by closing this view is spoken through the panel's live region, which outlives it.
   const importer = usePodImport(detail, onImported, announce);
+  // Offered only when the app can save files and the library has a loader for whole files.
+  const saver = usePodDiskSaver();
   // Escape answers a question being asked ("no") before it closes the view.
   const importerRef = useRef(importer);
   importerRef.current = importer;
@@ -130,6 +137,7 @@ export function PodViewer({
           {VIEW_ONLY_NOTE}
         </p>
         {importer.available && <PodImportAction importer={importer} announce={announce} />}
+        {saver && library.saveLoader && <PodSaveAction library={library} asset={detail} saver={saver} announce={announce} />}
         <div className="flex flex-col gap-2">
           {DISABLED_ACTIONS.map((action) => (
             // aria-disabled, not disabled: still reachable by keyboard, so the reason is too.

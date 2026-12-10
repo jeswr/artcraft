@@ -11,8 +11,8 @@ vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }
 vi.mock("@jeswr/pod-media-loader", () => ({ createMediaLoader: sdk.createMediaLoader }));
 vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore, DEFAULT_MAX_BYTES: 50 * 1024 * 1024 }));
 
-import { MAX_MOUNTED_TILES } from "@storyteller/pod-gallery";
-import { buildPodLibrary, IMPORT_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
+import { MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES } from "@storyteller/pod-gallery";
+import { buildPodLibrary, IMPORT_LIMITS, SAVE_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
 
 const WEB_ID = "https://alice.example/profile/card#me";
 const ROOT = "https://alice.example/";
@@ -57,8 +57,8 @@ describe("opening the pod library for viewing", () => {
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: fakeStore() });
     const library = await build(() => someFetch());
     const calls = sdk.createMediaLoader.mock.calls as unknown as [Record<string, unknown>][];
-    expect(calls).toHaveLength(3);
-    const [tile, viewer, reader] = [calls[0]![0], calls[1]![0], calls[2]![0]];
+    expect(calls).toHaveLength(4);
+    const [tile, viewer, reader, saver] = [calls[0]![0], calls[1]![0], calls[2]![0], calls[3]![0]];
     expect(library.tileLoader).toBeDefined();
     expect(library.viewerLoader).not.toBe(library.tileLoader);
     // The grid: image types only, thumbnail-sized reads, entries bounded by the mounted-tile cap.
@@ -75,7 +75,13 @@ describe("opening the pod library for viewing", () => {
     expect(IMPORT_LIMITS.maxBytes).toBeGreaterThan(VIEWER_LIMITS.maxBytes);
     expect(IMPORT_LIMITS.maxConcurrent).toBe(1);
     expect(library.importLoader).toBeDefined();
-    for (const options of [tile, viewer, reader]) {
+    // The save-to-computer reader: the save cap, one read at a time, scoped like the others.
+    expect(saver).toMatchObject(SAVE_LIMITS);
+    expect(SAVE_LIMITS.maxBytes).toBe(POD_SAVE_MAX_BYTES);
+    expect(SAVE_LIMITS.maxConcurrent).toBe(1);
+    expect(library.saveLoader).toBeDefined();
+    expect(library.saveLoader).not.toBe(library.viewerLoader);
+    for (const options of [tile, viewer, reader, saver]) {
       expect(options).not.toHaveProperty("sniff");
       const scope = options!.scope as (url: string) => boolean;
       expect(scope(`${ROOT}creative-assets/2026/06/a.png`)).toBe(true);

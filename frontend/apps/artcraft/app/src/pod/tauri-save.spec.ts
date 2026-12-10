@@ -1,0 +1,33 @@
+// AUTHORED-BY Claude Opus 5.5
+import { POD_SAVE_MAX_BYTES } from "@storyteller/pod-gallery";
+import { describe, expect, it, vi } from "vitest";
+import { createTauriPodDiskSaver, SAVE_COMMAND } from "./tauri-save";
+
+describe("the app's pod file saver", () => {
+  it("sends only the name and the bytes, framed so the app can split them, and maps the app's answers", async () => {
+    const answers: unknown[] = ["saved", "cancelled", "surprise"];
+    const call = vi.fn(async (_command: string, _body?: Uint8Array) => answers.shift());
+    const saver = createTauriPodDiskSaver(call);
+    const bytes = Uint8Array.from([1, 2, 3]);
+    expect(await saver.save({ bytes, suggestedName: "Été.png" })).toBe("saved");
+    expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("cancelled");
+    expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("failed");
+    const [command, body] = call.mock.calls[0]!;
+    expect(command).toBe(SAVE_COMMAND);
+    const length = new DataView(body!.buffer).getUint32(0);
+    expect(new TextDecoder().decode(body!.subarray(4, 4 + length))).toBe("Été.png");
+    expect(Array.from(body!.subarray(4 + length))).toEqual([1, 2, 3]);
+  });
+
+  it("sends nothing over the cap, and reports the app's refusals plainly", async () => {
+    const call = vi.fn(async () => "saved");
+    expect(await createTauriPodDiskSaver(call).save({ bytes: new Uint8Array(POD_SAVE_MAX_BYTES + 1), suggestedName: "a.bin" })).toBe("too-large");
+    expect(call).not.toHaveBeenCalled();
+    const refusing = (word: string) =>
+      createTauriPodDiskSaver(async () => {
+        throw word;
+      });
+    expect(await refusing("too_large").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("too-large");
+    expect(await refusing("write_failed").save({ bytes: new Uint8Array(1), suggestedName: "a.bin" })).toBe("failed");
+  });
+});

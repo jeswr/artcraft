@@ -1,5 +1,6 @@
 import type { MediaErrorCode } from "@jeswr/pod-media-loader";
 import type { PodAssetsErrorKind } from "@storyteller/pod-gallery";
+import type { PodSaveErrorKind } from "@storyteller/pod-gallery/media";
 
 /** Why pod items cannot be used yet. Shown wherever an action is turned off for a pod item. */
 export const VIEW_ONLY_NOTE =
@@ -104,4 +105,33 @@ export function dayHeading(createdAt: string | null, now: Date = new Date()): st
     day: "numeric",
     ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
   });
+}
+
+/** "Save to your computer" in the pod viewer. Each sentence says plainly whether anything was saved. */
+export const SAVE_LABEL = "Save to your computer";
+export const SAVING_TEXT = "Reading the file from your pod. ArtCraft then asks where to save it";
+export const SAVED_TEXT = "Saved to your computer.";
+
+/** What a failed save says, per closed kind. `maxBytes` is the cap the file was measured against. */
+export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): string {
+  switch (kind) {
+    case "sign-in":
+      return `${SESSION_ENDED_MEDIA}. Your pod session ended before the file was read, so nothing was saved.`;
+    case "too-large":
+      return `This file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB, the most ArtCraft saves from your pod. Nothing was saved.`;
+    case "offline":
+      return "Can't reach your pod. Nothing was saved.";
+    case "forbidden":
+      return "Your pod refused access to this file. Nothing was saved.";
+    case "not-found":
+      return "File not found in your pod. Nothing was saved.";
+    case "busy":
+      return "ArtCraft is still reading another file from your pod. Nothing was saved; try again in a moment.";
+    case "write-failed":
+      return "ArtCraft couldn't write the file to your computer. Nothing was saved.";
+    case "unavailable":
+      return "Saving pod items isn't available in this window.";
+    default:
+      return "Couldn't read this file from your pod. Nothing was saved.";
+  }
 }

@@ -63,6 +63,7 @@ export interface TestPodOptions {
   files?: Map<string, FakeFile>;
   tile?: Partial<Parameters<typeof createMediaLoader>[0]>;
   viewer?: Partial<Parameters<typeof createMediaLoader>[0]>;
+  save?: Partial<Parameters<typeof createMediaLoader>[0]>;
   getSessionKey?: () => string;
   /** What `source.get` answers (default: not found). */
   get?: (ref: PodAsset['ref']) => PodAsset | Promise<PodAsset>;
@@ -122,6 +123,30 @@ export function testPod(pages: PodSourceResult<PodListPage>[], options: TestPodO
   const common = { storage: storage as never, scope: (url: string) => url.startsWith(POD), objectUrls, ...(options.getSessionKey ? { getSessionKey: options.getSessionKey } : {}) };
   const tileLoader = createMediaLoader({ ...common, maxBytes: 512 * 1024, maxTotalBytes: 64 * 1024 * 1024, maxEntries: 640, assumedBytes: 64 * 1024, maxPixels: 1_100_000, ...options.tile });
   const viewerLoader = createMediaLoader({ ...common, maxBytes: 25 * 1024 * 1024, maxTotalBytes: 64 * 1024 * 1024, maxEntries: 4, maxConcurrent: 2, ...options.viewer });
+  // The save loader's blobs are kept, so `fetchSavedBlob` can answer the read of its blob: URL.
+  const savedBlobs = new Map<string, Blob>();
+  const saveObjectUrls = {
+    createObjectURL: vi.fn((blob: Blob) => {
+      const url = `blob:save/${++created}`;
+      savedBlobs.set(url, blob);
+      return url;
+    }),
+    revokeObjectURL: vi.fn((url: string) => void savedBlobs.delete(url)),
+  };
+  const saveLoader = createMediaLoader({ ...common, objectUrls: saveObjectUrls, maxBytes: 50 * 1024 * 1024, maxTotalBytes: 100 * 1024 * 1024, maxEntries: 2, maxConcurrent: 1, ...options.save });
+  /** A `fetch` for `vi.stubGlobal`: answers the save loader's blob: URLs as the webview would. */
+  const fetchSavedBlob = async (url: string) => {
+    const blob = savedBlobs.get(url);
+    if (!blob) throw new TypeError("not a live blob URL");
+    // As bytes, through FileReader: the test environment's Blob is not one `Response` can read.
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    return new Response(new Uint8Array(buffer));
+  };
   const tileCounts = counted(tileLoader);
   const viewerCounts = counted(viewerLoader);
   let index = 0;
@@ -130,8 +155,8 @@ export function testPod(pages: PodSourceResult<PodListPage>[], options: TestPodO
     get: vi.fn(async (ref: PodAsset["ref"]): Promise<PodSourceResult<PodAsset>> => (options.get ? { ok: true, value: await options.get(ref) } : { ok: false, error: "not-found" })),
   };
   const session = { ended: false };
-  const library: PodLibrary = { source, tileLoader, viewerLoader, invalidateListing: vi.fn(), sessionEnded: () => session.ended };
-  return { session, library, source, storage, reads, objectUrls, tileLoader, viewerLoader, tileCounts, viewerCounts, files };
+  const library: PodLibrary = { source, tileLoader, viewerLoader, saveLoader, invalidateListing: vi.fn(), sessionEnded: () => session.ended };
+  return { session, library, source, storage, reads, objectUrls, tileLoader, viewerLoader, saveLoader, fetchSavedBlob, tileCounts, viewerCounts, files };
 }
 
 export function page(items: PodAsset[], next: string | null = null, unreadable = 0): PodSourceResult<PodListPage> {

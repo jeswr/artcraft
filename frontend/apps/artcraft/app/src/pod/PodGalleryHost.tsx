@@ -1,6 +1,13 @@
 import { PodGalleryProvider, PodLibraryOpenError, createPodLibraryController, type PodGalleryAccess, type PodGallerySignedOut, type PodGallerySignInStep } from "@storyteller/pod-gallery";
 import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, usePodSessionState, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { createTauriPodDiskSaver } from "./tauri-save";
+
+/**
+ * Saving a pod item to the computer goes through the app's own save dialog, so it is offered only in
+ * the app's webview (where the Tauri bridge exists), never in a plain browser.
+ */
+const DISK_SAVER = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? createTauriPodDiskSaver() : null;
 
 const DECLINED_TEXT = "You declined in ArtCraft's dialog. Choose Sign in again to be asked again.";
 
@@ -95,7 +102,7 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
   );
 
   return (
-    <PodGalleryProvider access={access} signedOut={signedOut} blocked={blocked}>
+    <PodGalleryProvider access={access} signedOut={signedOut} blocked={blocked} diskSaver={DISK_SAVER}>
       {children}
     </PodGalleryProvider>
   );
