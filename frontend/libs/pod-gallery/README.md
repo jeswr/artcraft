@@ -72,34 +72,31 @@ renders or loads.
   remote-playback entry in its controls list).
 - Closing the gallery frees the pictures: the panel purges and resumes both loaders when it
   unmounts, so every blob URL is revoked (released holds alone would leave them cached).
-- No public export returns the `blob:` URL: `PodImage` and `PodOriginal` render the element
-  themselves, and the element they hand to the caller carries a sealed token, not the URL. A
-  still frame (below) is the same: its decoded picture is kept as an `ImageBitmap` (which carries
-  no URL; the decoding image's `src` is then cleared) or, where one cannot be made, as the decoded
-  image held in a module-private map, and the canvas element gets only an opaque token.
-  `media.spec.tsx` walks every view, including DOM elements' `src` and `currentSrc`, on both the
-  playing and the still-frame paths. So the compile-time guarantee now holds up to the screen. The
-  URL is still in the DOM of a playing `<img>`, `<video>` or `<audio>` (`src`), and a `blob:` URL
-  is fetchable by same-origin code; that is the browser's limit, not this API's.
-- Animated pictures and reduced motion: an animated GIF, WebP, APNG or AVIF plays unless the
-  system asks for reduced motion and the caller passes `reducedMotion="respect"` (tiles and the
-  viewer both do). Then the component reads the first 64 KiB of the file the loader already holds
-  (a `fetch` of its own `blob:` URL; the pod-mode CSP admits `blob:` in `connect-src`) and decides
-  from those bytes alone (`detectAnimation`; never the declared type or the name). A still picture
-  is shown as usual. Otherwise the picture is shown as its first frame, drawn once on a canvas
-  (`motionStilled`), where the webview can decode it and has a 2D canvas, or not at all
-  (`motionHidden`). Both say why: `animated` when the bytes say it is an animation, `unchecked`
-  when they could not be read or decided (a failed or revoked read, a truncated file, a PNG whose
-  metadata before its image data passes 64 KiB). A tile then is the generic tile with the item's
-  name and says "Animated; not played because reduced motion is on" or "Not shown because reduced
-  motion is on and it may be animated"; the note is the tile button's description
-  (`aria-describedby`). The viewer shows the first frame (with a note saying why) or a placeholder
-  with that sentence, and a "Play animation" toggle button (`aria-pressed`) that plays it
-  (`playAnimation`) and stills it again; the choice lasts while that item is open. Without reduced
-  motion the viewer plays an animation and offers no pause control. Nothing is shown until
-  the check ends, so no frame of motion appears first, and the loading placeholders pulse only
-  under `motion-safe`. The check stops when it is no longer needed: its `fetch` is aborted and no
-  decode starts after an unmount, a new URL or a change of the setting.
+- With the library's own `library.tileLoader` or `library.viewerLoader`, the render-prop views,
+  element props and component output carry no blob URL. Code that holds a loader can already
+  call `acquire`, and a supplied loader can see both the requested pod address and the resulting
+  blob URL. The playing element takes a sealed token. A layout effect sets its DOM `src` and
+  clears it on cleanup. Same-origin code can read the mounted element's `src` and fetch the URL.
+  A still-frame canvas also takes a token. Its bitmap or decoded image stays in a private map.
+  `media.spec.tsx` walks the views and props, calls function elements recursively, and checks
+  their results or errors for blob URLs.
+- Tiles check for motion when the system requests reduced motion. The viewer checks every
+  picture it opens, including a 3D item's preview thumbnail. The check reads up to 64 KiB from
+  the loader's blob URL. The pod-mode CSP admits `blob:` in `connect-src`. `detectAnimation`
+  identifies GIF, WebP, APNG and AVIF animations from those bytes. Still pictures display normally.
+- The viewer's **Play animation** toggle is available when the bytes show an animation or the
+  check is inconclusive. It starts on unless the system requests reduced motion. Its visible
+  On/Off indicator and `aria-pressed` state follow playback. An explicit choice lasts while the
+  item is open, including when its description refreshes.
+- While paused, the viewer shows the first frame on a canvas (`motionStilled`) or a placeholder
+  if the webview cannot draw it (`motionHidden`). The message distinguishes a manual pause
+  from the system preference. For inconclusive bytes, it says the picture may be animated.
+  Tiles under reduced motion also show a first frame when possible, or a generic tile with the
+  item's name and an `aria-describedby` note. A paused picture stays hidden until the check
+  finishes, and loading placeholders pulse only under `motion-safe`.
+- The viewer reuses its byte check and first frame across playback changes. When the URL changes
+  or the component unmounts, pending reads are aborted, bitmaps are closed, and fallback images
+  have their `src` cleared.
 - A key map (`podAssetKey`) lives at module level; it is cleared when a library is torn down
   (sign-out, account change).
 
@@ -169,6 +166,6 @@ hooks, source mapper and switch, and the gallery's small header frame and error 
 hook are in the `PodGalleryPanel` chunk; the store, SDK client and runtime are in the
 `gallery-runtime` chunk. Both load only when "My pod" is first chosen.
 
-Not verified here (needs a real webview): the still frame of an animation (jsdom has neither image
-decoding nor a 2D canvas, so the tests cover the generic-tile fallback only), `blob:` images and video under the pod-mode CSP, the
-CORS behaviour of `auth.fetch`, and how the webview copes with the loaders' limits on a real pod.
+The tests exercise first-frame drawing and cleanup with stubbed decoding, bitmap and canvas APIs.
+Real webview image decoding, rendering under the pod-mode CSP, CORS behaviour of `auth.fetch`,
+and loader limits on a real pod still need webview verification.

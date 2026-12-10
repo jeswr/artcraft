@@ -15,12 +15,12 @@ afterEach(() => {
 const BLOB = 'blob:test/1';
 
 /** A loader that hands out one `blob:` URL of the given sniffed type, and counts holds. */
-function fakeLoader(contentType = 'image/png') {
+function fakeLoader(contentType = 'image/png', blobUrl = BLOB) {
   const holds = { acquired: 0, released: 0 };
   const loader = {
     acquire: vi.fn(async () => {
       holds.acquired++;
-      return { ok: true as const, value: { url: BLOB, contentType, bytes: 10, release: () => void holds.released++ } };
+      return { ok: true as const, value: { url: blobUrl, contentType, bytes: 10, release: () => void holds.released++ } };
     }),
     subscribe: () => () => undefined,
   } as unknown as MediaLoader;
@@ -36,7 +36,18 @@ function strings(value: unknown, seen = new Set<unknown>()): string[] {
   if (typeof value === 'string') return [value];
   if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return [];
   seen.add(value);
-  if (isValidElement(value)) return strings((value as { props: unknown }).props, seen);
+  if (isValidElement(value)) {
+    const props = strings(value.props, seen);
+    if (typeof value.type !== 'function') return props;
+    let output: unknown;
+    try {
+      // A render-prop consumer can call a function component directly, outside React.
+      output = (value.type as (props: unknown) => unknown)(value.props);
+    } catch (error) {
+      return [...props, String(error), ...strings(error, seen)];
+    }
+    return [...props, ...strings(output, seen)];
+  }
   const found: string[] = [];
   if (typeof Element !== 'undefined' && value instanceof Element) {
     const node = value as Element & { src?: unknown; currentSrc?: unknown };
@@ -115,17 +126,37 @@ describe('the media entry point hands out no URL', () => {
     expect(ready.status).toBe('ready');
     // @ts-expect-error the view has no url
     expect(ready.url).toBeUndefined();
-    for (const view of seen.views) expect(strings(view).filter((s) => s.startsWith('blob:'))).toEqual([]);
+    for (const view of seen.views) expect(strings(view).filter((s) => s.includes('blob:'))).toEqual([]);
     expect(strings(seen.views).join(' ')).not.toContain('pod.example');
   });
 
-  it('PodOriginal reports what the bytes are and carries no URL either', async () => {
-    const { loader } = fakeLoader('video/mp4');
+  it.each(['image/png', 'video/mp4', 'audio/mpeg'])('keeps the %s URL out of component output even when hooks can run', async (type) => {
+    const output: ReactNode[] = [];
+    function Inspect({ media }: { media: ReactNode }) {
+      let element = media;
+      while (isValidElement(element) && typeof element.type === 'function') {
+        element = (element.type as (props: unknown) => ReactNode)(element.props);
+        output.push(element);
+      }
+      return <>{element}</>;
+    }
+    const mounted = render(
+      <PodOriginal loader={fakeLoader(type).loader} address={mintPodMediaAddress('https://pod.example/file')} label="Preview">
+        {(view) => view.media && <Inspect media={view.media} />}
+      </PodOriginal>,
+    );
+    await waitFor(() => expect(mounted.container.querySelector('img, video, audio')?.getAttribute('src')).toBe(BLOB));
+    expect(output.length).toBeGreaterThan(0);
+    expect(strings(output).join(' ')).not.toContain(BLOB);
+  });
+
+  it.each([['video', 'video/mp4'], ['audio', 'audio/mpeg']])('PodOriginal %s has no URL in its view or recursively called components', async (kind, type) => {
+    const { loader } = fakeLoader(type);
     const seen = capture<PodOriginalView>();
     render(<PodOriginal loader={loader} address={mintPodMediaAddress('https://pod.example/v.mp4')} label="Clip">{seen.render}</PodOriginal>);
-    await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
-    expect(seen.views.at(-1)?.kind).toBe('video');
-    for (const view of seen.views) expect(strings(view).filter((s) => s.startsWith('blob:'))).toEqual([]);
+    await waitFor(() => expect(document.querySelector(kind)?.getAttribute('src')).toBe(BLOB));
+    expect(seen.views.at(-1)?.kind).toBe(kind);
+    for (const view of seen.views) expect(strings(view).filter((s) => s.includes('blob:'))).toEqual([]);
   });
 });
 
@@ -148,7 +179,7 @@ describe('the still frame hands out no URL either', () => {
         // The decoded image no longer holds the URL.
         expect(frameSupport.decoded[0]?.getAttribute('src')).toBeNull();
       } else expect(frameSupport.drawn[0]).toBe(frameSupport.decoded[0]);
-      for (const view of seen.views) expect(strings(view).filter((s) => s.startsWith('blob:'))).toEqual([]);
+      for (const view of seen.views) expect(strings(view).filter((s) => s.includes('blob:'))).toEqual([]);
       const canvas = document.querySelector('canvas') as HTMLCanvasElement;
       expect(canvas.getAttribute('src')).toBeNull();
       expect(canvas.outerHTML).not.toContain('blob:');
@@ -160,6 +191,9 @@ describe('the still frame hands out no URL either', () => {
     const image = new Image();
     image.src = BLOB;
     expect(strings({ props: { image } })).toContain(BLOB);
+    const Inner = () => <img src={BLOB} alt="" />;
+    const Outer = () => <Inner />;
+    expect(strings(<Outer />)).toContain(BLOB);
   });
 });
 
@@ -199,9 +233,12 @@ describe('the elements keep their guarantees', () => {
 
   it('gives its hold back on unmount', async () => {
     const { loader, holds } = fakeLoader();
-    const view = render(<PodImage loader={loader} address={mintPodMediaAddress('https://pod.example/t.png')} alt="" />);
-    await waitFor(() => expect(holds.acquired).toBe(1));
+    const view = render(<PodImage loader={loader} address={mintPodMediaAddress('https://pod.example/t.png')} alt="Tile" />);
+    const img = await screen.findByAltText('Tile');
+    expect(img.getAttribute('src')).toBe(BLOB);
     view.unmount();
+    expect(img.hasAttribute('src')).toBe(false);
+    expect(holds.acquired).toBe(1);
     expect(holds.released).toBe(holds.acquired);
   });
 });
@@ -279,6 +316,7 @@ describe('animated pictures and reduced motion', () => {
     await screen.findByAltText('Loop');
     expect(fetch).not.toHaveBeenCalled();
     expect(seen.views.at(-1)).toMatchObject({ motionHidden: false, motionStilled: false });
+    expect(strings(seen.views).join(' ')).not.toContain(BLOB);
   });
 
   it('PodOriginal with reducedMotion="respect" holds an animation back like PodImage, and never checks a video', async () => {
@@ -294,6 +332,36 @@ describe('animated pictures and reduced motion', () => {
     render(<PodOriginal loader={fakeLoader('video/mp4').loader} address={mintPodMediaAddress('https://pod.example/v.mp4')} label="Clip" reducedMotion="respect" />);
     await screen.findByLabelText('Clip');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('reuses the first frame across play and pause and disposes each bitmap with its URL', async () => {
+    reducedMotion(true);
+    frameSupport = stubFrameSupport();
+    const fetch = vi.fn(async () => new Response(ANIMATED_GIF));
+    vi.stubGlobal('fetch', fetch);
+    const first = fakeLoader('image/gif');
+    const second = fakeLoader('image/gif', 'blob:test/2');
+    const address = mintPodMediaAddress('https://pod.example/o.gif');
+    const picture = (loader: MediaLoader, playing: boolean) => (
+      <PodOriginal loader={loader} address={address} label="Loop" reducedMotion="respect" playAnimation={playing} />
+    );
+    const mounted = render(picture(first.loader, false));
+    await waitFor(() => expect(frameSupport?.drawn).toHaveLength(1));
+    mounted.rerender(picture(first.loader, true));
+    await screen.findByAltText('Loop');
+    mounted.rerender(picture(first.loader, false));
+    await waitFor(() => expect(frameSupport?.drawn).toHaveLength(2));
+    expect(frameSupport.drawn[1]).toBe(frameSupport.drawn[0]);
+    expect(frameSupport.decoded).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(frameSupport.bitmaps[0]!.close).not.toHaveBeenCalled();
+
+    mounted.rerender(picture(second.loader, false));
+    await waitFor(() => expect(frameSupport?.drawn).toHaveLength(3));
+    expect(frameSupport.bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(frameSupport.bitmaps[1]!.close).not.toHaveBeenCalled();
+    mounted.unmount();
+    expect(frameSupport.bitmaps[1]!.close).toHaveBeenCalledTimes(1);
   });
 
   it('a viewer image (no reducedMotion) plays whatever the system setting', async () => {
