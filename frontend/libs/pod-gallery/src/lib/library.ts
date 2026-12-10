@@ -18,6 +18,12 @@ export interface PodLibrary {
    */
   readonly importLoader?: MediaLoader;
   /**
+   * Whole-file reads for saving one item to the person's computer (`savePodOriginal`): any type,
+   * capped at `POD_SAVE_MAX_BYTES`, one read at a time, nothing kept after the read. Optional: a
+   * library without it offers no save.
+   */
+  readonly saveLoader?: MediaLoader;
+  /**
    * True while the pod session is known to have ended or been refused (a 401, an expired or changed
    * session): a failed read is then "sign in again", not "offline" or "refused". Tiles and the
    * viewer ask it when a loader reports a failure.
@@ -137,6 +143,7 @@ function release(library: PodLibrary): void {
     library.tileLoader.purge();
     library.viewerLoader.purge();
     library.importLoader?.purge();
+    library.saveLoader?.purge();
   } finally {
     library.close?.();
   }

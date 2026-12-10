@@ -1,0 +1,115 @@
+// AUTHORED-BY Claude Opus 5.5
+import type { MediaLoader } from '@jeswr/pod-media-loader';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as pkg from '../index.js';
+import * as media from '../media.js';
+import type { PodLibrary } from './library.js';
+import { savePodOriginal } from './save.js';
+import { MAX_SAVE_NAME_LENGTH, POD_SAVE_MAX_BYTES, type PodDiskSaver, podSaveFileName } from './saveFile.js';
+import { asset, fakeLoader, fakeSource } from './testing.js';
+
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('the file name offered when saving a pod item', () => {
+  it('drops path separators, control and bidirectional characters, so the name cannot point elsewhere or read differently', () => {
+    const name = podSaveFileName('../../etc/pass\u0000wd‮gnp.exe\\x:y', '.png');
+    expect(name).not.toMatch(/[/\\:\u0000-\u001f‪-‮]/);
+    expect(name.endsWith('.png')).toBe(true);
+    expect(name.startsWith('.')).toBe(false);
+  });
+
+  it('takes its extension from the sniffed type, not from the name or the declared type', () => {
+    expect(podSaveFileName('holiday.exe', '.png')).toBe('holiday.png');
+    expect(podSaveFileName('clip', '.mp4')).toBe('clip.mp4');
+    // Nothing recognised in the bytes: a neutral extension, whatever the name claims.
+    expect(podSaveFileName('report.html', undefined)).toBe('report.bin');
+    expect(podSaveFileName('x', '.png/../')).toBe('x.bin');
+  });
+
+  it('gives a usable name for an empty, hidden-file, reserved or very long name', () => {
+    expect(podSaveFileName(null, '.png')).toMatch(/^[^.].*\.png$/);
+    expect(podSaveFileName('   ...  ', '.png')).toMatch(/^[^.\s].*\.png$/);
+    expect(podSaveFileName('CON', '.png').toLowerCase()).not.toBe('con.png');
+    const long = podSaveFileName('a'.repeat(1000), '.png');
+    expect(long.length).toBeLessThanOrEqual(MAX_SAVE_NAME_LENGTH + '.png'.length);
+  });
+});
+
+describe('saving a pod item to the computer', () => {
+  it('reads through the save loader and hands the bytes, with a name from the sniffed type, to the app', async () => {
+    const t = setup(PNG);
+    const result = await savePodOriginal(t.library, asset(1, { name: 'Sunset.jpg', declaredType: 'video/mp4' }), t.saver);
+    expect(result).toEqual({ ok: true, outcome: 'saved' });
+    const file = t.save.mock.calls[0]![0];
+    expect(file.suggestedName).toBe('Sunset.png');
+    expect(Array.from(file.bytes)).toEqual(Array.from(PNG));
+    // Only bytes and a name: no URL or path reaches the app.
+    expect(Object.keys(file).sort()).toEqual(['bytes', 'suggestedName']);
+    expect(t.loader.acquire).toHaveBeenCalledWith('https://pod.example/lib/2026/06/b1.png', expect.objectContaining({ inert: true }));
+  });
+
+  it('treats the person closing the save dialog as a cancel, not an error', async () => {
+    const t = setup(PNG, 'cancelled');
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: true, outcome: 'cancelled' });
+  });
+
+  it('refuses a file over the cap without handing anything to the app', async () => {
+    const t = setup(PNG);
+    t.loader.acquire.mockResolvedValueOnce({ ok: false, error: { code: 'too-large', message: 'too-large' } } as never);
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'too-large' });
+    const big = setup(new Uint8Array(POD_SAVE_MAX_BYTES + 1));
+    expect(await savePodOriginal(big.library, asset(1), big.saver)).toEqual({ ok: false, error: 'too-large' });
+    const app = setup(PNG, 'too-large');
+    expect(await savePodOriginal(app.library, asset(1), app.saver)).toEqual({ ok: false, error: 'too-large' });
+    expect(t.save).not.toHaveBeenCalled();
+    expect(big.save).not.toHaveBeenCalled();
+  });
+
+  it('says to sign in again, and saves nothing, when the session ended during the read', async () => {
+    const refused = setup(PNG, 'saved', true);
+    refused.loader.acquire.mockResolvedValueOnce({ ok: false, error: { code: 'forbidden', message: 'forbidden' } } as never);
+    expect(await savePodOriginal(refused.library, asset(1), refused.saver)).toEqual({ ok: false, error: 'sign-in' });
+    // Even a read the loader finished is not trusted to be the whole file once the session has ended.
+    const finished = setup(PNG, 'saved', true);
+    expect(await savePodOriginal(finished.library, asset(1), finished.saver)).toEqual({ ok: false, error: 'sign-in' });
+    expect(refused.save).not.toHaveBeenCalled();
+    expect(finished.save).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed write as such, and offers nothing for a library without a save loader', async () => {
+    const t = setup(PNG);
+    t.save.mockRejectedValueOnce(new Error('ipc'));
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'write-failed' });
+    const { saveLoader: _none, ...without } = t.library;
+    expect(await savePodOriginal(without, asset(1), t.saver)).toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('takes a pod item, never a string: a hosted URL cannot be passed', () => {
+    const t = setup(PNG);
+    const run = () => {
+      // @ts-expect-error a hosted URL string is not a pod item
+      void savePodOriginal(t.library, 'https://cdn.example/media/abc.png', t.saver);
+      // @ts-expect-error nor is an object whose content is a URL string
+      void savePodOriginal(t.library, { ...asset(1), content: 'https://cdn.example/media/abc.png' }, t.saver);
+    };
+    expect(run).toBeTypeOf('function');
+  });
+
+  it('adds no raw-URL accessor to either entry point', () => {
+    for (const entry of [Object.keys(pkg), Object.keys(media)]) {
+      expect(entry).not.toContain('unwrapPodMediaAddress');
+      expect(entry).not.toContain('podAssetDescriptionUrl');
+      expect(entry).not.toContain('readPodOriginal');
+    }
+  });
+});
+
+function setup(bytes: Uint8Array, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const loader = fakeLoader();
+  const save = vi.fn(async (_file: Parameters<PodDiskSaver['save']>[0]) => answer);
+  const library: PodLibrary = { source: fakeSource([]), tileLoader: fakeLoader(), viewerLoader: fakeLoader(), saveLoader: loader as MediaLoader, sessionEnded: () => ended };
+  return { loader, save, saver: { save } as PodDiskSaver, library };
+}

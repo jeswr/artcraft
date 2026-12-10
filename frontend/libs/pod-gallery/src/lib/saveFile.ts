@@ -1,0 +1,69 @@
+// AUTHORED-BY Claude Opus 5.5
+/**
+ * Saving a pod item's original to the person's computer: the shapes the app's saver takes and the
+ * file name it is offered. Kept apart from `save.ts` (which reads through the media loader) so the
+ * package index can export these without pulling the loader into the entry chunk.
+ */
+
+/**
+ * The largest file saved from the pod, checked by the page after the read and again by the app before
+ * it shows its dialog. The save loader's own byte limit is set to it.
+ */
+export const POD_SAVE_MAX_BYTES = 50 * 1024 * 1024;
+
+/** What the page hands the app to save: the bytes it read itself and a suggested file name. Never a URL or a path. */
+export interface PodSaveFile {
+  readonly bytes: Uint8Array;
+  /** Already cleaned by `podSaveFileName`; the app cleans it again. Only a suggestion in the save dialog. */
+  readonly suggestedName: string;
+}
+
+/**
+ * What the app answers: `cancelled` when the person closed its save dialog without choosing a place
+ * (not an error), `too-large` when the bytes are over its own limit, `failed` when the file could
+ * not be written (nothing is left behind).
+ */
+export type PodDiskSaveAnswer = 'saved' | 'cancelled' | 'too-large' | 'failed';
+
+/**
+ * The app's way to put bytes on disk: it shows the native save dialog and writes what it was given
+ * to the place the person chose. The page never names a path.
+ */
+export interface PodDiskSaver {
+  save(file: PodSaveFile): Promise<PodDiskSaveAnswer>;
+}
+
+/** The longest base name offered (before the extension), in characters. */
+export const MAX_SAVE_NAME_LENGTH = 100;
+
+const FALLBACK_NAME = 'pod-item';
+
+/**
+ * Control characters (C0, DEL, C1), the bidirectional controls that can make a name read differently
+ * from what it is (`photo‮gnp.exe`), zero-width characters, path separators and the characters
+ * Windows does not allow in a file name.
+ */
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁦-⁩﻿/\\:*?"<>|]/g;
+
+/** Device names Windows reserves, whatever the extension. */
+const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/** A trailing extension the pod's name carries (`.jpg`, `.tar`); replaced by the sniffed one. */
+const TRAILING_EXTENSION = /\.[a-z0-9]{1,5}$/i;
+
+/**
+ * The file name offered in the save dialog: the item's name made safe, plus the extension of the type
+ * SNIFFED in the bytes (never the pod's declared type or the extension in the pod's name). An unknown
+ * type gets `.bin`, so the system does not open the file as whatever its name claims.
+ */
+export function podSaveFileName(name: string | null, sniffedExtension: string | undefined): string {
+  const extension = sniffedExtension && /^\.[a-z0-9]{1,8}$/.test(sniffedExtension) ? sniffedExtension : '.bin';
+  let base = (name ?? '').normalize('NFC').replace(UNSAFE, ' ').replace(/\s+/g, ' ').trim();
+  base = base.replace(TRAILING_EXTENSION, '');
+  // Leading dots would hide the file; trailing dots and spaces are dropped by Windows.
+  base = base.replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+  base = Array.from(base).slice(0, MAX_SAVE_NAME_LENGTH).join('').replace(/[.\s]+$/, '');
+  if (base === '') base = FALLBACK_NAME;
+  if (RESERVED.test(base)) base = `${FALLBACK_NAME}-${base}`;
+  return `${base}${extension}`;
+}

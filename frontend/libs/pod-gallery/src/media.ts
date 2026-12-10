@@ -5,3 +5,4 @@
  */
 export { mintPodMediaAddress, type PodMediaAddress } from './lib/address.js';
 export { usePodMedia, usePodOriginal, type PodOriginal, type PodOriginalStatus } from './lib/useMedia.js';
+export { savePodOriginal, type PodSaveErrorKind, type PodSaveResult } from './lib/save.js';

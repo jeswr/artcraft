@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useContext } from 'react';
 import type { PodLibrary } from './library.js';
+import type { PodDiskSaver } from './saveFile.js';
 
 /** What the gallery needs to reach the pod library of the connected account. */
 export interface PodGalleryAccess {
@@ -45,29 +46,35 @@ export interface PodGallerySignInStep {
 const PodGalleryContext = createContext<PodGalleryAccess | null>(null);
 const PodGallerySignedOutContext = createContext<PodGallerySignedOut | null>(null);
 const PodGalleryBlockedContext = createContext<string | null>(null);
+const PodDiskSaverContext = createContext<PodDiskSaver | null>(null);
 
 /**
  * Offers "My pod" below it. Without a connected pod `access` is null; `signedOut` is set when the
  * session ended and can be signed in to again. With neither, nothing pod-related renders.
  * `blocked` is the sentence "My pod" shows while one of its reads was refused because this window
  * may not contact the address it needed yet; it is kept apart from `access` so that it appearing
- * does not reload the library.
+ * does not reload the library. `diskSaver` is the app's way to save a pod item's bytes to the person's
+ * computer; it is offered only while a pod is connected, and without it the viewer offers no save.
  */
 export function PodGalleryProvider({
   access,
   signedOut = null,
   blocked = null,
+  diskSaver = null,
   children,
 }: {
   access: PodGalleryAccess | null;
   signedOut?: PodGallerySignedOut | null;
   blocked?: string | null;
+  diskSaver?: PodDiskSaver | null;
   children: ReactNode;
 }) {
   return (
     <PodGalleryContext.Provider value={access}>
       <PodGallerySignedOutContext.Provider value={access ? null : signedOut}>
-        <PodGalleryBlockedContext.Provider value={access ? blocked : null}>{children}</PodGalleryBlockedContext.Provider>
+        <PodGalleryBlockedContext.Provider value={access ? blocked : null}>
+          <PodDiskSaverContext.Provider value={access ? diskSaver : null}>{children}</PodDiskSaverContext.Provider>
+        </PodGalleryBlockedContext.Provider>
       </PodGallerySignedOutContext.Provider>
     </PodGalleryContext.Provider>
   );
@@ -85,4 +92,9 @@ export function usePodGalleryAccess(): PodGalleryAccess | null {
 /** Set only while no pod is connected and the session can be signed in to again. */
 export function usePodGallerySignedOut(): PodGallerySignedOut | null {
   return useContext(PodGallerySignedOutContext);
+}
+
+/** The app's saver while a pod is connected and the app can save files; otherwise null (no save is offered). */
+export function usePodDiskSaver(): PodDiskSaver | null {
+  return useContext(PodDiskSaverContext);
 }
