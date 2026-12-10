@@ -68,7 +68,11 @@ are not counted.
   folder, never parsed.
 - On LWS, where addresses are opaque, the path check cannot apply: a folder is opened when the
   source listed it and the storage client says the address is within the storage; `store.get`
-  still proves each item's containment with `parentOf`. No LWS pod was available to test this.
+  still proves each item's containment with `parentOf`. That proof costs a request: for a
+  description the store has not listed itself (any item beyond the library pages already loaded),
+  `store.get` asks `parentOf` before reading it, so a month page of N items costs about 2N requests
+  on LWS against N in the library view. A `list({ shard })` in the store would remove that cost.
+  No LWS pod was available to test this.
 - Session problems inside a folder are reported as in the library ("Sign in to your pod again").
 
 How it is built, and the SDK gap: the vendored store (`@jeswr/pod-media-store`, SDK `398313c`) lists
