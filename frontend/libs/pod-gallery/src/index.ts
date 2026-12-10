@@ -11,7 +11,7 @@ export {
   type PodLibraryDeps,
   type PodLibraryOpenErrorKind,
 } from './lib/library.js';
-export { MAX_SAVE_NAME_LENGTH, POD_SAVE_MAX_BYTES, podSaveFileName, type PodDiskSaveAnswer, type PodDiskSaver, type PodSaveFile } from './lib/saveFile.js';
+export { MAX_SAVE_NAME_BYTES, POD_SAVE_MAX_BYTES, podSaveFileName, type PodDiskSaveAnswer, type PodDiskSaver, type PodSaveFile } from './lib/saveFile.js';
 export { PodGalleryProvider, usePodDiskSaver, usePodGalleryAccess, usePodGalleryBlocked, usePodGallerySignedOut, type PodGalleryAccess, type PodGallerySignedOut, type PodGallerySignInStep } from './lib/context.js';
 export { usePodAssets, RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS, type PodAssets, type PodAssetsErrorKind, type PodAssetsState } from './lib/usePodAssets.js';
 export { PodSourceSwitch, SOURCE_LABELS, type GallerySource } from './lib/PodSourceSwitch.js';

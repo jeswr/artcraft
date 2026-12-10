@@ -5,7 +5,7 @@ import * as pkg from '../index.js';
 import * as media from '../media.js';
 import type { PodLibrary } from './library.js';
 import { savePodOriginal } from './save.js';
-import { MAX_SAVE_NAME_LENGTH, POD_SAVE_MAX_BYTES, type PodDiskSaver, podSaveFileName } from './saveFile.js';
+import { MAX_SAVE_NAME_BYTES, POD_SAVE_MAX_BYTES, type PodDiskSaver, podSaveFileName } from './saveFile.js';
 import { asset, fakeLoader, fakeSource } from './testing.js';
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
@@ -33,7 +33,18 @@ describe('the file name offered when saving a pod item', () => {
     expect(podSaveFileName('   ...  ', '.png')).toMatch(/^[^.\s].*\.png$/);
     expect(podSaveFileName('CON', '.png').toLowerCase()).not.toBe('con.png');
     const long = podSaveFileName('a'.repeat(1000), '.png');
-    expect(long.length).toBeLessThanOrEqual(MAX_SAVE_NAME_LENGTH + '.png'.length);
+    expect(long.length).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
+  });
+
+  it('limits the name in bytes, not characters, so a long non-Latin name still fits the file system', () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+    const cjk = podSaveFileName('写'.repeat(100), '.png');
+    expect(bytes(cjk)).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
+    expect(cjk).toMatch(/^写+\.png$/);
+    // Four-byte characters are never cut in half.
+    const emoji = podSaveFileName('🙂'.repeat(100), '.png');
+    expect(bytes(emoji)).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
+    expect(emoji).toMatch(/^(🙂)+\.png$/u);
   });
 });
 

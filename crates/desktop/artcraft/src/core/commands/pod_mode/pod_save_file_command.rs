@@ -26,8 +26,9 @@ use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
 pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
 /// The longest suggested name accepted, in bytes.
 const MAX_NAME_BYTES: usize = 1024;
-/// The longest name offered in the dialog, in characters (the page already keeps it shorter).
-const MAX_NAME_CHARS: usize = 120;
+/// The longest name offered in the dialog, in UTF-8 bytes, matching the page's `MAX_SAVE_NAME_BYTES`.
+/// File systems limit a name to 255 bytes (ext4, APFS); a name of 100 CJK characters is about 300.
+const MAX_OFFERED_NAME_BYTES: usize = 200;
 const FALLBACK_NAME: &str = "pod-item.bin";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -130,13 +131,24 @@ pub fn clean_file_name(name: &str) -> String {
     .collect::<Vec<_>>()
     .join(" ");
   let trimmed = cleaned.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
-  let short: String = trimmed.chars().take(MAX_NAME_CHARS).collect();
-  let short = short.trim_end_matches(['.', ' ']);
+  let short = truncate_utf8(trimmed, MAX_OFFERED_NAME_BYTES).trim_end_matches(['.', ' ']);
   if short.is_empty() {
     FALLBACK_NAME.to_string()
   } else {
     short.to_string()
   }
+}
+
+/// The longest prefix of `text` that fits in `max_bytes`, cut on a character boundary.
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+  if text.len() <= max_bytes {
+    return text;
+  }
+  let mut end = max_bytes;
+  while !text.is_char_boundary(end) {
+    end -= 1;
+  }
+  &text[..end]
 }
 
 fn is_unsafe(c: char) -> bool {
@@ -162,14 +174,13 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
   result
 }
 
+/// A short temporary name beside the target whose length does not grow with the target's, so any
+/// name the person chose that the file system accepts also leaves room for the temporary file.
 fn partial_path(path: &Path) -> io::Result<PathBuf> {
-  let Some(name) = path.file_name() else {
+  if path.file_name().is_none() {
     return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
-  };
-  let mut partial = std::ffi::OsString::from(".");
-  partial.push(name);
-  partial.push(".artcraft-partial");
-  Ok(path.with_file_name(partial))
+  }
+  Ok(path.with_file_name(format!(".artcraft-{:08x}.partial", rand::random::<u32>())))
 }
 
 #[cfg(test)]
@@ -212,20 +223,47 @@ mod tests {
     #[test]
     fn falls_back_for_an_empty_name_and_shortens_a_long_one() {
       assert_eq!(clean_file_name(" ... "), FALLBACK_NAME);
-      assert!(clean_file_name(&"a".repeat(1000)).chars().count() <= MAX_NAME_CHARS);
+      assert!(clean_file_name(&"a".repeat(1000)).len() <= MAX_OFFERED_NAME_BYTES);
+    }
+
+    #[test]
+    fn limits_the_name_in_bytes_and_never_cuts_a_character() {
+      let cjk = clean_file_name(&format!("{}.png", "写".repeat(100)));
+      assert!(cjk.len() <= MAX_OFFERED_NAME_BYTES, "{}", cjk.len());
+      assert!(cjk.starts_with('写'));
+      let emoji = clean_file_name(&"🙂".repeat(100));
+      assert!(emoji.len() <= MAX_OFFERED_NAME_BYTES);
+      assert!(emoji.chars().all(|c| c == '🙂'));
     }
   }
 
   #[test]
   fn writes_through_a_temporary_file_and_leaves_nothing_else_behind() {
-    let dir = std::env::temp_dir().join(format!("artcraft-pod-save-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch_dir("replace");
     let target = dir.join("out.png");
     fs::write(&target, b"old").unwrap();
     write_replacing(&target, b"new bytes").unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new bytes");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn writes_a_target_whose_name_is_near_the_file_system_limit() {
+    let dir = scratch_dir("long-name");
+    // 250 bytes: legal on ext4 and APFS, and the temporary name beside it stays short.
+    let target = dir.join(format!("{}.png", "a".repeat(246)));
+    write_replacing(&target, b"bytes").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"bytes");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  fn scratch_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("artcraft-pod-save-{}-{}", std::process::id(), test));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
   }
 
   fn framed(name: &str, file: &[u8]) -> Vec<u8> {

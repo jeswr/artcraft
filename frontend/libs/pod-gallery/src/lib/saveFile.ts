@@ -33,8 +33,11 @@ export interface PodDiskSaver {
   save(file: PodSaveFile): Promise<PodDiskSaveAnswer>;
 }
 
-/** The longest base name offered (before the extension), in characters. */
-export const MAX_SAVE_NAME_LENGTH = 100;
+/**
+ * The longest name offered, extension included, in UTF-8 BYTES: file systems limit a name to 255
+ * bytes (ext4, APFS), and a name of 100 CJK characters is already about 300. The app keeps the same cap.
+ */
+export const MAX_SAVE_NAME_BYTES = 200;
 
 const FALLBACK_NAME = 'pod-item';
 
@@ -62,8 +65,21 @@ export function podSaveFileName(name: string | null, sniffedExtension: string | 
   base = base.replace(TRAILING_EXTENSION, '');
   // Leading dots would hide the file; trailing dots and spaces are dropped by Windows.
   base = base.replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
-  base = Array.from(base).slice(0, MAX_SAVE_NAME_LENGTH).join('').replace(/[.\s]+$/, '');
+  base = truncateUtf8(base, MAX_SAVE_NAME_BYTES - extension.length).replace(/[.\s]+$/, '');
   if (base === '') base = FALLBACK_NAME;
   if (RESERVED.test(base)) base = `${FALLBACK_NAME}-${base}`;
   return `${base}${extension}`;
+}
+
+/** The longest prefix of `text` that fits in `maxBytes` of UTF-8, cut between code points. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  let out = '';
+  let used = 0;
+  for (const char of text) {
+    used += encoder.encode(char).byteLength;
+    if (used > maxBytes) break;
+    out += char;
+  }
+  return out;
 }
