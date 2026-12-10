@@ -1,4 +1,4 @@
-import type { ItemState, MirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, ItemState, MirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -12,6 +12,17 @@ export interface PodImportControls {
   pause(): Promise<void>;
   resume(): Promise<boolean>;
   cancel(): Promise<void>;
+}
+
+/** What the board line needs from the board copier (`BoardMirror` satisfies the first four). */
+export interface BoardCopyView {
+  stateOf(boardId: string): BoardCopyState | undefined;
+  summary(): BoardMirrorSummary;
+  subscribe(listener: () => void): () => void;
+  /** Writes the board again now; after a conflict it replaces the pod's copy. */
+  retry(boardId: string): Promise<void>;
+  /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */
+  assign?(boardId: string): void;
 }
 
 /** What the gallery and settings need from a mirror. `PodMirror` satisfies it. */
@@ -44,6 +55,8 @@ export interface PodMirrorView {
   unavailableReason?: MirrorUnavailableReason;
   /** Purges this account's journal after the person confirms. */
   forgetAccount(): Promise<void>;
+  /** Present while the board copier runs. Without it, boards themselves are not copied. */
+  boards?: BoardCopyView;
 }
 
 const PodMirrorViewContext = createContext<PodMirrorView | null>(null);

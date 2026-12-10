@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.5
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
+import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
+import { BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
 import { planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
@@ -266,6 +266,97 @@ describe('describeBoardPodState', () => {
     expect(text.problem).toBe(true);
   });
 });
+
+describe('BoardPodState with the board copier', () => {
+  const saved = (n: string): ItemState => ({ kind: 'saved', descriptionUrl: `https://pod.example/lib/2026/12/${n}`, thumbnail: 'none' });
+
+  it('says the board is on the pod only when the copier says so, and never that the pod restores it (D3)', () => {
+    const fake = fakeView({ m_1: saved('a'), m_2: saved('b') });
+    const boards = fakeBoards({ kind: 'saving' });
+    fake.view.boards = boards.view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const button = () => screen.getByTestId('board-pod-state');
+    expect(button().textContent).toMatch(/Saving board to pod/);
+    expect(button().querySelector('.lucide-cloud-check')).toBeNull();
+    act(() => boards.set({ kind: 'saved' }));
+    expect(button().textContent).toMatch(/Board on pod/);
+    expect(button().querySelector('.lucide-cloud-check')).not.toBeNull();
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/This board is copied to your pod/);
+    expect(text).not.toMatch(/not copied to your pod yet/);
+    expect(text).toMatch(/cannot open boards from your pod/);
+  });
+
+  it('shows the board line for a board without pictures, with the copier', () => {
+    const fake = fakeView({});
+    fake.view.boards = fakeBoards({ kind: 'saved' }).view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 'c', kind: 'text' }]} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByTestId('board-pod-state').textContent).toBe('Board on pod');
+  });
+
+  it('offers the person the step each state needs', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'not-owned', owner: 'none' });
+    fake.view.boards = boards.view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to my pod' }));
+    expect(boards.assigned).toEqual(['b1']);
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' }));
+    expect(boards.retried).toEqual(['b1']);
+    act(() => boards.set({ kind: 'not-owned', owner: 'other' }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+  });
+
+  it('gives the reason for a refused board and a pause, never success (D5)', () => {
+    expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null)).toMatchObject({ problem: true, saved: false });
+    expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null).sentence).toMatch(/ArtCraft media address/);
+    const paused = describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'offline');
+    expect(paused.sentence).toMatch(/paused: waiting for a connection/);
+    expect(paused.saved).toBe(false);
+  });
+});
+
+function fakeBoards(initial: BoardCopyState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  const assigned: string[] = [];
+  const retried: string[] = [];
+  return {
+    assigned,
+    retried,
+    set(next: BoardCopyState) {
+      state = next;
+      for (const l of listeners) l();
+    },
+    view: {
+      stateOf: () => state,
+      summary: () => ({ version: 0, paused: null, pendingDeletes: 0 }),
+      subscribe: (l: () => void) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      retry: async (id: string) => {
+        retried.push(id);
+      },
+      assign: (id: string) => {
+        assigned.push(id);
+      },
+    },
+  };
+}
 
 function fakeView(states: Record<string, ItemState>) {
   const listeners = new Set<() => void>();

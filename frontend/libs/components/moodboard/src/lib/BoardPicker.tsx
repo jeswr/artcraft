@@ -56,7 +56,11 @@ export const BoardPicker = () => {
       return;
     }
     const wasActive = activeBoardId === boardId;
-    await deleteBoardEverywhere(boardId);
+    const deleted = await deleteBoardEverywhere(boardId);
+    if (!deleted.ok) {
+      window.alert(deleted.message);
+      return;
+    }
     if (wasActive) {
       const nextActiveId = useBoardLibraryStore.getState().activeBoardId;
       applyCanvasDocument(

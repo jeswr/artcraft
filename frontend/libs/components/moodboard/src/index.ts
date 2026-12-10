@@ -63,3 +63,8 @@ export type {
   ViewMode,
   GridDensity,
 } from "./lib/boards/boardTypes";
+
+// Host seams for the pod board copier (the lib has no pod dependency).
+export { setBoardPodHooks, BOARD_DELETE_NOT_RECORDED } from "./lib/boards/boardHooks";
+export type { BoardPodHooks, BoardDeleteGuardResult } from "./lib/boards/boardHooks";
+export { getCanvasSnapshotForBoard } from "./lib/persistence/canvasBridge";

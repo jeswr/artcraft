@@ -1,9 +1,9 @@
 // AUTHORED-BY Claude Opus 5.5
-import { CloudAlertIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
-import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, type PauseReason, planBoardPodCopy } from '@storyteller/pod-mirror';
+import { CloudAlertIcon, CloudCheckIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
+import { type BoardCopyState, type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, type PauseReason, planBoardPodCopy } from '@storyteller/pod-mirror';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
-import { usePodMirrorSummary, usePodMirrorView } from './view.js';
+import { type PodMirrorView, usePodMirrorSummary, usePodMirrorView } from './view.js';
 
 const none = () => () => undefined;
 
@@ -40,9 +40,78 @@ export function describeBoardPodState(
   if (deleted > 0) parts.push(`${deleted} deleted from ArtCraft`);
   const unusable = count('unusable-record');
   if (unusable > 0) parts.push(`${unusable} with a damaged record on this computer, so not counted as on your pod`);
-  const label = `${parts.join('; ')}. The board itself is not copied to your pod yet.`;
+  const label = `${parts.join('; ')}. ${NOT_COPIED_SENTENCE}`;
   return { short: `Pictures and videos on pod: ${mediaSaved}/${mediaTotal}`, label, problem: plan.failed.length > 0 || unusable > 0 };
 }
+
+const NOT_COPIED_SENTENCE = 'The board itself is not copied to your pod yet.';
+/** D3: nothing opens boards from the pod yet, so no sentence may suggest the pod copy restores one. */
+const NO_READ_BACK = 'ArtCraft cannot open boards from your pod yet, so this copy does not bring the board back if it is removed from this computer.';
+
+/** The action the line offers for a board copy state, if any. */
+export type BoardCopyAction = 'retry' | 'replace' | 'assign' | null;
+
+/**
+ * The words for the board copy itself (design phase 3, step 2). `paused` is the copier's pause
+ * reason. Says only what the copier knows: "saved" means the pod copy matches the board as it is
+ * now.
+ */
+export function describeBoardCopy(
+  state: BoardCopyState,
+  paused: PauseReason | null,
+): { short: string; sentence: string; problem: boolean; saved: boolean; action: BoardCopyAction } {
+  switch (state.kind) {
+    case 'saved':
+      return { short: 'Board on pod', sentence: `This board is copied to your pod. ${NO_READ_BACK}`, problem: false, saved: true, action: null };
+    case 'saving':
+      return { short: 'Saving board to pod', sentence: 'This board is being saved to your pod.', problem: false, saved: false, action: null };
+    case 'waiting':
+      if (paused) return { short: 'Board copy paused', sentence: `Saving this board to your pod is paused: ${pauseReasonText(paused)}`, problem: false, saved: false, action: null };
+      return {
+        short: 'Board not saved yet',
+        sentence: state.attempts > 0 ? 'This board could not be saved to your pod yet; ArtCraft tries again.' : 'This board is waiting to be saved to your pod.',
+        problem: false,
+        saved: false,
+        action: null,
+      };
+    case 'failed':
+      if (state.reason === 'conflict') {
+        return {
+          short: 'Board not saved to pod',
+          sentence: "This board's copy on your pod was changed outside ArtCraft, so ArtCraft did not overwrite it. \"Replace pod copy\" saves this board over it.",
+          problem: true,
+          saved: false,
+          action: 'replace',
+        };
+      }
+      return { short: 'Board not saved to pod', sentence: `This board could not be saved to your pod (${FAILURES[state.reason]}).`, problem: true, saved: false, action: 'retry' };
+    case 'refused':
+      return {
+        short: 'Board not copied to pod',
+        sentence: 'This board is not copied to your pod because a text, a link or the canvas contains an ArtCraft media address. Remove the address to copy the board; nothing else is changed.',
+        problem: true,
+        saved: false,
+        action: null,
+      };
+    case 'not-owned':
+      return state.owner === 'none'
+        ? {
+            short: 'Board not copied to pod',
+            sentence: 'This board was made without signing in to ArtCraft, so it is not copied to your pod. "Copy to my pod" copies it with your account.',
+            problem: false,
+            saved: false,
+            action: 'assign',
+          }
+        : { short: 'Board not copied to pod', sentence: 'This board belongs to another ArtCraft account on this computer, so it is not copied to your pod.', problem: false, saved: false, action: null };
+  }
+}
+
+const FAILURES: Record<Exclude<Extract<BoardCopyState, { kind: 'failed' }>['reason'], 'conflict'>, string> = {
+  'too-large': 'it is too large for one board copy',
+  invalid: 'ArtCraft could not write it in the pod format',
+  forbidden: 'your pod refused the write',
+  store: 'it failed several times',
+};
 
 /**
  * A small pod line for a mood board: a button whose visible text is the count and whose
@@ -51,9 +120,10 @@ export function describeBoardPodState(
  * copying cannot run here. It is not a live region: counts change on every item saved, and a
  * screen reader user reads the line when they reach it.
  */
-export function BoardPodState({ items }: { items: readonly BoardItemRef[] }) {
+export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef[]; boardId?: string }) {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
+  const boards = view && !view.unavailable ? view.boards : undefined;
   // A value snapshot of the states these items have, so the line follows the mirror without
   // re-planning on unrelated changes.
   const key = useSyncExternalStore(
@@ -61,19 +131,58 @@ export function BoardPodState({ items }: { items: readonly BoardItemRef[] }) {
     () => (view && !view.unavailable ? items.map((i) => (i.mediaId ? stateKey(view.stateOf(i.mediaId)) : '')).join('|') : ''),
     () => '',
   );
+  const boardKey = useSyncExternalStore(
+    boards ? boards.subscribe : none,
+    () => (boards && boardId ? JSON.stringify([boards.stateOf(boardId) ?? null, boards.summary().paused]) : ''),
+    () => '',
+  );
   const plan = useMemo(
     () => (view && !view.unavailable ? planBoardPodCopy(items, (token) => view.stateOf(token)) : null),
     [view, items, key],
   );
+  const board = useMemo(() => {
+    if (!boardKey) return null;
+    const [state, paused] = JSON.parse(boardKey) as [BoardCopyState | null, PauseReason | null];
+    return state ? describeBoardCopy(state, paused) : null;
+  }, [boardKey]);
   if (!view) return null;
   if (view.unavailable) {
     if (!items.some((i) => MEDIA_KINDS.has(i.kind))) return null;
     return <Explained short={BOARD_POD_UNAVAILABLE.short} label={BOARD_POD_UNAVAILABLE.label} Icon={CloudOffIcon} />;
   }
-  if (!plan || plan.mediaTotal === 0) return null;
-  const text = describeBoardPodState(plan, summary?.paused ?? null);
-  // No check mark: the board itself is not on the pod even when every item is.
-  return <Explained short={text.short} label={text.label} Icon={text.problem ? CloudAlertIcon : CloudIcon} />;
+  const media = plan && plan.mediaTotal > 0 ? describeBoardPodState(plan, summary?.paused ?? null) : null;
+  if (!board) {
+    if (!media) return null;
+    // No board copier here: the line counts the items and says the board itself is not copied.
+    return <Explained short={media.short} label={media.label} Icon={media.problem ? CloudAlertIcon : CloudIcon} />;
+  }
+  const short = media && plan ? `${board.short} \u00b7 pictures and videos ${plan.mediaSaved}/${plan.mediaTotal}` : board.short;
+  const label = media ? `${board.sentence} ${media.label.replace(` ${NOT_COPIED_SENTENCE}`, '')}` : board.sentence;
+  const problem = board.problem || Boolean(media?.problem);
+  // A check mark only when the board and every picture and video in its grid are on the pod.
+  const complete = board.saved && (!plan || plan.mediaSaved === plan.mediaTotal);
+  const Icon = problem ? CloudAlertIcon : complete ? CloudCheckIcon : CloudIcon;
+  const act = board.action && boards && boardId ? actionFor(board.action, boards, boardId) : null;
+  return (
+    <span className="flex items-center gap-1">
+      <Explained short={short} label={label} Icon={Icon} />
+      {act ? (
+        <button
+          type="button"
+          data-testid="board-pod-action"
+          onClick={act.run}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-base-fg/80 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+        >
+          {act.text}
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+function actionFor(action: Exclude<BoardCopyAction, null>, boards: NonNullable<PodMirrorView['boards']>, boardId: string): { text: string; run: () => void } | null {
+  if (action === 'assign') return boards.assign ? { text: 'Copy to my pod', run: () => boards.assign?.(boardId) } : null;
+  return { text: action === 'replace' ? 'Replace pod copy' : 'Retry', run: () => void boards.retry(boardId) };
 }
 
 const MEDIA_KINDS = new Set(['image', 'video']);

@@ -77,6 +77,17 @@ export function getCanvasForBoard(
   return canvasByBoard.get(boardId) ?? null;
 }
 
+// The board's canvas as it is now: the live canvas for the board on screen
+// (it is stashed only on a board switch), the stored replica otherwise.
+export function getCanvasSnapshotForBoard(
+  boardId: string,
+): MoodboardCanvasDocument | null {
+  if (useBoardLibraryStore.getState().activeBoardId === boardId) {
+    return captureCanvasDocument();
+  }
+  return getCanvasForBoard(boardId);
+}
+
 export function dropCanvasForBoard(boardId: string): void {
   ensureLoaded();
   canvasByBoard.delete(boardId);
