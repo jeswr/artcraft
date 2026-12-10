@@ -1,22 +1,24 @@
 // AUTHORED-BY Claude Opus 5.5
 import { POD_SAVE_MAX_BYTES } from "@storyteller/pod-gallery";
 import { describe, expect, it, vi } from "vitest";
-import { createTauriPodDiskSaver, SAVE_COMMAND } from "./tauri-save";
+import { createTauriPodDiskSaver, NAME_HEADER, SAVE_COMMAND } from "./tauri-save";
 
 describe("the app's pod file saver", () => {
-  it("sends only the name and the bytes, framed so the app can split them, and maps the app's answers", async () => {
+  it("sends the bytes unframed with the name in a header, and maps the app's answers", async () => {
     const answers: unknown[] = ["saved", "cancelled", "surprise"];
-    const call = vi.fn(async (_command: string, _body?: Uint8Array) => answers.shift());
+    const call = vi.fn(async (_command: string, _body: Uint8Array, _options: { headers: Record<string, string> }) => answers.shift());
     const saver = createTauriPodDiskSaver(call);
     const bytes = Uint8Array.from([1, 2, 3]);
-    expect(await saver.save({ bytes, suggestedName: "Été.png" })).toBe("saved");
+    expect(await saver.save({ bytes, suggestedName: "Été 50%.png" })).toBe("saved");
     expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("cancelled");
     expect(await saver.save({ bytes, suggestedName: "a.png" })).toBe("failed");
-    const [command, body] = call.mock.calls[0]!;
+    const [command, body, options] = call.mock.calls[0]!;
     expect(command).toBe(SAVE_COMMAND);
-    const length = new DataView(body!.buffer).getUint32(0);
-    expect(new TextDecoder().decode(body!.subarray(4, 4 + length))).toBe("Été.png");
-    expect(Array.from(body!.subarray(4 + length))).toEqual([1, 2, 3]);
+    // The very bytes the page read: no framed copy.
+    expect(body).toBe(bytes);
+    expect(Object.keys(options.headers)).toEqual([NAME_HEADER]);
+    expect(options.headers[NAME_HEADER]).toBe("%C3%89t%C3%A9%2050%25.png");
+    expect(decodeURIComponent(options.headers[NAME_HEADER]!)).toBe("Été 50%.png");
   });
 
   it("sends nothing over the cap, and reports the app's refusals plainly", async () => {

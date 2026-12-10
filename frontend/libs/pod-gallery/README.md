@@ -33,11 +33,13 @@ renders or loads.
   `POD_SAVE_MAX_BYTES`, one read at a time, nothing kept) and hands the BYTES and a suggested name
   to the app's `PodDiskSaver` (`PodGalleryProvider`'s `diskSaver`). No URL ever reaches the app:
   Rust has no pod credentials and is never asked to fetch. The app (`apps/artcraft/app/src/pod/tauri-save.ts`,
-  Rust `pod_save_file_command`) shows the native save dialog and writes the bytes to the place the
-  person chose, through a temporary file renamed into place; the page never names a path. The name
-  (`podSaveFileName`) is the item's name without path separators, control, bidirectional or
-  zero-width characters, with the extension of the type SNIFFED in the bytes (`.bin` when unknown),
-  never the declared type's. Closing the dialog is a cancel, not an error. A read that fails or ends
+  Rust `pod_save_file_command`) gets the bytes as the raw request body and the name in a request
+  header, shows the native save dialog and writes the bytes to the place the person chose, through
+  a new temporary file with a random name renamed into place; the page never names a path. The name
+  (`podSaveFileName`) is the item's name without path separators, control, format (bidirectional,
+  zero-width and other invisible) characters or a Windows device name, at most 200 UTF-8 bytes,
+  with the extension of the type SNIFFED in the bytes (`.bin` when unknown), never the declared
+  type's. The app cleans the name again and keeps only an extension the sniffer can name. Closing the dialog is a cancel, not an error. A read that fails or ends
   with the session ended hands nothing over and says "Sign in to your pod again". It takes a
   `PodAsset`, never a string (`save.spec.ts` pins this with `@ts-expect-error`).
 - `createPodLibraryController`: owns the one open library and purges both loaders when the pod is

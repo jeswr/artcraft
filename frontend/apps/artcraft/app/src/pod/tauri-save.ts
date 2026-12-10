@@ -2,29 +2,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import { POD_SAVE_MAX_BYTES, type PodDiskSaveAnswer, type PodDiskSaver } from "@storyteller/pod-gallery";
 
-type Invoke = (command: string, args?: Uint8Array) => Promise<unknown>;
+type Invoke = (command: string, body: Uint8Array, options: { headers: Record<string, string> }) => Promise<unknown>;
 
 /** The command that shows the native save dialog and writes the bytes it was sent. */
 export const SAVE_COMMAND = "pod_save_file_command";
+/** The request header carrying the suggested name, percent-encoded. */
+export const NAME_HEADER = "x-pod-name";
 
 /**
- * Saves a pod item's bytes through the app. The request body is raw bytes: the suggested name's
- * UTF-8 length (4 bytes, big-endian), the name, then the file. No URL and no path is sent: Rust never
- * fetches anything (it has no pod credentials) and the place to save is chosen in its own dialog.
- * Over the cap nothing is sent. Any answer it does not know is a failed write.
+ * Saves a pod item's bytes through the app. The request body is the file itself, unframed (no
+ * extra copy of it is made), and the suggested name travels in the `x-pod-name` header,
+ * percent-encoded. No URL and no path is sent: Rust never fetches anything (it has no pod
+ * credentials) and the place to save is chosen in its own dialog. Over the cap nothing is sent.
  */
-export function createTauriPodDiskSaver(call: Invoke = (command, body) => invoke(command, body)): PodDiskSaver {
+export function createTauriPodDiskSaver(call: Invoke = (command, body, options) => invoke(command, body, options)): PodDiskSaver {
   return {
     async save({ bytes, suggestedName }): Promise<PodDiskSaveAnswer> {
       if (bytes.byteLength > POD_SAVE_MAX_BYTES) return "too-large";
-      const name = new TextEncoder().encode(suggestedName);
-      const body = new Uint8Array(4 + name.byteLength + bytes.byteLength);
-      new DataView(body.buffer).setUint32(0, name.byteLength);
-      body.set(name, 4);
-      body.set(bytes, 4 + name.byteLength);
       let answer: unknown;
       try {
-        answer = await call(SAVE_COMMAND, body);
+        answer = await call(SAVE_COMMAND, bytes, { headers: { [NAME_HEADER]: encodeURIComponent(suggestedName) } });
       } catch (error) {
         return error === "too_large" ? "too-large" : "failed";
       }

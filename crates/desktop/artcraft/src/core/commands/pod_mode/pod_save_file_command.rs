@@ -4,7 +4,13 @@
 //! with a suggested file name. The place to save is chosen in the native save dialog this command
 //! shows; the page never names a path. Only the main window may ask.
 //!
-//! Body: the suggested name's UTF-8 length (4 bytes, big-endian), the name, then the file.
+//! The request body is the file itself, unframed. The suggested name travels in the `x-pod-name`
+//! request header, percent-encoded (`encodeURIComponent`). The file is written from the borrowed
+//! body, never copied.
+//!
+//! The size cap is checked here only after Tauri has read the whole body into memory: that is how
+//! its IPC works, and only code in the main window can send one. The page checks the cap before it
+//! sends anything.
 
 use std::fs;
 use std::io;
@@ -24,7 +30,9 @@ use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
 
 /// The largest file saved, matching the page's `POD_SAVE_MAX_BYTES`.
 pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
-/// The longest suggested name accepted, in bytes.
+/// The request header carrying the suggested name, percent-encoded.
+pub const NAME_HEADER: &str = "x-pod-name";
+/// The longest suggested name accepted, in bytes once decoded.
 const MAX_NAME_BYTES: usize = 1024;
 /// The longest name offered in the dialog, in UTF-8 bytes, matching the page's `MAX_SAVE_NAME_BYTES`.
 /// File systems limit a name to 255 bytes (ext4, APFS); a name of 100 CJK characters is about 300.
@@ -62,13 +70,14 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
   if window.label() != MAIN_WINDOW_NAME {
     return Err(SaveError::NotAllowed.as_str().to_string());
   }
-  let InvokeBody::Raw(body) = request.body() else {
+  let InvokeBody::Raw(bytes) = request.body() else {
     return Err(SaveError::Malformed.as_str().to_string());
   };
-  let (name, bytes) = split_body(body).map_err(|e| e.as_str().to_string())?;
-  let bytes = bytes.to_vec();
+  check_size(bytes).map_err(|e| e.as_str().to_string())?;
+  let name = suggested_name(request.headers().get(NAME_HEADER).map(|value| value.as_bytes())).map_err(|e| e.as_str().to_string())?;
   let app = window.app_handle().clone();
 
+  // Only the dialog runs on the blocking pool; the bytes stay where Tauri put them.
   let shown = tauri::async_runtime::spawn_blocking(move || {
     let builder = app.dialog().file().set_file_name(name);
     let builder = match app.get_webview_window(MAIN_WINDOW_NAME) {
@@ -87,36 +96,60 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
     return Err(SaveError::WriteFailed.as_str().to_string());
   };
 
-  let written = tauri::async_runtime::spawn_blocking(move || write_replacing(&path, &bytes)).await;
-  match written {
-    Ok(Ok(())) => Ok(SaveOutcome::Saved),
-    Ok(Err(error)) => {
+  // Written from the borrowed body: the async runtime is told this thread blocks, instead of the
+  // bytes being copied to move them onto the blocking pool.
+  match tokio::task::block_in_place(|| write_replacing(&path, bytes)) {
+    Ok(()) => Ok(SaveOutcome::Saved),
+    Err(error) => {
       // The kind only: the path is the person's and stays out of the log.
       warn!("saving a pod file failed: {:?}", error.kind());
       Err(SaveError::WriteFailed.as_str().to_string())
     }
-    Err(_) => Err(SaveError::WriteFailed.as_str().to_string()),
   }
 }
 
-/// Splits the body into the cleaned suggested name and the file, refusing anything over the caps.
-pub fn split_body(body: &[u8]) -> Result<(String, &[u8]), SaveError> {
-  let Some(header) = body.get(..4) else {
-    return Err(SaveError::Malformed);
-  };
-  let name_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-  if name_len > MAX_NAME_BYTES {
-    return Err(SaveError::Malformed);
-  }
-  let Some(name) = body.get(4..4 + name_len) else {
-    return Err(SaveError::Malformed);
-  };
-  let file = &body[4 + name_len..];
+/// Refuses a file over the cap.
+pub fn check_size(file: &[u8]) -> Result<(), SaveError> {
   if file.len() > MAX_FILE_BYTES {
     return Err(SaveError::TooLarge);
   }
-  let name = std::str::from_utf8(name).map_err(|_| SaveError::Malformed)?;
-  Ok((clean_file_name(name), file))
+  Ok(())
+}
+
+/// The cleaned suggested name from the `x-pod-name` header: percent-decoded, at most
+/// `MAX_NAME_BYTES` once decoded, UTF-8. A missing or malformed header is refused.
+pub fn suggested_name(header: Option<&[u8]>) -> Result<String, SaveError> {
+  let Some(encoded) = header else {
+    return Err(SaveError::Malformed);
+  };
+  if encoded.len() > MAX_NAME_BYTES * 3 {
+    return Err(SaveError::Malformed);
+  }
+  let decoded = percent_decode(encoded).ok_or(SaveError::Malformed)?;
+  if decoded.len() > MAX_NAME_BYTES {
+    return Err(SaveError::Malformed);
+  }
+  let name = String::from_utf8(decoded).map_err(|_| SaveError::Malformed)?;
+  Ok(clean_file_name(&name))
+}
+
+/// Decodes `%XX` escapes; any other byte is kept. A truncated or non-hex escape is refused.
+fn percent_decode(encoded: &[u8]) -> Option<Vec<u8>> {
+  let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+  let mut out = Vec::with_capacity(encoded.len());
+  let mut i = 0;
+  while i < encoded.len() {
+    if encoded[i] == b'%' {
+      let high = hex(*encoded.get(i + 1)?)?;
+      let low = hex(*encoded.get(i + 2)?)?;
+      out.push(high << 4 | low);
+      i += 3;
+    } else {
+      out.push(encoded[i]);
+      i += 1;
+    }
+  }
+  Some(out)
 }
 
 /// The extensions a saved file may carry: the types the page's sniffer can name in the bytes, plus
@@ -275,26 +308,34 @@ fn create_partial(path: &Path, suffix: &mut impl FnMut() -> u32) -> io::Result<(
 mod tests {
   use super::*;
 
-  mod body {
+  mod request {
     use super::*;
 
     #[test]
-    fn splits_the_name_from_the_file() {
-      let body = framed("Sunset.png", &[1, 2, 3]);
-      let (name, file) = split_body(&body).unwrap();
-      assert_eq!(name, "Sunset.png");
-      assert_eq!(file, &[1, 2, 3]);
+    fn decodes_the_name_header() {
+      assert_eq!(suggested_name(Some(b"Sunset.png")).unwrap(), "Sunset.png");
+      assert_eq!(suggested_name(Some(b"%C3%89t%C3%A9%20photo.png")).unwrap(), "\u{c9}t\u{e9} photo.png");
+      // Separators sent encoded are still removed after decoding.
+      assert_eq!(suggested_name(Some(b"..%2F..%2Fetc%2Fpasswd.png")).unwrap(), "etc passwd.png");
     }
 
     #[test]
-    fn refuses_a_file_over_the_cap_and_malformed_bodies() {
-      assert_eq!(split_body(&framed("a.bin", &vec![0; MAX_FILE_BYTES + 1])), Err(SaveError::TooLarge));
-      assert_eq!(split_body(&[0, 0]), Err(SaveError::Malformed));
-      assert_eq!(split_body(&[0, 0, 0, 9, b'a']), Err(SaveError::Malformed));
-      assert_eq!(split_body(&[0xff, 0xff, 0xff, 0xff]), Err(SaveError::Malformed));
-      let mut bad_utf8 = vec![0, 0, 0, 1, 0xff];
-      bad_utf8.push(1);
-      assert_eq!(split_body(&bad_utf8), Err(SaveError::Malformed));
+    fn refuses_a_missing_malformed_or_overlong_name() {
+      assert_eq!(suggested_name(None), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"a%2")), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"a%zz")), Err(SaveError::Malformed));
+      assert_eq!(suggested_name(Some(b"%FF.png")), Err(SaveError::Malformed));
+      assert!(suggested_name(Some("a".repeat(MAX_NAME_BYTES).as_bytes())).is_ok());
+      assert_eq!(suggested_name(Some("a".repeat(MAX_NAME_BYTES + 1).as_bytes())), Err(SaveError::Malformed));
+      assert!(suggested_name(Some("%61".repeat(MAX_NAME_BYTES).as_bytes())).is_ok());
+      assert_eq!(suggested_name(Some("%61".repeat(MAX_NAME_BYTES + 1).as_bytes())), Err(SaveError::Malformed));
+    }
+
+    #[test]
+    fn refuses_only_a_file_over_the_cap() {
+      assert_eq!(check_size(&[]), Ok(()));
+      assert_eq!(check_size(&vec![0; MAX_FILE_BYTES]), Ok(()));
+      assert_eq!(check_size(&vec![0; MAX_FILE_BYTES + 1]), Err(SaveError::TooLarge));
     }
   }
 
@@ -413,12 +454,5 @@ mod tests {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-  }
-
-  fn framed(name: &str, file: &[u8]) -> Vec<u8> {
-    let mut body = (name.len() as u32).to_be_bytes().to_vec();
-    body.extend_from_slice(name.as_bytes());
-    body.extend_from_slice(file);
-    body
   }
 }
