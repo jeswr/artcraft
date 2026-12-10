@@ -1,15 +1,16 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BOARD_DB_NAME, BOARD_DB_VERSION } from "@storyteller/pod-mirror";
-import { recordBoardDeletion } from "./board-runtime";
+import { BOARD_DB_NAME, BOARD_DB_VERSION, openBoardJournal } from "@storyteller/pod-mirror";
+import { boardCopyStatus, recordBoardDeletion } from "./board-runtime";
 
 const account = { webId: "https://pod.example/#me", ownerId: "alice" };
 afterEach(() => vi.unstubAllGlobals());
 
 describe("board deletes without a running copier", () => {
-  it("allows local deletion when IndexedDB is absent", async () => {
+  it("keeps an owned board when IndexedDB cannot record its deletion", async () => {
     vi.stubGlobal("indexedDB", undefined);
-    await expect(recordBoardDeletion("b1", account)).resolves.toBeUndefined();
+    expect(await boardCopyStatus("b1", account.ownerId)).toBe("none");
+    await expect(recordBoardDeletion("b1", account.ownerId, "Study")).rejects.toMatchObject({ kind: "unavailable" });
   });
 
   it.each([true, false])("leaves a never-created database absent (enumeration available: %s)", async (enumerate) => {
@@ -17,8 +18,22 @@ describe("board deletes without a running copier", () => {
     const databases = factory.databases.bind(factory);
     if (!enumerate) Object.defineProperty(factory, "databases", { value: undefined });
     vi.stubGlobal("indexedDB", factory);
-    await recordBoardDeletion("b1", account);
+    expect(await boardCopyStatus("b1", account.ownerId)).toBe("none");
     expect(await databases()).toEqual([]);
+  });
+
+  it("records a disconnected owner's delete before any copier has opened the journal", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    await recordBoardDeletion("b1", account.ownerId, "Study");
+    const journal = await openBoardJournal();
+    try {
+      expect(await journal.create({
+        ...account, webId: "another-webid", boardId: "b1", storageRoot: "root", copyId: "late-copy",
+        state: "active", attempts: 0, createdAt: 1, updatedAt: 1, firstCopiedAt: 1,
+      })).toEqual({ blocked: "deleted" });
+    } finally {
+      journal.close();
+    }
   });
 
   it("refuses the local delete when an existing journal is too new to update", async () => {
@@ -29,6 +44,6 @@ describe("board deletes without a running copier", () => {
       open.onsuccess = () => { open.result.close(); resolve(); };
       open.onerror = () => reject(open.error);
     });
-    await expect(recordBoardDeletion("b1", account)).rejects.toMatchObject({ kind: "newer-version" });
+    await expect(recordBoardDeletion("b1", account.ownerId, "Study")).rejects.toMatchObject({ kind: "newer-version" });
   });
 });

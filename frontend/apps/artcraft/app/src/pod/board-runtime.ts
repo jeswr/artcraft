@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { type BoardAccount, BoardMirror, openBoardJournal, type PodMirror, recordBoardDeletion as recordInJournal } from "@storyteller/pod-mirror";
+import { type BoardCopyRecordStatus, BoardMirror, openBoardJournal, type PodMirror, recordBoardDeletion as recordInJournal } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { assignBoardToAccount, lateBoardSource } from "./board-seams";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
@@ -57,14 +57,21 @@ export async function startBoardMirror({ session, webId, ownerId, mirror }: Boar
   };
 }
 
-/**
- * Queue deletion of this account's copies in an existing journal while the copier is stopped.
- */
-export async function recordBoardDeletion(boardId: string, account: BoardAccount): Promise<void> {
+export async function boardCopyStatus(boardId: string, ownerId: string): Promise<BoardCopyRecordStatus> {
   const journal = await openBoardJournal({ existingOnly: true });
-  if (!journal) return;
+  if (!journal) return "none";
   try {
-    await recordInJournal(journal, boardId, account);
+    return await journal.copyStatus(boardId, ownerId);
+  } finally {
+    journal.close();
+  }
+}
+
+/** Record the owner’s delete even when a copier has yet to create its first pairing. */
+export async function recordBoardDeletion(boardId: string, ownerId: string, boardName: string): Promise<void> {
+  const journal = await openBoardJournal();
+  try {
+    await recordInJournal(journal, boardId, ownerId, boardName);
   } finally {
     journal.close();
   }

@@ -25,6 +25,8 @@ export interface BoardRecord {
   contentUrl?: string;
   /** Both validators of the last successful write or read; needed for a conditional update. */
   version?: ProjectVersion;
+  /** The person's explicit decision on this copy, retained across interrupted attempts. */
+  confirmed?: 'delete' | 'replace';
   /** Hash of the last written content (JSON, name, members): equal means nothing to write. */
   writtenHash?: string;
   /** Hash of the last written JSON text alone, to recognise the board's own last write on the pod. */
@@ -52,6 +54,10 @@ export interface BoardAccount {
   ownerId: string;
 }
 
+export type BoardCopyRecordStatus = 'none' | 'recorded' | 'damaged';
+
+type ConflictChoice = 'keep' | 'delete' | 'replace';
+
 type CreateResult = { record: BoardRecord; created: boolean } | { blocked: 'deleted' | 'damaged' };
 
 export interface BoardJournal {
@@ -65,9 +71,12 @@ export interface BoardJournal {
   /** Removes the row, but only while it still holds `copyId` (a later copy of the board is kept). */
   remove(webId: string, storageRoot: string, boardId: string, copyId: string): Promise<void>;
   /**
-   * Records a delete for this WebID and board owner across storage roots, even before a first copy. Answers how many rows there were. Throws when the journal cannot be written.
+   * Blocks first copies and queues existing pairings for this owner on every pod.
    */
-  markDeleting(boardId: string, account: BoardAccount, at: number): Promise<number>;
+  markDeleting(boardId: string, ownerId: string, at: number, boardName?: string): Promise<number>;
+  copyStatus(boardId: string, ownerId: string): Promise<BoardCopyRecordStatus>;
+  /** Applies the choice only while this particular copy still has the matching conflict. */
+  resolveConflict(row: BoardRecord, choice: ConflictChoice): Promise<BoardRecord | undefined>;
   /** Wakes an idle copier when another connection records a board delete. */
   onExternalDelete?(listener: () => void): () => void;
   /** Called once if the connection closes under it (another window upgraded the database). */
@@ -76,7 +85,7 @@ export interface BoardJournal {
 }
 
 export const BOARD_DB_NAME = 'artcraft-pod-boards';
-export const BOARD_DB_VERSION = 2;
+export const BOARD_DB_VERSION = 3;
 const BOARDS = 'boards';
 const DELETED = 'deletedBoards';
 const BY_BOARD = 'boardId';
@@ -84,12 +93,56 @@ const BY_BOARD = 'boardId';
 type Key = [string, string, string];
 const keyOf = (webId: string, storageRoot: string, boardId: string): Key => [webId, storageRoot, boardId];
 
-function deletionKey(boardId: string, account: BoardAccount): Key {
-  return [account.webId, account.ownerId, boardId];
+function deletionKey(boardId: string, ownerId: string): [string, string] {
+  return [ownerId, boardId];
 }
 
-function deleting(row: BoardRecord, at: number): BoardRecord {
-  return { ...row, state: 'deleting', deleteRequestedAt: at, updatedAt: at, attempts: 0, nextAttemptAt: undefined, lastError: undefined };
+function deleting(row: BoardRecord, at: number, boardName?: string): BoardRecord {
+  return { ...row, boardName: boardName ?? row.boardName, state: 'deleting', confirmed: undefined, deleteRequestedAt: at, updatedAt: at, attempts: 0, nextAttemptAt: undefined, lastError: undefined };
+}
+
+async function queueDeletion(t: IDBTransaction, boardId: string, ownerId: string, at: number, boardName?: string): Promise<number> {
+  t.objectStore(DELETED).put(at, deletionKey(boardId, ownerId));
+  const store = t.objectStore(BOARDS);
+  const rows = await request(store.index(BY_BOARD).getAll(boardId));
+  let count = 0;
+  for (const value of rows) {
+    const row = readRecord(value);
+    if (!row || row.ownerId !== ownerId) continue;
+    if (row.state !== 'deleting') store.put(deleting(row, at, boardName));
+    count++;
+  }
+  return count;
+}
+
+/** A v1 pending row or a v2 marker is evidence of an explicit delete, including after its last row is gone. */
+async function upgradeDeletes(t: IDBTransaction, oldVersion: number): Promise<void> {
+  const markers = t.objectStore(DELETED);
+  if (oldVersion === 2) {
+    const keys = await request(markers.getAllKeys());
+    for (const key of keys) {
+      if (!Array.isArray(key) || key.length !== 3) continue;
+      const [, ownerId, boardId] = key;
+      const at = await request(markers.get(key));
+      if (typeof ownerId !== 'string' || typeof boardId !== 'string' || !Number.isSafeInteger(at)) continue;
+      await queueDeletion(t, boardId, ownerId, at);
+      markers.delete(key);
+    }
+  }
+  const rows = await request(t.objectStore(BOARDS).getAll());
+  for (const value of rows) {
+    const row = readRecord(value);
+    if (row?.state === 'deleting' && !(await request(markers.count(deletionKey(row.boardId, row.ownerId))))) {
+      await queueDeletion(t, row.boardId, row.ownerId, row.deleteRequestedAt ?? row.updatedAt);
+    }
+  }
+}
+
+function applyChoice(current: BoardRecord | undefined, row: BoardRecord, choice: ConflictChoice): BoardRecord | undefined {
+  const state = choice === 'replace' ? 'active' : 'deleting';
+  if (!current || current.copyId !== row.copyId || current.ownerId !== row.ownerId || current.state !== state || current.lastError !== 'conflict') return current;
+  if (choice === 'keep') return undefined;
+  return { ...current, confirmed: choice, lastError: undefined, nextAttemptAt: undefined, attempts: 0 };
 }
 
 // Keep damaged rows at their keys. A new copy must never displace an unknown pairing.
@@ -102,6 +155,7 @@ function readRecord(value: unknown): BoardRecord | undefined {
   if (![r.createdAt, r.updatedAt, r.firstCopiedAt].every(Number.isSafeInteger)) return undefined;
   if (typeof r.attempts !== 'number' || !Number.isFinite(r.attempts)) return undefined;
 
+  if (r.confirmed !== undefined && r.confirmed !== (r.state === 'active' ? 'replace' : 'delete')) return undefined;
   const times = [r.writing, r.deleteRequestedAt, r.nextAttemptAt];
   if (!times.every((n) => n === undefined || Number.isSafeInteger(n))) return undefined;
   const strings = [r.boardName, r.descriptionUrl, r.contentUrl, r.lastError];
@@ -173,7 +227,11 @@ export async function openBoardJournal(options: OpenBoardJournalOptions & { exis
         const created = open.result.createObjectStore(BOARDS, { keyPath: ['webId', 'storageRoot', 'boardId'] });
         created.createIndex(BY_BOARD, 'boardId');
       }
-      open.result.createObjectStore(DELETED);
+      if (event.oldVersion < 2) open.result.createObjectStore(DELETED);
+      if (event.oldVersion > 0) {
+        const upgrade = open.transaction!;
+        void upgradeDeletes(upgrade, event.oldVersion).catch(() => upgrade.abort());
+      }
     };
     open.onsuccess = () => {
       if (abandoned) open.result.close();
@@ -193,6 +251,13 @@ export async function openBoardJournal(options: OpenBoardJournalOptions & { exis
   } catch {
     // The work loop also reloads committed deletes on every pass.
   }
+  const notifyChange = () => {
+    try {
+      changes?.postMessage(null);
+    } catch {
+      // A concurrently closed channel cannot undo a committed change.
+    }
+  };
   const close = () => {
     changes?.close();
     db.close();
@@ -222,7 +287,7 @@ export async function openBoardJournal(options: OpenBoardJournalOptions & { exis
     },
     async create(record) {
       const t = tx('readwrite', [BOARDS, DELETED]);
-      if (await request(t.objectStore(DELETED).count(deletionKey(record.boardId, record)))) return { blocked: 'deleted' };
+      if (await request(t.objectStore(DELETED).count(deletionKey(record.boardId, record.ownerId)))) return { blocked: 'deleted' };
       const store = t.objectStore(BOARDS);
       const existing = await request(store.get(keyOf(record.webId, record.storageRoot, record.boardId)));
       if (existing !== undefined) {
@@ -250,21 +315,31 @@ export async function openBoardJournal(options: OpenBoardJournalOptions & { exis
       if (existing && existing.copyId === copyId) store.delete(keyOf(webId, storageRoot, boardId));
       await done(t);
     },
-    async markDeleting(boardId, account, at) {
-      const t = tx('readwrite', [BOARDS, DELETED]);
+    async copyStatus(boardId, ownerId) {
+      const rows = await request(tx('readonly').objectStore(BOARDS).index(BY_BOARD).getAll(boardId));
+      const owned = rows.filter((r) => r.ownerId === ownerId);
+      if (owned.some((r) => !readRecord(r))) return 'damaged';
+      return owned.length ? 'recorded' : 'none';
+    },
+    async resolveConflict(row, choice) {
+      const t = tx('readwrite');
       const store = t.objectStore(BOARDS);
-      const rows = (await request(store.index(BY_BOARD).getAll(boardId)))
-        .filter((r) => r.webId === account.webId && r.ownerId === account.ownerId).map(readRecord);
-      if (rows.some((row) => !row)) throw new JournalError('unavailable');
-      t.objectStore(DELETED).put(at, deletionKey(boardId, account));
-      for (const row of rows) if (row && row.state !== 'deleting') store.put(deleting(row, at));
+      const key = keyOf(row.webId, row.storageRoot, row.boardId);
+      const current = readRecord(await request(store.get(key)));
+      const next = applyChoice(current, row, choice);
+      if (next === current) return current;
+      if (next) store.put(next);
+      else store.delete(key);
       await done(t);
-      try {
-        changes?.postMessage(null);
-      } catch {
-        // A concurrently closed channel cannot undo the committed tombstone.
-      }
-      return rows.length;
+      notifyChange();
+      return next;
+    },
+    async markDeleting(boardId, ownerId, at, boardName) {
+      const t = tx('readwrite', [BOARDS, DELETED]);
+      const count = await queueDeletion(t, boardId, ownerId, at, boardName);
+      await done(t);
+      notifyChange();
+      return count;
     },
     onExternalDelete(listener) {
       changes?.addEventListener('message', listener);
@@ -302,7 +377,7 @@ export function createMemoryBoardJournal(): BoardJournal & { failWrites: boolean
     },
     async create(record: BoardRecord): Promise<CreateResult> {
       journal.guard();
-      if (deleted.has(JSON.stringify(deletionKey(record.boardId, record)))) return { blocked: 'deleted' };
+      if (deleted.has(JSON.stringify(deletionKey(record.boardId, record.ownerId)))) return { blocked: 'deleted' };
       const key = k(record.webId, record.storageRoot, record.boardId);
       const existing = rows.get(key);
       if (existing) return { record: { ...existing }, created: false };
@@ -323,14 +398,26 @@ export function createMemoryBoardJournal(): BoardJournal & { failWrites: boolean
       const key = k(webId, storageRoot, boardId);
       if (rows.get(key)?.copyId === copyId) rows.delete(key);
     },
-    async markDeleting(boardId: string, account: BoardAccount, at: number) {
+    async copyStatus(boardId: string, ownerId: string): Promise<BoardCopyRecordStatus> {
+      return [...rows.values()].some((row) => row.boardId === boardId && row.ownerId === ownerId) ? 'recorded' : 'none';
+    },
+    async resolveConflict(row: BoardRecord, choice: ConflictChoice) {
       journal.guard();
-      deleted.add(JSON.stringify(deletionKey(boardId, account)));
+      const key = k(row.webId, row.storageRoot, row.boardId);
+      const current = rows.get(key);
+      const next = applyChoice(current, row, choice);
+      if (next) rows.set(key, next);
+      else rows.delete(key);
+      return next;
+    },
+    async markDeleting(boardId: string, ownerId: string, at: number, boardName?: string) {
+      journal.guard();
+      deleted.add(JSON.stringify(deletionKey(boardId, ownerId)));
       let count = 0;
       for (const [key, row] of rows) {
-        if (row.boardId !== boardId || row.webId !== account.webId || row.ownerId !== account.ownerId) continue;
+        if (row.boardId !== boardId || row.ownerId !== ownerId) continue;
         count++;
-        if (row.state !== 'deleting') rows.set(key, deleting(row, at));
+        if (row.state !== 'deleting') rows.set(key, deleting(row, at, boardName));
       }
       return count;
     },

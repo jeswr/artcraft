@@ -79,7 +79,7 @@ export interface BoardMirrorSummary {
   paused: PauseReason | null;
   /** Deleted boards whose pod copy is still to be removed on this pod. */
   pendingDeletes: number;
-  deleteConflicts: { boardId: string; copyId: string; name: string }[];
+  deleteConflicts: { boardId: string; copyId: string; name?: string }[];
 }
 
 type Store = { docs: ProjectDocumentStore; root: string };
@@ -87,8 +87,8 @@ type Store = { docs: ProjectDocumentStore; root: string };
 const DEFAULTS = { debounceMs: 2000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6 };
 
 /** Records the person's delete of a board when no copier runs (D2). Throws when it cannot be recorded. */
-export async function recordBoardDeletion(journal: BoardJournal, boardId: string, account: BoardAccount, now = Date.now()): Promise<void> {
-  await journal.markDeleting(boardId, account, now);
+export async function recordBoardDeletion(journal: BoardJournal, boardId: string, ownerId: string, boardName?: string, now = Date.now()): Promise<void> {
+  await journal.markDeleting(boardId, ownerId, now, boardName);
 }
 
 export class BoardMirror {
@@ -97,11 +97,10 @@ export class BoardMirror {
   private readonly dirty = new Set<string>();
   private readonly edited = new Set<string>();
   private readonly deleted = new Set<string>();
-  private readonly confirmedDeletes = new Set<string>();
   private readonly assetStates = new Map<string, Map<string, ItemState | undefined>>();
   private debounceStartedAt: number | undefined;
   private readonly due = new Map<string, number>();
-  private readonly force = new Set<string>();
+  private readonly writeConflicts = new Map<string, BoardRecord>();
   private deletes = new Map<string, BoardRecord>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
@@ -162,6 +161,8 @@ export class BoardMirror {
     for (const timer of [this.debounceTimer, this.wakeTimer, this.prepareTimer]) if (timer) clearTimeout(timer);
     this.debounceTimer = this.wakeTimer = this.prepareTimer = null;
     await this.idle();
+    this.debounceStartedAt = undefined;
+    this.edited.clear();
     this.changed();
   }
 
@@ -178,7 +179,7 @@ export class BoardMirror {
 
   summary(): BoardMirrorSummary {
     const deleteConflicts = [...this.deletes.values()].filter((row) => row.lastError === 'conflict')
-      .map((row) => ({ boardId: row.boardId, copyId: row.copyId, name: row.boardName ?? row.boardId }));
+      .map((row) => ({ boardId: row.boardId, copyId: row.copyId, name: row.boardName }));
     return { version: this.version, paused: this.pauseReason(), pendingDeletes: this.deletes.size, deleteConflicts };
   }
 
@@ -190,11 +191,17 @@ export class BoardMirror {
   /** The person's retry: clears a failure or a pause and writes now. After a conflict it replaces the pod's copy. */
   async retry(boardId: string): Promise<void> {
     const state = this.states.get(boardId);
-    if (state?.kind === 'failed' && state.reason === 'conflict') this.force.add(boardId);
+    const conflict = state?.kind === 'failed' && state.reason === 'conflict' ? this.writeConflicts.get(boardId) : undefined;
+    try {
+      if (conflict) await this.o.journal.resolveConflict(conflict, 'replace');
+      else if (this.store) {
+        await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, { attempts: 0, nextAttemptAt: undefined, lastError: undefined });
+      }
+    } catch {
+      return; // Keep the action available if the local decision could not be recorded.
+    }
     this.due.delete(boardId);
     this.blocked = null;
-    const root = this.store?.root;
-    if (root) await this.o.journal.patch(this.o.account.webId, root, boardId, { attempts: 0, nextAttemptAt: undefined, lastError: undefined }).catch(() => undefined);
     this.states.set(boardId, { kind: 'waiting', attempts: 0 });
     this.dirty.add(boardId);
     this.changed();
@@ -208,11 +215,11 @@ export class BoardMirror {
    */
   async recordDelete(boardId: string): Promise<void> {
     const board = this.o.boards.get(boardId);
-    if (!board || ownerOf(board, this.o.account.ownerId) || !this.o.session.isConnected()) return;
+    if (!board || ownerOf(board, this.o.account.ownerId)) return;
     if (this.journalClosed) throw new Error('journal-closed');
     this.deleted.add(boardId);
     try {
-      await this.o.journal.markDeleting(boardId, this.o.account, this.o.now());
+      await this.o.journal.markDeleting(boardId, this.o.account.ownerId, this.o.now(), board.name);
     } catch (error) {
       this.deleted.delete(boardId);
       this.debounce([boardId]);
@@ -222,20 +229,22 @@ export class BoardMirror {
     this.assetStates.delete(boardId);
     this.dirty.delete(boardId);
     this.states.delete(boardId);
-    this.force.delete(boardId);
+    this.writeConflicts.delete(boardId);
     // The delete is committed. A failed refresh must not veto local removal.
     await this.loadDeletes().catch(() => undefined);
     this.changed();
     this.pump();
   }
 
-  /** Explicit permission to remove this particular changed copy. Consumed by one delete attempt. */
   async confirmDelete(boardId: string, copyId: string): Promise<void> {
-    const row = this.deletes.get(boardId);
-    if (row?.copyId !== copyId || row.lastError !== 'conflict' || this.pauseReason()) return;
-    this.confirmedDeletes.add(copyId);
+    if (this.pauseReason()) return;
+    await this.resolveDeleteConflict(boardId, copyId, 'delete');
     this.pump();
     await this.idle();
+  }
+
+  async keepPodCopy(boardId: string, copyId: string): Promise<void> {
+    await this.resolveDeleteConflict(boardId, copyId, 'keep');
   }
 
   /** Resolves when nothing is being written or prepared (tests). */
@@ -334,10 +343,7 @@ export class BoardMirror {
     const now = this.o.now();
     let earliest = Number.POSITIVE_INFINITY;
     for (const row of this.deletes.values()) {
-      if (row.lastError === 'conflict') {
-        if (this.confirmedDeletes.has(row.copyId)) return { kind: 'delete', row };
-        continue;
-      }
+      if (row.lastError === 'conflict') continue;
       const at = row.nextAttemptAt ?? 0;
       if (at <= now) return { kind: 'delete', row };
       earliest = Math.min(earliest, at);
@@ -552,8 +558,7 @@ export class BoardMirror {
       this.states.set(boardId, { kind: 'failed', reason: 'unreadable' });
       return;
     }
-    const force = this.force.delete(boardId);
-    if (row && row.writing === undefined && row.writtenHash === content.hash && !force) {
+    if (row && row.writing === undefined && row.writtenHash === content.hash && row.confirmed !== 'replace') {
       this.states.set(boardId, { kind: 'saved' });
       return;
     }
@@ -623,7 +628,7 @@ export class BoardMirror {
       let result = await put(writing.version);
       if (!result) return;
       if (!result.ok && result.error.kind === 'conflict' && result.error.reason !== 'description-pending' && result.error.reason !== 'reentrant') {
-        const resolved = await this.resolveConflict(writing, store, force, signal);
+        const resolved = await this.resolveConflict(writing, store, signal);
         if (typeof resolved === 'object' && 'kind' in resolved) return this.writeFailed(writing, resolved, signal);
         if (resolved !== 'unresolved') {
           result = await put(resolved === 'missing' ? undefined : resolved);
@@ -639,12 +644,14 @@ export class BoardMirror {
         writtenJsonHash: writingJsonHash,
         writingJsonHash: undefined,
         boardName: content.name,
+        confirmed: undefined,
         writing: undefined,
         attempts: 0,
         lastError: undefined,
         nextAttemptAt: undefined,
         updatedAt: this.o.now(),
       });
+      this.writeConflicts.delete(boardId);
       this.due.delete(boardId);
       this.states.set(boardId, { kind: 'saved' });
     });
@@ -657,11 +664,11 @@ export class BoardMirror {
    * Otherwise something else changed the pod copy and it is not overwritten. A copy deleted on the
    * pod is created again (mirror first).
    */
-  private async resolveConflict(row: BoardRecord, store: Store, force: boolean, signal: AbortSignal): Promise<ProjectVersion | 'missing' | 'unresolved' | MediaStoreError> {
+  private async resolveConflict(row: BoardRecord, store: Store, signal: AbortSignal): Promise<ProjectVersion | 'missing' | 'unresolved' | MediaStoreError> {
     const current = await store.docs.get(row.copyId, signal);
     if (current.ok) {
       const hash = await jsonHash(JSON.stringify(current.value.content));
-      if (force || hash === row.writtenJsonHash || hash === row.writingJsonHash) return current.value.version;
+      if (row.confirmed === 'replace' || hash === row.writtenJsonHash || hash === row.writingJsonHash) return current.value.version;
       return 'unresolved';
     }
     if (current.error.kind === 'not-found') return 'missing';
@@ -697,7 +704,8 @@ export class BoardMirror {
             ? 'invalid'
             : null;
     if (terminal) {
-      await settle({ lastError: terminal, attempts: row.attempts + 1 });
+      await settle({ lastError: terminal, attempts: row.attempts + 1, confirmed: undefined });
+      if (terminal === 'conflict') this.writeConflicts.set(boardId, row);
       this.states.set(boardId, { kind: 'failed', reason: terminal });
       return;
     }
@@ -724,6 +732,16 @@ export class BoardMirror {
 
   // ---- deletes ---------------------------------------------------------------------------
 
+  private async resolveDeleteConflict(boardId: string, copyId: string, choice: 'delete' | 'keep'): Promise<void> {
+    const row = this.deletes.get(boardId);
+    if (row?.copyId !== copyId || row.lastError !== 'conflict') return;
+    const current = await this.o.journal.resolveConflict(row, choice);
+    if (this.deletes.get(boardId)?.copyId !== copyId) return;
+    if (current?.state === 'deleting' && current.ownerId === this.o.account.ownerId) this.deletes.set(boardId, current);
+    else this.deletes.delete(boardId);
+    this.changed();
+  }
+
   private async deleteCopy(tombstone: BoardRecord, store: Store, signal: AbortSignal): Promise<void> {
     await withCopyLock(tombstone.copyId, async () => {
       let row = await this.o.journal.get(tombstone.webId, store.root, tombstone.boardId);
@@ -731,8 +749,7 @@ export class BoardMirror {
         this.deletes.delete(tombstone.boardId);
         return;
       }
-      const confirmed = this.confirmedDeletes.delete(row.copyId);
-      if (row.lastError === 'conflict' && !confirmed) {
+      if (row.lastError === 'conflict') {
         this.deletes.set(row.boardId, row);
         return;
       }
@@ -744,7 +761,7 @@ export class BoardMirror {
       }
       await this.o.journal.patch(row.webId, row.storageRoot, row.boardId, { writing: this.o.now(), writingJsonHash: undefined });
       const removed = await store.docs.delete(row.copyId, {
-        ...(!confirmed && row.version ? { ifMatch: row.version } : {}), signal,
+        ...(row.confirmed !== 'delete' && row.version ? { ifMatch: row.version } : {}), signal,
       });
       if (removed.ok) {
         await this.o.journal.remove(row.webId, row.storageRoot, row.boardId, row.copyId);
@@ -753,7 +770,7 @@ export class BoardMirror {
       }
       if (removed.error.kind === 'conflict' && removed.error.reason !== 'description-pending' && removed.error.reason !== 'reentrant') {
         const conflict = await this.o.journal.patch(row.webId, row.storageRoot, row.boardId, {
-          writing: undefined, lastError: 'conflict', nextAttemptAt: undefined, updatedAt: this.o.now(),
+          writing: undefined, lastError: 'conflict', confirmed: undefined, nextAttemptAt: undefined, updatedAt: this.o.now(),
         });
         if (conflict) this.deletes.set(row.boardId, conflict);
         return;

@@ -87,7 +87,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
           await assetMirror.dispose();
         },
       };
-      setRunningBoardCopier({ webId, ownerId, recordDelete: (id) => boards.boards.recordDelete(id) });
+      setRunningBoardCopier({ ownerId, recordDelete: (id) => boards.boards.recordDelete(id) });
       setBoardCopier({ boards: boards.boards, assign: boards.assign });
     })().catch((error: unknown) => {
       if (!cancelled) setUnavailable(error instanceof MirrorStartError ? error.reason : "start");
@@ -135,6 +135,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
                 subscribe: (listener: () => void) => boardCopier.boards.subscribe(listener),
                 retry: (boardId: string) => boardCopier.boards.retry(boardId),
                 confirmDelete: (boardId, copyId) => boardCopier.boards.confirmDelete(boardId, copyId),
+                keepPodCopy: (boardId, copyId) => boardCopier.boards.keepPodCopy(boardId, copyId),
                 assign: (boardId: string) => boardCopier.assign(boardId),
               },
             }

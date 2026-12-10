@@ -24,16 +24,10 @@ import { moodboardSeam } from "./moodboardBoardSource";
 // board is created or deleted here.
 setBoardPodHooks({
   ownerId: () => authentication.userInfo.peek()?.user_token ?? null,
-  beforeDelete: (boardId) => guardBoardDelete(boardId, currentBoardAccount(), BOARD_DELETE_NOT_RECORDED),
-  deleteNotice: (boardId) => boardDeleteNotice(boardId, currentBoardAccount()),
+  beforeDelete: (boardId) => guardBoardDelete(boardId, BOARD_DELETE_NOT_RECORDED),
+  deleteNotice: (boardId) => boardDeleteNotice(boardId, podSession.getState().kind === "connected"),
 });
 registerMoodboardSeam(moodboardSeam());
-
-function currentBoardAccount() {
-  const state = podSession.getState();
-  const ownerId = authentication.userInfo.peek()?.user_token;
-  return state.kind === "connected" && ownerId ? { webId: state.webId, ownerId } : null;
-}
 
 // Desktop moodboard tab. The shared workspace fills its parent; MainApp's
 // TabBody wraps this in a sized container.

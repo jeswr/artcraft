@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useBoardLibraryStore } from "./BoardLibraryStore";
-import { setBoardPodHooks } from "./boardHooks";
+import { boardDeletePrompt, setBoardPodHooks } from "./boardHooks";
 import { deleteBoardEverywhere } from "../persistence/moodboardSync";
 
 let release: () => void = () => undefined;
@@ -42,6 +42,13 @@ describe("board pod hooks", () => {
     release = setBoardPodHooks({ beforeDelete: async () => { throw new Error("db"); } });
     expect((await deleteBoardEverywhere(id)).ok).toBe(false);
     expect(useBoardLibraryStore.getState().boards[id]).toBeDefined();
+  });
+
+  it("waits for the board’s copy notice and leaves a local-only prompt alone", async () => {
+    const local = await boardDeletePrompt("b1", "Study");
+    release = setBoardPodHooks({ deleteNotice: async (id) => id === "b1" ? "" : "Recorded copies will be queued." });
+    expect(await boardDeletePrompt("b1", "Study")).toBe(local);
+    expect(await boardDeletePrompt("b2", "Study")).toContain("Recorded copies will be queued.");
   });
 
   it("deletes the board only after the guard has recorded it", async () => {

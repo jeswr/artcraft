@@ -254,11 +254,13 @@ sibling, stable names, conditional updates). The local board library is the sour
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
   progress within ten debounce intervals is left to that writer.
-- **Deletes (D2).** An explicit local delete records a marker for the signed-in WebID, ArtCraft
-  owner and board before the board leaves the library. The marker blocks a racing first copy.
-  Existing rows for that pairing become pending deletes across storage roots. Other accounts keep
-  their copies. Without either sign-in, deletion affects only the local board. A journal failure
-  keeps the local board. A missing board alone never queues deletion. The copier passes the last
-  known validators and retains a changed copy until the person explicitly confirms its deletion.
+- **Deletes (D2).** Before a stamped board leaves the local library, ArtCraft records a durable
+  marker for its owner and board ID. It queues that owner's recorded copies across WebIDs and
+  storage roots, even while signed out. The marker also blocks a racing first copy. Unstamped
+  boards can be deleted locally. If the marker cannot be written, ArtCraft keeps the local board.
+  A damaged pairing is left aside and its pod copy may remain. A missing board alone never queues
+  deletion. The copier checks the last known validators when deleting. For a conflict, the person
+  can delete the changed copy or keep it on that pod. Keeping it removes only that copy's pending
+  delete. Confirmed deletes and replacements survive a temporary failure and a copier restart.
 - **No read-back (D3).** Nothing opens boards from the pod yet, and the UI does not suggest that the
   pod copy restores a board.

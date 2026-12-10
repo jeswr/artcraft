@@ -21,6 +21,7 @@ export interface BoardCopyView {
   subscribe(listener: () => void): () => void;
   /** Writes the board again now; after a conflict it replaces the pod's copy. */
   retry(boardId: string): Promise<void>;
+  keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */
   assign?(boardId: string): void;

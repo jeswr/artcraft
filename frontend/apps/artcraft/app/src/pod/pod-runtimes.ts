@@ -12,7 +12,7 @@
  * reached only through `import()`, which the plugin does make wait. `scripts/check-tla-chunks.mjs` (run after
  * every build) fails if any chunk imports a waiting chunk without waiting for it.
  */
-export { recordBoardDeletion, startBoardMirror } from "./board-runtime";
+export { boardCopyStatus, recordBoardDeletion, startBoardMirror } from "./board-runtime";
 export { buildPodLibrary } from "./gallery-runtime";
 export { startPodMirror } from "./mirror-runtime";
 export { startRelay } from "./relay-runtime";

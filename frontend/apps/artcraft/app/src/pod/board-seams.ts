@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { BoardAccount, BoardSource } from "@storyteller/pod-mirror";
+import type { BoardSource } from "@storyteller/pod-mirror";
 import type { BoardDeleteGuardResult } from "@storyteller/ui-moodboard";
 
 /**
@@ -50,7 +50,8 @@ export function assignBoardToAccount(boardId: string, ownerId: string): void {
 }
 
 /** The running board copier, if any; registered by `PodMirrorHost`. */
-export interface BoardDeleteRecorder extends BoardAccount {
+export interface BoardDeleteRecorder {
+  ownerId: string;
   recordDelete(boardId: string): Promise<void>;
 }
 
@@ -60,14 +61,19 @@ export function setRunningBoardCopier(copier: BoardDeleteRecorder | null): void 
   running = copier;
 }
 
-function ownsBoard(boardId: string, account: BoardAccount | null): account is BoardAccount {
-  return !!account && lateBoardSource.get(boardId)?.ownerId === account.ownerId;
-}
-
-export function boardDeleteNotice(boardId: string, account: BoardAccount | null): string {
-  return ownsBoard(boardId, account)
-    ? "ArtCraft will queue any copies of this board on your signed-in pod for deletion. Other accounts’ pod copies are kept."
-    : "All pod copies of this board are kept.";
+export async function boardDeleteNotice(boardId: string, podConnected: boolean): Promise<string> {
+  const ownerId = lateBoardSource.get(boardId)?.ownerId;
+  if (!ownerId) return "";
+  const notice = "ArtCraft will queue any recorded copies belonging to this board’s owner for deletion, including copies on earlier pods. It will try to delete each copy when the owner connects to that pod and copying can run. If ArtCraft detects a changed copy, it will ask before deleting it.";
+  try {
+    const { boardCopyStatus } = await import("./pod-runtimes");
+    const status = await boardCopyStatus(boardId, ownerId);
+    if (status === "none" && !podConnected) return "";
+    if (status === "damaged") return `${notice} A local record is damaged, so its pod copy may remain.`;
+    return notice;
+  } catch {
+    return `ArtCraft could not check the local records for this board. ${notice}`;
+  }
 }
 
 /**
@@ -76,13 +82,14 @@ export function boardDeleteNotice(boardId: string, account: BoardAccount | null)
  * straight into its journal (the pod runtime chunk is loaded for that), so a delete made while
  * copying is paused, offline or not started is kept. A failure keeps the board, with the reason.
  */
-export async function guardBoardDelete(boardId: string, account: BoardAccount | null, notRecorded: string): Promise<BoardDeleteGuardResult> {
-  if (!ownsBoard(boardId, account)) return { ok: true };
+export async function guardBoardDelete(boardId: string, notRecorded: string): Promise<BoardDeleteGuardResult> {
+  const board = lateBoardSource.get(boardId);
+  if (!board?.ownerId) return { ok: true };
   try {
-    if (running?.webId === account.webId && running.ownerId === account.ownerId) await running.recordDelete(boardId);
+    if (running?.ownerId === board.ownerId) await running.recordDelete(boardId);
     else {
       const { recordBoardDeletion } = await import("./pod-runtimes");
-      await recordBoardDeletion(boardId, account);
+      await recordBoardDeletion(boardId, board.ownerId, board.name);
     }
     return { ok: true };
   } catch {

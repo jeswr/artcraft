@@ -14,7 +14,7 @@ export interface BoardPodHooks {
    */
   beforeDelete?: (boardId: string) => Promise<BoardDeleteGuardResult>;
   /** Describes what happens to this board's pod copies in the delete confirmation. */
-  deleteNotice?: (boardId: string) => string;
+  deleteNotice?: (boardId: string) => string | Promise<string>;
 }
 
 let hooks: BoardPodHooks = {};
@@ -34,9 +34,10 @@ export function currentBoardOwnerId(): string | null {
   }
 }
 
-export function boardDeletePrompt(boardId: string, name: string): string {
+export async function boardDeletePrompt(boardId: string, name: string): Promise<string> {
   const prompt = `Delete "${name}"? This can't be undone.`;
-  return hooks.deleteNotice ? `${prompt} ${hooks.deleteNotice(boardId)}` : prompt;
+  const notice = await hooks.deleteNotice?.(boardId);
+  return notice ? `${prompt} ${notice}` : prompt;
 }
 
 export async function guardBoardDelete(boardId: string): Promise<BoardDeleteGuardResult> {

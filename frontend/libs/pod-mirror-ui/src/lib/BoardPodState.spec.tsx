@@ -334,6 +334,30 @@ describe('BoardPodState with the board copier', () => {
     expect(confirmDelete).toHaveBeenCalledWith('b1', 'copy');
   });
 
+  it('explains a paused delete, offers Keep and uses a readable fallback for an unnamed board', () => {
+    const fake = fakeView({});
+    const keepPodCopy = vi.fn();
+    fake.view.boards = {
+      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, keepPodCopy,
+      summary: () => ({ version: 1, paused: 'offline', pendingDeletes: 1, deleteConflicts: [{ boardId: 'uuid', copyId: 'copy' }] }),
+    };
+    render(<PodMirrorViewProvider view={fake.view}><BoardDeleteConflicts /></PodMirrorViewProvider>);
+    const remove = screen.getByRole('button', { name: /Delete changed pod copy of a deleted board/ });
+    expect((remove as HTMLButtonElement).disabled).toBe(true);
+    expect(document.getElementById(remove.getAttribute('aria-describedby')!)?.textContent).toContain('waiting for a connection');
+    expect(screen.getByRole('status').textContent).not.toContain('uuid');
+    fireEvent.click(screen.getByRole('button', { name: /Keep pod copy/ }));
+    expect(keepPodCopy).toHaveBeenCalledWith('uuid', 'copy');
+  });
+
+  it('explains that a damaged pairing can leave a copy on the pod and offers no Retry', () => {
+    const fake = fakeView({});
+    fake.view.boards = fakeBoards({ kind: 'failed', reason: 'damaged-record' }).view;
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    expect(screen.getByRole('tooltip').textContent).toMatch(/copy may remain on the pod/);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it('gives the reason for a refused board and a pause, never success (D5)', () => {
     expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null)).toMatchObject({ problem: true, saved: false });
     expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null).sentence).toMatch(/ArtCraft media address/);
@@ -359,6 +383,7 @@ function fakeBoards(initial: BoardCopyState) {
       stateOf: () => state,
       summary: () => ({ version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [] }),
       confirmDelete: async () => undefined,
+      keepPodCopy: async () => undefined,
       subscribe: (l: () => void) => {
         listeners.add(l);
         return () => listeners.delete(l);

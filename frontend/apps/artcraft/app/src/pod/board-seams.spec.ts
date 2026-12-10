@@ -5,10 +5,12 @@ import { boardDeleteNotice, guardBoardDelete, lateBoardSource, registerMoodboard
 const account = { webId: "https://pod.example/#me", ownerId: "alice" };
 const board = { id: "b1", name: "B", ownerId: account.ownerId, itemOrder: [], items: {}, sections: [] };
 const fallback = vi.hoisted(() => vi.fn());
-vi.mock("./pod-runtimes", () => ({ recordBoardDeletion: fallback }));
+const status = vi.hoisted(() => vi.fn());
+vi.mock("./pod-runtimes", () => ({ recordBoardDeletion: fallback, boardCopyStatus: status }));
 afterEach(() => {
   setRunningBoardCopier(null);
   fallback.mockReset();
+  status.mockReset();
 });
 
 describe("board seams", () => {
@@ -39,34 +41,52 @@ describe("board seams", () => {
   it("keeps the board, with the reason, when the copier cannot record the delete", async () => {
     registerBoard();
     setRunningBoardCopier({ ...account, recordDelete: async () => { throw new Error("journal"); } });
-    expect(await guardBoardDelete("b1", account, "not recorded")).toEqual({ ok: false, message: "not recorded" });
+    expect(await guardBoardDelete("b1", "not recorded")).toEqual({ ok: false, message: "not recorded" });
     const recorded: string[] = [];
     setRunningBoardCopier({ ...account, recordDelete: async (id) => { recorded.push(id); } });
-    expect(await guardBoardDelete("b1", account, "not recorded")).toEqual({ ok: true });
+    expect(await guardBoardDelete("b1", "not recorded")).toEqual({ ok: true });
     expect(recorded).toEqual(["b1"]);
   });
 
-  it("leaves other accounts' copies alone and sends a fallback delete only to the current account", async () => {
+  it("records a disconnected delete for the stamped owner even if a different copier is running", async () => {
     registerBoard();
-    expect(boardDeleteNotice("b1", null)).toContain("All pod copies of this board are kept");
-    expect(boardDeleteNotice("b1", { ...account, ownerId: "bob" })).toContain("All pod copies of this board are kept");
-    expect(boardDeleteNotice("b1", account)).toMatch(/signed-in pod for deletion.*Other accounts’ pod copies are kept/);
     const staleRecorder = vi.fn();
-    setRunningBoardCopier({ ...account, webId: "https://other.example/#me", recordDelete: staleRecorder });
-    expect(await guardBoardDelete("b1", null, "failure")).toEqual({ ok: true });
-    expect(await guardBoardDelete("b1", { ...account, ownerId: "bob" }, "failure")).toEqual({ ok: true });
-    expect(fallback).not.toHaveBeenCalled();
-    expect(await guardBoardDelete("b1", account, "failure")).toEqual({ ok: true });
-    expect(fallback).toHaveBeenCalledExactlyOnceWith("b1", account);
+    setRunningBoardCopier({ ownerId: "bob", recordDelete: staleRecorder });
+    expect(await guardBoardDelete("b1", "failure")).toEqual({ ok: true });
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("b1", board.ownerId, board.name);
     expect(staleRecorder).not.toHaveBeenCalled();
     fallback.mockRejectedValueOnce(new Error("journal unavailable"));
-    expect(await guardBoardDelete("b1", account, "failure")).toEqual({ ok: false, message: "failure" });
+    expect(await guardBoardDelete("b1", "failure")).toEqual({ ok: false, message: "failure" });
+  });
+
+  it("mentions earlier pods when a disconnected board has recorded copies, and explains damaged records", async () => {
+    registerBoard();
+    status.mockResolvedValueOnce("recorded");
+    expect(await boardDeleteNotice("b1", false)).toMatch(/earlier pods.*when the owner connects to that pod/);
+    expect(status).toHaveBeenCalledWith("b1", board.ownerId);
+    status.mockResolvedValueOnce("damaged");
+    expect(await boardDeleteNotice("b1", false)).toContain("pod copy may remain");
+  });
+
+  it("omits the pod notice without a connection or a recorded copy", async () => {
+    registerBoard();
+    status.mockResolvedValueOnce("none");
+    expect(await boardDeleteNotice("b1", false)).toBe("");
+  });
+
+  it("deletes an unstamped board locally without opening the journal", async () => {
+    registerBoard(null);
+    expect(await boardDeleteNotice("b1", false)).toBe("");
+    expect(await guardBoardDelete("b1", "failure")).toEqual({ ok: true });
+    expect(status).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
   });
 });
 
-function registerBoard() {
+function registerBoard(ownerId: string | null = board.ownerId) {
+  const owned = { ...board, ownerId };
   registerMoodboardSeam({
-    source: { list: () => [board], get: () => board, canvasFor: () => null, subscribe: () => () => undefined },
+    source: { list: () => [owned], get: () => owned, canvasFor: () => null, subscribe: () => () => undefined },
     assign: () => undefined,
   });
 }

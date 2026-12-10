@@ -84,6 +84,13 @@ export function describeBoardCopy(
           action: 'replace',
         };
       }
+      if (state.reason === 'damaged-record') {
+        return {
+          short: 'Board copy record damaged',
+          sentence: 'The local record for this board is damaged. ArtCraft cannot update the pod copy or identify it for deletion, so a copy may remain on the pod.',
+          problem: true, saved: false, action: null,
+        };
+      }
       return { short: 'Board not saved to pod', sentence: `This board could not be saved to your pod (${FAILURES[state.reason]}).`, problem: true, saved: false, action: 'retry' };
     case 'refused':
       return {
@@ -106,13 +113,12 @@ export function describeBoardCopy(
   }
 }
 
-const FAILURES: Record<Exclude<Extract<BoardCopyState, { kind: 'failed' }>['reason'], 'conflict'>, string> = {
+const FAILURES: Record<Exclude<Extract<BoardCopyState, { kind: 'failed' }>['reason'], 'conflict' | 'damaged-record'>, string> = {
   'too-large': 'it is too large for one board copy',
   invalid: 'ArtCraft could not write it in the pod format',
   forbidden: 'your pod refused the write',
   store: 'it failed several times',
   unreadable: 'ArtCraft could not read the pod copy after an interrupted update',
-  'damaged-record': 'the record for this copy on this computer is damaged',
 };
 
 /**
@@ -185,24 +191,49 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
 /** A local board has already gone, so its delete conflict belongs outside the active board line. */
 export function BoardDeleteConflicts() {
   const boards = usePodMirrorView()?.boards;
+  const reasonId = useId();
+  const [errorCopyId, setErrorCopyId] = useState<string>();
   useSyncExternalStore(boards?.subscribe ?? none, () => boards?.summary().version ?? 0, () => 0);
   const summary = boards?.summary();
   if (!boards || !summary?.deleteConflicts.length) return null;
+  const choose = async (boardId: string, copyId: string, choice: 'keep' | 'delete') => {
+    setErrorCopyId(undefined);
+    try {
+      if (choice === 'keep') await boards.keepPodCopy(boardId, copyId);
+      else await boards.confirmDelete(boardId, copyId);
+    } catch {
+      setErrorCopyId(copyId);
+    }
+  };
   return (
-    <div className="max-h-60 max-w-xs overflow-auto rounded-xl border border-ui-divider bg-ui-panel p-2 text-sm text-base-fg">
-      {summary.deleteConflicts.map(({ boardId, copyId, name }) => (
-        <div key={copyId}>
-          <p role="status">The pod copy of “{name}” changed since ArtCraft last wrote it. ArtCraft kept the copy.</p>
-          <button
-            type="button"
-            disabled={summary.paused !== null}
-            className="rounded px-2 py-1 underline focus-visible:outline"
-            onClick={() => void boards.confirmDelete(boardId, copyId)}
-          >
-            Delete changed pod copy of “{name}”
-          </button>
-        </div>
-      ))}
+    <div role="status" className="max-h-60 max-w-xs overflow-auto rounded-xl border border-ui-divider bg-ui-panel p-2 text-sm text-base-fg">
+      {summary.paused && <p id={reasonId}>Pod deletion is paused ({pauseReasonText(summary.paused)}).</p>}
+      {summary.deleteConflicts.map(({ boardId, copyId, name }) => {
+        const board = name?.trim() ? `“${name}”` : 'a deleted board';
+        return (
+          <div key={copyId}>
+            <p>The pod copy of {board} may have changed since ArtCraft last wrote it. Choose whether to keep or delete it.</p>
+            <button
+              type="button"
+              disabled={summary.paused !== null}
+              aria-describedby={summary.paused ? reasonId : undefined}
+              className="rounded px-2 py-1 underline focus-visible:outline"
+              onClick={() => void choose(boardId, copyId, 'delete')}
+            >
+              Delete changed pod copy of {board}
+            </button>
+            <button
+              type="button"
+              aria-label={`Keep pod copy of ${board}`}
+              className="rounded px-2 py-1 underline focus-visible:outline"
+              onClick={() => void choose(boardId, copyId, 'keep')}
+            >
+              Keep pod copy
+            </button>
+            {errorCopyId === copyId && <p>ArtCraft could not update the local record. Try again.</p>}
+          </div>
+        );
+      })}
     </div>
   );
 }

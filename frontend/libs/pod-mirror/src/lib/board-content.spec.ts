@@ -89,6 +89,17 @@ describe('containsHostedMediaUrl', () => {
   });
 
   it.each([
+    'https://cdn.storyteller。ai/x',
+    'https://cdn.storyteller．ai/x',
+    'https://cdn.storyteller｡ai/x',
+    'ｈｔｔｐｓ：／／ｃｄｎ．ｓｔｏｒｙｔｅｌｌｅｒ．ａｉ／x',
+    String.raw`https:\\cdn-2.fakeyou.com\media\x`,
+    'https://vocodes-public.storage.googleapis.com/x.png',
+    'See (https://storage.googleapis.com/download/storage/v1/b/vocodes-public/o/x).',
+    'https://www.googleapis.com/storage/v1/b/vocodes-public/o/x?alt=media',
+    'https://storage.cloud.google.com/vocodes-public/x',
+    'https://example.org/preview/https://reader@vocodes-public.storage.googleapis.com/x',
+    'look here: //person@www.googleapis.com/other/../b/vocodes-public/o/x',
     'https://cdn-2.fakeyou.com./x',
     String.raw`https:\/\/cdn-2.fakeyou.com\/media\/x.png`,
     'https%253A%252F%252Fcdn-2.fakeyou.com%252Fx',
@@ -104,7 +115,9 @@ describe('containsHostedMediaUrl', () => {
   });
 
   it('leaves other addresses and prose alone', () => {
-    for (const text of ['https://example.org/storyteller.ai', 'made with storyteller.ai today', 'https://notstoryteller.ai.example/x', 'storage.googleapis.com/other-bucket/x', 'https://getartcraft.com.example/media/x', 'https://cdn.artcraft.ai.example/media/x']) {
+    for (const text of ['https://example.org/storyteller.ai', 'made with storyteller.ai today', 'https://notstoryteller.ai.example/x', 'storage.googleapis.com/other-bucket/x', 'https://getartcraft.com.example/media/x', 'https://cdn.artcraft.ai.example/media/x',
+      'https://vocodes-public.storage.googleapis.com.example/x', 'https://www.googleapis.com/b/vocodes-public-other/o/x',
+      'https://other.example/b/vocodes-public/o/x', 'https://www.googleapis.com/other?q=/vocodes-public/x']) {
       expect(containsHostedMediaUrl(text)).toBe(false);
     }
   });

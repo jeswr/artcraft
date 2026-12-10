@@ -53,7 +53,7 @@ export const BoardPicker = () => {
   const handleDelete = async (boardId: string) => {
     const board = boards[boardId];
     if (!board) return;
-    if (!window.confirm(boardDeletePrompt(boardId, board.name))) {
+    if (!window.confirm(await boardDeletePrompt(boardId, board.name))) {
       return;
     }
     const wasActive = activeBoardId === boardId;

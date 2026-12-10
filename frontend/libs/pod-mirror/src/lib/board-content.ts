@@ -62,33 +62,48 @@ export type BoardContentResult =
     }
   | { ok: false; reason: 'hosted-url' };
 
-/**
- * Hosts whose URLs are ArtCraft's hosted media (CDN, API, storage bucket). A URL on any of them, or
- * on a subdomain, counts as hosted. `storage.googleapis.com` counts only under the media bucket.
- */
-export const HOSTED_MEDIA_HOSTS: readonly string[] = ['storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai'];
-export const HOSTED_MEDIA_PREFIXES: readonly string[] = ['storage.googleapis.com/vocodes-public'];
-
-// These domains also appear in the desktop client's ARTCRAFT_DOMAINS.
-const HOSTS = `(?:[a-z0-9-]+\\.)*(?:${HOSTED_MEDIA_HOSTS.map((h) => h.replace(/\./g, '\\.')).join('|')})\\.?`;
-const HOST_PATTERNS = [
-  new RegExp(`//${HOSTS}(?![a-z0-9.-])`, 'i'),
-  new RegExp(`(?:^|[^a-z0-9./-])${HOSTS}[/:?#]`, 'i'),
-  ...HOSTED_MEDIA_PREFIXES.map((prefix) => {
-    const [host, bucket] = prefix.split('/');
-    return new RegExp(`(?:^|[^a-z0-9.-])${host.replace(/\./g, '\\.')}\\.?(?::\\d+)?/${bucket}(?:[/?#]|$)`, 'i');
-  }),
+const MEDIA_BUCKET = 'vocodes-public';
+export const HOSTED_MEDIA_HOSTS: readonly string[] = [
+  'storyteller.ai', 'fakeyou.com', 'getartcraft.com', 'artcraft.ai', `${MEDIA_BUCKET}.storage.googleapis.com`,
 ];
+export const HOSTED_MEDIA_PREFIXES: readonly string[] = [`storage.googleapis.com/${MEDIA_BUCKET}`];
+
+// Consume the authority, but only look ahead at its path. A second address embedded in
+// the first one's path or query must still be examined in its own right.
+const URL_CANDIDATES = /((?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?\/{2,}[^/\s<>"'`()[\]{},?#]+|(?<![a-z0-9./-])(?:[a-z0-9-]+\.)+[a-z0-9-]+\.?(?=[:/?#]))(?=([^\s<>"'`()[\]{},?#]*))/gi;
+
+function hostedCandidate(candidate: string): boolean {
+  try {
+    let address = candidate;
+    if (address.startsWith('//')) address = `https:${address}`;
+    else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `https://${address}`;
+    const url = new URL(address);
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (HOSTED_MEDIA_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return true;
+    return (host.endsWith('.googleapis.com') || host === 'storage.cloud.google.com')
+      && url.pathname.split('/').includes(MEDIA_BUCKET);
+  } catch {
+    return false;
+  }
+}
 
 /** Recognise addresses in prose, including pasted JSON and nested percent encoding. */
 export function containsHostedMediaUrl(text: string): boolean {
   let variant = text;
   for (let round = 0; round <= 3; round++) {
-    variant = variant.replace(/\\\//g, '/');
-    if (HOST_PATTERNS.some((pattern) => pattern.test(variant))) return true;
+    variant = variant.normalize('NFKC').replace(/[。．｡]/g, '.').replace(/\\\//g, '/').replace(/\\/g, '/');
+    for (const [, authority, path] of variant.matchAll(URL_CANDIDATES)) {
+      if (hostedCandidate(authority + path)) return true;
+    }
     if (round === 3 || !variant.includes('%')) break;
-    // Decode URL syntax even if some other part of the prose contains a stray percent.
-    const decoded = variant.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    // Decode independently of stray percent signs elsewhere in the prose.
+    const decoded = variant.replace(/(?:%[0-9a-f]{2})+/gi, (bytes) => {
+      try {
+        return decodeURIComponent(bytes);
+      } catch {
+        return bytes.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      }
+    });
     if (decoded === variant) break;
     variant = decoded;
   }
