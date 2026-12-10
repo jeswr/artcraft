@@ -23,17 +23,27 @@ export interface PodMediaView {
   readonly media: ReactNode;
 }
 
-export interface PodImageView extends PodMediaView {
+/**
+ * Why reduced motion held a picture back: `animated` when its bytes say it is an animation,
+ * `unchecked` when they could not be read or decided (it may be animated, or may be still).
+ */
+export type PodMotionHold = 'animated' | 'unchecked';
+
+export interface PodMotionView {
   /**
-   * True when the picture is an animation, reduced motion is requested, and no still frame could
-   * be drawn: `media` is null and the caller shows its generic tile instead.
+   * Set when reduced motion held the picture back and no still frame could be drawn: `media` is
+   * null and the caller shows its generic tile (or a placeholder) instead. False otherwise.
    */
-  readonly motionHidden: boolean;
+  readonly motionHidden: false | PodMotionHold;
+  /** Set when `media` is the picture's first frame, drawn still because of reduced motion. False otherwise. */
+  readonly motionStilled: false | PodMotionHold;
 }
+
+export interface PodImageView extends PodMediaView, PodMotionView {}
 
 export type PodOriginalKind = 'image' | 'video' | 'audio' | 'other';
 
-export interface PodOriginalView extends PodMediaView {
+export interface PodOriginalView extends PodMediaView, PodMotionView {
   /** Chosen from the type the loader SNIFFED in the bytes, never from the pod's declared one. */
   readonly kind: PodOriginalKind | undefined;
 }
@@ -95,7 +105,8 @@ export function PodAudio({ source, label, className }: { source: Sealed; label: 
  * An animated GIF, WebP, APNG or AVIF plays. With `reducedMotion="respect"` and the person's
  * system asking for reduced motion, the bytes are checked (the first 64 KiB of the file the loader
  * holds; never the declared type or the name): an animation is shown as its first frame, drawn
- * once on a canvas, or, where that cannot be done, not at all (`motionHidden`).
+ * once on a canvas (`motionStilled`), or, where that cannot be done, not at all (`motionHidden`).
+ * `playAnimation` lets the person override that (a "Play animation" toggle in the caller).
  */
 export function PodImage({
   loader,
@@ -103,6 +114,7 @@ export function PodImage({
   alt,
   className,
   reducedMotion = 'ignore',
+  playAnimation = false,
   children = (view) => view.media,
 }: {
   loader: MediaLoader;
@@ -110,41 +122,54 @@ export function PodImage({
   alt: string;
   className?: string;
   reducedMotion?: 'respect' | 'ignore';
+  playAnimation?: boolean;
   children?: (view: PodImageView) => ReactNode;
 }) {
   const loaded = usePodMedia(loader, address);
-  const reduce = usePrefersReducedMotion() && reducedMotion === 'respect';
+  const reduce = usePrefersReducedMotion() && reducedMotion === 'respect' && !playAnimation;
   const url = loaded.status === 'ready' ? loaded.url : undefined;
   const motion = useMotionCheck(url, reduce);
   const source = useSealed(url);
+  const shown = picture(loaded.status, source, motion, alt, className);
+  const errorCode = loaded.status === 'over-budget' ? 'over-budget' : loaded.status === 'error' ? (loaded.error?.code ?? 'failed') : undefined;
+  return <>{children({ ...shown, errorCode, retry: loaded.retry })}</>;
+}
 
-  let status: PodMediaStatus = loaded.status;
+/** The element for a loaded picture under the motion check, and what the check held back. */
+function picture(loaded: PodMediaStatus, source: Sealed | null, motion: Motion, alt: string, className: string | undefined) {
+  let status = loaded;
   let media: ReactNode = null;
   if (status === 'ready') {
     if (motion.state === 'checking' || source === null) status = 'loading';
     else if (motion.state === 'play') media = <PodImg source={source} alt={alt} className={className} />;
     else if (motion.state === 'frame') media = <StillFrame frame={motion.frame} alt={alt} className={className} />;
   }
-  const errorCode = loaded.status === 'over-budget' ? 'over-budget' : loaded.status === 'error' ? (loaded.error?.code ?? 'failed') : undefined;
-  return <>{children({ status, errorCode, retry: loaded.retry, media, motionHidden: status === 'ready' && motion.state === 'hidden' })}</>;
+  const motionHidden: false | PodMotionHold = status === 'ready' && motion.state === 'hidden' ? motion.reason : false;
+  const motionStilled: false | PodMotionHold = status === 'ready' && motion.state === 'frame' ? motion.reason : false;
+  return { status, media, motionHidden, motionStilled };
 }
 
 /**
  * The whole file of one item, for a viewer: `<img>`, `<video>` or `<audio>` by the type the loader
- * sniffed. Anything else is `kind: "other"` with no element. An image plays if it is animated:
- * the person opened it to look at it.
+ * sniffed. Anything else is `kind: "other"` with no element. An image follows the same motion
+ * rules as `PodImage`: with `reducedMotion="respect"` and reduced motion requested, an animation is
+ * shown as its first frame (or not at all) until `playAnimation` is set; otherwise it plays.
  */
 export function PodOriginal({
   loader,
   address,
   label,
   className,
+  reducedMotion = 'ignore',
+  playAnimation = false,
   children = (view) => view.media,
 }: {
   loader: MediaLoader;
   address: PodMediaAddress | null;
   label: string;
   className?: string;
+  reducedMotion?: 'respect' | 'ignore';
+  playAnimation?: boolean;
   children?: (view: PodOriginalView) => ReactNode;
 }) {
   const original = usePodOriginal(loader, address);
@@ -153,15 +178,17 @@ export function PodOriginal({
   const type = original.contentType ?? '';
   const kind: PodOriginalKind | undefined =
     source === null ? undefined : type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : type.startsWith('audio/') ? 'audio' : 'other';
-  let media: ReactNode = null;
-  if (source !== null) {
-    if (kind === 'image') media = <PodImg source={source} alt={label} className={className} />;
-    else if (kind === 'video') media = <PodVideo source={source} label={label} className={className} />;
-    else if (kind === 'audio') media = <PodAudio source={source} label={label} className={className} />;
-  }
+  const reduce = usePrefersReducedMotion() && reducedMotion === 'respect' && !playAnimation;
+  const motion = useMotionCheck(kind === 'image' ? url : undefined, reduce);
   const status: PodMediaStatus = original.status === 'ready' && source === null ? 'error' : original.status;
+  let shown: { status: PodMediaStatus; media: ReactNode; motionHidden: false | PodMotionHold; motionStilled: false | PodMotionHold } = { status, media: null, motionHidden: false, motionStilled: false };
+  if (source !== null) {
+    if (kind === 'image') shown = picture(status, source, motion, label, className);
+    else if (kind === 'video') shown.media = <PodVideo source={source} label={label} className={className} />;
+    else if (kind === 'audio') shown.media = <PodAudio source={source} label={label} className={className} />;
+  }
   const errorCode = status === 'error' ? (original.error?.code ?? 'failed') : undefined;
-  return <>{children({ status, errorCode, retry: original.retry, media, kind })}</>;
+  return <>{children({ ...shown, errorCode, retry: original.retry, kind })}</>;
 }
 
 /**
@@ -188,7 +215,7 @@ function StillFrame({ frame, alt, className }: { frame: SealedFrame; alt: string
   return <canvas ref={canvas} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} {...noDrag} className={className} data-pod-still-frame />;
 }
 
-type Motion = { state: 'none' } | { state: 'checking' } | { state: 'play' } | { state: 'frame'; frame: SealedFrame } | { state: 'hidden' };
+type Motion = { state: 'none' } | { state: 'checking' } | { state: 'play' } | { state: 'frame'; frame: SealedFrame; reason: PodMotionHold } | { state: 'hidden'; reason: PodMotionHold };
 
 /**
  * Without reduced motion every picture plays; with it, an animation becomes a still frame or
@@ -208,7 +235,8 @@ function useMotionCheck(url: string | undefined, reduce: boolean): Motion {
       if (animation === 'still') return setChecked({ url, motion: { state: 'play' } });
       const frame = await firstFrame(url, abort.signal);
       if (abort.signal.aborted) return;
-      setChecked({ url, motion: frame ? { state: 'frame', frame } : { state: 'hidden' } });
+      const reason: PodMotionHold = animation === 'animated' ? 'animated' : 'unchecked';
+      setChecked({ url, motion: frame ? { state: 'frame', frame, reason } : { state: 'hidden', reason } });
     })();
     return () => abort.abort();
   }, [url, reduce]);

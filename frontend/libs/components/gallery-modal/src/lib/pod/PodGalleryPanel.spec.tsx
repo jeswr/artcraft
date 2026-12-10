@@ -57,8 +57,23 @@ describe("the My pod panel: the grid", () => {
     expect(screen.getByRole("button", { name: "3D mesh" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Gaussian splat" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Fox" }).textContent).toContain("Gaussian splat");
+    // The kind word under a name is read out as the tile's description, not only shown.
+    expect(screen.getByRole("button", { name: "Fox", description: "Gaussian splat" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "3D model" })).toBeTruthy();
     expect(pod.reads).toEqual([]);
+  });
+
+  it("with reduced motion, says a thumbnail whose bytes could not be checked may be animated, not that it is", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+    try {
+      const pod = testPod([page([asset(1)])], { files: pngFiles(1, false) });
+      mount(pod);
+      const tile = await screen.findByRole("button", { name: "Item 1", description: "Not shown because reduced motion is on and it may be animated" });
+      expect(tile.textContent).not.toContain("Animated;");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("with reduced motion, shows an animated thumbnail it cannot freeze as the generic tile, and a still one as itself", async () => {
@@ -91,7 +106,7 @@ describe("the My pod panel: the grid", () => {
       const { container } = mount(pod);
       await waitFor(() => expect(container.querySelectorAll("img")).toHaveLength(1));
       await waitFor(() => expect(screen.getByRole("button", { name: "Item 1" }).querySelector("[data-testid=pod-generic-tile]")).not.toBeNull());
-      expect(screen.getByRole("button", { name: "Item 1" }).textContent).toContain("reduced motion");
+      expect(screen.getByRole("button", { name: "Item 1", description: "Animated; not played because reduced motion is on" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Item 2" }).querySelector("img")).not.toBeNull();
     } finally {
       vi.unstubAllGlobals();

@@ -13,6 +13,11 @@ export function kindWord(asset: PodAsset): string {
   return asset.modelForm === "mesh" ? "3D mesh" : asset.modelForm === "splat" ? "Gaussian splat" : "3D model";
 }
 
+/** Why reduced motion kept a picture off screen, worded for what its bytes said (or could not say). */
+export function motionHiddenNote(hold: "animated" | "unchecked"): string {
+  return hold === "animated" ? "Animated; not played because reduced motion is on" : "Not shown because reduced motion is on and it may be animated";
+}
+
 /** The text of an item's name, or a fixed word for its kind. Pod text is shown as text only. */
 export function assetLabel(asset: PodAsset): string {
   return asset.name || kindWord(asset);
@@ -77,6 +82,8 @@ function TileBody({
   const KindIcon = kindIcon(asset);
   const label = assetLabel(asset);
   const statusId = useId();
+  const motionId = useId();
+  const kindId = useId();
   const rawCode = media.errorCode;
   // A file the loader refuses (too many pixels, too large, not an image) is a generic tile with the
   // item's name, like an item with no thumbnail: it is not an error the person can act on.
@@ -86,6 +93,11 @@ function TileBody({
   const code = rawCode;
   const problem = failed ? (ended ? SESSION_ENDED_MEDIA : describeMediaError(code ?? "failed")) : null;
   const waiting = media.status === "loading";
+  const generic = !(media.status === "ready" && media.media) && !failed && !waiting;
+  const motionNote = generic && media.motionHidden ? motionHiddenNote(media.motionHidden) : null;
+  const showKind = generic && asset.kind === "model3d" && Boolean(asset.name);
+  // The name is the accessible name; what the tile says besides it is its description.
+  const describedBy = [problem ? statusId : null, motionNote ? motionId : null, showKind ? kindId : null].filter(Boolean).join(" ") || undefined;
 
   return (
     <div className="group absolute" style={style} data-pod-tile>
@@ -93,7 +105,7 @@ function TileBody({
         type="button"
         onClick={(event) => onOpen(asset, event.currentTarget)}
         aria-label={label}
-        aria-describedby={problem ? statusId : undefined}
+        aria-describedby={describedBy}
         className="relative h-full w-full overflow-hidden border-2 border-transparent bg-ui-controls/30 hover:border-primary focus-visible:border-primary focus-visible:outline-none"
       >
         {media.status === "ready" && media.media ? (
@@ -109,8 +121,16 @@ function TileBody({
           <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-generic-tile">
             <KindIcon className="text-2xl" aria-hidden="true" />
             <span className="line-clamp-2 break-words text-[11px] leading-tight">{label}</span>
-            {media.motionHidden && <span className="text-[10px] text-white/60">Animated; not played because reduced motion is on</span>}
-            {asset.kind === "model3d" && asset.name && <span className="text-[10px] uppercase tracking-wide text-white/60">{kindWord(asset)}</span>}
+            {motionNote && (
+              <span id={motionId} className="text-[10px] text-white/60">
+                {motionNote}
+              </span>
+            )}
+            {showKind && (
+              <span id={kindId} className="text-[10px] uppercase tracking-wide text-white/60">
+                {kindWord(asset)}
+              </span>
+            )}
           </div>
         )}
         {asset.kind !== "image" && media.status === "ready" && media.media && (

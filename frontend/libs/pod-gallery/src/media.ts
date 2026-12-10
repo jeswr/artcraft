@@ -13,6 +13,8 @@ export {
   type PodImageView,
   type PodMediaStatus,
   type PodMediaView,
+  type PodMotionHold,
+  type PodMotionView,
   type PodOriginalKind,
   type PodOriginalView,
 } from './lib/PodMedia.js';
