@@ -1,0 +1,120 @@
+// AUTHORED-BY Claude Opus 5.5
+import { documentUrl, FRAGMENTS } from '@jeswr/solid-creative-assets';
+import type { ItemState } from './types.js';
+
+/**
+ * Design phase 3, first step: what a mood board's pod copy may say about its items. Pure: it reads
+ * the mirror's per-token states (which pair a hosted token with its pod description) and never
+ * touches the pod, the hosted side or RDF. See /mnt/project-files/artcraft/phase3-boards-design.md.
+ *
+ * The rule it keeps: a board's pod copy names an item only by the pod address of a copy the mirror
+ * has SAVED. Every other item is listed by its board item id (pending, or not copied with a reason),
+ * never by a hosted URL or token, so nothing hosted reaches the pod through a board.
+ */
+
+/** The parts of a board item the plan reads. The moodboard's `BoardItem` satisfies it. */
+export interface BoardItemRef {
+  id: string;
+  kind: string;
+  /** The hosted media token of an image or video item; absent or null for a local-only item. */
+  mediaId?: string | null;
+}
+
+/** Why a board item is not (and, as things stand, will not be) referenced by the pod copy. */
+export type BoardItemNotCopied =
+  /** Text, link and colour items are part of the board itself, not library assets. */
+  | 'not-media'
+  /** An image or video with no hosted token (a local file not uploaded): the mirror never sees it. */
+  | 'not-in-library'
+  /** The mirror skipped the item on purpose (`ItemState` `skipped`). */
+  | 'skipped'
+  /** The hosted item was deleted, so its pod copy is being or could not be removed. */
+  | 'deleted';
+
+export interface BoardPodPlan {
+  /** Pod IRIs (`<description>#it`) of the saved copies, in board order, each once. */
+  members: string[];
+  /** Board item ids of media the mirror is copying or will copy (including ones that wait for a retry). */
+  pending: string[];
+  /** Board item ids of media whose copy failed and waits for the person (a retry can help). */
+  failed: string[];
+  /** Board item ids of media the mirror has no record of: older than the connect point and not copied yet. */
+  notQueued: string[];
+  notCopied: { id: string; reason: BoardItemNotCopied }[];
+  /** How many image and video items the board holds. */
+  mediaTotal: number;
+  /** How many of those are saved to the pod (an item placed twice counts twice). */
+  mediaSaved: number;
+}
+
+const MEDIA_KINDS = new Set(['image', 'video']);
+
+/**
+ * The pod IRI of a saved item's asset node: the description document with the `#it` fragment the
+ * creative-assets model always uses. Undefined when the recorded address is not a usable document
+ * URL, so the item is treated as not saved rather than written with a doubtful reference.
+ */
+export function savedAssetIri(descriptionUrl: string): string | undefined {
+  try {
+    return `${documentUrl(descriptionUrl)}#${FRAGMENTS.asset}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Sorts a board's items by what a pod copy of the board may say about them. `stateOf` is the
+ * mirror's `stateOf` (hosted token to item state).
+ */
+export function planBoardPodCopy(
+  items: Iterable<BoardItemRef>,
+  stateOf: (token: string) => ItemState | undefined,
+): BoardPodPlan {
+  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], mediaTotal: 0, mediaSaved: 0 };
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!MEDIA_KINDS.has(item.kind)) {
+      plan.notCopied.push({ id: item.id, reason: 'not-media' });
+      continue;
+    }
+    plan.mediaTotal++;
+    const token = typeof item.mediaId === 'string' && item.mediaId !== '' ? item.mediaId : undefined;
+    if (token === undefined) {
+      plan.notCopied.push({ id: item.id, reason: 'not-in-library' });
+      continue;
+    }
+    const state = stateOf(token);
+    switch (state?.kind) {
+      case undefined:
+        plan.notQueued.push(item.id);
+        break;
+      case 'saved': {
+        const iri = savedAssetIri(state.descriptionUrl);
+        if (iri === undefined) {
+          plan.pending.push(item.id);
+          break;
+        }
+        plan.mediaSaved++;
+        if (!seen.has(iri)) {
+          seen.add(iri);
+          plan.members.push(iri);
+        }
+        break;
+      }
+      case 'pending':
+        plan.pending.push(item.id);
+        break;
+      case 'failed':
+        plan.failed.push(item.id);
+        break;
+      case 'skipped':
+        plan.notCopied.push({ id: item.id, reason: 'skipped' });
+        break;
+      case 'removing':
+      case 'remove-failed':
+        plan.notCopied.push({ id: item.id, reason: 'deleted' });
+        break;
+    }
+  }
+  return plan;
+}
