@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.5
-import { act, cleanup, render, screen } from '@testing-library/react';
-import type { ItemState, MirrorSummary } from '@storyteller/pod-mirror';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
 import { planBoardPodCopy } from '@storyteller/pod-mirror';
@@ -35,19 +35,83 @@ describe('BoardPodState', () => {
         <BoardPodState items={ITEMS} />
       </PodMirrorViewProvider>,
     );
-    const before = screen.getByRole('status').getAttribute('aria-label') ?? '';
+    const explanation = () => screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    const before = explanation();
     expect(before).toMatch(/waiting/);
     expect(before).toMatch(/no pod copy recorded/); // m_2 has no record
     act(() => {
       fake.set('m_1', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/a', thumbnail: 'none' });
       fake.set('m_2', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/b', thumbnail: 'none' });
     });
-    const after = screen.getByRole('status').getAttribute('aria-label') ?? '';
+    const after = explanation();
     expect(after).not.toEqual(before);
     expect(after).not.toMatch(/waiting/);
     expect(after).toMatch(/board itself is not copied/);
-    // The accessible name starts with the visible text.
-    expect(after.startsWith(screen.getByRole('status').textContent ?? '\u0000')).toBe(true);
+  });
+
+  it('says copying is not running when the mirror is unavailable, never a count (review 1)', () => {
+    const fake = fakeView({});
+    fake.view.unavailable = true;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button');
+    expect(button.textContent).toBe('Pod copying not running');
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/not running on this computer/);
+    expect(text).not.toMatch(/Copy my existing library|not copied yet|0 of/);
+  });
+
+  it('shows no check mark when every item is saved, says what it counts, and explains on focus (review 3)', () => {
+    const saved = (n: string): ItemState => ({ kind: 'saved', descriptionUrl: `https://pod.example/lib/2026/12/${n}`, thumbnail: 'none' });
+    const fake = fakeView({ m_1: saved('a'), m_2: saved('b') });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'Pictures and videos on pod: 2/2' });
+    expect(button.querySelector('.lucide-cloud-check')).toBeNull();
+    expect(button.querySelector('.lucide-cloud')).not.toBeNull();
+    // The explanation is the button's description, and is shown when the button gets focus.
+    const explanation = screen.getByTestId('board-pod-state-explanation');
+    expect(button.getAttribute('aria-describedby')).toBe(explanation.id);
+    expect(explanation.textContent).toMatch(/board itself is not copied to your pod yet/);
+    expect(explanation.dataset.open).toBe('false');
+    act(() => button.focus());
+    expect(explanation.dataset.open).toBe('true');
+    act(() => button.blur());
+    expect(explanation.dataset.open).toBe('false');
+    fireEvent.click(button);
+    expect(explanation.dataset.open).toBe('true');
+    fireEvent.keyDown(button, { key: 'Escape' });
+    expect(explanation.dataset.open).toBe('false');
+  });
+
+  it('says why waiting items are not being saved while the mirror is paused (review 8)', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    fake.paused('offline');
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/1 paused, not yet saved: waiting for a connection/);
+    expect(text).not.toMatch(/waiting to be saved/);
+  });
+
+  it('is not a live region (review 9)', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[aria-live]')).toBeNull();
   });
 });
 
@@ -95,7 +159,7 @@ describe('describeBoardPodState', () => {
 
 function fakeView(states: Record<string, ItemState>) {
   const listeners = new Set<() => void>();
-  const summary = { paused: null } as unknown as MirrorSummary;
+  let summary = { paused: null } as unknown as MirrorSummary;
   const view: PodMirrorView = {
     stateOf: (token) => states[token],
     summary: () => summary,
@@ -110,5 +174,11 @@ function fakeView(states: Record<string, ItemState>) {
     forgetAccount: async () => undefined,
     removeGoneFromPod: async () => 0,
   };
-  return { view, set: (token: string, state: ItemState) => { states[token] = state; for (const l of listeners) l(); } };
+  return {
+    view,
+    paused: (reason: PauseReason | null) => {
+      summary = { paused: reason } as unknown as MirrorSummary;
+    },
+    set: (token: string, state: ItemState) => { states[token] = state; for (const l of listeners) l(); },
+  };
 }
