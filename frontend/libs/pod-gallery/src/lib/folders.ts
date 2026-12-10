@@ -139,8 +139,11 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
           for (const result of loaded) {
             index++;
             if (result.ok) items.push(toAsset(result.value));
-            else if (result.error.kind === 'offline' || result.error.kind === 'forbidden') return { ok: false, error: result.error.kind };
-            else unreadable++; // not this app's, unreadable, or outside the library: counted, never shown
+            // Only a transport failure fails the page, as in the store's own listing: a refused
+            // description (403, another app's or a shared copy) is skipped and counted like any other
+            // unreadable one. A session that ended is still reported, through the session's fetch.
+            else if (result.error.kind === 'offline') return { ok: false, error: 'offline' };
+            else unreadable++; // refused, not this app's, unreadable, or outside the library: counted, never shown
           }
         }
         const nextPage = listed.next?.url ?? null;

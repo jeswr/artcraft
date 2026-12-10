@@ -115,6 +115,24 @@ describe('folders of the pod library', () => {
   });
 });
 
+describe('folders of the pod library: unreadable members', () => {
+  it('counts a refused description as unreadable, as the store does, and still shows the readable ones', async () => {
+    const month = `${LIB}2026/06/`;
+    const pod = fakePod({
+      [LIB]: [container(`${LIB}2026/`)],
+      [`${LIB}2026/`]: [container(month)],
+      [month]: [1, 2, 3].map((n) => resource(`${month}d${n}`, 'text/turtle', n)),
+    });
+    const june = await monthRef(pod);
+    const readable = pod.store.get.getMockImplementation()!;
+    pod.store.get.mockImplementation(async (url: string) => (url === `${month}d2` ? { ok: false, error: { kind: 'forbidden', reason: 'storage' } } : readable(url)));
+    const page = await pod.source.listFolder!(june, {});
+    if (!page.ok) throw new Error(`expected a page, got ${page.error}`);
+    expect(page.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([`${month}d3`, `${month}d1`]);
+    expect(page.value.unreadable).toBe(1);
+  });
+});
+
 function container(url: string): FolderListingEntry {
   return { url, kind: 'container', contentType: null, size: null, modified: null };
 }
