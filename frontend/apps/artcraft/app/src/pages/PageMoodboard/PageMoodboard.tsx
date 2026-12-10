@@ -24,9 +24,10 @@ export const PageMoodboard = () => {
   );
 };
 
-// How much of the active board is on the person's pod. Renders nothing
+// How much of the active board's grid is on the person's pod. Renders nothing
 // without a connected pod (design phase 3, first step: the board itself is
-// not copied yet, and the line says so).
+// not copied yet, and the line says so). The workspace shows it in Grid view
+// only: canvas nodes are not board items and are not counted yet.
 const renderBoardPodState = (board: Board) => <ActiveBoardPodState board={board} />;
 
 const ActiveBoardPodState = ({ board }: { board: Board }) => {
