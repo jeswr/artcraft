@@ -3,7 +3,8 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import type { ItemState, MirrorSummary } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BoardPodState } from './BoardPodState.js';
+import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
+import { planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
@@ -36,7 +37,7 @@ describe('BoardPodState', () => {
     );
     const before = screen.getByRole('status').getAttribute('aria-label') ?? '';
     expect(before).toMatch(/waiting/);
-    expect(before).toMatch(/not copied yet/); // m_2 has no record
+    expect(before).toMatch(/no pod copy recorded/); // m_2 has no record
     act(() => {
       fake.set('m_1', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/a', thumbnail: 'none' });
       fake.set('m_2', { kind: 'saved', descriptionUrl: 'https://pod.example/lib/2026/12/b', thumbnail: 'none' });
@@ -47,6 +48,48 @@ describe('BoardPodState', () => {
     expect(after).toMatch(/board itself is not copied/);
     // The accessible name starts with the visible text.
     expect(after.startsWith(screen.getByRole('status').textContent ?? '\u0000')).toBe(true);
+  });
+});
+
+describe('describeBoardPodState', () => {
+  const plan = (states: Record<string, ItemState>, items: { id: string; kind: string; mediaId?: string | null }[]) =>
+    describeBoardPodState(planBoardPodCopy(items, (t) => states[t]));
+
+  it('does not claim a cause for an item the record knows nothing about (review 2)', () => {
+    const { label } = plan({}, [{ id: 'a', kind: 'image', mediaId: 'm_x' }]);
+    expect(label).toMatch(/1 with no pod copy recorded on this computer/);
+    expect(label).not.toMatch(/older than/);
+    expect(label).toMatch(/can copy them/);
+  });
+
+  it('calls an item without a hosted token not uploaded yet (review 5)', () => {
+    const { label } = plan({}, [{ id: 'a', kind: 'image', mediaId: null }]);
+    expect(label).toMatch(/1 not uploaded to ArtCraft yet, so not on your pod/);
+    expect(label).not.toMatch(/not in your ArtCraft library/);
+  });
+
+  it('explains skipped and deleted items, and counts a hosted-deleted skip as deleted (review 6)', () => {
+    const { label } = plan(
+      {
+        big: { kind: 'skipped', reason: 'too-large' },
+        gone: { kind: 'skipped', reason: 'hosted-deleted' },
+        rm: { kind: 'removing', attempts: 0 },
+      },
+      [
+        { id: 'a', kind: 'image', mediaId: 'big' },
+        { id: 'b', kind: 'image', mediaId: 'gone' },
+        { id: 'c', kind: 'image', mediaId: 'rm' },
+      ],
+    );
+    expect(label).toMatch(/1 not copied on purpose/);
+    expect(label).toMatch(/2 deleted from ArtCraft/);
+  });
+
+  it('does not call a saved item with an unusable address waiting (review 7)', () => {
+    const text = plan({ bad: { kind: 'saved', descriptionUrl: 'not a url', thumbnail: 'none' } }, [{ id: 'a', kind: 'image', mediaId: 'bad' }]);
+    expect(text.label).not.toMatch(/waiting/);
+    expect(text.label).toMatch(/1 with a damaged record on this computer/);
+    expect(text.problem).toBe(true);
   });
 });
 

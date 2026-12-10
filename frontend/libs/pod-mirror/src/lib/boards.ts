@@ -24,12 +24,24 @@ export interface BoardItemRef {
 export type BoardItemNotCopied =
   /** Text, link and colour items are part of the board itself, not library assets. */
   | 'not-media'
-  /** An image or video with no hosted token (a local file not uploaded): the mirror never sees it. */
-  | 'not-in-library'
-  /** The mirror skipped the item on purpose (`ItemState` `skipped`). */
+  /**
+   * An image or video with no hosted token: its upload to ArtCraft has not finished yet or failed.
+   * The mirror never sees it until it has one.
+   */
+  | 'not-uploaded'
+  /** The mirror skipped the item on purpose (`ItemState` `skipped`, except `hosted-deleted`). */
   | 'skipped'
-  /** The hosted item was deleted, so its pod copy is being or could not be removed. */
-  | 'deleted';
+  /**
+   * The hosted item was deleted from ArtCraft: its pod copy is being or could not be removed
+   * (`removing`, `remove-failed`), or it was gone before the mirror copied it (`skipped`
+   * `hosted-deleted`).
+   */
+  | 'deleted'
+  /**
+   * The mirror's record says saved, but the recorded pod address is not a usable document URL. It
+   * does not change by waiting, and the pod copy never names it.
+   */
+  | 'unusable-record';
 
 export interface BoardPodPlan {
   /** Pod IRIs (`<description>#it`) of the saved copies, in board order, each once. */
@@ -38,7 +50,12 @@ export interface BoardPodPlan {
   pending: string[];
   /** Board item ids of media whose copy failed and waits for the person (a retry can help). */
   failed: string[];
-  /** Board item ids of media the mirror has no record of: older than the connect point and not copied yet. */
+  /**
+   * Board item ids of media this computer's mirror record knows nothing about. The cause is not
+   * known: the item may be older than the connect point, newer than the live walk has reached, or
+   * belong to another ArtCraft account or host (the board library is per computer, the record per
+   * account). Nothing here says it will ever be copied.
+   */
   notQueued: string[];
   notCopied: { id: string; reason: BoardItemNotCopied }[];
   /** How many image and video items the board holds. */
@@ -80,7 +97,7 @@ export function planBoardPodCopy(
     plan.mediaTotal++;
     const token = typeof item.mediaId === 'string' && item.mediaId !== '' ? item.mediaId : undefined;
     if (token === undefined) {
-      plan.notCopied.push({ id: item.id, reason: 'not-in-library' });
+      plan.notCopied.push({ id: item.id, reason: 'not-uploaded' });
       continue;
     }
     const state = stateOf(token);
@@ -91,7 +108,7 @@ export function planBoardPodCopy(
       case 'saved': {
         const iri = savedAssetIri(state.descriptionUrl);
         if (iri === undefined) {
-          plan.pending.push(item.id);
+          plan.notCopied.push({ id: item.id, reason: 'unusable-record' });
           break;
         }
         plan.mediaSaved++;
@@ -108,7 +125,7 @@ export function planBoardPodCopy(
         plan.failed.push(item.id);
         break;
       case 'skipped':
-        plan.notCopied.push({ id: item.id, reason: 'skipped' });
+        plan.notCopied.push({ id: item.id, reason: state.reason === 'hosted-deleted' ? 'deleted' : 'skipped' });
         break;
       case 'removing':
       case 'remove-failed':

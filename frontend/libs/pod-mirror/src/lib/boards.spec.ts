@@ -55,8 +55,9 @@ describe('planBoardPodCopy', () => {
     expect(placed.length + savedIds.length).toBe(items.length);
   });
 
-  it('treats a saved item with an unusable address as not yet saved', () => {
-    expect(plan.pending).toContain('i12');
+  it('treats a saved item with an unusable address as not copied, not as waiting', () => {
+    expect(plan.pending).not.toContain('i12');
+    expect(plan.notCopied).toContainEqual({ id: 'i12', reason: 'unusable-record' });
     expect(plan.members.some((m) => m.includes('not a url'))).toBe(false);
   });
 
@@ -68,7 +69,7 @@ describe('planBoardPodCopy', () => {
       expect.arrayContaining([
         { id: 'i6', reason: 'skipped' },
         { id: 'i7', reason: 'deleted' },
-        { id: 'i9', reason: 'not-in-library' },
+        { id: 'i9', reason: 'not-uploaded' },
         { id: 'i10', reason: 'not-media' },
         { id: 'i11', reason: 'not-media' },
       ]),
@@ -79,5 +80,10 @@ describe('planBoardPodCopy', () => {
     expect(plan.mediaSaved).toBeLessThan(plan.mediaTotal);
     expect(plan.mediaSaved).toBeGreaterThan(plan.members.length); // two placements share one copy
     expect(plan.mediaTotal).toBe(items.filter((i) => i.kind === 'image' || i.kind === 'video').length);
+  });
+
+  it('counts an item skipped because it was deleted from ArtCraft as deleted, not as skipped', () => {
+    const p = planBoardPodCopy([{ id: 'd', kind: 'image', mediaId: 'mf_gone' }], () => ({ kind: 'skipped', reason: 'hosted-deleted' }));
+    expect(p.notCopied).toEqual([{ id: 'd', reason: 'deleted' }]);
   });
 });

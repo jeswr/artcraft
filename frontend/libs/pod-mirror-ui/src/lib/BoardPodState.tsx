@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { CloudAlertIcon, CloudCheckIcon, CloudIcon } from 'lucide-react';
-import { type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from '@storyteller/pod-mirror';
+import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from '@storyteller/pod-mirror';
 import { useMemo, useSyncExternalStore } from 'react';
 import { usePodMirrorView } from './view.js';
 
@@ -16,11 +16,18 @@ export function describeBoardPodState(plan: BoardPodPlan): { short: string; labe
   const parts = [`${mediaSaved} of ${mediaTotal} ${mediaTotal === 1 ? 'picture or video' : 'pictures and videos'} on this board ${mediaSaved === 1 ? 'is' : 'are'} saved to your pod`];
   if (plan.pending.length > 0) parts.push(`${plan.pending.length} waiting to be saved`);
   if (plan.failed.length > 0) parts.push(`${plan.failed.length} could not be saved (retry from the library)`);
-  if (plan.notQueued.length > 0) parts.push(`${plan.notQueued.length} not copied yet (older than your pod connection; "Copy my existing library" in Settings copies them)`);
-  const local = plan.notCopied.filter((n) => n.reason === 'not-in-library').length;
-  if (local > 0) parts.push(`${local} not in your ArtCraft library, so not copied`);
+  if (plan.notQueued.length > 0) parts.push(`${plan.notQueued.length} with no pod copy recorded on this computer (if they are in your ArtCraft library, "Copy my existing library" in Settings can copy them)`);
+  const count = (reason: BoardItemNotCopied) => plan.notCopied.filter((n) => n.reason === reason).length;
+  const notUploaded = count('not-uploaded');
+  if (notUploaded > 0) parts.push(`${notUploaded} not uploaded to ArtCraft yet, so not on your pod`);
+  const skipped = count('skipped');
+  if (skipped > 0) parts.push(`${skipped} not copied on purpose (the item in your library says why)`);
+  const deleted = count('deleted');
+  if (deleted > 0) parts.push(`${deleted} deleted from ArtCraft`);
+  const unusable = count('unusable-record');
+  if (unusable > 0) parts.push(`${unusable} with a damaged record on this computer, so not counted as on your pod`);
   const label = `${parts.join('; ')}. The board itself is not copied to your pod yet.`;
-  return { short: `Pod: ${mediaSaved}/${mediaTotal}`, label, problem: plan.failed.length > 0 };
+  return { short: `Pod: ${mediaSaved}/${mediaTotal}`, label, problem: plan.failed.length > 0 || unusable > 0 };
 }
 
 /**
