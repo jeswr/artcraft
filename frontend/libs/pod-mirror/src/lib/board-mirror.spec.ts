@@ -1,0 +1,898 @@
+// AUTHORED-BY Claude Opus 5.5
+import type { ExposureCheck, MediaStoreError, Result } from '@jeswr/pod-media-store';
+import { openProjectDocumentStore, type ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
+import { createTypeIndex } from '@jeswr/pod-type-index';
+import { createMemoryStorage } from '@jeswr/storage-client/memory';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openCreativeAssetStore } from './assets-store.js';
+import type { BoardSnapshot, CanvasSnapshot } from './board-content.js';
+import { createMemoryBoardJournal } from './board-journal.js';
+import { BoardMirror, type BoardSource, recordBoardDeletion } from './board-mirror.js';
+import { createMemoryMirrorJournal } from './journal.js';
+import { fakeNetwork, fakeSession } from './testing.js';
+import type { ItemState, PauseReason } from './types.js';
+
+const ROOT = 'https://pod.example/alice/';
+const WEB_ID = `${ROOT}profile/card#me`;
+const OWNER = 'user_alice';
+const DEBOUNCE = 2000;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-10T00:00:00Z'));
+});
+afterEach(() => vi.useRealTimers());
+
+describe('BoardMirror', () => {
+  it('copies an owned board to the pod as a project document with its saved items as members', async () => {
+    const h = await harness();
+    h.assets.set('m_1', { kind: 'saved', descriptionUrl: `${ROOT}creative-assets/2026/12/a`, thumbnail: 'none' });
+    h.source.set(board('b1', { items: { i1: image('i1', 'm_1') } }));
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const [row] = h.journal.rows();
+    const got = await h.docs.get(row!.copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    expect(got.value.description.name).toBe('Colour studies');
+    expect(got.value.description.hasPart).toEqual([`${ROOT}creative-assets/2026/12/a#it`]);
+    expect(JSON.stringify(got.value.content)).not.toMatch(/m_1|cdn/);
+  });
+
+  it('mints one random copy id per board, records it before writing, and keeps it across edits (D1)', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    const putSeesRow: boolean[] = [];
+    h.onPut = () => putSeesRow.push(h.journal.rows().length === 1);
+    await h.start();
+    const first = h.journal.rows()[0]!.copyId;
+    h.source.set(board('b1', { name: 'Evening colours' }));
+    await h.settle(DEBOUNCE);
+    expect(h.journal.rows().map((r) => r.copyId)).toEqual([first]);
+    expect(putSeesRow.every(Boolean)).toBe(true);
+    expect(h.puts()).toBe(2);
+    const got = await h.docs.get(first);
+    expect(got.ok && got.value.description.name).toBe('Evening colours');
+  });
+
+  it('copies only the signed-in account’s boards; unassigned and other accounts’ boards stay local (D1)', async () => {
+    const h = await harness();
+    h.source.set(board('mine'));
+    h.source.set(board('legacy', { ownerId: null }));
+    h.source.set(board('theirs', { ownerId: 'user_bob' }));
+    await h.start();
+    expect(h.journal.rows().map((r) => r.boardId)).toEqual(['mine']);
+    expect(h.mirror.stateOf('legacy')).toEqual({ kind: 'not-owned', owner: 'none' });
+    expect(h.mirror.stateOf('theirs')).toEqual({ kind: 'not-owned', owner: 'other' });
+    // Assigning the board to the account copies it.
+    h.source.set(board('legacy', { ownerId: OWNER }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('legacy')).toEqual({ kind: 'saved' });
+  });
+
+  it('debounces edits into one write and skips a write when nothing changed', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const before = h.puts();
+    for (let i = 0; i < 5; i++) {
+      h.source.set(board('b1', { name: `Name ${i}` }));
+      await vi.advanceTimersByTimeAsync(DEBOUNCE / 4);
+    }
+    expect(h.puts()).toBe(before);
+    await h.settle(DEBOUNCE);
+    expect(h.puts()).toBe(before + 1);
+    // An unrelated change (asset mirror noise, an identical board) costs no pod write.
+    h.source.set(board('b1', { name: 'Name 4' }));
+    h.assets.set('m_other', { kind: 'pending', attempts: 0 });
+    await h.settle(DEBOUNCE);
+    expect(h.puts()).toBe(before + 1);
+  });
+
+  it('rewrites a board when one of its pending items is saved, so it becomes a member', async () => {
+    const h = await harness();
+    h.assets.set('m_1', { kind: 'pending', attempts: 0 });
+    h.source.set(board('b1', { items: { i1: image('i1', 'm_1') } }));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    expect((await h.docs.get(copyId)).ok && (await h.docs.get(copyId))).toBeTruthy();
+    h.assets.set('m_1', { kind: 'saved', descriptionUrl: `${ROOT}creative-assets/2026/12/a`, thumbnail: 'none' });
+    await h.settle(DEBOUNCE);
+    const got = await h.docs.get(copyId);
+    expect(got.ok && got.value.description.hasPart).toEqual([`${ROOT}creative-assets/2026/12/a#it`]);
+  });
+
+  it('refuses a board whose text, links or canvas hold a hosted media URL and writes nothing (D5)', async () => {
+    const h = await harness();
+    h.source.set(board('b1', { items: { t: { id: 't', kind: 'text', text: 'https://cdn-2.fakeyou.com/media/a.png' } } }));
+    h.source.set(board('b2'));
+    h.canvases.set('b2', { nodes: { n: { id: 'n', kind: 'text', text: 'https://cdn.storyteller.ai/x.png' } }, rootOrder: ['n'] });
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'refused', reason: 'hosted-url' });
+    expect(h.mirror.stateOf('b2')).toEqual({ kind: 'refused', reason: 'hosted-url' });
+    expect(h.puts()).toBe(0);
+    expect(h.journal.rows()).toEqual([]);
+  });
+
+  it('never writes without a pod session, offline, or while the asset mirror is paused', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.session.set(false);
+    await h.start();
+    expect(h.puts()).toBe(0);
+    expect(h.mirror.summary().paused).toBe('session');
+    h.network.set(false);
+    h.session.set(true);
+    await h.settle(0);
+    expect(h.puts()).toBe(0);
+    expect(h.mirror.summary().paused).toBe('offline');
+    h.gate.set('exposed');
+    h.network.set(true);
+    await h.settle(0);
+    expect(h.puts()).toBe(0);
+    expect(h.mirror.summary().paused).toBe('exposed');
+    h.gate.set(null);
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('retries a failed write with back-off, then waits for the person, who can retry', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.failPuts = { kind: 'failed', reason: 'storage' };
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting', attempts: 1 });
+    for (let i = 0; i < 10; i++) await h.settle(10 * 60_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    const attempts = h.puts();
+    await h.settle(60 * 60_000);
+    expect(h.puts()).toBe(attempts);
+    h.failPuts = null;
+    h.journal.failWrites = true;
+    await expect(h.mirror.retry('b1')).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    h.journal.failWrites = false;
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('preserves a changed copy until the person chooses Replace and the journal records it', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const row = h.journal.rows()[0]!;
+    const got = await h.docs.get(row.copyId);
+    if (!got.ok) throw new Error('missing');
+    const foreign = await h.docs.put({ localId: row.copyId, name: 'Changed on the pod', hasPart: [], dateCreated: new Date(), dateModified: new Date(), json: '{"other":true}', ifMatch: got.value.version });
+    expect(foreign.ok).toBe(true);
+    h.source.set(board('b1', { name: 'Local edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect((await h.docs.get(row.copyId)).ok && (await h.docs.get(row.copyId))).toMatchObject({ value: { description: { name: 'Changed on the pod' } } });
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    h.journal.failWrites = true;
+    await expect(h.mirror.retry('b1', 'replace')).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    h.journal.failWrites = false;
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const after = await h.docs.get(row.copyId);
+    expect(after.ok && after.value.description.name).toBe('Local edit');
+  });
+
+  it.each([false, true])('recovers a landed Replace after restart (later pod rename: %s)', async (renamed) => {
+    const h = await conflictingBoard();
+    const put = h.store.put.bind(h.store);
+    vi.spyOn(h.store, 'put').mockImplementationOnce(async (input) => {
+      expect((await put(input)).ok).toBe(true);
+      return { ok: false, error: { kind: 'offline', reason: 'storage' } };
+    });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    await h.mirror.stop();
+    const { copyId } = h.journal.rows()[0]!;
+    if (renamed) {
+      const landed = await h.docs.get(copyId);
+      if (!landed.ok) throw new Error(landed.error.reason);
+      expect((await h.docs.put({ localId: copyId, name: 'Renamed on pod', json: JSON.stringify(landed.value.content),
+        hasPart: [], dateCreated: new Date(), dateModified: new Date(), ifMatch: landed.value.version })).ok).toBe(true);
+    }
+    h.source.set(board('b1', { name: 'After restart' }));
+    await (await h.restart()).start();
+    if (renamed) {
+      expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+      expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Renamed on pod' } } });
+      return;
+    }
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'After restart' } } });
+    expect(h.journal.rows()[0]!.confirmed).toBeUndefined();
+    expect(h.journal.rows()[0]!.conflictVersion).toBeUndefined();
+  });
+
+  it.each([false, true])('uses a create-only put when the Replace target disappears (reappears: %s)', async (reappears) => {
+    const h = await conflictingBoard();
+    const { copyId } = h.journal.rows()[0]!;
+    expect((await h.docs.delete(copyId, {})).ok).toBe(true);
+    const put = h.store.put.bind(h.store);
+    const attempts = vi.spyOn(h.store, 'put').mockImplementation(async (input) => {
+      if (reappears && !input.ifMatch) {
+        expect((await h.docs.put({ ...input, name: 'Reappeared' })).ok).toBe(true);
+      }
+      return put(input);
+    });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(attempts.mock.calls.map(([input]) => input.ifMatch)).toEqual([expect.any(Object), undefined]);
+    expect(h.mirror.stateOf('b1')).toEqual(reappears ? { kind: 'failed', reason: 'conflict' } : { kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: reappears ? 'Reappeared' : 'Local replacement' } } });
+  });
+
+  it.each([true, false])('refreshes a stale Replace choice before accepting a second click (recorded validators: %s)', async (recorded) => {
+    const h = await conflictingBoard();
+    const { copyId, conflictVersion } = h.journal.rows()[0]!;
+    const changed = await h.docs.put({ localId: copyId, name: 'Changed again', hasPart: [], json: '{}',
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: conflictVersion });
+    if (!changed.ok) throw new Error(changed.error.reason);
+    // Another window revised the conflict. Older records may be missing the validators.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { conflictVersion: recorded ? changed.value.version : undefined });
+    await expect(h.mirror.retry('b1', 'replace')).resolves.toBe(recorded ? 'conflict-changed' : 'rechecking');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Changed again' } } });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local replacement' } } });
+  });
+
+  it('ignores a late Replace when there is no longer a conflict', async () => {
+    const h = await conflictingBoard();
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const put = vi.spyOn(h.store, 'put');
+    await expect(h.mirror.retry('b1', 'replace')).resolves.toBeUndefined();
+    await h.settle(0);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it.each(['name', 'hasPart'])('preserves a description-only edit to %s until Replace', async (field) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    const got = await h.docs.get(copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    const description = {
+      name: field === 'name' ? 'Pod title' : 'Colour studies',
+      hasPart: field === 'hasPart' ? [`${ROOT}member#it`] : [],
+    };
+    expect((await h.docs.put({ localId: copyId, ...description, json: JSON.stringify(got.value.content),
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: got.value.version })).ok).toBe(true);
+    h.source.set(board('b1', { name: 'Local edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    const preserved = await h.docs.get(copyId);
+    if (!preserved.ok) throw new Error(preserved.error.reason);
+    expect(preserved.value.description.name).toBe(description.name);
+    expect(preserved.value.description.hasPart ?? []).toEqual(description.hasPart);
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local edit' } } });
+  });
+
+  it('retains Replace permission when copying pauses just before the put', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    await foreignEdit(h);
+    h.source.set(board('b1', { name: 'Replacement' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    const patch = h.journal.patch.bind(h.journal);
+    vi.spyOn(h.journal, 'patch').mockImplementation(async (webId, root, id, fields) => {
+      const updated = await patch(webId, root, id, fields);
+      if (fields.writingJsonHash) h.network.set(false);
+      return updated;
+    });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(h.mirror.summary().paused).toBe('offline');
+    expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { content: { foreign: true } } });
+    await h.mirror.stop();
+    vi.mocked(h.journal.patch).mockRestore();
+    h.network.set(true);
+    await (await h.restart()).start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { description: { name: 'Replacement' } } });
+  });
+
+  it.each(['scheduled', 'manual'])('requires a fresh Replace for a later pod version on a %s retry', async (retry) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    await foreignEdit(h);
+    h.source.set(board('b1', { name: 'Local replacement' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+
+    h.failPuts = { kind: 'failed', reason: 'storage' };
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    if (retry === 'manual') {
+      for (let i = 0; i < 8; i++) await h.settle(600_000);
+      expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    }
+    const { copyId } = h.journal.rows()[0]!;
+    const seen = await h.docs.get(copyId);
+    if (!seen.ok) throw new Error('missing copy');
+    expect((await h.docs.put({
+      localId: copyId, name: 'Later pod edit', hasPart: [], json: JSON.stringify(seen.value.content),
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: seen.value.version,
+    })).ok).toBe(true);
+
+    h.failPuts = null;
+    if (retry === 'manual') await h.mirror.retry('b1');
+    await h.settle(600_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Later pod edit' } } });
+
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local replacement' } } });
+  });
+
+  it('recognises its applied edit after the put answer is lost, even after another local edit', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const put = h.store.put.bind(h.store);
+    vi.spyOn(h.store, 'put').mockImplementationOnce(async (input) => {
+      expect((await put(input)).ok).toBe(true);
+      return { ok: false, error: { kind: 'offline', reason: 'storage' } };
+    });
+    h.source.set(board('b1', { name: 'Applied before disconnect' }));
+    await h.settle(DEBOUNCE);
+    h.source.set(board('b1', { name: 'Latest edit' }));
+    await h.settle(60_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { description: { name: 'Latest edit' } } });
+  });
+
+  it('an ordinary Retry after a store failure preserves a foreign edit', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    h.failPuts = { kind: 'failed', reason: 'storage' };
+    h.source.set(board('b1', { name: 'Local' }));
+    for (let i = 0; i < 8; i++) await h.settle(600_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
+    await foreignEdit(h);
+    h.failPuts = null;
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { content: { foreign: true } } });
+  });
+
+  it('withdraws saved immediately on a disconnected edit', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    h.session.set(false);
+    h.source.set(board('b1', { name: 'Uncopied' }));
+    expect(h.mirror.stateOf('b1')?.kind).toBe('waiting');
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')?.kind).toBe('waiting');
+  });
+
+  it('starts a fresh debounce after stopping with a pending edit', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    h.source.set(board('b1', { name: 'Before stop' }));
+    await h.mirror.stop();
+    await h.settle(60_000);
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const writes = h.puts();
+    h.source.set(board('b1', { name: 'After restart' }));
+    await h.settle(0);
+    expect(h.puts()).toBe(writes);
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('flushes a continuously edited board without projecting an unaffected board again', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.source.set(board('unrelated'));
+    await h.start();
+    const canvas = vi.spyOn(h.source, 'canvasFor');
+    for (let i = 0; i < 12; i++) {
+      h.source.set(board('b1', { name: String(i) }));
+      await h.settle(DEBOUNCE / 2);
+    }
+    expect(h.puts()).toBeGreaterThan(2);
+    expect(canvas).not.toHaveBeenCalledWith('unrelated');
+  });
+
+  describe('deletes (D2)', () => {
+    it('removes the pod copy only on an explicit delete, recorded before the board leaves the library', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      await h.mirror.recordDelete('b1');
+      expect(h.journal.rows()[0]?.state ?? 'removed').not.toBe('active');
+      h.source.remove('b1');
+      await h.settle(0);
+      expect(h.journal.rows()).toEqual([]);
+      const gone = await h.docs.get(copyId);
+      expect(!gone.ok && gone.error.kind).toBe('not-found');
+    });
+
+    it('records the owner’s delete after the pod disconnects and removes the copy on reconnect', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      h.session.set(false);
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      expect(h.journal.rows()[0]?.state).toBe('deleting');
+      expect((await h.docs.get(copyId)).ok).toBe(true);
+      h.session.set(true);
+      await h.settle(0);
+      expect(await h.docs.get(copyId)).toMatchObject({ error: { kind: 'not-found' } });
+    });
+
+    it('records a delete that races the first journal create', async () => {
+      const h = await harness();
+      await h.start();
+      const create = h.journal.create.bind(h.journal);
+      let unblock!: () => void;
+      const gate = new Promise<void>((resolve) => { unblock = resolve; });
+      let entered!: () => void;
+      const enteredCreate = new Promise<void>((resolve) => { entered = resolve; });
+      vi.spyOn(h.journal, 'create').mockImplementationOnce(async (r) => {
+        entered();
+        await gate;
+        return create(r);
+      });
+      h.source.set(board('b2'));
+      await vi.advanceTimersByTimeAsync(DEBOUNCE);
+      await enteredCreate;
+      await h.mirror.recordDelete('b2');
+      h.source.remove('b2');
+      unblock();
+      await h.settle(0);
+      expect(h.puts()).toBe(0);
+      expect(h.journal.rows()).toEqual([]);
+    });
+
+    it('keeps a changed pod copy across restarts until its deletion is confirmed', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      await foreignEdit(h);
+      const remove = vi.spyOn(h.store, 'delete');
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      await h.settle(0);
+      await h.mirror.stop();
+      await (await h.restart()).start();
+      await h.settle(600_000);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(h.mirror.summary().deleteConflicts).toMatchObject([{ boardId: 'b1', copyId }]);
+      expect((await h.docs.get(copyId)).ok).toBe(true);
+      await h.mirror.confirmDelete('b1', copyId);
+      await h.settle(0);
+      expect(h.journal.rows()).toEqual([]);
+      expect((await h.docs.get(copyId)).ok).toBe(false);
+    });
+
+    it('can keep a particular changed copy while paused, even after restarting', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const row = h.journal.rows()[0]!;
+      await foreignEdit(h);
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      await h.settle(0);
+      h.network.set(false);
+      await h.mirror.keepPodCopy('b1', 'stale-copy-id');
+      expect(h.mirror.summary().deleteConflicts).toHaveLength(1);
+      await h.mirror.keepPodCopy('b1', row.copyId);
+      expect(h.mirror.summary().pendingDeletes).toBe(0);
+      await h.mirror.stop();
+      h.network.set(true);
+      await (await h.restart()).start();
+      expect(h.journal.rows()).toEqual([]);
+      expect(await h.journal.create({ ...row, webId: 'another-pod' })).toEqual({ blocked: 'deleted' });
+      expect(await h.docs.get(row.copyId)).toMatchObject({ value: { content: { foreign: true } } });
+    });
+
+    it('retries a confirmed delete after a temporary store failure without asking again', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      await foreignEdit(h);
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      await h.settle(0);
+      h.failDeletes = { kind: 'offline', reason: 'storage' };
+      await h.mirror.confirmDelete('b1', copyId);
+      expect(h.mirror.summary().pendingDeletes).toBe(1);
+      expect(h.mirror.summary().deleteConflicts).toEqual([]);
+      await h.mirror.stop();
+      h.failDeletes = null;
+      await (await h.restart()).start();
+      await h.settle(60_000);
+      expect(await h.docs.get(copyId)).toMatchObject({ error: { kind: 'not-found' } });
+    });
+
+    it('keeps the original delete validators after a lost answer and a description-only foreign edit', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const row = h.journal.rows()[0]!;
+      const original = await h.docs.get(row.copyId);
+      if (!original.ok) throw new Error('missing board');
+      h.failDeletes = { kind: 'offline', reason: 'storage' };
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      await h.settle(0);
+      expect((await h.docs.put({
+        localId: row.copyId, name: 'Foreign title', hasPart: [], dateCreated: new Date(), dateModified: new Date(),
+        json: JSON.stringify(original.value.content), ifMatch: row.version,
+      })).ok).toBe(true);
+      h.failDeletes = null;
+      await h.settle(600_000);
+      expect(h.mirror.summary().deleteConflicts).toHaveLength(1);
+      expect(await h.docs.get(row.copyId)).toMatchObject({ value: { description: { name: 'Foreign title' } } });
+    });
+
+    it('picks up a fallback tombstone on the next work pass in the same session', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      await recordBoardDeletion(h.journal, 'b1', OWNER);
+      h.source.remove('b1');
+      await h.settle(DEBOUNCE);
+      expect(h.journal.rows()).toEqual([]);
+    });
+
+    it('never deletes a pod copy because the board is missing from the library', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      await h.mirror.stop();
+      h.source.remove('b1');
+      const again = await h.restart();
+      await again.start();
+      expect((await h.docs.get(copyId)).ok).toBe(true);
+      expect(h.journal.rows()).toHaveLength(1);
+    });
+
+    it('keeps a delete made while copying is not running and carries it out when it can', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const { copyId } = h.journal.rows()[0]!;
+      await h.mirror.stop();
+      await recordBoardDeletion(h.journal, 'b1', OWNER);
+      h.source.remove('b1');
+      h.session.set(false);
+      const again = await h.restart();
+      await again.start();
+      expect((await h.docs.get(copyId)).ok).toBe(true);
+      h.session.set(true);
+      await h.settle(0);
+      expect((await h.docs.get(copyId)).ok).toBe(false);
+      expect(h.journal.rows()).toEqual([]);
+    });
+
+    it('refuses the delete when it cannot be recorded, so the caller keeps the board', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      h.journal.failWrites = true;
+      await expect(h.mirror.recordDelete('b1')).rejects.toBeTruthy();
+      await expect(recordBoardDeletion(h.journal, 'b1', OWNER)).rejects.toBeTruthy();
+    });
+
+    it('keeps the tombstone while the pod delete fails, and tries again', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      h.failDeletes = { kind: 'failed', reason: 'storage' };
+      await h.mirror.recordDelete('b1');
+      h.source.remove('b1');
+      await h.settle(0);
+      expect(h.journal.rows()[0]?.state).toBe('deleting');
+      expect(h.mirror.summary().pendingDeletes).toBe(1);
+      h.failDeletes = null;
+      await h.settle(10 * 60_000);
+      expect(h.journal.rows()).toEqual([]);
+    });
+  });
+
+  describe('recovery at start-up', () => {
+    it('recovers an interrupted write before writing again', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      const row = h.journal.rows()[0]!;
+      await h.mirror.stop();
+      await h.journal.patch(WEB_ID, ROOT, 'b1', { writing: Date.now() - 60 * 60_000 });
+      h.pendingOnce = { startedAt: Date.now() - 60 * 60_000, lastProgressAt: Date.now() - 60 * 60_000 };
+      h.source.set(board('b1', { name: 'After the crash' }));
+      const again = await h.restart();
+      await again.start();
+      expect(h.recovers()).toEqual([row.copyId]);
+      expect(h.journal.rows()[0]!.writing).toBeUndefined();
+      const got = await h.docs.get(row.copyId);
+      expect(got.ok && got.value.description.name).toBe('After the crash');
+    });
+
+    it('immediately repairs a torn update larger than the SDK rollback backup', async () => {
+      const h = await harness();
+      const items = { text: { id: 'text', kind: 'text', text: 'x'.repeat(260 * 1024) } };
+      h.source.set(board('large', { items }));
+      await h.start();
+      const [row] = h.journal.rows();
+      // Interrupt the real store after the JSON is applied and before its description changes.
+      const write = h.storage.write.bind(h.storage);
+      const interrupt = vi.spyOn(h.storage, 'write').mockImplementation((url, body, options) => {
+        if (url === row!.descriptionUrl) throw new TypeError('connection lost');
+        return write(url, body, options);
+      });
+      h.source.set(board('large', { items, name: 'Edited large board' }));
+      await h.settle(DEBOUNCE);
+      expect(await h.docs.get(row!.copyId)).toMatchObject({ error: { reason: 'description-pending' } });
+      await h.mirror.stop();
+      interrupt.mockRestore();
+      vi.setSystemTime(Date.now() + 60_000);
+      const recover = vi.spyOn(h.store, 'recover');
+      await (await h.restart()).start();
+      expect(await recover.mock.results[0]?.value).toMatchObject({ value: { rollbackSkipped: true } });
+      expect(h.mirror.stateOf('large')).toEqual({ kind: 'saved' });
+      expect(await h.docs.get(row!.copyId)).toMatchObject({ value: { description: { name: 'Edited large board' } } });
+    });
+
+    it('stops visibly when the SDK releases a torn pair that cannot be read', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      await h.mirror.stop();
+      await h.journal.patch(WEB_ID, ROOT, 'b1', { writing: Date.now() });
+      vi.spyOn(h.store, 'get')
+        .mockResolvedValueOnce({ ok: false, error: { kind: 'conflict', reason: 'description-pending' } })
+        .mockResolvedValue({ ok: false, error: { kind: 'failed', reason: 'description-invalid' } });
+      vi.spyOn(h.store, 'recover').mockResolvedValue({ ok: true, value: { rollbackSkipped: true } });
+      const writes = h.puts();
+      await (await h.restart()).start();
+      expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'unreadable' });
+      await h.settle(600_000);
+      expect(h.puts()).toBe(writes);
+      expect(h.store.recover).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a journal whose writer made progress recently, and recovers it later', async () => {
+      const h = await harness();
+      h.source.set(board('b1'));
+      await h.start();
+      await h.mirror.stop();
+      await h.journal.patch(WEB_ID, ROOT, 'b1', { writing: Date.now() });
+      h.pendingOnce = { startedAt: Date.now(), lastProgressAt: Date.now() };
+      const again = await h.restart();
+      await again.start();
+      expect(h.recovers()).toEqual([]);
+      await h.settle(20 * DEBOUNCE);
+      expect(h.recovers()).toHaveLength(1);
+    });
+  });
+});
+
+// ---- helpers ---------------------------------------------------------------------------
+
+async function conflictingBoard() {
+  const h = await harness();
+  h.source.set(board('b1'));
+  await h.start();
+  await foreignEdit(h);
+  h.source.set(board('b1', { name: 'Local replacement' }));
+  await h.settle(DEBOUNCE);
+  expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+  return h;
+}
+
+async function foreignEdit(h: Awaited<ReturnType<typeof harness>>) {
+  const row = h.journal.rows()[0]!;
+  const result = await h.docs.put({ localId: row.copyId, name: 'Foreign edit', json: '{"foreign":true}', hasPart: [],
+    dateCreated: new Date(), dateModified: new Date(), ifMatch: row.version });
+  expect(result.ok).toBe(true);
+}
+
+function board(id: string, overrides: Partial<BoardSnapshot> = {}): BoardSnapshot {
+  const items = overrides.items ?? {};
+  return { id, name: 'Colour studies', ownerId: OWNER, itemOrder: Object.keys(items), items, sections: [], ...overrides };
+}
+
+function image(id: string, mediaId: string) {
+  return { id, kind: 'image', mediaId, src: `https://cdn-2.fakeyou.com/${mediaId}.png`, sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' };
+}
+
+function listeners() {
+  const set = new Set<(ids?: readonly string[]) => void>();
+  return {
+    subscribe(listener: (ids?: readonly string[]) => void) {
+      set.add(listener);
+      return () => set.delete(listener);
+    },
+    emit(ids?: readonly string[]) {
+      for (const listener of [...set]) listener(ids);
+    },
+  };
+}
+
+async function harness(exposure: ExposureCheck = async () => 'private') {
+  const storage = createMemoryStorage({ protocol: 'solid', root: ROOT });
+  await storage.write(`${ROOT}profile/card`, `<${WEB_ID}> a <http://xmlns.com/foaf/0.1/Person>.`, { contentType: 'text/turtle', ifMatch: '*' });
+  const typeIndex = createTypeIndex({ storage, features: storage.features, profile: WEB_ID });
+  const media = await openCreativeAssetStore({ storage, features: storage.features, typeIndex, exposure, journal: createMemoryMirrorJournal().deletesFor(WEB_ID, ROOT) });
+  if (!media.ok) throw new Error('media store');
+  const library = await media.value.ensureLibrary({});
+  if (!library.ok || !library.value.url) throw new Error('library');
+  const opened = openProjectDocumentStore({ storage, typeIndex, exposure, libraryUrl: library.value.url });
+  if (!opened.ok) throw new Error('documents');
+  const docs = opened.value;
+
+  let puts = 0;
+  const recovers: string[] = [];
+  const state = {
+    failPuts: null as Pick<MediaStoreError, 'kind' | 'reason'> | null,
+    failDeletes: null as Pick<MediaStoreError, 'kind' | 'reason'> | null,
+    pendingOnce: null as { startedAt: number; lastProgressAt: number } | null,
+    onPut: () => {},
+  };
+  const fail = <T>(error: Pick<MediaStoreError, 'kind' | 'reason'>): Result<T> => ({ ok: false, error });
+  const wrapped: ProjectDocumentStore = {
+    ...docs,
+    async put(input) {
+      puts++;
+      state.onPut();
+      if (state.failPuts) return fail(state.failPuts);
+      return docs.put(input);
+    },
+    async get(id, signal) {
+      if (state.pendingOnce) {
+        const timing = state.pendingOnce;
+        return { ok: false, error: { kind: 'conflict', reason: 'description-pending', ...timing } };
+      }
+      return docs.get(id, signal);
+    },
+    async recover(id, signal) {
+      recovers.push(typeof id === 'string' ? id : id.key);
+      state.pendingOnce = null;
+      return docs.recover(id, signal);
+    },
+    async delete(id, options) {
+      if (state.failDeletes) return fail(state.failDeletes);
+      return docs.delete(id, options);
+    },
+  };
+  wrapped.abandon = wrapped.recover;
+
+  const boards = new Map<string, BoardSnapshot>();
+  const canvases = new Map<string, CanvasSnapshot>();
+  const boardEvents = listeners();
+  const source: BoardSource & { set(b: BoardSnapshot): void; remove(id: string): void } = {
+    list: () => [...boards.values()],
+    get: (id) => boards.get(id),
+    canvasFor: (id) => canvases.get(id) ?? null,
+    subscribe: boardEvents.subscribe,
+    set(b) {
+      boards.set(b.id, b);
+      boardEvents.emit([b.id]);
+    },
+    remove(id) {
+      boards.delete(id);
+      boardEvents.emit([id]);
+    },
+  };
+  const assetStates = new Map<string, ItemState>();
+  const assetEvents = listeners();
+  const assets = {
+    stateOf: (token: string) => assetStates.get(token),
+    subscribe: assetEvents.subscribe,
+    set(token: string, s: ItemState) {
+      assetStates.set(token, s);
+      assetEvents.emit();
+    },
+  };
+  let paused: PauseReason | null = null;
+  const gateEvents = listeners();
+  const gate = {
+    paused: () => paused,
+    subscribe: gateEvents.subscribe,
+    set(next: PauseReason | null) {
+      paused = next;
+      gateEvents.emit();
+    },
+  };
+  const journal = createMemoryBoardJournal();
+  const session = fakeSession();
+  const network = fakeNetwork();
+  let ids = 0;
+  const make = () =>
+    new BoardMirror({
+      account: { webId: WEB_ID, ownerId: OWNER },
+      journal,
+      openDocuments: async () => ({ ok: true, store: wrapped, storageRoot: ROOT }),
+      boards: source,
+      assets,
+      gate,
+      session,
+      network,
+      debounceMs: DEBOUNCE,
+      random: () => 0.5,
+      randomId: () => `copy-${++ids}-${Math.random().toString(36).slice(2)}`,
+    });
+  const h = {
+    mirror: make(),
+    docs,
+    store: wrapped,
+    storage,
+    journal,
+    source,
+    canvases,
+    assets,
+    gate,
+    session,
+    network,
+    puts: () => puts,
+    recovers: () => [...recovers],
+    get failPuts() {
+      return state.failPuts;
+    },
+    set failPuts(v) {
+      state.failPuts = v;
+    },
+    get failDeletes() {
+      return state.failDeletes;
+    },
+    set failDeletes(v) {
+      state.failDeletes = v;
+    },
+    set pendingOnce(v: { startedAt: number; lastProgressAt: number } | null) {
+      state.pendingOnce = v;
+    },
+    set onPut(v: () => void) {
+      state.onPut = v;
+    },
+    async settle(ms: number) {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (let i = 0; i < 5; i++) {
+        await h.mirror.idle();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+    async start() {
+      await h.mirror.start();
+      await h.settle(0);
+    },
+    async restart() {
+      h.mirror = make();
+      return { start: () => h.start() };
+    },
+  };
+  return h;
+}

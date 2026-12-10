@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 /**
- * The one lazy entry to the pod runtimes: the mirror, the "My pod" library and the import relay. The hosts
+ * The one lazy entry to the pod runtimes: the mirror, the board copier, the "My pod" library and the import relay. The hosts
  * reach them only through `import("./pod-runtimes")`, never through the three modules one by one.
  *
  * Why: the SDK loads `@jeswr/fetch-rdf` with `import()`, and vite-plugin-top-level-await rewrites every chunk
@@ -12,6 +12,7 @@
  * reached only through `import()`, which the plugin does make wait. `scripts/check-tla-chunks.mjs` (run after
  * every build) fails if any chunk imports a waiting chunk without waiting for it.
  */
+export { boardCopyStatus, recordBoardDeletion, startBoardMirror } from "./board-runtime";
 export { buildPodLibrary } from "./gallery-runtime";
 export { startPodMirror } from "./mirror-runtime";
 export { startRelay } from "./relay-runtime";

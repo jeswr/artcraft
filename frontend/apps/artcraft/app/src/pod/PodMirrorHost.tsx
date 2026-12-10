@@ -1,9 +1,10 @@
 import { useSignals } from "@preact/signals-react/runtime";
-import type { PodMirror } from "@storyteller/pod-mirror";
+import type { BoardMirror, PodMirror } from "@storyteller/pod-mirror";
 import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authentication } from "~/signals";
+import { setRunningBoardCopier } from "./board-seams";
 
 /**
  * Copies the hosted library to the pod while a pod is connected and its storage is known. Everything under it can read
@@ -19,7 +20,10 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   // is fixed connects with storage known, and the mirror starts then.
   const webId = state.kind === "connected" && !state.storageUnknown ? state.webId : null;
   const username = authentication.userInfo.value?.username ?? null;
+  // The ArtCraft account's stable id: the board copier copies the boards it owns (design phase 3, D1).
+  const ownerId = authentication.userInfo.value?.user_token ?? null;
   const [mirror, setMirror] = useState<PodMirror | null>(null);
+  const [boardCopier, setBoardCopier] = useState<{ boards: BoardMirror; assign(boardId: string): void } | null>(null);
   // Why copying cannot run here, once a start failed; null while it runs or has not been tried.
   const [unavailable, setUnavailable] = useState<MirrorUnavailableReason | null>(null);
   // Bumped after "forget this account" so a fresh mirror (with a new baseline) takes over.
@@ -61,17 +65,42 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       running = started;
       setMirror(started.mirror);
+      // The board copier runs next to the mirror, from the same chunk. If it cannot start, boards are
+      // not copied and the board line says the board itself is not copied; the asset mirror runs on.
+      if (!ownerId) return;
+      let boards: Awaited<ReturnType<typeof import("./pod-runtimes").startBoardMirror>> | null = null;
+      try {
+        const { startBoardMirror } = await import("./pod-runtimes");
+        boards = await startBoardMirror({ session, webId, ownerId, mirror: started.mirror });
+      } catch {
+        return;
+      }
+      if (cancelled) {
+        await boards.dispose();
+        return;
+      }
+      const assetMirror = started;
+      running = {
+        async dispose() {
+          setRunningBoardCopier(null);
+          await boards?.dispose();
+          await assetMirror.dispose();
+        },
+      };
+      setRunningBoardCopier({ ownerId, recordDelete: (id) => boards.boards.recordDelete(id) });
+      setBoardCopier({ boards: boards.boards, assign: boards.assign });
     })().catch((error: unknown) => {
       if (!cancelled) setUnavailable(error instanceof MirrorStartError ? error.reason : "start");
     });
     return () => {
       cancelled = true;
       setMirror(null);
+      setBoardCopier(null);
       // A start still in flight disposes its own mirror when it finishes (above); either way this
       // run counts as stopped only after its mirror's dispose has settled.
       stopped.current = run.then(() => running?.dispose()).catch(() => undefined);
     };
-  }, [session, webId, username, generation]);
+  }, [session, webId, username, ownerId, generation]);
 
   const forgetAccount = useCallback(async () => {
     await mirror?.forgetAccount();
@@ -98,10 +127,23 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
           cancel: () => mirror.cancelImport(),
         },
         forgetAccount,
+        ...(boardCopier
+          ? {
+              boards: {
+                stateOf: (boardId: string) => boardCopier.boards.stateOf(boardId),
+                summary: () => boardCopier.boards.summary(),
+                subscribe: (listener: () => void) => boardCopier.boards.subscribe(listener),
+                retry: (boardId: string, action: "retry" | "replace") => boardCopier.boards.retry(boardId, action),
+                confirmDelete: (boardId, copyId) => boardCopier.boards.confirmDelete(boardId, copyId),
+                keepPodCopy: (boardId, copyId) => boardCopier.boards.keepPodCopy(boardId, copyId),
+                assign: (boardId: string) => boardCopier.assign(boardId),
+              },
+            }
+          : {}),
       };
     }
     return unavailable ? { ...UNAVAILABLE_VIEW, unavailableReason: unavailable } : null;
-  }, [mirror, unavailable, forgetAccount]);
+  }, [mirror, boardCopier, unavailable, forgetAccount]);
 
   return <PodMirrorViewProvider view={view}>{children}</PodMirrorViewProvider>;
 }

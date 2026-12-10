@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { guardBoardDelete, type BoardDeleteGuardResult } from "../boards/boardHooks";
 import { create } from "zustand";
 import { useBoardLibraryStore } from "../boards/BoardLibraryStore";
 import type { Board } from "../boards/boardTypes";
@@ -202,13 +203,21 @@ export function flushNow(): void {
 // Delete a board locally and (when linked) remotely. The token is
 // tombstoned first so a failed remote delete can't resurrect the board from
 // the server on the next hydration — the delete is retried then instead.
-export async function deleteBoardEverywhere(boardId: string): Promise<void> {
+//
+// A host guard (the pod copier) runs first and must durably record the pod
+// copy's removal; if it cannot, the board is kept and the reason returned.
+export async function deleteBoardEverywhere(
+  boardId: string,
+): Promise<BoardDeleteGuardResult> {
+  if (!useBoardLibraryStore.getState().boards[boardId]) return { ok: true };
+  const guarded = await guardBoardDelete(boardId);
+  if (!guarded.ok) return guarded;
   const store = useBoardLibraryStore.getState();
   const token = store.boards[boardId]?.remoteToken;
   store.deleteBoard(boardId);
   dropCanvasForBoard(boardId);
   dirtyBoardIds.delete(boardId);
-  if (!token) return;
+  if (!token) return { ok: true };
 
   addTombstone(token);
   if (persistenceRef?.deleteBoard) {
@@ -219,6 +228,7 @@ export async function deleteBoardEverywhere(boardId: string): Promise<void> {
       console.error("[Moodboard] remote board delete failed:", error);
     }
   }
+  return { ok: true };
 }
 
 // ---------- dirty tracking + scheduling ----------

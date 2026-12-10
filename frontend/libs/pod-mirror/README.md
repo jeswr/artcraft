@@ -224,3 +224,48 @@ formats (FBX, OBJ, glTF) are not recognised by the store's sniffer and end `skip
 Unknown exposure: a container the probe cannot judge is written to only after the person confirmed it;
 the confirmation is stored per container and WebID and handed to the store as
 `allowUnknownExposureFor`, which asks per container (the library and its shards) on every write.
+
+## Mood boards (`BoardMirror`, design phase 3 step 2)
+
+<!-- AUTHORED-BY Claude Opus 5.5 -->
+
+`BoardMirror` copies the mood boards owned by the signed-in ArtCraft account to the pod as project
+documents (`@jeswr/pod-media-store/documents`: a `schema:CreativeWork` description plus a JSON
+sibling, stable names, conditional updates). The local board library is the source of truth.
+
+- **Ownership and keys (D1).** Only boards whose `ownerId` is the signed-in account's user id are
+  copied; new boards are stamped with it, and a board made without an account is copied only after
+  the person assigns it ("Copy to my pod"). The journal (`openBoardJournal`, its own IndexedDB
+  database `artcraft-pod-boards`, so the asset journal's version is untouched) is keyed by (WebID,
+  storage root, local board id). The copy id is random, minted on the first copy and recorded before
+  the first pod write.
+- **What is written (section 3, D4, D5).** `buildPodBoardContent` keeps layout, sections, text,
+  links, colours and the canvas, and drops every `src` and `mediaId`. A picture or video is named
+  only by the `#it` IRI of a copy the asset mirror saved, re-checked to lie under the storage root;
+  others carry a status (`pending`, `failed`, `not-queued`, `not-copied` with a reason). Every string
+  is checked with `containsHostedMediaUrl`: one hosted media or service address refuses the whole board, and
+  the board line says so. `hasPart` is the saved members.
+- **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
+  retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
+  session, offline, while the asset mirror is paused (its pause is the gate) or while the store
+  says the library is exposed. A conflicting update is not overwritten unless the pod holds the
+  board's confirmed or in-flight JSON and its description has the matching board name and members.
+  "Replace pod copy" authorizes a write against the two validators seen in the conflict. If either
+  changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
+- **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
+  recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
+  progress within ten debounce intervals is left to that writer.
+- **Deletes (D2).** Before a stamped board leaves the local library, ArtCraft records a durable
+  marker for its owner and board ID when the board journal exists. It queues that owner's recorded
+  copies across WebIDs and storage roots, even while signed out. The marker also blocks a racing first copy. Unstamped
+  boards can be deleted locally. With no copier running and no journal on this computer, an owned
+  board can also be deleted locally. If another window creates the journal and pairs the board
+  between the journal check and local removal, it can still write its first copy from its local
+  snapshot. That copy may remain on the pod without a delete marker.
+  If an existing journal cannot be updated, ArtCraft keeps the local board.
+  A damaged pairing is left aside and its pod copy may remain. A missing board alone never queues
+  deletion. The copier checks the last known validators when deleting. For a conflict, the person
+  can delete the changed copy or keep it on that pod. Keeping it removes only that copy's pending
+  delete. Confirmed deletes and replacements survive a temporary failure and a copier restart.
+- **No read-back (D3).** Nothing opens boards from the pod yet, and the UI does not suggest that the
+  pod copy restores a board.

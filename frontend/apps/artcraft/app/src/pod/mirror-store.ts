@@ -1,9 +1,10 @@
 import { checkOwnerOnly } from "@jeswr/pod-access";
 import { accessModel } from "@jeswr/pod-access/requests-solid";
-import { exposureFromOwnerOnly } from "@jeswr/pod-media-store";
+import { type DeleteJournal, exposureFromOwnerOnly } from "@jeswr/pod-media-store";
+import { openProjectDocumentStore } from "@jeswr/pod-media-store/documents";
 import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient } from "@jeswr/storage-client";
-import { asPodStorePort, type MirrorJournal, type OpenStore, openCreativeAssetStore } from "@storyteller/pod-mirror";
+import { asPodStorePort, type MirrorJournal, type OpenDocumentsResult, type OpenStore, openCreativeAssetStore } from "@storyteller/pod-mirror";
 
 /** The WebID's profile document: any URL inside the storage will do for discovery. */
 export function profileDocumentOf(webId: string): string {
@@ -79,6 +80,55 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
       if (opened.ok) return { ok: true, store: { ...asPodStorePort(opened.value, storage.root), refusedSignIn: () => refused } };
       if (refused) return { ok: false, reason: "refused" };
       return { ok: false, reason: opened.error.kind === "offline" ? "offline" : "failed" };
+    } catch {
+      if (refused && !signal.aborted) return { ok: false, reason: "refused" };
+      return { ok: false, reason: signal.aborted ? "failed" : "offline" };
+    }
+  };
+}
+
+/** The board copier's store opener (design phase 3, step 2). */
+export type OpenDocuments = (signal: AbortSignal) => Promise<OpenDocumentsResult>;
+
+const NO_DELETES: DeleteJournal = { put: async () => undefined, delete: async () => undefined, list: async () => [] };
+
+/**
+ * Opens the project document store for boards from the session's authenticated `fetch`, inside the
+ * same library as the asset mirror (found or created by the media store's `ensureLibrary`, which
+ * returns its exposure). The document store checks the library and its projects container before
+ * every write; a container whose exposure cannot be determined is written only when the person
+ * confirmed it for the asset mirror (`allowUnknownExposureFor`). The media store is opened only to
+ * find the library: it puts and deletes nothing, so it gets no delete journal.
+ */
+export function createDocumentsOpener(deps: {
+  podFetch: () => typeof fetch | null;
+  webId: string;
+  allowUnknownExposureFor: (containerUrl: string) => boolean;
+}): OpenDocuments {
+  return async (signal) => {
+    const sessionFetch = deps.podFetch();
+    if (!sessionFetch) return { ok: false, reason: "failed" };
+    let refused = false;
+    const podFetch: typeof fetch = async (input, init) => {
+      const response = await sessionFetch(input, init);
+      if (response.status === 401) refused = true;
+      return response;
+    };
+    try {
+      const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), signal });
+      const modelled = withDetectedAccessModel(storage, podFetch);
+      const exposure = exposureFromOwnerOnly(async (url, probeSignal) =>
+        checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId }),
+      );
+      const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch });
+      const media = await openCreativeAssetStore({ storage, features, typeIndex, exposure, journal: NO_DELETES, allowUnknownExposureFor: deps.allowUnknownExposureFor, signal });
+      if (!media.ok) return { ok: false, reason: refused ? "refused" : media.error.kind === "offline" ? "offline" : "failed" };
+      const library = await media.value.ensureLibrary({ signal });
+      if (!library.ok) return { ok: false, reason: refused ? "refused" : library.error.kind === "offline" ? "offline" : "failed" };
+      if (!library.value.url) return { ok: false, reason: refused ? "refused" : "failed" };
+      const opened = openProjectDocumentStore({ storage, typeIndex, exposure, allowUnknownExposureFor: deps.allowUnknownExposureFor, libraryUrl: library.value.url });
+      if (!opened.ok) return { ok: false, reason: "failed" };
+      return { ok: true, store: opened.value, storageRoot: storage.root };
     } catch {
       if (refused && !signal.aborted) return { ok: false, reason: "refused" };
       return { ok: false, reason: signal.aborted ? "failed" : "offline" };

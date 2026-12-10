@@ -5,3 +5,6 @@ export * from './lib/bytes.js';
 export * from './lib/assets-store.js';
 export * from './lib/mirror.js';
 export * from './lib/boards.js';
+export * from './lib/board-content.js';
+export * from './lib/board-journal.js';
+export * from './lib/board-mirror.js';

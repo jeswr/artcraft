@@ -13,6 +13,7 @@ import {
   TEXT_ITEM_ASPECT,
   ViewMode,
 } from "./boardTypes";
+import { currentBoardOwnerId } from "./boardHooks";
 
 const STORAGE_KEY = "artcraft_moodboard_library";
 const STORAGE_VERSION = 1;
@@ -49,6 +50,9 @@ interface BoardLibraryState extends PersistedLibrary {
   markBoardNeedsSync: (id: string) => void;
   // Record a completed push/pull: clears needsSync and stamps ownership.
   markBoardSynced: (id: string, args: { ownerId: string }) => void;
+  // The person assigns an unowned board to their signed-in account (pod
+  // copying only copies boards their account owns). Never changes an owner.
+  assignBoardOwner: (id: string, ownerId: string) => void;
   // Insert a remotely loaded board, or replace the content of the local
   // board already linked to the token. Does not change the active board.
   // Returns the (existing or new) local board id.
@@ -153,6 +157,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
       createBoard: (name) => {
         const id = uuidv4();
         const order = nextSeq();
+        const ownerId = currentBoardOwnerId();
         const board: Board = {
           id,
           name: name?.trim() || DEFAULT_BOARD_NAME,
@@ -161,6 +166,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           itemOrder: [],
           items: {},
           sections: [],
+          ...(ownerId ? { ownerId } : {}),
         };
         set((s) => ({
           boards: { ...s.boards, [id]: board },
@@ -232,6 +238,14 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
               [id]: { ...board, needsSync: false, ownerId },
             },
           };
+        });
+      },
+
+      assignBoardOwner: (id, ownerId) => {
+        set((s) => {
+          const board = s.boards[id];
+          if (!board || board.ownerId || !ownerId) return s;
+          return { boards: { ...s.boards, [id]: { ...board, ownerId } } };
         });
       },
 

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.5
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
+import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BoardPodState, describeBoardPodState } from './BoardPodState.js';
+import { BoardDeleteConflicts, BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
 import { planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
@@ -266,6 +266,188 @@ describe('describeBoardPodState', () => {
     expect(text.problem).toBe(true);
   });
 });
+
+describe('BoardPodState with the board copier', () => {
+  const saved = (n: string): ItemState => ({ kind: 'saved', descriptionUrl: `https://pod.example/lib/2026/12/${n}`, thumbnail: 'none' });
+
+  it('says the board is on the pod only when the copier says so, and never that the pod restores it (D3)', () => {
+    const fake = fakeView({ m_1: saved('a'), m_2: saved('b') });
+    const boards = fakeBoards({ kind: 'saving' });
+    fake.view.boards = boards.view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const button = () => screen.getByTestId('board-pod-state');
+    expect(button().textContent).toMatch(/Saving board to pod/);
+    expect(button().querySelector('.lucide-cloud-check')).toBeNull();
+    act(() => boards.set({ kind: 'saved' }));
+    expect(button().textContent).toMatch(/Board on pod/);
+    expect(button().querySelector('.lucide-cloud-check')).not.toBeNull();
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/This board is copied to your pod/);
+    expect(text).not.toMatch(/not copied to your pod yet/);
+    expect(text).toMatch(/cannot open boards from your pod/);
+  });
+
+  it('shows the board line for a board without pictures, with the copier', () => {
+    const fake = fakeView({});
+    fake.view.boards = fakeBoards({ kind: 'saved' }).view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 'c', kind: 'text' }]} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByTestId('board-pod-state').textContent).toBe('Board on pod');
+  });
+
+  it('offers the person the step each state needs', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'not-owned', owner: 'none' });
+    fake.view.boards = boards.view;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('tooltip').textContent).toContain('No ArtCraft account is recorded for this board');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to my pod' }));
+    expect(boards.assigned).toEqual(['b1']);
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' }));
+    expect(boards.retried).toEqual(['b1']);
+    act(() => boards.set({ kind: 'not-owned', owner: 'other' }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+  });
+
+  it.each([['store', 'Retry'], ['conflict', 'Replace pod copy']] as const)('reports a local record failure for %s and clears it on retry', async (reason, name) => {
+    const fake = fakeView({});
+    const retry = vi.fn().mockRejectedValueOnce(new Error('journal closed')).mockResolvedValue(undefined);
+    fake.view.boards = { ...fakeBoards({ kind: 'failed', reason }).view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    const action = screen.getByRole('button', { name });
+    await act(async () => { fireEvent.click(action); });
+    expect(retry).toHaveBeenCalledWith('b1', reason === 'conflict' ? 'replace' : 'retry');
+    expect(screen.getByRole('alert').textContent).toBe('ArtCraft could not update the local record. Try again.');
+    await act(async () => { fireEvent.click(action); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('announces a stale Replace and clears the message on the next choice', async () => {
+    const fake = fakeView({});
+    const retry = vi.fn().mockResolvedValueOnce('conflict-changed').mockResolvedValue(undefined);
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    const replace = screen.getByRole('button', { name: 'Replace pod copy' });
+    await act(async () => { fireEvent.click(replace); });
+    act(() => boards.set({ kind: 'saving' }));
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    expect(screen.getByRole('alert').textContent).toBe('The pod copy changed again. Check it, then choose Replace again.');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('announces the requested recheck while Replace is unavailable and when it returns', async () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    const retry = vi.fn().mockImplementation(async () => {
+      boards.set({ kind: 'waiting', attempts: 0 });
+      return 'rechecking';
+    });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
+    act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
+    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
+    const fake = fakeView({});
+    const confirmDelete = vi.fn();
+    fake.view.boards = {
+      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, confirmDelete,
+      summary: () => ({ version: 1, paused: null, pendingDeletes: 1, deleteConflicts: [{ boardId: 'b1', copyId: 'copy', name: 'Study' }] }),
+    };
+    render(<PodMirrorViewProvider view={fake.view}><BoardDeleteConflicts /></PodMirrorViewProvider>);
+    expect(screen.getByRole('status').textContent).toMatch(/changed since ArtCraft last wrote it/);
+    fireEvent.click(screen.getByRole('button', { name: /Delete changed pod copy of “Study”/ }));
+    expect(confirmDelete).toHaveBeenCalledWith('b1', 'copy');
+  });
+
+  it('explains a paused delete, offers Keep and uses a readable fallback for an unnamed board', async () => {
+    const fake = fakeView({});
+    const keepPodCopy = vi.fn().mockRejectedValue(new Error('journal closed'));
+    const confirmDelete = vi.fn();
+    fake.view.boards = {
+      ...fakeBoards({ kind: 'waiting', attempts: 0 }).view, keepPodCopy, confirmDelete,
+      summary: () => ({ version: 1, paused: 'offline', pendingDeletes: 1, deleteConflicts: [{ boardId: 'uuid', copyId: 'copy' }] }),
+    };
+    render(<PodMirrorViewProvider view={fake.view}><BoardDeleteConflicts /></PodMirrorViewProvider>);
+    const remove = screen.getByRole('button', { name: /Delete changed pod copy of a deleted board/ });
+    expect(remove.getAttribute('aria-disabled')).toBe('true');
+    remove.focus();
+    expect(document.activeElement).toBe(remove);
+    expect(document.getElementById(remove.getAttribute('aria-describedby')!)?.textContent).toContain('waiting for a connection');
+    expect(screen.getByRole('status').textContent).not.toContain('uuid');
+    expect(screen.getByRole('status').querySelector('button')).toBeNull();
+    fireEvent.click(remove);
+    expect(confirmDelete).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Keep pod copy/ })); });
+    expect(keepPodCopy).toHaveBeenCalledWith('uuid', 'copy');
+    expect(screen.getByRole('status').textContent).toContain('ArtCraft could not update the local record.');
+  });
+
+  it('explains that a damaged pairing can leave a copy on the pod and offers no Retry', () => {
+    const fake = fakeView({});
+    fake.view.boards = fakeBoards({ kind: 'failed', reason: 'damaged-record' }).view;
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    expect(screen.getByRole('tooltip').textContent).toMatch(/copy may remain on the pod/);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('gives the reason for a refused board and a pause, never success (D5)', () => {
+    expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null)).toMatchObject({ problem: true, saved: false });
+    expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null).sentence).toMatch(/ArtCraft media address/);
+    const paused = describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'offline');
+    expect(paused.sentence).toMatch(/paused: waiting for a connection/);
+    expect(paused.saved).toBe(false);
+  });
+});
+
+function fakeBoards(initial: BoardCopyState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  const assigned: string[] = [];
+  const retried: string[] = [];
+  return {
+    assigned,
+    retried,
+    set(next: BoardCopyState) {
+      state = next;
+      for (const l of listeners) l();
+    },
+    view: {
+      stateOf: () => state,
+      summary: () => ({ version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [] }),
+      confirmDelete: async () => undefined,
+      keepPodCopy: async () => undefined,
+      subscribe: (l: () => void) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      retry: async (id: string) => {
+        retried.push(id);
+      },
+      assign: (id: string) => {
+        assigned.push(id);
+      },
+    },
+  };
+}
 
 function fakeView(states: Record<string, ItemState>) {
   const listeners = new Set<() => void>();
