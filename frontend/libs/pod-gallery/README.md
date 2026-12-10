@@ -79,8 +79,11 @@ first by modification time, description types only (an untyped member only while
 1 MiB), `store.get` four at a time. The page size and the counting of unreadable descriptions match
 the store's. A `listShards()` and a `list({ shard })` in the store would remove this copy.
 
-Requests (from `gallery-runtime.http.spec.ts`): after the library's first page, listing its year
-and month folders costs no request (the store already listed them, and the listings are cached).
+Requests (from `gallery-runtime.http.spec.ts`, and through the hook the panel uses in
+`gallery-runtime.hook.spec.tsx`): container listings are cached for the gallery session, and only a
+new mount, a refresh or another account drops them; moving between the library and its folders
+does not. After the library's first page, listing its year and month folders costs no request (the
+store already listed them), and going back to the library lists nothing again.
 A month's first page lists that month (no request when the library's pages already reached it)
 and reads one description per item; its later pages read only descriptions.
 

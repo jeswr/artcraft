@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodGalleryAccess } from './context.js';
 import type { PodFolder, PodFolderRef } from './folder.js';
@@ -78,6 +78,27 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.current.state.status).toBe('ready'));
     expect(library.invalidateListing).toHaveBeenCalledTimes(1);
     act(() => view.current.refresh());
+    await waitFor(() => expect(library.invalidateListing).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the cached listings when the folder changes: only a mount or a refresh drops them', async () => {
+    const source = Object.assign(fakeSource([page([asset(1)]), page([asset(1)])]), {
+      listFolder: vi.fn(async () => page([asset(2)])),
+    });
+    const library = Object.assign(fakeLibrary(source), { invalidateListing: vi.fn() });
+    const access = accessFor(library);
+    const month: PodFolder = { ref: Object.freeze({}) as PodFolder['ref'], kind: 'month', name: 'June' };
+    const view = renderHook(({ folder }: { folder: PodFolder | null }) => usePodAssets(access, folder), { initialProps: { folder: null as PodFolder | null } });
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    expect(library.invalidateListing).toHaveBeenCalledTimes(1);
+    view.rerender({ folder: month });
+    await waitFor(() => expect(source.listFolder).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    view.rerender({ folder: null });
+    await waitFor(() => expect(source.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    expect(library.invalidateListing).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.refresh());
     await waitFor(() => expect(library.invalidateListing).toHaveBeenCalledTimes(2));
   });
 

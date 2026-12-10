@@ -43,15 +43,16 @@ export interface PodAssets {
 
 /**
  * Lists the pod library page by page for the gallery. It reads only: the source it uses has no
- * other operation. A new mount and a refresh list the pod afresh; later pages reuse the
- * container listings the source cached. It starts again when the pod's account changes and when
+ * other operation. A new mount and a refresh list the pod afresh; later pages and folder changes
+ * reuse the container listings the source cached. It starts again when the pod's account changes and when
  * the network comes back after an offline failure. Items are kept in the order the store lists
  * them (newest month first, newest first within a month).
  *
  * `folder` shows one folder instead of the whole library: a year folder lists its month folders
  * (it holds no items of its own), a month folder pages its items. Each folder starts afresh with
- * the same paging, error and back-off behaviour. The library itself lists its year folders as
- * well as every item.
+ * the same paging, error and back-off behaviour, over the listings already cached (only a mount,
+ * a refresh or another account drops them). The library itself lists its year folders as well as
+ * every item.
  */
 export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null = null): PodAssets {
   const [state, setState] = useState<PodAssetsState>({ status: 'loading' });
@@ -62,6 +63,8 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
   const libraryRef = useRef<PodLibrary | null>(null);
   const failuresRef = useRef(0);
   const notBeforeRef = useRef(0);
+  /** The mount, refresh or account the container listings were last dropped for. */
+  const listedForRef = useRef<{ access: PodGalleryAccess; generation: number; library: PodLibrary } | null>(null);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -75,7 +78,13 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     void (async () => {
       try {
         const library = await access.open();
-        library.invalidateListing?.();
+        // A mount, a refresh or another account lists the pod afresh. Moving between folders keeps
+        // the cached listings, so a folder the library page already listed costs no listing request.
+        const last = listedForRef.current;
+        if (!last || last.access !== access || last.generation !== generation || last.library !== library) {
+          library.invalidateListing?.();
+          listedForRef.current = { access, generation, library };
+        }
         const first = await listPage(library, folder, null, abort.signal);
         if (abort.signal.aborted) return;
         if (!first.ok) return setState({ status: 'error', error: first.error });
