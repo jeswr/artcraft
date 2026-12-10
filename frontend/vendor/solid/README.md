@@ -1,6 +1,8 @@
 # Vendored Solid sign-in packages (placeholder)
 
-**Current state:** every tarball here is packed from plain Solid SDK `main` at `398313c`; see
+**Current state:** every tarball here is packed from plain Solid SDK `main` at `398313c`, except
+`pod-media-store` and `storage-client`, which come from the unmerged draft PR #869 at `10cdba3ff`
+(see [the section at the end](#re-vendor-at-sdk-draft-pr-869-10cdba3ff)); see
 [Current vendored set](#current-vendored-set-re-vendor-at-main-398313c). The sections below
 describe earlier sets and are kept as history.
 
@@ -233,14 +235,14 @@ One tarball per package. This table is the authority; earlier hash lists in this
 | `jeswr-pod-access-0.1.0-398313c.tgz` | main 398313c | `d8aa5edadefc003badbd18c6da97b13ad72a3e0bc23fb622894d79419efcc7e2` |
 | `jeswr-pod-auth-0.1.0-398313c.tgz` | main 398313c | `b88153cea85ab475b90ae60826cc5686c18703513133bcb04b599c18ac5546f6` |
 | `jeswr-pod-media-loader-0.1.0-fdf084a.tgz` | feat/pod-media-loader fdf084a, merged; main 398313c packs it to the same bytes | `b69d680862d923516b339df849693303ca7b73416f4f3feca8079e9163b3e9fc` |
-| `jeswr-pod-media-store-0.1.0-398313c.tgz` | main 398313c | `53b871b4fc0faed0d6675c3efba0328314af10105ee81a88c8350be3258ea84d` |
+| `jeswr-pod-media-store-0.1.0-10cdba3ff.tgz` | **unmerged draft PR #869** (`claude/project-thread-53f2m3` at `10cdba3ff`); see [Re-vendor at draft PR #869](#re-vendor-at-sdk-draft-pr-869-10cdba3ff) | `2284bdc59671e86eb4faa10430a983acba6b80519d83f71b1042a5e370b2c50b` |
 | `jeswr-pod-type-index-0.1.0-398313c.tgz` | main 398313c | `a25ac0b2f974b3fb55cf22ea60413d4a9dbf68e5d2e9e434fd5b5eeba2c6e280` |
 | `jeswr-rdf-serialize-0.1.0.tgz` | feat/pod-media-store ce7d766, merged; main 398313c packs it to the same bytes | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
 | `jeswr-reactive-authentication-0.1.5-398313c.tgz` | main 398313c | `9ebd30527ee6cf3b8b784595b1b0bf6e74882289aea701aa74eb55ba3715168b` |
 | `jeswr-solid-creative-assets-0.1.0-398313c.tgz` | main 398313c | `c9a6488d1eb076043e157820e8e70a039f51e267b4ee062b876340ba5e91c5db` |
 | `jeswr-solid-odrl-0.1.0-961a8a9.tgz` | build 961a8a95e; main 398313c packs it to the same bytes | `5f16bfefefba8196180ec2ee257ab32dba91989bc21bd992da8695b69379f8d8` |
 | `jeswr-storage-capabilities-0.1.0-398313c.tgz` | main 398313c | `7dd4b9fc84547839eaec1326ed8e83915c4ae52e45f14d8703a676409afe2ec0` |
-| `jeswr-storage-client-0.1.0-398313c.tgz` | main 398313c | `9b36f8b3e31780df4e50d3979b85400759f93d127468fb6bf1a9434ce15c41f6` |
+| `jeswr-storage-client-0.1.0-10cdba3ff.tgz` | **unmerged draft PR #869** (`10cdba3ff`) | `5e3b483bb8dc4a824b55d0b292794fe09cbed91fd2b6a3860ec29a288274ba46` |
 | `jeswr-suite-native-0.1.0-398313c.tgz` | main 398313c | `e33030c01303c7dc87b01d0dd5a3ae482a9af03942f83393f76d89b4d316b8ed` |
 | `jeswr-suite-vocab-0.1.0-398313c.tgz` | main 398313c | `4d0379931bcdb0031d516cb12ba0053b7fcd04f592ffd4280cb724d828e2afc5` |
 | `solid-agent-notify-0.1.0-398313c.tgz` | main 398313c | `521764f447464f97e27eaf01724b1ef084088bc0c85d6cafb6d7cff0033a363d` |
@@ -558,3 +560,37 @@ fixture now sends `WAC-Allow`).
 ArtCraft's suites pass unchanged against the new set (pod-session 324, pod-mirror 381,
 pod-gallery 51, pod-relay 40, pod-mirror-ui 14, gallery-modal 80, settings-modal 89, and the app's
 `app/src/pod` 148), and `apps/artcraft` builds with the chunk check passing. No app code changed.
+
+## Re-vendor at SDK draft PR #869 (`10cdba3ff`)
+
+<!-- AUTHORED-BY Claude Opus 5.5 -->
+
+The board copier (`BoardMirror` in `libs/pod-mirror`) needs `@jeswr/pod-media-store/documents`
+(`openProjectDocumentStore`: a description plus a JSON sibling with stable names, conditional
+updates, a journal and `recover`). It exists only on the SDK branch `claude/project-thread-53f2m3`,
+**draft PR #869, not merged**. Pinned code is normally merged upstream first (AGENTS rule 10); this
+is not yet. **Re-vendor both files from SDK `main` once #869 merges.**
+
+Two tarballs were replaced, packed from `10cdba3ff` (a descendant of `398313ce0`) with Node 24.24.0:
+
+```sh
+git worktree add ../vendor-build 10cdba3ff
+cd ../vendor-build
+pnpm install --frozen-lockfile --filter "@jeswr/pod-media-store..." --filter @jeswr/solid-sdk-workspace
+pnpm exec turbo run build --filter "@jeswr/pod-media-store..."
+for p in pod-media-store storage-client; do (cd packages/$p && pnpm pack --pack-destination <dir>); done
+# then rename each to <name>-<version>-10cdba3ff.tgz
+```
+
+- `pod-media-store`: adds the `./documents` export. Its manifest now also names
+  `@jeswr/solid-creative-assets` (already vendored and a top-level dependency). The names it imports
+  from `storage-client`, `storage-client/helpers`, `guarded-fetch` (`isWithinPodScope`) and
+  `solid-creative-assets` (`parseProjectDocumentTtl`, `serializeProjectDocument`) are all exported
+  by the vendored copies.
+- `storage-client`: re-packed so the store runs on the storage client it was tested with (LWS create
+  parent screening, `AbortSignal` in `metadata`, one WAC-Allow rule). Manifest dependencies unchanged.
+
+Every other tarball is kept at `398313c`. `guarded-fetch` also changed on the branch (a pod-scope
+fix, and its manifest pins `undici` 8.12.2), but re-vendoring it needs a registry lockfile change for
+`undici`, so it is left at `398313c` for the re-vendor from main. No third-party package enters the
+production closure. The lockfile integrity values are the real SHA-512 of the new files.
