@@ -1,10 +1,10 @@
 import type { PodAsset, PodLibrary } from "@storyteller/pod-gallery";
-import { usePodMedia, usePodOriginal } from "@storyteller/pod-gallery/media";
+import { PodImage, PodOriginal } from "@storyteller/pod-gallery/media";
 import { usePodImport } from "@storyteller/pod-relay";
-import { BoxIcon, ImageOffIcon, XIcon } from "lucide-react";
+import { BoxIcon, ImageOffIcon, SparklesIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PodImportAction } from "./PodImportAction";
-import { assetLabel, noDrag } from "./PodTile";
+import { assetLabel, kindWord } from "./PodTile";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
 
 /** Tab stays inside the viewer: from its last control to its first, back, and in from outside. */
@@ -122,6 +122,7 @@ export function PodViewer({
         </div>
         <dl className="flex flex-col gap-2 text-sm">
           <Detail term="Created" value={detail.createdAt ? dayHeading(detail.createdAt) : null} />
+          {detail.kind === "model3d" && <Detail term="Kind" value={kindWord(detail)} />}
           <Detail term="Type" value={detail.declaredType} />
           <Detail term="Description" value={detail.description} multiline />
           <Detail term="Prompt" value={detail.prompt} multiline />
@@ -161,38 +162,36 @@ function PodFullMedia({ library, asset }: { library: PodLibrary; asset: PodAsset
 }
 
 function ModelPreview({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
-  const media = usePodMedia(library.viewerLoader, asset.thumbnail);
-  if (media.status === "ready" && media.url) {
-    return <img src={media.url} alt={assetLabel(asset)} {...noDrag} className="max-h-full max-w-full object-contain" />;
-  }
-  if (media.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-  if (media.status === "error" || media.status === "over-budget") {
-    return <Problem code={media.status === "over-budget" ? "over-budget" : media.error?.code} onRetry={media.retry} ended={mayBeSessionEnd(media.error?.code) && library.sessionEnded?.() === true} />;
-  }
-  return <Problem text="3D preview isn't available for pod items yet" icon="model" />;
+  const label = assetLabel(asset);
+  return (
+    <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={label} className="max-h-full max-w-full object-contain">
+      {(media) => {
+        if (media.status === "ready" && media.media) return media.media;
+        if (media.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+        if (media.status === "error" || media.status === "over-budget") {
+          return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
+        }
+        return <Problem text="3D preview isn't available for pod items yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
+      }}
+    </PodImage>
+  );
 }
 
 function OriginalMedia({ library, asset }: { library: PodLibrary; asset: PodAsset }) {
-  const original = usePodOriginal(library.viewerLoader, asset.content);
-  const label = assetLabel(asset);
-  if (original.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
-  if (original.status === "error" || !original.url) return <Problem code={original.error?.code} onRetry={original.retry} ended={mayBeSessionEnd(original.error?.code) && library.sessionEnded?.() === true} />;
-  const type = original.contentType ?? "";
-  if (type.startsWith("image/")) return <img src={original.url} alt={label} {...noDrag} className="max-h-full max-w-full object-contain" />;
-  if (type.startsWith("video/")) {
-    return (
-      // eslint-disable-next-line jsx-a11y/media-has-caption -- the pod's own file; there is no caption track to offer
-      <video src={original.url} controls controlsList="nodownload noremoteplayback" disablePictureInPicture disableRemotePlayback {...noDrag} className="max-h-full max-w-full" aria-label={label} />
-    );
-  }
-  if (type.startsWith("audio/")) {
-    return <audio src={original.url} controls controlsList="nodownload noremoteplayback" {...noDrag} aria-label={label} />;
-  }
-  return <Problem text="This file type can't be previewed" />;
+  return (
+    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} className="max-h-full max-w-full object-contain">
+      {(original) => {
+        if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+        if (original.status !== "ready") return <Problem code={original.errorCode} onRetry={original.retry} ended={mayBeSessionEnd(original.errorCode) && library.sessionEnded?.() === true} />;
+        if (original.kind === "audio") return <div className="w-full max-w-md">{original.media}</div>;
+        return original.media ?? <Problem text="This file type can't be previewed" />;
+      }}
+    </PodOriginal>
+  );
 }
 
-function Problem({ code, text, icon = "error", onRetry, ended }: { code?: Parameters<typeof describeMediaError>[0] | undefined; text?: string; icon?: "error" | "model"; onRetry?: () => void; ended?: boolean }) {
-  const Icon = icon === "error" ? ImageOffIcon : BoxIcon;
+function Problem({ code, text, icon = "error", onRetry, ended }: { code?: Parameters<typeof describeMediaError>[0] | undefined; text?: string; icon?: "error" | "model" | "splat"; onRetry?: () => void; ended?: boolean }) {
+  const Icon = icon === "error" ? ImageOffIcon : icon === "splat" ? SparklesIcon : BoxIcon;
   const message = ended ? SESSION_ENDED_MEDIA : (text ?? describeMediaError(code ?? "failed"));
   return (
     <div className="flex h-48 w-48 flex-col items-center justify-center gap-2 bg-black/30 px-3 text-center text-sm text-white/80" data-testid="pod-viewer-placeholder" role="status">

@@ -30,6 +30,7 @@ export function asset(n: number, over: Partial<PodAsset> = {}): PodAsset {
     prompt: null,
     createdAt: '2026-06-01T10:00:00.000Z',
     declaredType: 'image/png',
+    modelForm: null,
     content: mintPodMediaAddress(`https://pod.example/lib/2026/06/b${n}.png`),
     thumbnail: null,
     ...over,

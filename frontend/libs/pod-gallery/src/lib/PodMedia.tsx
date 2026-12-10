@@ -1,0 +1,275 @@
+// AUTHORED-BY Claude Opus 5.5
+import type { MediaErrorCode, MediaLoader } from '@jeswr/pod-media-loader';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { PodMediaAddress } from './address.js';
+import { ANIMATION_PREFIX_BYTES, detectAnimation } from './animation.js';
+import { usePodMedia, usePodOriginal } from './useMedia.js';
+
+/**
+ * Components that put a pod file on screen without ever handing its `blob:` URL to the caller.
+ * They acquire through a media loader, draw the element themselves and report only a status, an
+ * error code, a retry function and the element to place. The element they hand out carries a
+ * sealed token, not the URL, so no prop of anything these components return is the URL string.
+ */
+
+export type PodMediaStatus = 'idle' | 'loading' | 'ready' | 'error' | 'over-budget';
+
+export interface PodMediaView {
+  readonly status: PodMediaStatus;
+  /** Why it failed, while `error` (`over-budget` while `over-budget`). A closed set: no URL or server text. */
+  readonly errorCode: MediaErrorCode | undefined;
+  readonly retry: () => void;
+  /** The element to place while `ready`; null otherwise. */
+  readonly media: ReactNode;
+}
+
+export interface PodImageView extends PodMediaView {
+  /**
+   * True when the picture is an animation, reduced motion is requested, and no still frame could
+   * be drawn: `media` is null and the caller shows its generic tile instead.
+   */
+  readonly motionHidden: boolean;
+}
+
+export type PodOriginalKind = 'image' | 'video' | 'audio' | 'other';
+
+export interface PodOriginalView extends PodMediaView {
+  /** Chosen from the type the loader SNIFFED in the bytes, never from the pod's declared one. */
+  readonly kind: PodOriginalKind | undefined;
+}
+
+/** Keeps a picture from being dragged out or saved from its menu. */
+const noDrag = {
+  draggable: false,
+  onDragStart: (event: { preventDefault(): void }) => event.preventDefault(),
+  onContextMenu: (event: { preventDefault(): void }) => event.preventDefault(),
+} as const;
+
+/** A `blob:` URL behind an opaque token: what a sealed element's props carry instead of the URL. */
+interface Sealed {
+  readonly sealed: true;
+}
+const sealedUrls = new WeakMap<Sealed, string>();
+
+function useSealed(url: string | undefined): Sealed | null {
+  return useMemo(() => {
+    if (url === undefined) return null;
+    const token = Object.freeze({}) as Sealed;
+    sealedUrls.set(token, url);
+    return token;
+  }, [url]);
+}
+
+const opened = (source: Sealed): string | undefined => sealedUrls.get(source);
+
+/** `<img>` over a sealed source: not draggable, no context menu. */
+function PodImg({ source, alt, className }: { source: Sealed; alt: string; className?: string }) {
+  return <img src={opened(source)} alt={alt} {...noDrag} className={className} />;
+}
+
+/** `<video>` over a sealed source: no download, remote-playback or picture-in-picture entry. */
+export function PodVideo({ source, label, className }: { source: Sealed; label: string; className?: string }) {
+  return (
+    // eslint-disable-next-line jsx-a11y/media-has-caption -- the pod's own file; there is no caption track to offer
+    <video
+      src={opened(source)}
+      controls
+      controlsList="nodownload noremoteplayback"
+      disablePictureInPicture
+      disableRemotePlayback
+      {...noDrag}
+      className={className}
+      aria-label={label}
+    />
+  );
+}
+
+/** `<audio>` over a sealed source: no download or remote-playback entry in its controls. */
+export function PodAudio({ source, label, className }: { source: Sealed; label: string; className?: string }) {
+  // eslint-disable-next-line jsx-a11y/media-has-caption -- the pod's own file; there is no caption track to offer
+  return <audio src={opened(source)} controls controlsList="nodownload noremoteplayback" {...noDrag} className={className} aria-label={label} />;
+}
+
+/**
+ * One picture (a thumbnail, or an image the caller knows is a picture), through `loader`.
+ * An animated GIF, WebP, APNG or AVIF plays. With `reducedMotion="respect"` and the person's
+ * system asking for reduced motion, the bytes are checked (the first 64 KiB of the file the loader
+ * holds; never the declared type or the name): an animation is shown as its first frame, drawn
+ * once on a canvas, or, where that cannot be done, not at all (`motionHidden`).
+ */
+export function PodImage({
+  loader,
+  address,
+  alt,
+  className,
+  reducedMotion = 'ignore',
+  children = (view) => view.media,
+}: {
+  loader: MediaLoader;
+  address: PodMediaAddress | null;
+  alt: string;
+  className?: string;
+  reducedMotion?: 'respect' | 'ignore';
+  children?: (view: PodImageView) => ReactNode;
+}) {
+  const loaded = usePodMedia(loader, address);
+  const reduce = usePrefersReducedMotion() && reducedMotion === 'respect';
+  const url = loaded.status === 'ready' ? loaded.url : undefined;
+  const motion = useMotionCheck(url, reduce);
+  const source = useSealed(url);
+
+  let status: PodMediaStatus = loaded.status;
+  let media: ReactNode = null;
+  if (status === 'ready') {
+    if (motion.state === 'checking' || source === null) status = 'loading';
+    else if (motion.state === 'play') media = <PodImg source={source} alt={alt} className={className} />;
+    else if (motion.state === 'frame') media = <StillFrame image={motion.image} alt={alt} className={className} />;
+  }
+  const errorCode = loaded.status === 'over-budget' ? 'over-budget' : loaded.status === 'error' ? (loaded.error?.code ?? 'failed') : undefined;
+  return <>{children({ status, errorCode, retry: loaded.retry, media, motionHidden: status === 'ready' && motion.state === 'hidden' })}</>;
+}
+
+/**
+ * The whole file of one item, for a viewer: `<img>`, `<video>` or `<audio>` by the type the loader
+ * sniffed. Anything else is `kind: "other"` with no element. An image plays if it is animated:
+ * the person opened it to look at it.
+ */
+export function PodOriginal({
+  loader,
+  address,
+  label,
+  className,
+  children = (view) => view.media,
+}: {
+  loader: MediaLoader;
+  address: PodMediaAddress | null;
+  label: string;
+  className?: string;
+  children?: (view: PodOriginalView) => ReactNode;
+}) {
+  const original = usePodOriginal(loader, address);
+  const url = original.status === 'ready' ? original.url : undefined;
+  const source = useSealed(url);
+  const type = original.contentType ?? '';
+  const kind: PodOriginalKind | undefined =
+    source === null ? undefined : type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : type.startsWith('audio/') ? 'audio' : 'other';
+  let media: ReactNode = null;
+  if (source !== null) {
+    if (kind === 'image') media = <PodImg source={source} alt={label} className={className} />;
+    else if (kind === 'video') media = <PodVideo source={source} label={label} className={className} />;
+    else if (kind === 'audio') media = <PodAudio source={source} label={label} className={className} />;
+  }
+  const status: PodMediaStatus = original.status === 'ready' && source === null ? 'error' : original.status;
+  const errorCode = status === 'error' ? (original.error?.code ?? 'failed') : undefined;
+  return <>{children({ status, errorCode, retry: original.retry, media, kind })}</>;
+}
+
+/** The first frame of an animation, drawn once. No URL is kept on the element. */
+function StillFrame({ image, alt, className }: { image: HTMLImageElement; alt: string; className?: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    node.width = image.naturalWidth;
+    node.height = image.naturalHeight;
+    node.getContext('2d')?.drawImage(image, 0, 0);
+  }, [image]);
+  return <canvas ref={canvas} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} {...noDrag} className={className} data-pod-still-frame />;
+}
+
+type Motion = { state: 'none' } | { state: 'checking' } | { state: 'play' } | { state: 'frame'; image: HTMLImageElement } | { state: 'hidden' };
+
+/** Without reduced motion every picture plays; with it, an animation becomes a still frame or nothing. */
+function useMotionCheck(url: string | undefined, reduce: boolean): Motion {
+  const [checked, setChecked] = useState<{ url: string; motion: Motion } | null>(null);
+  useEffect(() => {
+    if (url === undefined || !reduce) return;
+    let live = true;
+    void (async () => {
+      const prefix = await readPrefix(url);
+      // Unreadable bytes are treated like an animation: no motion is shown when it is not known.
+      const animation = prefix ? detectAnimation(prefix) : 'unknown';
+      if (animation === 'still') return live && setChecked({ url, motion: { state: 'play' } });
+      const image = await firstFrame(url);
+      if (live) setChecked({ url, motion: image ? { state: 'frame', image } : { state: 'hidden' } });
+    })();
+    return () => {
+      live = false;
+    };
+  }, [url, reduce]);
+  if (url === undefined) return { state: 'none' };
+  if (!reduce) return { state: 'play' };
+  return checked?.url === url ? checked.motion : { state: 'checking' };
+}
+
+/** The first bytes of a `blob:` URL the loader holds (same origin; `connect-src` admits `blob:`). */
+async function readPrefix(url: string): Promise<Uint8Array | null> {
+  try {
+    const response = await fetch(url);
+    const reader = response.body?.getReader();
+    if (!reader) return new Uint8Array(await response.arrayBuffer()).subarray(0, ANIMATION_PREFIX_BYTES);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (size < ANIMATION_PREFIX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+    void reader.cancel().catch(() => undefined);
+    const bytes = new Uint8Array(Math.min(size, ANIMATION_PREFIX_BYTES));
+    let at = 0;
+    for (const chunk of chunks) {
+      if (at >= bytes.length) break;
+      const part = chunk.subarray(0, bytes.length - at);
+      bytes.set(part, at);
+      at += part.byteLength;
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/** The decoded picture, for one canvas draw; null where decoding or a 2D canvas is not available. */
+async function firstFrame(url: string): Promise<HTMLImageElement | null> {
+  if (typeof HTMLImageElement === 'undefined' || typeof HTMLImageElement.prototype.decode !== 'function') return null;
+  if (typeof HTMLCanvasElement === 'undefined' || !hasCanvas2d()) return null;
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+    return image;
+  } catch {
+    return null;
+  }
+}
+
+let canvas2d: boolean | undefined;
+function hasCanvas2d(): boolean {
+  if (canvas2d === undefined) {
+    try {
+      canvas2d = document.createElement('canvas').getContext('2d') !== null;
+    } catch {
+      canvas2d = false;
+    }
+  }
+  return canvas2d;
+}
+
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
+/** Follows the system setting while mounted; false where `matchMedia` does not exist. */
+export function usePrefersReducedMotion(): boolean {
+  const query = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(REDUCED_MOTION) : null);
+  const [reduce, setReduce] = useState(() => query()?.matches ?? false);
+  useEffect(() => {
+    const list = query();
+    if (!list) return;
+    setReduce(list.matches);
+    const onChange = () => setReduce(list.matches);
+    list.addEventListener?.('change', onChange);
+    return () => list.removeEventListener?.('change', onChange);
+  }, []);
+  return reduce;
+}
