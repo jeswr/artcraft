@@ -127,6 +127,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
         const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
         const candidates: FolderListingEntry[] = [];
         for (const entry of listed.items) {
+          if (entry.kind !== 'resource') continue; // a folder inside a month: the store reads nothing there
           if (listing.protocol === 'solid' ? !isChild(url, entry.url) : !isInside(store.library ?? url, entry.url)) unreadable++;
           else if (isCandidate(entry)) candidates.push(entry);
         }

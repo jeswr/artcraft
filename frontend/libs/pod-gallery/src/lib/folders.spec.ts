@@ -1,0 +1,175 @@
+import type { MediaItem, Result } from '@jeswr/pod-media-store';
+import type { AssetDescription } from '@jeswr/solid-creative-assets';
+import { describe, expect, it, vi } from 'vitest';
+import type { PodFolderRef } from './folder.js';
+import type { FolderListingEntry, ReadOnlyFolderListing } from './folders.js';
+import { podAssetDescriptionUrl } from './ref.js';
+import { createPodLibrarySource } from './source.js';
+
+const LIB = 'https://pod.example/creative-assets/';
+
+describe('folders of the pod library', () => {
+  it('offers only the year and month containers directly inside the library, and never lists anything else', async () => {
+    const pod = fakePod({
+      [LIB]: [
+        container(`${LIB}2026/`),
+        container(`${LIB}2025/`),
+        container(`${LIB}albums/`), // not the store's layout: the store reads no items there
+        container('https://elsewhere.example/creative-assets/2024/'), // another origin
+        container(`${LIB}2023/x/`), // not a direct child
+        container(`${LIB}%2e%2e/`),
+        resource(`${LIB}2022`),
+      ],
+      [`${LIB}2026/`]: [container(`${LIB}2026/06/`), container(`${LIB}2026/13/`), container(`${LIB}2026/05/`), container(`${LIB}2025/04/`)],
+    });
+    const years = await pod.source.folders!(null);
+    if (!years.ok) throw new Error('expected folders');
+    expect(years.value.map((folder) => folder.name)).toEqual(['2026', '2025']);
+    const months = await pod.source.folders!(years.value[0]!.ref);
+    if (!months.ok) throw new Error('expected folders');
+    expect(months.value.map((folder) => folder.name)).toEqual(['June', 'May']);
+    expect(pod.listed).toEqual([LIB, `${LIB}2026/`]);
+  });
+
+  it('refuses, without a request, a folder it did not list: a forged one, one of another source, a month asked for its folders', async () => {
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(`${LIB}2026/06/`)] });
+    const other = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(`${LIB}2026/06/`)] });
+    const foreignYears = await other.source.folders!(null);
+    if (!foreignYears.ok) throw new Error('expected folders');
+    const foreignMonths = await other.source.folders!(foreignYears.value[0]!.ref);
+    if (!foreignMonths.ok) throw new Error('expected folders');
+    const years = await pod.source.folders!(null);
+    if (!years.ok) throw new Error('expected folders');
+    const before = pod.listed.length;
+    const forged = Object.freeze({}) as PodFolderRef;
+    expect(await pod.source.listFolder!(forged, {})).toEqual({ ok: false, error: 'not-found' });
+    expect(await pod.source.folders!(forged)).toEqual({ ok: false, error: 'not-found' });
+    expect(await pod.source.listFolder!(foreignMonths.value[0]!.ref, {})).toEqual({ ok: false, error: 'not-found' });
+    // A year has no items of its own: asking for them is refused, not answered with a listing.
+    expect(await pod.source.listFolder!(years.value[0]!.ref, {})).toEqual({ ok: false, error: 'not-found' });
+    expect(pod.listed.length).toBe(before);
+    expect(pod.store.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses a folder once the store has resolved a different library', async () => {
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(`${LIB}2026/06/`)] });
+    const years = await pod.source.folders!(null);
+    if (!years.ok) throw new Error('expected folders');
+    pod.store.library = 'https://pod.example/other-library/';
+    const before = pod.listed.length;
+    expect(await pod.source.folders!(years.value[0]!.ref)).toEqual({ ok: false, error: 'not-found' });
+    expect(pod.listed.length).toBe(before);
+  });
+
+  it("reads only a month's own descriptions, newest first, and counts members outside it without reading them", async () => {
+    const month = `${LIB}2026/06/`;
+    const pod = fakePod({
+      [LIB]: [container(`${LIB}2026/`)],
+      [`${LIB}2026/`]: [container(month)],
+      [month]: [
+        resource(`${month}d1`, 'text/turtle', 1),
+        resource(`${month}d2`, 'text/turtle', 2),
+        resource(`${month}b1.png`, 'image/png', 3), // media: never read to list
+        resource(`${LIB}2026/05/d9`, 'text/turtle', 4), // not in this folder
+        container(`${month}sub/`),
+      ],
+    });
+    const june = await monthRef(pod);
+    const page = await pod.source.listFolder!(june, {});
+    if (!page.ok) throw new Error('expected a page');
+    expect(page.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([`${month}d2`, `${month}d1`]);
+    expect(page.value.unreadable).toBe(1);
+    expect(pod.store.get.mock.calls.map((call) => call[0])).toEqual([`${month}d2`, `${month}d1`]);
+  });
+
+  it('pages a month with cursors it handed out itself, and refuses a cursor of another folder', async () => {
+    const month = `${LIB}2026/06/`;
+    const pod = fakePod({
+      [LIB]: [container(`${LIB}2026/`)],
+      [`${LIB}2026/`]: [container(month), container(`${LIB}2026/05/`)],
+      [month]: [1, 2, 3].map((n) => resource(`${month}d${n}`, 'text/turtle', n)),
+      [`${LIB}2026/05/`]: [],
+    });
+    const years = await pod.source.folders!(null);
+    const months = years.ok ? await pod.source.folders!(years.value[0]!.ref) : null;
+    if (!months?.ok) throw new Error('expected folders');
+    const [june, may] = months.value;
+    const first = await pod.source.listFolder!(june!.ref, { limit: 2 });
+    if (!first.ok || first.value.next === null) throw new Error('expected a cursor');
+    expect(await pod.source.listFolder!(may!.ref, { cursor: first.value.next })).toEqual({ ok: false, error: 'failed' });
+    expect(await pod.source.listFolder!(june!.ref, { cursor: 'folder-999' })).toEqual({ ok: false, error: 'failed' });
+    const second = await pod.source.listFolder!(june!.ref, { cursor: first.value.next, limit: 2 });
+    if (!second.ok) throw new Error('expected a page');
+    expect(second.value.items).toHaveLength(1);
+    expect(second.value.next).toBeNull();
+  });
+
+  it('fails a page as offline when the pod cannot be reached, never as an empty folder', async () => {
+    const month = `${LIB}2026/06/`;
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(month)], [month]: [resource(`${month}d1`, 'text/turtle', 1)] });
+    const june = await monthRef(pod);
+    pod.store.get.mockResolvedValueOnce({ ok: false, error: { kind: 'offline', reason: 'storage' } });
+    expect(await pod.source.listFolder!(june, {})).toEqual({ ok: false, error: 'offline' });
+    pod.failListing = Object.assign(new Error('down'), { code: 'network' });
+    expect(await pod.source.listFolder!(june, {})).toEqual({ ok: false, error: 'offline' });
+  });
+});
+
+function container(url: string): FolderListingEntry {
+  return { url, kind: 'container', contentType: null, size: null, modified: null };
+}
+
+function resource(url: string, contentType: string | null = null, minute = 0): FolderListingEntry {
+  return { url, kind: 'resource', contentType, size: 10, modified: new Date(Date.UTC(2026, 5, 1, 10, minute)) };
+}
+
+async function monthRef(pod: ReturnType<typeof fakePod>): Promise<PodFolderRef> {
+  const years = await pod.source.folders!(null);
+  const months = years.ok ? await pod.source.folders!(years.value[0]!.ref) : null;
+  if (!months?.ok || !months.value[0]) throw new Error('expected a month');
+  return months.value[0].ref;
+}
+
+function fakePod(containers: Record<string, FolderListingEntry[]>) {
+  const listed: string[] = [];
+  const state: { failListing: Error | null } = { failListing: null };
+  const read = (container: string) => {
+    listed.push(container);
+    if (state.failListing) throw state.failListing;
+    const items = containers[container];
+    if (!items) throw Object.assign(new Error('missing'), { code: 'not-found' });
+    return items;
+  };
+  const listing: ReadOnlyFolderListing = {
+    protocol: 'solid',
+    isWithinStorage: (url) => url.startsWith('https://pod.example/'),
+    list: async (container) => ({ items: read(container), next: null }),
+    async *listAll(container) {
+      yield* read(container);
+    },
+  };
+  const store = {
+    library: LIB as string | null,
+    list: vi.fn(),
+    get: vi.fn(async (url: string): Promise<Result<MediaItem<AssetDescription>>> => ({
+      ok: true,
+      value: {
+        descriptionUrl: url,
+        value: { kind: 'image', asset: { name: url } } as AssetDescription,
+        binaryUrl: `${url}.png`,
+        thumbnailUrl: undefined,
+        etag: null,
+        modified: null,
+      },
+    })),
+  };
+  const source = createPodLibrarySource(store, listing);
+  return {
+    source,
+    store,
+    listed,
+    set failListing(error: Error | null) {
+      state.failListing = error;
+    },
+  };
+}

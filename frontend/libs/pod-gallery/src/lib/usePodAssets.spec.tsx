@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodGalleryAccess } from './context.js';
+import type { PodFolder, PodFolderRef } from './folder.js';
 import { PodLibraryOpenError } from './library.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import { asset, fakeLibrary, fakeSource, page } from './testing.js';
@@ -191,5 +192,69 @@ describe('listing the pod library', () => {
       const state = latest.current?.state;
       expect(state?.status === 'ready' && state.items[0]?.name).toBe('Item 7');
     });
+  });
+});
+
+describe('listing a folder of the pod library', () => {
+  const year = { ref: Object.freeze({}) as PodFolderRef, kind: 'year' as const, name: '2026' };
+  const june = { ref: Object.freeze({}) as PodFolderRef, kind: 'month' as const, name: 'June' };
+  const may = { ref: Object.freeze({}) as PodFolderRef, kind: 'month' as const, name: 'May' };
+
+  function folderHarness(access: PodGalleryAccess, initial: PodFolder | null) {
+    const latest: { current: PodAssets | null } = { current: null };
+    function Probe({ folder }: { folder: PodFolder | null }) {
+      latest.current = usePodAssets(access, folder);
+      return null;
+    }
+    const view = render(<Probe folder={initial} />);
+    return { latest: latest as { current: PodAssets }, show: (folder: PodFolder | null) => view.rerender(<Probe folder={folder} />) };
+  }
+
+  it("lists the library's folders with its items, a year's months without items, and pages a month on its own", async () => {
+    const source = {
+      ...fakeSource([page([asset(1)])]),
+      folders: vi.fn(async (parent: PodFolderRef | null) => ({ ok: true as const, value: parent === null ? [year] : [june, may] })),
+      listFolder: vi.fn(async (_folder: PodFolderRef, { cursor }: { cursor?: string | null }) => (cursor ? page([asset(5)]) : page([asset(6)], 'f2'))),
+    };
+    const { latest, show } = folderHarness(accessFor(fakeLibrary(source)), null);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.folders).toEqual([year]));
+    show(year);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.folders).toEqual([june, may]));
+    expect(latest.current.state.status === 'ready' && latest.current.state.items).toEqual([]);
+    show(june);
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(1));
+    act(() => latest.current.loadMore());
+    await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(2));
+    expect(source.listFolder.mock.calls.map((call) => [call[0], call[1].cursor])).toEqual([
+      [june.ref, null],
+      [june.ref, 'f2'],
+    ]);
+    expect(source.list).toHaveBeenCalledTimes(1); // the library's own listing is not asked for a folder
+  });
+
+  it("backs off after a folder's failed page, and starts afresh in the next folder", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const pages = new Map([
+        [june.ref, [page([asset(1)], 'j2'), { ok: false as const, error: 'offline' as const }]],
+        [may.ref, [page([asset(2)], 'm2'), page([asset(3)])]],
+      ]);
+      const source = {
+        ...fakeSource([page([])]),
+        listFolder: vi.fn(async (folder: PodFolderRef, { cursor }: { cursor?: string | null }) => pages.get(folder)![cursor ? 1 : 0]!),
+      };
+      const { latest, show } = folderHarness(accessFor(fakeLibrary(source)), june);
+      await waitFor(() => expect(latest.current.state.status).toBe('ready'));
+      act(() => latest.current.loadMore());
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.loadMoreFailed).toBe(true));
+      act(() => latest.current.loadMore()); // inside the back-off: not asked
+      expect(source.listFolder).toHaveBeenCalledTimes(2);
+      show(may);
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.map((item) => item.name)).toEqual(['Item 2']));
+      act(() => latest.current.loadMore()); // a new folder carries no back-off of the last one
+      await waitFor(() => expect(latest.current.state.status === 'ready' && latest.current.state.items.length).toBe(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
