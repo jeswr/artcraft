@@ -70,14 +70,17 @@ export function toPodAsset(item: MediaItem<AssetDescription>): PodAsset {
 }
 
 const MESH_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj']);
-const SPLAT_EXTENSIONS = new Set(['ply', 'splat', 'spz']);
+// PLY is a general mesh and point-cloud format, so a `.ply` name says nothing either way.
+const SPLAT_EXTENSIONS = new Set(['splat', 'spz']);
 const MESH_TYPES = new Set(['model/gltf-binary', 'model/gltf+json', 'model/obj', 'model/vnd.fbx', 'application/x-fbx', 'application/fbx']);
 
 /**
  * Mesh or splat from what the description says: its declared type first (a `model/*` glTF or OBJ
  * type, or a type naming a Gaussian splat such as `application/x-gaussian-splat`), then the
- * extension of the file's name (the mirror stores PLY and SPZ splats as
- * `application/octet-stream`, told apart only by that extension). The file itself is never read.
+ * extension of the file's name (the mirror stores SPZ splats as `application/octet-stream`, told
+ * apart only by that extension; a `.ply` file may be a mesh, a point cloud or a splat, so it gives
+ * no answer). The file itself is never read. Both steps are a best guess for display only: glTF
+ * can also carry a splat (`KHR_gaussian_splatting`).
  */
 export function modelFormOf(declared: string | undefined, fileUrl: string): PodModelForm | null {
   const type = declared?.split(';')[0]?.trim().toLowerCase() ?? '';

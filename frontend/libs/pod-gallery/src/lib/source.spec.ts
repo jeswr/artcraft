@@ -143,7 +143,7 @@ describe('telling a mesh from a Gaussian splat', () => {
     });
     const result = await createPodLibrarySource(store).list({});
     if (!result.ok) throw new Error('expected a page');
-    expect(result.value.items.map((asset) => asset.modelForm)).toEqual(['mesh', 'splat', 'splat', 'splat', 'mesh', null, null]);
+    expect(result.value.items.map((asset) => asset.modelForm)).toEqual(['mesh', 'splat', 'splat', null, 'mesh', null, null]);
   });
 
   it('lets a declared mesh type win over a splat-looking name, and ignores a query or fragment', () => {

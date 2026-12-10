@@ -37,10 +37,12 @@ renders or loads.
 - `PodAsset.modelForm`: for a 3D item, `mesh` or `splat` when its description says which, else
   `null`. It comes from the declared type (`model/gltf-binary` and other glTF/OBJ/FBX types are a
   mesh; a type naming a splat, such as `application/x-gaussian-splat`, is a splat), then from the
-  extension of the file's name (`.glb`, `.gltf`, `.fbx`, `.obj` mesh; `.ply`, `.splat`, `.spz`
-  splat: the mirror stores PLY and SPZ as `application/octet-stream`, told apart only by that
-  extension). It is display only: the tile's icon and word ("3D mesh", "Gaussian splat", or
-  "3D model" when unknown). The model's file is never read for it.
+  extension of the file's name (`.glb`, `.gltf`, `.fbx`, `.obj` mesh; `.splat`, `.spz` splat: the
+  mirror stores SPZ as `application/octet-stream`, told apart only by that extension). A `.ply`
+  file gives no answer, since PLY is also a mesh and point-cloud format, so a PLY with no
+  splat-specific declared type is "3D model". It is a best guess and display only (glTF can also
+  carry a splat, `KHR_gaussian_splatting`): the tile's icon and word ("3D mesh", "Gaussian splat",
+  or "3D model" when unknown). The model's file is never read for it.
 - `@storyteller/pod-gallery/media`: `PodImage` (one picture, such as a thumbnail) and `PodOriginal`
   (the viewer's file: `<img>`, `<video>` or `<audio>` by its sniffed type). Each acquires on mount
   and releases on unmount through the loader's `useMedia` (which retries `over-budget` by itself
