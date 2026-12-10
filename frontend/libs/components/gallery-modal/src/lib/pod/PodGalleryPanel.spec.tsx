@@ -43,6 +43,61 @@ describe("the My pod panel: the grid", () => {
     expect(pod.reads).toEqual([]);
   });
 
+  it("tells a mesh from a Gaussian splat on a generic tile, from the description alone", async () => {
+    const pod = testPod([
+      page([
+        asset(1, { kind: "model3d", thumbnail: null, name: null, modelForm: "mesh" }),
+        asset(2, { kind: "model3d", thumbnail: null, name: null, modelForm: "splat" }),
+        asset(3, { kind: "model3d", thumbnail: null, name: "Fox", modelForm: "splat" }),
+        asset(4, { kind: "model3d", thumbnail: null, name: null, modelForm: null }),
+      ]),
+    ]);
+    mount(pod);
+    await waitFor(() => expect(screen.getAllByTestId("pod-generic-tile")).toHaveLength(4));
+    expect(screen.getByRole("button", { name: "3D mesh" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gaussian splat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fox" }).textContent).toContain("Gaussian splat");
+    expect(screen.getByRole("button", { name: "3D model" })).toBeTruthy();
+    expect(pod.reads).toEqual([]);
+  });
+
+  it("with reduced motion, shows an animated thumbnail it cannot freeze as the generic tile, and a still one as itself", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    const files = pngFiles(2, false);
+    const loop = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x21, 0xff, 11, ...Array.from("NETSCAPE2.0", (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0];
+    loop.push(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0, 0x3b);
+    files.set(thumbUrl(1), { bytes: Uint8Array.from(loop) });
+    // A still PNG: its header, then image data before any animation control chunk.
+    files.set(thumbUrl(2), { bytes: Uint8Array.from([...png(102).subarray(0, 33), 0, 0, 0, 1, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0, 0]) });
+    const blobs = new Map<string, Blob>();
+    const pod = testPod([page([asset(1), asset(2)])], { files });
+    pod.objectUrls.createObjectURL.mockImplementation(((blob: Blob) => {
+      const url = `blob:test/${blobs.size + 1}`;
+      blobs.set(url, blob);
+      return url;
+    }) as never);
+    // The page reads a blob: URL back as the bytes the loader made it from.
+    const bytesOf = (blob: Blob) =>
+      new Promise<Uint8Array>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+        reader.readAsArrayBuffer(blob);
+      });
+    vi.stubGlobal("fetch", async (url: string) => {
+      const blob = blobs.get(url);
+      return new Response(blob ? await bytesOf(blob) : new Uint8Array(0));
+    });
+    try {
+      const { container } = mount(pod);
+      await waitFor(() => expect(container.querySelectorAll("img")).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Item 1" }).querySelector("[data-testid=pod-generic-tile]")).not.toBeNull());
+      expect(screen.getByRole("button", { name: "Item 1" }).textContent).toContain("reduced motion");
+      expect(screen.getByRole("button", { name: "Item 2" }).querySelector("img")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("says the items are view-only", async () => {
     mount(testPod([page([asset(1)])], { files: pngFiles(1) }));
     await screen.findByRole("button", { name: "Item 1" });
