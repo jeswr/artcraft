@@ -77,7 +77,8 @@ only the whole library and has no listing per folder, and its cursor is internal
 runtime's listing cache) and pages a month itself, the way the store pages a shard: members newest
 first by modification time, description types only (an untyped member only while it is at most
 1 MiB), `store.get` four at a time. The page size and the counting of unreadable descriptions match
-the store's. A `listShards()` and a `list({ shard })` in the store would remove this copy.
+the store's: a refused, unparseable or out-of-scope description is counted, one still being written
+(an upload in progress) is skipped without being counted, and only an unreachable pod fails the page. A `listShards()` and a `list({ shard })` in the store would remove this copy.
 
 Requests (from `gallery-runtime.http.spec.ts`, and through the hook the panel uses in
 `gallery-runtime.hook.spec.tsx`): container listings are cached for the gallery session, and only a

@@ -143,6 +143,9 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
             // description (403, another app's or a shared copy) is skipped and counted like any other
             // unreadable one. A session that ended is still reported, through the session's fetch.
             else if (result.error.kind === 'offline') return { ok: false, error: 'offline' };
+            // A description still being written (an upload in progress) is skipped without being
+            // counted, as the store's listing skips it: it is not unreadable, only not there yet.
+            else if (result.error.reason === 'description-pending') continue;
             else unreadable++; // refused, not this app's, unreadable, or outside the library: counted, never shown
           }
         }
