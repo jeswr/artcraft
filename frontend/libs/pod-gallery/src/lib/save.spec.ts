@@ -14,10 +14,15 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('the file name offered when saving a pod item', () => {
   it('drops path separators, control and bidirectional characters, so the name cannot point elsewhere or read differently', () => {
-    const name = podSaveFileName('../../etc/pass\u0000wd‮gnp.exe\\x:y', '.png');
-    expect(name).not.toMatch(/[/\\:\u0000-\u001f‪-‮]/);
+    const name = podSaveFileName('../../etc/pass\u0000wd\u202Egnp.exe\\x:y', '.png');
+    expect(name).not.toMatch(/[/\\:\u0000-\u001f\u202A-\u202E]/);
     expect(name.endsWith('.png')).toBe(true);
     expect(name.startsWith('.')).toBe(false);
+  });
+
+  it('drops invisible format characters, so two names that look the same are the same', () => {
+    const invisible = ['\u00AD', '\u034F', '\u115F', '\u1160', '\u180E', '\u200B', '\u200D', '\u2060', '\u2064', '\u2066', '\uFE0F', '\uFEFF', '\uFFF9', '\uFFFB', '\u{E0001}', '\u{E0041}', '\u{E007F}', '\u2028', '\u3164', '\uFFA0'];
+    for (const char of invisible) expect(podSaveFileName(`pho${char}to`, '.png'), `U+${char.codePointAt(0)!.toString(16)}`).toBe('pho to.png');
   });
 
   it('takes its extension from the sniffed type, not from the name or the declared type', () => {

@@ -42,11 +42,14 @@ export const MAX_SAVE_NAME_BYTES = 200;
 const FALLBACK_NAME = 'pod-item';
 
 /**
- * Control characters (C0, DEL, C1), the bidirectional controls that can make a name read differently
- * from what it is (`photo‮gnp.exe`), zero-width characters, path separators and the characters
- * Windows does not allow in a file name.
+ * Characters that are never kept in a name: control characters (`Cc`), every format character
+ * (`Cf`: bidirectional controls that can make a name read differently from what it is, zero-width
+ * characters, the soft hyphen, word joiners, invisible operators, interlinear annotations and tag
+ * characters), line and paragraph separators, other characters that render as nothing (combining
+ * grapheme joiner, Hangul fillers, variation selectors), path separators and the characters Windows
+ * does not allow in a file name. Written as escapes so the pattern can be read.
  */
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁦-⁩﻿/\\:*?"<>|]/g;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}/\\:*?"<>|]/gu;
 
 /**
  * Device names Windows reserves. Windows tests the part before the FIRST dot (`NUL.foo.png` and

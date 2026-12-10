@@ -184,9 +184,44 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
 }
 
 fn is_unsafe(c: char) -> bool {
-  c.is_control()
-    || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-    || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+  c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || is_invisible(c)
+}
+
+/// Every format character (General_Category Cf, Unicode 16): bidirectional controls, zero-width
+/// characters, the soft hyphen, word joiners, invisible operators, interlinear annotations, tag
+/// characters. Also line and paragraph separators and other characters that render as nothing
+/// (combining grapheme joiner, Hangul fillers, variation selectors). Matches the page's list.
+fn is_invisible(c: char) -> bool {
+  matches!(
+    c,
+    '\u{00AD}'
+      | '\u{034F}'
+      | '\u{0600}'..='\u{0605}'
+      | '\u{061C}'
+      | '\u{06DD}'
+      | '\u{070F}'
+      | '\u{0890}'..='\u{0891}'
+      | '\u{08E2}'
+      | '\u{115F}'..='\u{1160}'
+      | '\u{180E}'
+      | '\u{200B}'..='\u{200F}'
+      | '\u{2028}'..='\u{202E}'
+      | '\u{2060}'..='\u{2064}'
+      | '\u{2066}'..='\u{206F}'
+      | '\u{3164}'
+      | '\u{FE00}'..='\u{FE0F}'
+      | '\u{FEFF}'
+      | '\u{FFA0}'
+      | '\u{FFF9}'..='\u{FFFB}'
+      | '\u{110BD}'
+      | '\u{110CD}'
+      | '\u{13430}'..='\u{1343F}'
+      | '\u{1BCA0}'..='\u{1BCA3}'
+      | '\u{1D173}'..='\u{1D17A}'
+      | '\u{E0001}'
+      | '\u{E0020}'..='\u{E007F}'
+      | '\u{E0100}'..='\u{E01EF}'
+  )
 }
 
 /// Writes to a temporary file beside the target and renames it into place, so a failed write leaves
@@ -277,6 +312,17 @@ mod tests {
     fn falls_back_for_an_empty_name_and_shortens_a_long_one() {
       assert_eq!(clean_file_name(" ... "), "pod-item.bin");
       assert!(clean_file_name(&"a".repeat(1000)).len() <= MAX_OFFERED_NAME_BYTES);
+    }
+
+    #[test]
+    fn drops_invisible_format_characters() {
+      let invisible = [
+        '\u{00AD}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{180E}', '\u{200B}', '\u{200D}', '\u{2060}', '\u{2064}',
+        '\u{2066}', '\u{FE0F}', '\u{FEFF}', '\u{FFF9}', '\u{FFFB}', '\u{E0001}', '\u{E0041}', '\u{E007F}', '\u{2028}', '\u{3164}', '\u{FFA0}',
+      ];
+      for c in invisible {
+        assert_eq!(clean_file_name(&format!("pho{c}to.png")), "pho to.png", "U+{:04X}", c as u32);
+      }
     }
 
     #[test]
