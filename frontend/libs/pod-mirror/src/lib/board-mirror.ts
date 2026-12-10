@@ -641,9 +641,11 @@ export class BoardMirror {
   private onGateChange(): void {
     if (!this.running) return;
     const gate = this.o.gate?.paused() ?? null;
+    // The gate is told of every change of the asset mirror; only a change of its pause matters here.
+    if (gate === this.lastGate) return;
     // The asset mirror's pause changed (the person checked exposure again, or confirmed the library):
     // an exposure refusal of the board store is asked again too.
-    if (gate !== this.lastGate) this.blocked = null;
+    this.blocked = null;
     this.lastGate = gate;
     if (this.store) this.pump();
     else void this.prepare();

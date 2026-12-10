@@ -1,0 +1,80 @@
+// AUTHORED-BY Claude Opus 5.5
+import type { BoardSource } from "@storyteller/pod-mirror";
+import type { BoardDeleteGuardResult } from "@storyteller/ui-moodboard";
+
+/**
+ * The seams between the mood board page and the board copier (design phase 3, step 2). Only types
+ * are imported here: the copier's code stays in the lazy pod runtime, and the moodboard's (with its
+ * canvas engine) in the lazy mood board page, which registers itself when it loads.
+ */
+export interface MoodboardSeam {
+  source: BoardSource;
+  /** Assigns an unowned board to an account (D1). */
+  assign(boardId: string, ownerId: string): void;
+}
+
+let seam: MoodboardSeam | null = null;
+const registered = new Set<() => void>();
+
+export function registerMoodboardSeam(next: MoodboardSeam): void {
+  seam = next;
+  for (const listener of [...registered]) listener();
+}
+
+/**
+ * The board library as the copier sees it. Until the mood board page has loaded in this session it
+ * lists no boards: nothing is written, and nothing is deleted (a missing board never deletes a pod
+ * copy). When the page registers, the copier is told and walks every board.
+ */
+export const lateBoardSource: BoardSource = {
+  list: () => seam?.source.list() ?? [],
+  get: (boardId) => seam?.source.get(boardId),
+  canvasFor: (boardId) => seam?.source.canvasFor(boardId) ?? null,
+  subscribe(listener) {
+    let inner = seam?.source.subscribe(listener);
+    const onRegister = () => {
+      inner?.();
+      inner = seam?.source.subscribe(listener);
+      listener();
+    };
+    registered.add(onRegister);
+    return () => {
+      registered.delete(onRegister);
+      inner?.();
+    };
+  },
+};
+
+export function assignBoardToAccount(boardId: string, ownerId: string): void {
+  seam?.assign(boardId, ownerId);
+}
+
+/** The running board copier, if any; registered by `PodMirrorHost`. */
+export interface BoardDeleteRecorder {
+  recordDelete(boardId: string): Promise<void>;
+}
+
+let running: BoardDeleteRecorder | null = null;
+
+export function setRunningBoardCopier(copier: BoardDeleteRecorder | null): void {
+  running = copier;
+}
+
+/**
+ * The moodboard's delete guard (D2): records durably that the board's pod copy must be removed,
+ * before the board leaves `localStorage`. Through the running copier when there is one, else
+ * straight into its journal (the pod runtime chunk is loaded for that), so a delete made while
+ * copying is paused, offline or not started is kept. A failure keeps the board, with the reason.
+ */
+export async function guardBoardDelete(boardId: string, notRecorded: string): Promise<BoardDeleteGuardResult> {
+  try {
+    if (running) await running.recordDelete(boardId);
+    else {
+      const { recordBoardDeletion } = await import("./pod-runtimes");
+      await recordBoardDeletion(boardId);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, message: notRecorded };
+  }
+}
