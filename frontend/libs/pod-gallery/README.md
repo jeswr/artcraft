@@ -28,6 +28,18 @@ renders or loads.
   screen of them is gigabytes. A thumbnail over the cap, or over 512 KiB, is not an error: the tile is
   the generic tile with the item's name. 512 KiB also keeps a tile that cannot fit the budget from
   holding a connection open while it waits (`budgetWaitMs` is 5 s).
+- `savePodOriginal(library, asset, saver)` (in `./media`): "Save to your computer" in the viewer. It
+  reads the whole file through the library's **save loader** (any type, inert, 50 MiB
+  `POD_SAVE_MAX_BYTES`, one read at a time, nothing kept) and hands the BYTES and a suggested name
+  to the app's `PodDiskSaver` (`PodGalleryProvider`'s `diskSaver`). No URL ever reaches the app:
+  Rust has no pod credentials and is never asked to fetch. The app (`apps/artcraft/app/src/pod/tauri-save.ts`,
+  Rust `pod_save_file_command`) shows the native save dialog and writes the bytes to the place the
+  person chose, through a temporary file renamed into place; the page never names a path. The name
+  (`podSaveFileName`) is the item's name without path separators, control, bidirectional or
+  zero-width characters, with the extension of the type SNIFFED in the bytes (`.bin` when unknown),
+  never the declared type's. Closing the dialog is a cancel, not an error. A read that fails or ends
+  with the session ended hands nothing over and says "Sign in to your pod again". It takes a
+  `PodAsset`, never a string (`save.spec.ts` pins this with `@ts-expect-error`).
 - `createPodLibraryController`: owns the one open library and purges both loaders when the pod is
   disconnected, when the WebID changes and on dispose. The loaders also take `getSessionKey` (the
   WebID) and purge themselves when it changes; the controller does not rely on that alone.
@@ -45,13 +57,17 @@ renders or loads.
   list is kept for originals; the grid's loader is narrowed to images.
 - The grid reads **thumbnails only**. An item without a thumbnail is a generic tile with its name;
   its original is read only when the viewer opens it. A model or video never has its file read for a
-  tile, and a model's file is never read at all (3D preview is not offered).
+  tile, and a model's file is never read for display (3D preview is not offered); see `savePodOriginal` above.
 - The grid is drawn by row: only the rows in the view plus one row of overscan are mounted, so the
   view is always full. The tile count follows from the window (12 columns in a 1056 x 1400 view is
   about 240); `MAX_MOUNTED_TILES` (320) sizes the tile loader (`maxEntries` 640) and only trims rows
   beyond the view. `podLayout.spec.ts` checks the fill at 12 columns.
 - Pod text is rendered as text and nothing in it is followed. Nothing is written to the pod and
   nothing is logged.
+- No share, copy-link or other hosted-only link action is offered for a pod item, not even turned off:
+  a pod item has no hosted page (`PodSave.spec.tsx` checks every control of the panel and viewer).
+- A 3D model's file is read only when the person chooses to save it, and then only as bytes for the
+  app to write: it is never given to a 3D loader.
 - Media in the viewer and tiles are not draggable and have no context menu, and a `<video>` has no
   download, remote-playback or picture-in-picture entry (an `<audio>` has no download or
   remote-playback entry in its controls list).
