@@ -1,4 +1,5 @@
 import type { PodMediaAddress } from './address.js';
+import type { PodFolder, PodFolderRef } from './folder.js';
 import type { PodAssetRef } from './ref.js';
 
 export type PodAssetKind = 'image' | 'video' | 'model3d';
@@ -41,4 +42,11 @@ export type PodSourceResult<T> = { ok: true; value: T } | { ok: false; error: Po
 export interface PodLibrarySource {
   list(options: { cursor?: string | null; limit?: number; signal?: AbortSignal }): Promise<PodSourceResult<PodListPage>>;
   get(ref: PodAssetRef, signal?: AbortSignal): Promise<PodSourceResult<PodAsset>>;
+  /**
+   * The folders in the library (`null`) or in a year folder, newest first. Absent when the source
+   * cannot list folders: the gallery then shows the library as one list.
+   */
+  folders?(parent: PodFolderRef | null, signal?: AbortSignal): Promise<PodSourceResult<readonly PodFolder[]>>;
+  /** One page of a month folder's items, newest first. A folder this source did not list is `not-found`, unread. */
+  listFolder?(folder: PodFolderRef, options: { cursor?: string | null; limit?: number; signal?: AbortSignal }): Promise<PodSourceResult<PodListPage>>;
 }

@@ -1,0 +1,222 @@
+import type { MediaItem, Result } from '@jeswr/pod-media-store';
+import type { AssetDescription } from '@jeswr/solid-creative-assets';
+import { mintPodFolderRef, podFolderRecord, type PodFolder, type PodFolderKind, type PodFolderRef } from './folder.js';
+import type { PodAsset, PodListPage, PodSourceErrorKind, PodSourceResult } from './types.js';
+
+/** One member of a container listing, as `@jeswr/storage-client` reports it (only what is read here). */
+export interface FolderListingEntry {
+  readonly url: string;
+  readonly kind: 'container' | 'resource';
+  readonly displayName?: string | null;
+  readonly contentType: string | null;
+  readonly size: number | null;
+  readonly modified: Date | null;
+}
+
+/**
+ * The reading half of a `@jeswr/storage-client` client: container listings only. There is no
+ * write method here, and nothing else of the client is used.
+ */
+export interface ReadOnlyFolderListing {
+  readonly protocol: 'solid' | 'lws';
+  isWithinStorage(url: string): boolean;
+  list(container: string, options?: { cursor?: { url: string }; signal?: AbortSignal }): Promise<{ readonly items: readonly FolderListingEntry[]; readonly next: { url: string } | null }>;
+  listAll(container: string, options?: { signal?: AbortSignal }): AsyncIterable<FolderListingEntry>;
+}
+
+/** What the folder view needs of the store: the library it resolved and `get`, which checks every item itself. */
+export interface FolderStore {
+  readonly library: string | null;
+  get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<MediaItem<AssetDescription>>>;
+}
+
+export interface PodFolderBrowser {
+  folders(parent: PodFolderRef | null, signal?: AbortSignal): Promise<PodSourceResult<readonly PodFolder[]>>;
+  listFolder(folder: PodFolderRef, options: { cursor?: string | null; limit: number; signal?: AbortSignal }): Promise<PodSourceResult<PodListPage>>;
+}
+
+/** The store's own layout (`<library>/<yyyy>/<mm>/`): the only folders it reads items from. */
+const YEAR = /^\d{4}$/;
+const MONTH = /^(0[1-9]|1[0-2])$/;
+/** RDF types a description may be stored as; a listed member of another type is never read. */
+const DESCRIPTION_TYPES = new Set(['text/turtle', 'application/ld+json', 'application/n-triples', 'application/n-quads', 'application/trig', 'text/n3', 'application/rdf+xml']);
+/** A member with no declared type is read only while it is small enough to be a description (the store's default limit). */
+const MAX_UNTYPED_BYTES = 1024 * 1024;
+/** Description reads in flight for one page, as the store's own listing does. */
+const CONCURRENCY = 4;
+
+interface Position {
+  readonly folder: PodFolderRef;
+  readonly page: string | null;
+  readonly offset: number;
+}
+
+/**
+ * Folders of the pod library, built on what the vendored SDK exports: the store resolves the
+ * library and checks each item (`get`), and the storage client lists containers. The store has
+ * no listing per folder (it lists the whole library, newest month first), so a month is paged
+ * here the way the store pages it: members newest first, descriptions only, `get` for each.
+ *
+ * Addresses come from listings only, never from a container and a name. A folder is opened only
+ * when this browser listed it from the library the store resolved (or from a folder it listed
+ * itself), and on Solid only when its address is exactly `<parent>/<yyyy>/` or
+ * `<parent>/<mm>/`. Anything else is refused without a request.
+ */
+export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFolderListing, toAsset: (item: MediaItem<AssetDescription>) => PodAsset): PodFolderBrowser {
+  const mine = new WeakSet<PodFolderRef>();
+  const cursors = new Map<string, Position>();
+  let cursorCount = 0;
+
+  /** The folder's address, when this browser made it for the library the store has now. */
+  const open = (ref: PodFolderRef, kind: PodFolderKind): string | undefined => {
+    const record = podFolderRecord(ref);
+    if (!record || !mine.has(ref) || record.kind !== kind || record.library !== store.library) return undefined;
+    return isInside(record.library, record.url) ? record.url : undefined;
+  };
+
+  const isInside = (library: string, url: string): boolean =>
+    listing.protocol === 'solid' ? isBelow(library, url) : listing.isWithinStorage(url) && !/[?#]/.test(url);
+
+  async function folders(parent: PodFolderRef | null, signal?: AbortSignal): Promise<PodSourceResult<readonly PodFolder[]>> {
+    const library = store.library;
+    if (library === null) return parent === null ? { ok: true, value: [] } : { ok: false, error: 'not-found' };
+    const parentUrl = parent === null ? library : open(parent, 'year');
+    if (parentUrl === undefined) return { ok: false, error: 'not-found' };
+    const kind: PodFolderKind = parent === null ? 'year' : 'month';
+    const pattern = kind === 'year' ? YEAR : MONTH;
+    try {
+      const found: { label: string; url: string }[] = [];
+      for await (const entry of listing.listAll(parentUrl, signal ? { signal } : {})) {
+        if (entry.kind !== 'container') continue;
+        const label = labelOf(entry);
+        if (!pattern.test(label)) continue;
+        if (listing.protocol === 'solid' ? !isChild(parentUrl, entry.url, `${label}/`) : !isInside(library, entry.url)) continue;
+        found.push({ label, url: entry.url });
+      }
+      // Newest first, as the store lists; two containers with one label (LWS) by address.
+      found.sort((a, b) => b.label.localeCompare(a.label) || a.url.localeCompare(b.url));
+      return {
+        ok: true,
+        value: found.map(({ label, url }) => {
+          const ref = mintPodFolderRef({ url, kind, library, parent });
+          mine.add(ref);
+          return { ref, kind, name: kind === 'year' ? label : monthName(label) };
+        }),
+      };
+    } catch (error) {
+      return { ok: false, error: kindOf(error) };
+    }
+  }
+
+  async function listFolder(folder: PodFolderRef, { cursor, limit, signal }: { cursor?: string | null; limit: number; signal?: AbortSignal }): Promise<PodSourceResult<PodListPage>> {
+    const url = open(folder, 'month');
+    if (url === undefined) return { ok: false, error: 'not-found' };
+    let position: Position = { folder, page: null, offset: 0 };
+    if (cursor) {
+      const known = cursors.get(cursor);
+      // A cursor is a key this browser handed out for this folder, never something to parse.
+      if (!known || known.folder !== folder) return { ok: false, error: 'failed' };
+      position = known;
+    }
+    const items: PodAsset[] = [];
+    let unreadable = 0;
+    let page = position.page;
+    let offset = position.offset;
+    try {
+      for (;;) {
+        const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
+        const candidates: FolderListingEntry[] = [];
+        for (const entry of listed.items) {
+          if (listing.protocol === 'solid' ? !isChild(url, entry.url) : !isInside(store.library ?? url, entry.url)) unreadable++;
+          else if (isCandidate(entry)) candidates.push(entry);
+        }
+        candidates.sort(newestFirst);
+        let index = offset;
+        while (index < candidates.length && items.length < limit) {
+          const chunk = candidates.slice(index, index + Math.min(CONCURRENCY, limit - items.length));
+          const loaded = await Promise.all(chunk.map((entry) => store.get(entry.url, signal)));
+          for (const result of loaded) {
+            index++;
+            if (result.ok) items.push(toAsset(result.value));
+            else if (result.error.kind === 'offline' || result.error.kind === 'forbidden') return { ok: false, error: result.error.kind };
+            else unreadable++; // not this app's, unreadable, or outside the library: counted, never shown
+          }
+        }
+        const nextPage = listed.next?.url ?? null;
+        if (items.length >= limit && (index < candidates.length || nextPage !== null)) {
+          const resume = index < candidates.length ? { folder, page, offset: index } : { folder, page: nextPage, offset: 0 };
+          const key = `folder-${++cursorCount}`;
+          cursors.set(key, resume);
+          return { ok: true, value: { items, next: key, unreadable } };
+        }
+        if (nextPage === null) return { ok: true, value: { items, next: null, unreadable } };
+        page = nextPage;
+        offset = 0;
+      }
+    } catch (error) {
+      return { ok: false, error: kindOf(error) };
+    }
+  }
+
+  return { folders, listFolder };
+}
+
+const modifiedAt = (entry: FolderListingEntry) => entry.modified?.getTime() ?? 0;
+const newestFirst = (a: FolderListingEntry, b: FolderListingEntry) => modifiedAt(b) - modifiedAt(a) || a.url.localeCompare(b.url);
+
+function isCandidate(entry: FolderListingEntry): boolean {
+  if (entry.kind !== 'resource') return false;
+  if (entry.contentType === null) return (entry.size ?? 0) <= MAX_UNTYPED_BYTES;
+  return DESCRIPTION_TYPES.has(entry.contentType.split(';')[0]!.trim().toLowerCase());
+}
+
+function labelOf(entry: FolderListingEntry): string {
+  if (entry.displayName) return entry.displayName;
+  const segment = entry.url.replace(/\/$/, '').split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function monthName(label: string): string {
+  return new Date(Date.UTC(2000, Number(label) - 1, 1)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+}
+
+/**
+ * A plain address strictly below `base` (Solid paths): same origin, no credentials, query or
+ * fragment, written exactly as the URL parser would write it (so no dot segments, no
+ * backslashes), no encoded delimiters, and no dot-named or empty segment below the base.
+ */
+function isBelow(base: string, url: string): boolean {
+  let parsedBase: URL;
+  let parsed: URL;
+  try {
+    parsedBase = new URL(base);
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.href !== url || parsed.origin !== parsedBase.origin || parsed.username || parsed.password || parsed.search || parsed.hash || url.includes('?') || url.includes('#')) return false;
+  if (!parsedBase.pathname.endsWith('/') || !parsed.pathname.startsWith(parsedBase.pathname)) return false;
+  const rest = parsed.pathname.slice(parsedBase.pathname.length);
+  if (rest === '' || /%(2e|2f|5c|[01][0-9a-f]|7f)/i.test(rest)) return false;
+  return rest.split('/').every((segment, index, all) => (index === all.length - 1 ? segment === '' || !segment.startsWith('.') : segment !== '' && !segment.startsWith('.')));
+}
+
+/** A direct child of `parent` (Solid): below it with one segment, and exactly `name` when given. */
+function isChild(parent: string, url: string, name?: string): boolean {
+  if (!isBelow(parent, url)) return false;
+  const rest = new URL(url).pathname.slice(new URL(parent).pathname.length);
+  return name === undefined ? !rest.includes('/') : rest === name;
+}
+
+function kindOf(error: unknown): PodSourceErrorKind {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  if (code === 'network') return 'offline';
+  if (code === 'unauthenticated') return 'sign-in';
+  if (code === 'forbidden') return 'forbidden';
+  if (code === 'not-found') return 'not-found';
+  return 'failed';
+}

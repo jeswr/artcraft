@@ -1,6 +1,7 @@
 import type { ListPage, MediaItem, MediaStoreErrorKind, Result } from '@jeswr/pod-media-store';
 import type { AssetDescription } from '@jeswr/solid-creative-assets';
 import { mintPodMediaAddress } from './address.js';
+import { createPodFolderBrowser, type ReadOnlyFolderListing } from './folders.js';
 import { mintPodAssetRef, podAssetDescriptionUrl } from './ref.js';
 import type { PodAsset, PodLibrarySource, PodSourceErrorKind, PodSourceResult } from './types.js';
 
@@ -16,6 +17,8 @@ export const MAX_TEXT_LENGTH = 2000;
  * store's write methods are not in this type, so nothing built on it can write to the pod.
  */
 export interface ReadOnlyAssetStore {
+  /** The library container the store resolved, or null before it found one. Needed for folders only. */
+  readonly library?: string | null;
   list(options?: { cursor?: string; limit?: number; signal?: AbortSignal }): Promise<Result<ListPage<AssetDescription>>>;
   get(descriptionUrl: string, signal?: AbortSignal): Promise<Result<MediaItem<AssetDescription>>>;
 }
@@ -24,9 +27,30 @@ export interface ReadOnlyAssetStore {
  * Turns an opened store into the gallery's source. Nothing is read from the pod here beyond what
  * the store parsed (the SDK's asset model builds the values; no RDF is touched), and no URL is
  * made up: the content and thumbnail addresses are the ones the store returns.
+ *
+ * With `listing` (the storage client's container listings) the source also offers the library's
+ * year and month folders (`folders`, `listFolder`); see `createPodFolderBrowser`.
  */
-export function createPodLibrarySource(store: ReadOnlyAssetStore): PodLibrarySource {
+export function createPodLibrarySource(store: ReadOnlyAssetStore, listing?: ReadOnlyFolderListing): PodLibrarySource {
+  const browser = listing
+    ? createPodFolderBrowser(
+        {
+          get library() {
+            return store.library ?? null;
+          },
+          get: (url, signal) => store.get(url, signal),
+        },
+        listing,
+        toPodAsset,
+      )
+    : null;
   return {
+    ...(browser
+      ? {
+          folders: (parent, signal) => browser.folders(parent, signal),
+          listFolder: (folder, { cursor, limit, signal }) => browser.listFolder(folder, { cursor: cursor ?? null, limit: limit ?? PAGE_SIZE, ...(signal ? { signal } : {}) }),
+        }
+      : {}),
     async list({ cursor, limit, signal }) {
       const page = await store.list({
         ...(cursor ? { cursor } : {}),

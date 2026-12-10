@@ -79,6 +79,10 @@ export const STORAGE_UNKNOWN_TITLE = "Your pod can't be read as you";
 export const SIGN_IN_STEP_TITLE = "Finish signing in to your pod";
 
 export const EMPTY_TITLE = "Nothing in your pod yet";
+/** A folder of the pod library with nothing in it that this view can show. */
+export const EMPTY_FOLDER_TITLE = "Nothing in this folder";
+/** The first step of the folder path: the whole pod library. */
+export const LIBRARY_ROOT_LABEL = "Library";
 export const EMPTY_DETAIL =
   "ArtCraft saves a copy of new generations, uploads and edits to your pod while it is connected. Settings, under Solid pod, shows what has been copied so far.";
 

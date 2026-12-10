@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PodGalleryAccess } from './context.js';
+import type { PodFolder } from './folder.js';
 import { PodLibraryOpenError, type PodLibrary } from './library.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import type { PodAsset, PodSourceErrorKind } from './types.js';
@@ -21,6 +22,8 @@ export type PodAssetsState =
       loadMoreError: PodAssetsErrorKind | null;
       /** Descriptions in the library that cannot be shown (other apps' documents, unreadable ones). */
       unreadable: number;
+      /** The folders inside the one shown (years in the library, months in a year), newest first. */
+      folders: readonly PodFolder[];
     };
 
 /** After a failed "load more", scrolling does not try again for this long, doubling up to the cap. */
@@ -44,8 +47,13 @@ export interface PodAssets {
  * container listings the source cached. It starts again when the pod's account changes and when
  * the network comes back after an offline failure. Items are kept in the order the store lists
  * them (newest month first, newest first within a month).
+ *
+ * `folder` shows one folder instead of the whole library: a year folder lists its month folders
+ * (it holds no items of its own), a month folder pages its items. Each folder starts afresh with
+ * the same paging, error and back-off behaviour. The library itself lists its year folders as
+ * well as every item.
  */
-export function usePodAssets(access: PodGalleryAccess): PodAssets {
+export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null = null): PodAssets {
   const [state, setState] = useState<PodAssetsState>({ status: 'loading' });
   const [generation, setGeneration] = useState(0);
   const cursorRef = useRef<string | null>(null);
@@ -68,9 +76,13 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
       try {
         const library = await access.open();
         library.invalidateListing?.();
-        const first = await library.source.list({ cursor: null, signal: abort.signal });
+        const first = await listPage(library, folder, null, abort.signal);
         if (abort.signal.aborted) return;
         if (!first.ok) return setState({ status: 'error', error: first.error });
+        // After the first page: the store has found the library by then, and the library's listing is cached.
+        const inner = await listFolders(library, folder, abort.signal);
+        if (abort.signal.aborted) return;
+        if (!inner.ok) return setState({ status: 'error', error: inner.error });
         cursorRef.current = first.value.next;
         libraryRef.current = library;
         setState({
@@ -82,6 +94,7 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
           loadMoreFailed: false,
           loadMoreError: null,
           unreadable: first.value.unreadable,
+          folders: inner.value,
         });
       } catch (error) {
         if (abort.signal.aborted) return;
@@ -92,8 +105,10 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
       }
     })();
     return () => abort.abort();
-  }, [access, generation]);
+  }, [access, generation, folder]);
 
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
   const loadMore = useCallback((options?: { force?: boolean }) => {
     const cursor = cursorRef.current;
     const abort = abortRef.current;
@@ -104,7 +119,7 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
     setState((current) => (current.status === 'ready' ? { ...current, loadingMore: true, loadMoreFailed: false, loadMoreError: null } : current));
     void (async () => {
       try {
-        const page = await library.source.list({ cursor, signal: abort.signal });
+        const page = await listPage(library, folderRef.current, cursor, abort.signal);
         if (abort.signal.aborted) return;
         if (!page.ok) {
           failuresRef.current += 1;
@@ -148,6 +163,23 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
   }, [offline, refresh]);
 
   return { state, loadMore, refresh };
+}
+
+type PageResult = Awaited<ReturnType<PodLibrary['source']['list']>>;
+type FoldersResult = { ok: true; value: readonly PodFolder[] } | { ok: false; error: PodSourceErrorKind };
+
+/** A page of the library, or of a month folder; a year folder has no items of its own. */
+function listPage(library: PodLibrary, folder: PodFolder | null, cursor: string | null, signal: AbortSignal): Promise<PageResult> {
+  if (folder === null) return library.source.list({ cursor, signal });
+  if (folder.kind === 'year') return Promise.resolve({ ok: true, value: { items: [], next: null, unreadable: 0 } });
+  if (!library.source.listFolder) return Promise.resolve({ ok: false, error: 'failed' });
+  return library.source.listFolder(folder.ref, { cursor, signal });
+}
+
+/** The folders inside the one shown: none for a month, none from a source without folders. */
+async function listFolders(library: PodLibrary, folder: PodFolder | null, signal: AbortSignal): Promise<FoldersResult> {
+  if (folder?.kind === 'month' || !library.source.folders) return { ok: true, value: [] };
+  return library.source.folders(folder?.ref ?? null, signal);
 }
 
 /** A description that appears on two pages (the listing moved while paging) is shown once. */
