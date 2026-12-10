@@ -104,7 +104,7 @@ function TileBody({
             <span className="text-[11px] leading-tight">{problem}</span>
           </div>
         ) : waiting ? (
-          <div className="h-full w-full animate-pulse bg-white/[0.06]" data-testid="pod-loading-tile" />
+          <div className="h-full w-full motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-loading-tile" />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-generic-tile">
             <KindIcon className="text-2xl" aria-hidden="true" />

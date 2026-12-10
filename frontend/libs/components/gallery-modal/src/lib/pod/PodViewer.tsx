@@ -167,7 +167,7 @@ function ModelPreview({ library, asset }: { library: PodLibrary; asset: PodAsset
     <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={label} className="max-h-full max-w-full object-contain">
       {(media) => {
         if (media.status === "ready" && media.media) return media.media;
-        if (media.status === "loading") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+        if (media.status === "loading") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
         if (media.status === "error" || media.status === "over-budget") {
           return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
         }
@@ -181,7 +181,7 @@ function OriginalMedia({ library, asset }: { library: PodLibrary; asset: PodAsse
   return (
     <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} className="max-h-full max-w-full object-contain">
       {(original) => {
-        if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
+        if (original.status === "loading" || original.status === "idle") return <div className="h-48 w-48 motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-viewer-loading" />;
         if (original.status !== "ready") return <Problem code={original.errorCode} onRetry={original.retry} ended={mayBeSessionEnd(original.errorCode) && library.sessionEnded?.() === true} />;
         if (original.kind === "audio") return <div className="w-full max-w-md">{original.media}</div>;
         return original.media ?? <Problem text="This file type can't be previewed" />;
