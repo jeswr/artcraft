@@ -70,7 +70,9 @@ renders or loads.
   a pod item has no hosted page. None was ever offered; `PodSave.spec.tsx` guards against one
   appearing by checking every control in the document, portaled menus included.
 - A 3D model's file is read only when the person chooses to save it, and then only as bytes for the
-  app to write: it is never given to a 3D loader.
+  app to write: it is never given to a 3D loader. GLB, PLY and binary FBX are recognised by their
+  magic numbers and keep their extension; glTF JSON, OBJ, SPZ and ASCII FBX have none, so they save
+  as `.bin` and the person renames them.
 - Media in the viewer and tiles are not draggable and have no context menu, and a `<video>` has no
   download, remote-playback or picture-in-picture entry (an `<audio>` has no download or
   remote-playback entry in its controls list).

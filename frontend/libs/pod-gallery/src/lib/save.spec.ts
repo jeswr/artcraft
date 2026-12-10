@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as pkg from '../index.js';
 import * as media from '../media.js';
 import type { PodLibrary } from './library.js';
-import { savePodOriginal } from './save.js';
+import { savePodOriginal, sniffForSave } from './save.js';
 import { MAX_SAVE_NAME_BYTES, POD_SAVE_MAX_BYTES, type PodDiskSaver, podSaveFileName } from './saveFile.js';
 import { asset, fakeLoader, fakeSource } from './testing.js';
 
@@ -55,6 +55,21 @@ describe('the file name offered when saving a pod item', () => {
     const emoji = podSaveFileName('🙂'.repeat(100), '.png');
     expect(bytes(emoji)).toBeLessThanOrEqual(MAX_SAVE_NAME_BYTES);
     expect(emoji).toMatch(/^(🙂)+\.png$/u);
+  });
+});
+
+describe('the type a saved file is named after', () => {
+  const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+  it('adds PLY and binary FBX to the loader sniffer, by magic number only', () => {
+    expect(sniffForSave(bytes('ply\nformat binary_little_endian 1.0\n'), 40)?.extension).toBe('.ply');
+    expect(sniffForSave(bytes('ply\r\nformat ascii 1.0\r\n'), 40)?.extension).toBe('.ply');
+    expect(sniffForSave(bytes('Kaydara FBX Binary  \0\x1a\0'), 40)?.extension).toBe('.fbx');
+    expect(sniffForSave(PNG, PNG.length)?.extension).toBe('.png');
+    // No magic number: glTF JSON, OBJ and ASCII FBX stay .bin.
+    expect(sniffForSave(bytes('{"asset":{"version":"2.0"}}'), 30)).toBeUndefined();
+    expect(sniffForSave(bytes('v 0 0 0\nf 1 2 3\n'), 20)).toBeUndefined();
+    expect(sniffForSave(bytes('; FBX 7.4.0 project file'), 30)).toBeUndefined();
+    expect(sniffForSave(bytes('plywood'), 7)).toBeUndefined();
   });
 });
 
