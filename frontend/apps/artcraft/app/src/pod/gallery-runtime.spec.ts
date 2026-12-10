@@ -30,6 +30,10 @@ beforeEach(() => {
   sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT }, features: { protocol: "solid" } });
 });
 
+/** The source's methods that only read: listing the library, one item, and the folder listings. */
+const READ_ONLY_SOURCE_KEYS = new Set(["list", "get", "folders", "listFolder"]);
+const WRITE_LIKE = /put|update|remove|delete|write|attach|withdraw|resume|sweep|ensure|import|create|move|copy/i;
+
 describe("opening the pod library for viewing", () => {
   it("uses the session's fetch for the pod client and the type index, and nothing else", async () => {
     const podFetch = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
@@ -44,14 +48,18 @@ describe("opening the pod library for viewing", () => {
     expect(podFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("cannot write: the exposure probe says unknown and the library offers only list and get", async () => {
+  it("cannot write: the exposure probe says unknown and the library offers only reads (list, get and the folder listings)", async () => {
     const store = fakeStore();
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: store });
     const library = await build(() => someFetch());
     const deps = sdk.openCreativeAssetStore.mock.calls[0]?.[0] as { exposure: (url: string) => Promise<string>; allowUnknownExposureFor?: unknown };
     await expect(deps.exposure(`${ROOT}creative-assets/`)).resolves.toBe("unknown");
     expect(deps.allowUnknownExposureFor).toBeUndefined();
-    expect(Object.keys(library.source).sort()).toEqual(["get", "list"]);
+    // Every method is a known read, and none is named like a write: a write method added later fails here.
+    const keys = Object.keys(library.source);
+    expect(keys.filter((key) => !READ_ONLY_SOURCE_KEYS.has(key))).toEqual([]);
+    expect(keys.filter((key) => WRITE_LIKE.test(key))).toEqual([]);
+    expect(keys).toEqual(expect.arrayContaining(["folders", "get", "list", "listFolder"]));
   });
 
   it("builds a tile loader for thumbnails and a viewer loader for originals, scoped to the library the store found", async () => {
@@ -170,13 +178,11 @@ describe("a session that has ended is 'sign in again', never 'offline'", () => {
     sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT }, features: { protocol: "solid" } });
     const store = { ...fakeStore(), list: vi.fn(async () => ({ ok: false, error: { kind: "failed" } })) };
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: store });
-    let status = 401;
-    const library = await build(() => (async () => new Response(null, { status })) as typeof fetch);
+    const library = await build(() => async () => new Response(null, { status: 401 }));
     const podFetch = (sdk.createPodClient.mock.calls[0]![0] as { fetch: typeof fetch }).fetch;
     await podFetch("https://alice.example/x");
     await expect(library.source.list({})).resolves.toEqual({ ok: false, error: "sign-in" });
-    library.invalidateListing?.();
-    status = 200;
+    library.resetSessionProblem?.();
     await expect(library.source.list({})).resolves.toEqual({ ok: false, error: "failed" });
   });
 });

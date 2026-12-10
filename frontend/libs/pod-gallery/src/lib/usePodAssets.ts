@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PodGalleryAccess } from './context.js';
+import type { PodFolder } from './folder.js';
 import { PodLibraryOpenError, type PodLibrary } from './library.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import type { PodAsset, PodSourceErrorKind } from './types.js';
@@ -14,6 +15,8 @@ export type PodAssetsState =
       library: PodLibrary;
       items: readonly PodAsset[];
       hasMore: boolean;
+      /** A continuation offered another cursor but added no new items. */
+      pagingStopped: boolean;
       loadingMore: boolean;
       /** The last "load more" failed; the items already shown stay. */
       loadMoreFailed: boolean;
@@ -21,7 +24,11 @@ export type PodAssetsState =
       loadMoreError: PodAssetsErrorKind | null;
       /** Descriptions in the library that cannot be shown (other apps' documents, unreadable ones). */
       unreadable: number;
+      /** The folders inside the one shown (years in the library, months in a year), newest first. */
+      folders: readonly PodFolder[];
     };
+
+const LOADING: PodAssetsState = Object.freeze({ status: 'loading' });
 
 /** After a failed "load more", scrolling does not try again for this long, doubling up to the cap. */
 export const RETRY_BACKOFF_MS = 2000;
@@ -40,48 +47,84 @@ export interface PodAssets {
 
 /**
  * Lists the pod library page by page for the gallery. It reads only: the source it uses has no
- * other operation. A new mount and a refresh list the pod afresh; later pages reuse the
- * container listings the source cached. It starts again when the pod's account changes and when
+ * other operation. A new mount and a refresh list the pod afresh; later pages and folder changes
+ * reuse the container listings the source cached. It starts again when the pod's account changes and when
  * the network comes back after an offline failure. Items are kept in the order the store lists
  * them (newest month first, newest first within a month).
+ *
+ * `folder` shows one folder instead of the whole library: a year folder lists its month folders
+ * (it holds no items of its own), a month folder pages its items. Each folder starts afresh with
+ * the same paging, error and back-off behaviour, over the listings already cached (only a mount,
+ * a refresh or another account drops them). The library itself lists its year folders as well as
+ * every item.
  */
-export function usePodAssets(access: PodGalleryAccess): PodAssets {
-  const [state, setState] = useState<PodAssetsState>({ status: 'loading' });
+export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null = null): PodAssets {
+  // The state is tagged with the folder it was loaded for: after a switch, until the new folder's
+  // run settles, the hook answers "loading" rather than the old folder's items under the new path.
+  const [tagged, setTagged] = useState<{ folder: PodFolder | null; value: PodAssetsState }>({ folder, value: LOADING });
+  const setState = useCallback((value: PodAssetsState) => setTagged({ folder, value }), [folder]);
+  const updateReady = useCallback(
+    (change: (current: Extract<PodAssetsState, { status: 'ready' }>) => PodAssetsState) =>
+      setTagged((current) => (current.value.status === 'ready' ? { ...current, value: change(current.value) } : current)),
+    [],
+  );
   const [generation, setGeneration] = useState(0);
   const cursorRef = useRef<string | null>(null);
+  const seenRef = useRef(new Set<string>());
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const libraryRef = useRef<PodLibrary | null>(null);
+  /** The folder the cursor belongs to: "load more" pages it, never a folder switched to since. */
+  const loadedFolderRef = useRef<PodFolder | null>(null);
   const failuresRef = useRef(0);
   const notBeforeRef = useRef(0);
+  /** The mount, refresh or account the container listings were last dropped for. */
+  const listedForRef = useRef<{ access: PodGalleryAccess; generation: number; library: PodLibrary } | null>(null);
 
   useEffect(() => {
     const abort = new AbortController();
     abortRef.current = abort;
     cursorRef.current = null;
+    seenRef.current.clear();
     libraryRef.current = null;
+    loadedFolderRef.current = null;
     failuresRef.current = 0;
     notBeforeRef.current = 0;
     busyRef.current = true;
-    setState({ status: 'loading' });
+    setState(LOADING);
     void (async () => {
       try {
         const library = await access.open();
-        library.invalidateListing?.();
-        const first = await library.source.list({ cursor: null, signal: abort.signal });
+        if (abort.signal.aborted) return;
+        library.resetSessionProblem?.();
+        // A mount, a refresh or another account lists the pod afresh. Moving between folders keeps
+        // the cached listings, so a folder the library page already listed costs no listing request.
+        const last = listedForRef.current;
+        if (!last || last.access !== access || last.generation !== generation || last.library !== library) {
+          library.invalidateListing?.();
+          listedForRef.current = { access, generation, library };
+        }
+        const first = await listPage(library, folder, null, abort.signal);
         if (abort.signal.aborted) return;
         if (!first.ok) return setState({ status: 'error', error: first.error });
+        // After the first page: the store has found the library by then, and the library's listing is cached.
+        const inner = await listFolders(library, folder, abort.signal);
+        if (abort.signal.aborted) return;
+        if (!inner.ok) return setState({ status: 'error', error: inner.error });
         cursorRef.current = first.value.next;
         libraryRef.current = library;
+        loadedFolderRef.current = folder;
         setState({
           status: 'ready',
           library,
-          items: first.value.items,
+          items: newItems(first.value.items, seenRef.current),
           hasMore: first.value.next !== null,
+          pagingStopped: false,
           loadingMore: false,
           loadMoreFailed: false,
           loadMoreError: null,
           unreadable: first.value.unreadable,
+          folders: inner.value,
         });
       } catch (error) {
         if (abort.signal.aborted) return;
@@ -92,8 +135,7 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
       }
     })();
     return () => abort.abort();
-  }, [access, generation]);
-
+  }, [access, generation, folder, setState]);
   const loadMore = useCallback((options?: { force?: boolean }) => {
     const cursor = cursorRef.current;
     const abort = abortRef.current;
@@ -101,43 +143,44 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
     if (busyRef.current || cursor === null || !abort || !library || abort.signal.aborted) return;
     if (!options?.force && Date.now() < notBeforeRef.current) return;
     busyRef.current = true;
-    setState((current) => (current.status === 'ready' ? { ...current, loadingMore: true, loadMoreFailed: false, loadMoreError: null } : current));
+    updateReady((current) => ({ ...current, loadingMore: true, loadMoreFailed: false, loadMoreError: null }));
     void (async () => {
       try {
-        const page = await library.source.list({ cursor, signal: abort.signal });
+        const page = await listPage(library, loadedFolderRef.current, cursor, abort.signal);
         if (abort.signal.aborted) return;
         if (!page.ok) {
           failuresRef.current += 1;
           notBeforeRef.current = Date.now() + Math.min(RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS * 2 ** (failuresRef.current - 1));
           const error = page.error;
-          setState((current) => (current.status === 'ready' ? { ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: error } : current));
+          updateReady((current) => ({ ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: error }));
           return;
         }
         failuresRef.current = 0;
-        cursorRef.current = page.value.next;
-        setState((current) =>
-          current.status === 'ready'
-            ? {
-                ...current,
-                items: mergeById(current.items, page.value.items),
-                hasMore: page.value.next !== null,
-                loadingMore: false,
-                unreadable: current.unreadable + page.value.unreadable,
-              }
-            : current,
-        );
+        const added = newItems(page.value.items, seenRef.current);
+        const pagingStopped = added.length === 0 && page.value.next !== null;
+        const next = pagingStopped ? null : page.value.next;
+        cursorRef.current = next;
+        updateReady((current) => ({
+          ...current,
+          items: [...current.items, ...added],
+          hasMore: next !== null,
+          pagingStopped,
+          loadingMore: false,
+          unreadable: current.unreadable + page.value.unreadable,
+        }));
       } catch {
         if (abort.signal.aborted) return;
         failuresRef.current += 1;
         notBeforeRef.current = Date.now() + Math.min(RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_MS * 2 ** (failuresRef.current - 1));
-        setState((current) => (current.status === 'ready' ? { ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: 'failed' } : current));
+        updateReady((current) => ({ ...current, loadingMore: false, loadMoreFailed: true, loadMoreError: 'failed' }));
       } finally {
         if (abortRef.current === abort) busyRef.current = false;
       }
     })();
-  }, []);
+  }, [updateReady]);
 
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
+  const state = tagged.folder === folder ? tagged.value : LOADING;
 
   // Back online after an offline failure: try again once, without a click.
   const offline = state.status === 'error' && state.error === 'offline';
@@ -150,8 +193,29 @@ export function usePodAssets(access: PodGalleryAccess): PodAssets {
   return { state, loadMore, refresh };
 }
 
+type PageResult = Awaited<ReturnType<PodLibrary['source']['list']>>;
+type FoldersResult = { ok: true; value: readonly PodFolder[] } | { ok: false; error: PodSourceErrorKind };
+
+/** A page of the library, or of a month folder; a year folder has no items of its own. */
+function listPage(library: PodLibrary, folder: PodFolder | null, cursor: string | null, signal: AbortSignal): Promise<PageResult> {
+  if (folder === null) return library.source.list({ cursor, signal });
+  if (folder.kind === 'year') return Promise.resolve({ ok: true, value: { items: [], next: null, unreadable: 0 } });
+  if (!library.source.listFolder) return Promise.resolve({ ok: false, error: 'failed' });
+  return library.source.listFolder(folder.ref, { cursor, signal });
+}
+
+/** The folders inside the one shown: none for a month, none from a source without folders. */
+async function listFolders(library: PodLibrary, folder: PodFolder | null, signal: AbortSignal): Promise<FoldersResult> {
+  if (folder?.kind === 'month' || !library.source.folders) return { ok: true, value: [] };
+  return library.source.folders(folder?.ref ?? null, signal);
+}
+
 /** A description that appears on two pages (the listing moved while paging) is shown once. */
-function mergeById(existing: readonly PodAsset[], added: readonly PodAsset[]): readonly PodAsset[] {
-  const seen = new Set(existing.map((item) => podAssetDescriptionUrl(item.ref)));
-  return [...existing, ...added.filter((item) => !seen.has(podAssetDescriptionUrl(item.ref)))];
+function newItems(items: readonly PodAsset[], seen: Set<string>): readonly PodAsset[] {
+  return items.filter((item) => {
+    const id = podAssetDescriptionUrl(item.ref);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }

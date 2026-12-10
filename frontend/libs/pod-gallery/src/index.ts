@@ -1,5 +1,7 @@
 export { type PodAssetRef, isPodAssetRef, mintPodAssetRef, podAssetKey } from './lib/ref.js';
 export type { PodMediaAddress } from './lib/address.js';
+export { isPodFolderRef, type PodFolder, type PodFolderKind, type PodFolderRef } from './lib/folder.js';
+export type { FolderListingEntry, ReadOnlyFolderListing } from './lib/folders.js';
 export type { PodAsset, PodAssetKind, PodLibrarySource, PodListPage, PodModelForm, PodSourceErrorKind, PodSourceResult } from './lib/types.js';
 export { createPodLibrarySource, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, PAGE_SIZE, type ReadOnlyAssetStore } from './lib/source.js';
 export {

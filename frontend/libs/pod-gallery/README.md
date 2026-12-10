@@ -66,6 +66,73 @@ renders or loads.
   components hand out, element props included, for a `blob:` string. Also exported:
   `detectAnimation` and `usePrefersReducedMotion`.
 - `PodSourceSwitch`: the "ArtCraft library" / "My pod" switch; renders nothing without a pod.
+- Folders (`PodFolder`, `PodFolderRef`, `source.folders`, `source.listFolder`): see below.
+
+## Folders
+
+The library is laid out as `@jeswr/pod-media-store` writes it: a folder per year, a folder per month
+inside it (`<library>/<yyyy>/<mm>/`), and the items in the month folders. Those are the folders "My
+pod" offers, because they are the only ones the store reads items from: any other container in the
+library (an album someone made by hand, a folder another app wrote) is not shown, and its contents
+are not counted.
+
+- The library view shows its year folders above the grid, which pages through items across all
+  months, newest first. A year shows its month folders; a month shows its own items, paged by `usePodAssets`
+  exactly like the library (the same page size, empty and error states, "load more" back-off and
+  Retry). Each folder starts afresh: a back-off or cursor of one folder never carries over.
+- A path above the folder ("Library", then each folder opened) leads back. The folder buttons and
+  the path are ordinary buttons, so Tab, Enter and Space work. Moving to another folder moves focus
+  to its first folder or tile, or to its empty or error state. If there is nothing to focus yet
+  and the first page offers a cursor, focus waits on the spinner unless the person moves it. A failed continuation
+  offers Retry even when there are no tiles. The live region includes the folder path
+  ("2026, June: 12 items loaded").
+- Leaving a folder unmounts its tiles, so every thumbnail hold is released (`PodFolders.spec.tsx`
+  counts them); the tile loader's limits are the same in every folder.
+- Addresses come from listings only. `PodFolderRef` is opaque like `PodAssetRef`, and only the source
+  that listed it can open it. A folder is opened only when that source listed it from the library
+  the store has resolved now (or from a year it listed), and on Solid only when its address is
+  exactly `<parent><yyyy>/` or `<parent><mm>/` (same origin, no query, fragment, credentials, dot
+  segments or encoded delimiters). Anything else, a forged object, another library's folder or a
+  month asked for its sub-folders, is answered `not-found` without a request. A month's items are
+  read with `store.get`, which checks again that each description is a direct child of a shard of
+  the library and that its media are inside it. Cursors are keys the source handed out for that
+  folder, never parsed; only each folder's latest is kept (at most 32 folders' at once), and a page
+  size outside the store's 1 to 200 is refused without a request.
+- On LWS, where addresses are opaque, the path check cannot apply: a folder is opened when the
+  source listed it and the storage client says the address is within the storage; `store.get`
+  still proves each item's containment with `parentOf`. That proof costs a request: for a
+  description the store has not listed itself (any item beyond the library pages already loaded),
+  `store.get` asks `parentOf` before reading it, so a month page of N items costs about 2N requests
+  on LWS against N in the library view. A `list({ shard })` in the store would remove that cost.
+  No LWS pod was available to test this.
+- Session problems inside a folder are reported as in the library ("Sign in to your pod again").
+
+How it is built, and the SDK gap: the vendored store (`@jeswr/pod-media-store`, SDK `398313c`) lists
+only the whole library and has no listing per folder, and its cursor is internal. The folder view
+(`folders.ts`) therefore lists containers with the storage client (`list`, `listAll`, through the
+runtime's listing cache) and pages a month itself, the way the store pages a shard: members newest
+first by modification time, description types only (an untyped member only while it is at most
+1 MiB), `store.get` four at a time. The page size and the counting of unreadable descriptions match
+the store's: a refused, unparseable or out-of-scope description is counted, one still being written
+(an upload in progress) is skipped without being counted, and a transport failure while reading
+a description fails the page.
+Each month call reads at most 50 listing pages and returns a cursor if more remain. The cursor
+remembers the listing pages already consumed. Resuming partway through a page is allowed, but
+following a `next` link back to a consumed page fails before it is read again, even on a later
+call. A cancelled walk cannot replace the current cursor. A `listShards()` and a
+`list({ shard })` in the store would remove this copy.
+
+In both the library and a month, the gallery follows a first-page cursor even if that page has
+no items to show. If a continuation adds no new descriptions and still offers a cursor, the
+gallery stops paging and says why. Later pages may still contain items.
+
+Requests (from `gallery-runtime.http.spec.ts`, and through the hook the panel uses in
+`gallery-runtime.hook.spec.tsx`): container listings are cached for the gallery session, and only a
+new mount, a refresh or another account drops them; moving between the library and its folders
+does not. After the library's first page, listing its year and month folders costs no request (the
+store already listed them), and going back to the library lists nothing again.
+A month's first page lists that month (no request when the library's pages already reached it)
+and reads one description per item; its later pages read only descriptions.
 
 ## Rules kept
 
@@ -129,7 +196,8 @@ with a pointer to Settings, under Solid pod, where a pod window offers "Sign in 
 through every path: opening, the first page, a failed "load more" (`loadMoreError`), tiles and the
 viewer. The loaders cannot say "session": an expired session reaches them as `offline` and a 401
 as `forbidden`, so a tile or the viewer asks `library.sessionEnded()` (set by the session fetch
-wrapper on a 401 or an ended session, cleared by the next good answer or a new listing) and shows
+wrapper on a 401 or an ended session, cleared by the next good answer or when the gallery starts
+a listing on mount, refresh, account change or folder navigation) and shows
 "Sign in to your pod again" instead. A 403 from the pod with the session intact is `forbidden`.
 "Can't reach your pod" is the one sentence for network failures.
 

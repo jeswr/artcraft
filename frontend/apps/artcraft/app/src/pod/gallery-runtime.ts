@@ -117,16 +117,18 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
   const importLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...IMPORT_LIMITS });
   const saveLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...SAVE_LIMITS });
   return {
-    source: sessionAware(createPodLibrarySource(store), problem),
+    // Folders are listed through the same cached listings, so opening a folder the library page
+    // already listed costs no listing request.
+    source: sessionAware(createPodLibrarySource(store, cached.storage), problem),
     importLoader,
     saveLoader,
     sessionEnded: () => problem.rejected,
     tileLoader,
     viewerLoader,
-    invalidateListing: () => {
-      problem.rejected = false; // a new listing starts from what the pod says now
-      cached.invalidate();
+    resetSessionProblem: () => {
+      problem.rejected = false;
     },
+    invalidateListing: cached.invalidate,
   };
 }
 
@@ -135,7 +137,24 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
  * "offline" or "failed": the fetch wrapper recorded what it saw, and this says so.
  */
 function sessionAware(source: PodLibrarySource, problem: SessionProblem): PodLibrarySource {
+  const { folders, listFolder } = source;
   return {
+    ...(folders
+      ? {
+          async folders(parent, signal) {
+            const result = await folders(parent, signal);
+            return !result.ok && problem.rejected ? { ok: false, error: "sign-in" } : result;
+          },
+        }
+      : {}),
+    ...(listFolder
+      ? {
+          async listFolder(folder, options) {
+            const result = await listFolder(folder, options);
+            return !result.ok && problem.rejected ? { ok: false, error: "sign-in" } : result;
+          },
+        }
+      : {}),
     async list(options) {
       const result = await source.list(options);
       return !result.ok && problem.rejected ? { ok: false, error: "sign-in" } : result;
