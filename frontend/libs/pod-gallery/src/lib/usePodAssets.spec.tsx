@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodGalleryAccess } from './context.js';
 import type { PodFolder, PodFolderRef } from './folder.js';
@@ -66,6 +67,16 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.current.state.status === 'ready' && view.current.state.items.length).toBe(2));
   });
 
+  it.each([{ name: 'empty', items: [] }, { name: 'duplicate', items: [asset(1)] }])('stops paging when the continuation is $name and adds no new descriptions', async ({ items }) => {
+    const source = fakeSource([page([asset(1)], 'c2'), page(items, 'c3', 2)]);
+    const view = harness(accessFor(fakeLibrary(source)));
+    await waitFor(() => expect(view.current.state.status).toBe('ready'));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(view.current.state).toMatchObject({ hasMore: false, unreadable: 2, items: [{ name: 'Item 1' }] }));
+    act(() => view.current.loadMore({ force: true }));
+    expect(source.list).toHaveBeenCalledTimes(2);
+  });
+
   it('reads an empty library as ready with nothing in it', async () => {
     const view = harness(accessFor(fakeLibrary(fakeSource([page([])]))));
     await waitFor(() => expect(view.current.state.status).toBe('ready'));
@@ -122,7 +133,7 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
     seen.length = 0;
     view.rerender({ folder: month });
-    // "Load more" before the month has loaded must not page the library's cursor into the month.
+    // A load-more request while the first month page is busy has no effect.
     act(() => view.result.current.loadMore({ force: true }));
     expect(seen.filter((entry) => entry.folder === month).map((entry) => entry.status)).not.toContain('ready');
     expect(view.result.current.state.status).toBe('loading');
@@ -261,6 +272,37 @@ describe('listing a folder of the pod library', () => {
     const view = render(<Probe folder={initial} />);
     return { latest: latest as { current: PodAssets }, show: (folder: PodFolder | null) => view.rerender(<Probe folder={folder} />) };
   }
+
+  it('routes an outstanding cursor to its own folder during navigation and discards its late answer', async () => {
+    let finish!: (value: ReturnType<typeof page>) => void;
+    const late = new Promise<ReturnType<typeof page>>((resolve) => { finish = resolve; });
+    const source = {
+      ...fakeSource([page([])]),
+      listFolder: vi.fn(async (ref: PodFolderRef, { cursor }: { cursor?: string | null }) => {
+        if (cursor === 'june-2') return late;
+        if (ref === june.ref) return page([asset(1)], 'june-2');
+        return cursor ? page([asset(4)]) : page([asset(3)], 'may-2');
+      }),
+    };
+    const access = accessFor(fakeLibrary(source));
+    const view = renderHook(({ folder }: { folder: PodFolder }) => {
+      const assets = usePodAssets(access, folder);
+      // The render shows May, but June still owns the cursor until the passive effects run.
+      useLayoutEffect(() => {
+        if (folder === may) assets.loadMore();
+      }, [folder, assets.loadMore]);
+      return assets;
+    }, { initialProps: { folder: june as PodFolder } });
+    await waitFor(() => expect(view.result.current.state.status).toBe('ready'));
+    view.rerender({ folder: may });
+    await waitFor(() => expect(view.result.current.state).toMatchObject({ items: [{ name: 'Item 3' }] }));
+    await act(async () => finish(page([asset(2)], 'june-3')));
+    act(() => view.result.current.loadMore());
+    await waitFor(() => expect(view.result.current.state).toMatchObject({ items: [{ name: 'Item 3' }, { name: 'Item 4' }], hasMore: false }));
+    expect(source.listFolder.mock.calls.map(([ref, { cursor }]) => [ref === june.ref ? 'June' : 'May', cursor])).toEqual([
+      ['June', null], ['June', 'june-2'], ['May', null], ['May', 'may-2'],
+    ]);
+  });
 
   it("lists the library's folders with its items, a year's months without items, and pages a month on its own", async () => {
     const source = {

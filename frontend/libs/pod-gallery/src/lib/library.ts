@@ -23,6 +23,8 @@ export interface PodLibrary {
    * viewer ask it when a loader reports a failure.
    */
   sessionEnded?(): boolean;
+  /** Start a fresh session check when the gallery opens or changes its listing. */
+  resetSessionProblem?(): void;
   /** Forget the container listings the source cached, so the next page lists the pod again. */
   invalidateListing?(): void;
   /** Anything else to release with the library (both loaders are purged by the controller). */

@@ -33,6 +33,7 @@ const LOAD_MORE_DISTANCE = 100;
 /** Sizes assumed before the view has been measured (and where nothing can be measured). */
 const FALLBACK_WIDTH = 1000;
 const FALLBACK_HEIGHT = 600;
+const PAGING_STOPPED = "Stopped loading because the last page added no new items.";
 
 /**
  * The "My pod" source of the gallery: the assets in the person's pod library, newest day first,
@@ -84,10 +85,10 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     return () => observer.disconnect();
   }, [measure]);
 
-  // Set when the person moved to another folder: focus follows once that folder has loaded.
-  const focusPending = useRef(false);
+  // Focus can follow the folder opener or its temporary spinner until the person moves elsewhere.
+  const focusPending = useRef<Element | null>(null);
   const go = useCallback((next: readonly PodFolder[]) => {
-    focusPending.current = true;
+    focusPending.current = document.activeElement;
     const node = scrollRef.current;
     if (node) node.scrollTop = 0;
     setView((current) => (current.scrollTop === 0 ? current : { ...current, scrollTop: 0 }));
@@ -96,11 +97,16 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   useEffect(() => {
     if (!focusPending.current || state.status === "loading") return;
     const node = scrollRef.current;
+    const active = document.activeElement;
+    if (active !== document.body && (active !== focusPending.current || !node?.contains(active))) {
+      focusPending.current = null;
+      return;
+    }
     const target = node?.querySelector<HTMLElement>("[data-pod-folder], [data-pod-tile] > button, [data-pod-focus-target]");
     if (!target) return; // nothing to focus yet: keep waiting rather than leave focus on the page
     target.focus();
     // The spinner of a first page with nothing showable holds focus only until the next page arrives.
-    if (!target.hasAttribute("data-pod-focus-provisional")) focusPending.current = false;
+    focusPending.current = target.hasAttribute("data-pod-focus-provisional") ? target : null;
   }, [state]);
 
   const ready = state.status === "ready" ? state : null;
@@ -150,8 +156,8 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [],
   );
-  const emptyTitle = folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
-  const listed = ready ? describeListed(ready.folders.length, ready.items.length, ready.hasMore, emptyTitle, folder !== null) : "";
+  const emptyTitle = ready?.unreadable ? "No viewable items" : folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
+  const listed = ready?.pagingStopped ? PAGING_STOPPED : ready ? describeListed(ready.folders.length, ready.items.length, ready.hasMore, emptyTitle, folder !== null) : "";
   // Inside a folder every announcement says which one, so a move between folders is heard.
   const where = folder ? `${path.map((one) => one.name).join(", ")}: ` : "";
   // The refusal is spoken through this one region, which exists from the start: a status line that
@@ -235,13 +241,13 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
         {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
-        {ready && ready.items.length === 0 && ready.hasMore && (
+        {ready && ready.items.length === 0 && ready.hasMore && !ready.loadMoreFailed && (
           <div className="flex justify-center py-12 outline-none" tabIndex={-1} data-pod-focus-target data-pod-focus-provisional>
             <LoadingSpinner className="h-8 w-8" />
             <span className="sr-only">Loading more items</span>
           </div>
         )}
-        {ready && ready.items.length === 0 && !ready.hasMore && ready.folders.length === 0 && (
+        {ready && ready.items.length === 0 && !ready.hasMore && !ready.pagingStopped && ready.folders.length === 0 && (
           <div className="flex h-64 items-center justify-center px-6">
             <div className="flex max-w-sm flex-col items-center gap-2 text-center outline-none" tabIndex={-1} data-pod-focus-target>
               <div className="text-sm text-base-fg/70">{emptyTitle}</div>
@@ -251,50 +257,59 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           </div>
         )}
         {ready && ready.items.length > 0 && (
-          <>
-            <div className="relative" style={{ height: layout.total }} data-testid="pod-grid">
-              {rows.map((row) =>
-                row.kind === "heading" ? (
-                  <h3 key={row.key} className="text-md absolute font-medium text-base-fg/70" style={{ top: row.top, left: GRID_PADDING, height: row.height }}>
-                    {row.label}
-                  </h3>
-                ) : (
-                  row.assets.map((asset, column) => (
-                    <PodTile
-                      key={podAssetKey(asset.ref)}
-                      loader={ready.library.tileLoader}
-                      sessionEnded={ready.library.sessionEnded?.bind(ready.library)}
-                      asset={asset}
-                      imageFit={imageFit}
-                      onOpen={(item, opener) => setOpen({ asset: item, opener })}
-                      style={{ top: row.top, left: GRID_PADDING + column * (layout.tileSize + layout.gap), width: layout.tileSize, height: layout.tileSize }}
-                    />
-                  ))
-                ),
-              )}
-            </div>
-            <div className="px-4 pb-4">
-              {ready.loadingMore && (
-                <div className="flex justify-center py-4">
-                  <LoadingSpinner className="h-8 w-8" />
-                </div>
-              )}
-              {ready.loadMoreFailed && (
-                <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70" role="alert">
-                  <span>{ready.loadMoreError === "sign-in" ? "Sign in to your pod again (Settings, under Solid pod), then retry." : ready.loadMoreError === "forbidden" ? "Your pod refused access." : "Couldn't load more."}</span>
-                  <button type="button" className="text-blue-400 underline hover:text-blue-300" onClick={() => loadMore({ force: true })}>
-                    Retry
-                  </button>
-                </div>
-              )}
-              {!ready.hasMore && <div className="flex justify-center py-4 text-xs text-base-fg/60">No more items</div>}
-              {ready.unreadable > 0 && (
-                <div className="flex justify-center">
-                  <UnreadableNote count={ready.unreadable} />
-                </div>
-              )}
-            </div>
-          </>
+          <div className="relative" style={{ height: layout.total }} data-testid="pod-grid">
+            {rows.map((row) =>
+              row.kind === "heading" ? (
+                <h3 key={row.key} className="text-md absolute font-medium text-base-fg/70" style={{ top: row.top, left: GRID_PADDING, height: row.height }}>
+                  {row.label}
+                </h3>
+              ) : (
+                row.assets.map((asset, column) => (
+                  <PodTile
+                    key={podAssetKey(asset.ref)}
+                    loader={ready.library.tileLoader}
+                    sessionEnded={ready.library.sessionEnded?.bind(ready.library)}
+                    asset={asset}
+                    imageFit={imageFit}
+                    onOpen={(item, opener) => setOpen({ asset: item, opener })}
+                    style={{ top: row.top, left: GRID_PADDING + column * (layout.tileSize + layout.gap), width: layout.tileSize, height: layout.tileSize }}
+                  />
+                ))
+              ),
+            )}
+          </div>
+        )}
+        {ready && (ready.items.length > 0 || ready.loadMoreFailed || ready.pagingStopped) && (
+          <div className="px-4 pb-4">
+            {ready.loadingMore && (
+              <div className="flex justify-center py-4">
+                <LoadingSpinner className="h-8 w-8" />
+              </div>
+            )}
+            {ready.loadMoreFailed && (
+              <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70" role="alert" tabIndex={-1} data-pod-focus-target>
+                <span>{ready.loadMoreError === "sign-in" ? "Sign in to your pod again (Settings, under Solid pod), then retry." : ready.loadMoreError === "forbidden" ? "Your pod refused access." : "Couldn't load more."}</span>
+                <button
+                  type="button"
+                  className="text-blue-400 underline hover:text-blue-300"
+                  onClick={(event) => {
+                    if (ready.items.length === 0) focusPending.current = event.currentTarget;
+                    loadMore({ force: true });
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {ready.pagingStopped ? (
+              <div className="flex justify-center py-4 text-xs text-base-fg/70" tabIndex={-1} data-pod-focus-target>{PAGING_STOPPED}</div>
+            ) : !ready.hasMore && <div className="flex justify-center py-4 text-xs text-base-fg/60">No more items</div>}
+            {ready.unreadable > 0 && (
+              <div className="flex justify-center">
+                <UnreadableNote count={ready.unreadable} />
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -329,7 +344,7 @@ function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describ
 
 /** What the live region says about a loaded list: folders and items, or that it is empty. */
 function describeListed(folders: number, items: number, hasMore: boolean, emptyTitle: string, inFolder: boolean): string {
-  if (folders === 0 && items === 0) return emptyTitle;
+  if (folders === 0 && items === 0) return hasMore ? "0 items loaded" : emptyTitle;
   const parts: string[] = [];
   if (folders > 0) parts.push(`${folders} ${folders === 1 ? "folder" : "folders"}`);
   // A year folder holds only folders; the library and a month always say how many items loaded.

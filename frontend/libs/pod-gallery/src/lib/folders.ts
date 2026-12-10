@@ -62,6 +62,8 @@ interface Position {
   readonly folder: PodFolderRef;
   readonly page: string | null;
   readonly offset: number;
+  /** Fully consumed listing pages. The page at a partial offset can still be resumed. */
+  readonly visited: ReadonlySet<string>;
 }
 
 /**
@@ -144,7 +146,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) return { ok: false, error: 'failed' };
     const url = open(folder, 'month');
     if (url === undefined) return { ok: false, error: 'not-found' };
-    let position: Position = { folder, page: null, offset: 0 };
+    let position: Position = { folder, page: null, offset: 0, visited: new Set() };
     if (cursor) {
       const known = cursors.get(cursor);
       // A cursor is a key this browser handed out for this folder, never something to parse.
@@ -155,16 +157,15 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
     let unreadable = 0;
     let page = position.page;
     let offset = position.offset;
-    /** Listing pages read in this call: a page seen twice is a loop in the `next` links. */
-    const visited = new Set<string>();
+    // Leave the saved position intact so a failed call can retry from the same cursor.
+    const visited = new Set(position.visited);
     try {
-      for (;;) {
+      for (let pagesRead = 0; pagesRead < MAX_LISTING_PAGES_PER_CALL; pagesRead++) {
         // A folder switch aborts the walk; cached listing pages never throw, so check here.
         if (signal?.aborted) return { ok: false, error: 'failed' };
         if (visited.has(page ?? url)) return { ok: false, error: 'failed' };
-        if (visited.size >= MAX_LISTING_PAGES_PER_CALL) return { ok: true, value: { items, next: handOut({ folder, page, offset }), unreadable } };
-        visited.add(page ?? url);
         const listed = await listing.list(url, { ...(page === null ? {} : { cursor: { url: page } }), ...(signal ? { signal } : {}) });
+        if (signal?.aborted) return { ok: false, error: 'failed' };
         const candidates: FolderListingEntry[] = [];
         for (const entry of listed.items) {
           if (entry.kind !== 'resource') continue; // a folder inside a month: the store reads nothing there
@@ -176,6 +177,7 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
         while (index < candidates.length && items.length < limit) {
           const chunk = candidates.slice(index, index + Math.min(CONCURRENCY, limit - items.length));
           const loaded = await Promise.all(chunk.map((entry) => store.get(entry.url, signal)));
+          if (signal?.aborted) return { ok: false, error: 'failed' };
           for (const result of loaded) {
             index++;
             if (result.ok) items.push(toAsset(result.value));
@@ -189,15 +191,18 @@ export function createPodFolderBrowser(store: FolderStore, listing: ReadOnlyFold
             else unreadable++; // refused, not this app's, unreadable, or outside the library: counted, never shown
           }
         }
-        const nextPage = listed.next?.url ?? null;
-        if (items.length >= limit && (index < candidates.length || nextPage !== null)) {
-          const resume = index < candidates.length ? { folder, page, offset: index } : { folder, page: nextPage, offset: 0 };
-          return { ok: true, value: { items, next: handOut(resume), unreadable } };
+        if (index < candidates.length) {
+          offset = index;
+          break;
         }
-        if (nextPage === null) return { ok: true, value: { items, next: null, unreadable } };
-        page = nextPage;
+        visited.add(page ?? url);
+        page = listed.next?.url ?? null;
+        if (page === null) return { ok: true, value: { items, next: null, unreadable } };
         offset = 0;
+        if (items.length >= limit) break;
       }
+      if (signal?.aborted) return { ok: false, error: 'failed' };
+      return { ok: true, value: { items, next: handOut({ folder, page, offset, visited }), unreadable } };
     } catch (error) {
       return { ok: false, error: kindOf(error) };
     }

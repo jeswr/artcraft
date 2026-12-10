@@ -15,6 +15,8 @@ export type PodAssetsState =
       library: PodLibrary;
       items: readonly PodAsset[];
       hasMore: boolean;
+      /** A continuation offered another cursor but added no new items. */
+      pagingStopped: boolean;
       loadingMore: boolean;
       /** The last "load more" failed; the items already shown stay. */
       loadMoreFailed: boolean;
@@ -68,6 +70,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
   );
   const [generation, setGeneration] = useState(0);
   const cursorRef = useRef<string | null>(null);
+  const seenRef = useRef(new Set<string>());
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const libraryRef = useRef<PodLibrary | null>(null);
@@ -82,6 +85,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     const abort = new AbortController();
     abortRef.current = abort;
     cursorRef.current = null;
+    seenRef.current.clear();
     libraryRef.current = null;
     loadedFolderRef.current = null;
     failuresRef.current = 0;
@@ -91,6 +95,8 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     void (async () => {
       try {
         const library = await access.open();
+        if (abort.signal.aborted) return;
+        library.resetSessionProblem?.();
         // A mount, a refresh or another account lists the pod afresh. Moving between folders keeps
         // the cached listings, so a folder the library page already listed costs no listing request.
         const last = listedForRef.current;
@@ -111,8 +117,9 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
         setState({
           status: 'ready',
           library,
-          items: first.value.items,
+          items: newItems(first.value.items, seenRef.current),
           hasMore: first.value.next !== null,
+          pagingStopped: false,
           loadingMore: false,
           loadMoreFailed: false,
           loadMoreError: null,
@@ -149,11 +156,15 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
           return;
         }
         failuresRef.current = 0;
-        cursorRef.current = page.value.next;
+        const added = newItems(page.value.items, seenRef.current);
+        const pagingStopped = added.length === 0 && page.value.next !== null;
+        const next = pagingStopped ? null : page.value.next;
+        cursorRef.current = next;
         updateReady((current) => ({
           ...current,
-          items: mergeById(current.items, page.value.items),
-          hasMore: page.value.next !== null,
+          items: [...current.items, ...added],
+          hasMore: next !== null,
+          pagingStopped,
           loadingMore: false,
           unreadable: current.unreadable + page.value.unreadable,
         }));
@@ -200,7 +211,11 @@ async function listFolders(library: PodLibrary, folder: PodFolder | null, signal
 }
 
 /** A description that appears on two pages (the listing moved while paging) is shown once. */
-function mergeById(existing: readonly PodAsset[], added: readonly PodAsset[]): readonly PodAsset[] {
-  const seen = new Set(existing.map((item) => podAssetDescriptionUrl(item.ref)));
-  return [...existing, ...added.filter((item) => !seen.has(podAssetDescriptionUrl(item.ref)))];
+function newItems(items: readonly PodAsset[], seen: Set<string>): readonly PodAsset[] {
+  return items.filter((item) => {
+    const id = podAssetDescriptionUrl(item.ref);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }

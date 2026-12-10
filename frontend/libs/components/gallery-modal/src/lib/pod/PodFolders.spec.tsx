@@ -81,7 +81,7 @@ describe("the My pod panel: folders", () => {
     expect(announcement()).toBe("2026, May: Nothing in this folder");
   });
 
-  it("keeps focus in the panel when a month's first page has nothing showable, and moves it to the first item once one arrives", async () => {
+  it.each(["first tile", "Library", "Refresh list"])("respects focus while the next month page loads: %s", async (destination) => {
     const user = userEvent.setup();
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -99,8 +99,41 @@ describe("the My pod panel: folders", () => {
     // The first page held nothing showable and more is coming: focus waits on the spinner, not the page.
     await waitFor(() => expect(document.activeElement?.hasAttribute("data-pod-focus-provisional")).toBe(true));
     expect(document.activeElement).not.toBe(document.body);
+    const control = destination === "first tile" ? null : screen.getByRole("button", { name: destination });
+    control?.focus();
     release();
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 9" })));
+    const tile = await screen.findByRole("button", { name: "Item 9" });
+    await waitFor(() => expect(document.activeElement).toBe(control ?? tile));
+  });
+
+  it("offers a focused Retry when the first page has no items and the next page fails", async () => {
+    const user = userEvent.setup();
+    const pod = folderPod(new Map([[JUNE.ref, [page([], "june-2"), { ok: false, error: "sign-in" }, page([asset(9)])]]]));
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Sign in to your pod again");
+    expect(screen.queryByText("Loading more items")).toBeNull();
+    expect(announcement()).not.toMatch(/Nothing|Loading more/i);
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+    await user.tab();
+    expect(document.activeElement).toBe(within(alert).getByRole("button", { name: "Retry" }));
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Item 9" });
+    expect(pod.source.listFolder.mock.calls.map(([, options]) => options.cursor)).toEqual([null, "june-2", "june-2"]);
+  });
+
+  it("says paging stopped when a second empty page still has a continuation", async () => {
+    const user = userEvent.setup();
+    const pod = folderPod(new Map([[JUNE.ref, [page([], "june-2"), page([], "june-3"), page([asset(9)])]]]));
+    mount(pod);
+    await user.click(await folderButton("2026"));
+    await user.click(await folderButton("June"));
+    await screen.findByText(/stopped loading/i, { selector: "[data-pod-focus-target]" });
+    expect(announcement()).toMatch(/June: .*stopped loading/i);
+    expect(pod.source.listFolder).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Nothing in this folder")).toBeNull();
   });
 
   it("says to sign in again when the session has ended inside a folder, with focus on the message", async () => {

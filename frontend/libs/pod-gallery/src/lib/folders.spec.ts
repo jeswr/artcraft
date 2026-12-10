@@ -187,6 +187,25 @@ describe('folders of the pod library: walking listing pages', () => {
     expect(second.value.next).toBeNull();
   });
 
+  it('resumes within a listing page but refuses a next link back to a page consumed by an earlier call', async () => {
+    const second = `${month}?page=2`;
+    const pod = fakePod(layout, {
+      [month]: { items: [resource(`${month}a`), resource(`${month}b`)], next: { url: second } },
+      [second]: { items: [resource(`${month}c`)], next: { url: month } },
+    });
+    const june = await monthRef(pod);
+    let cursor: string | null = null;
+    for (const name of ['a', 'b', 'c']) {
+      const result = await pod.source.listFolder!(june, { limit: 1, cursor });
+      if (!result.ok || !result.value.next) throw new Error('expected an item and a cursor');
+      expect(result.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([month + name]);
+      cursor = result.value.next;
+    }
+    expect(await pod.source.listFolder!(june, { limit: 1, cursor })).toEqual({ ok: false, error: 'failed' });
+    expect(pod.listed.filter((url) => url.startsWith(month))).toEqual([month, month, second]);
+    expect(pod.store.get).toHaveBeenCalledTimes(3);
+  });
+
   it('stops walking when the signal is aborted, even when every page comes from a cache', async () => {
     const abort = new AbortController();
     const pod = fakePod(layout, {
@@ -230,6 +249,29 @@ describe('folders of the pod library: page sizes and cursors', () => {
     // The first cursor was replaced by the second: it is no longer kept.
     expect(await pod.source.listFolder!(june, { cursor: first.value.next, limit: 1 })).toEqual({ ok: false, error: 'failed' });
     expect((await pod.source.listFolder!(june, { cursor: second.value.next, limit: 1 })).ok).toBe(true);
+  });
+
+  it('preserves the replacement cursor when an aborted description read finishes late', async () => {
+    const pod = fakePod({ [LIB]: [container(`${LIB}2026/`)], [`${LIB}2026/`]: [container(month)], [month]: [resource(`${month}a`), resource(`${month}b`)] });
+    const june = await monthRef(pod);
+    const abort = new AbortController();
+    const read = pod.store.get.getMockImplementation()!;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => {
+      pod.store.get.mockImplementationOnce((url) => new Promise((release) => {
+        finish = () => release(read(url));
+        resolve();
+      }));
+    });
+    const old = pod.source.listFolder!(june, { limit: 1, signal: abort.signal });
+    await started;
+    abort.abort();
+    const live = await pod.source.listFolder!(june, { limit: 1 });
+    if (!live.ok || !live.value.next) throw new Error('expected a replacement cursor');
+    finish();
+    expect(await old).toEqual({ ok: false, error: 'failed' });
+    const next = await pod.source.listFolder!(june, { limit: 1, cursor: live.value.next });
+    expect(next.ok && next.value.items.map((item) => podAssetDescriptionUrl(item.ref))).toEqual([`${month}b`]);
   });
 
   it(`keeps cursors for at most ${MAX_FOLDER_CURSORS} folders, dropping the oldest`, async () => {

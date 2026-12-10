@@ -108,10 +108,10 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
     sessionEnded: () => problem.rejected,
     tileLoader,
     viewerLoader,
-    invalidateListing: () => {
-      problem.rejected = false; // a new listing starts from what the pod says now
-      cached.invalidate();
+    resetSessionProblem: () => {
+      problem.rejected = false;
     },
+    invalidateListing: cached.invalidate,
   };
 }
 

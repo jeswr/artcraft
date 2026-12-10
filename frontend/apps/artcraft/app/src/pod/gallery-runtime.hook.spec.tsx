@@ -3,6 +3,7 @@
 // hook renders into is a JSDOM window set up here rather than the jsdom environment.
 import type { PodFolder, PodGalleryAccess } from "@storyteller/pod-gallery";
 import { afterAll, describe, expect, it } from "vitest";
+import { HTTP_POD_ROOT } from "./__fixtures__/http-pod";
 import { scenario, WEB_ID } from "./__fixtures__/seeded-pod";
 import { buildPodLibrary } from "./gallery-runtime";
 
@@ -26,10 +27,11 @@ const isContainer = (request: { url: string }) => request.url.endsWith("/");
  * only a refresh lists the pod again.
  */
 describe("requests while moving between folders in the gallery", () => {
-  it("lists the pod's containers once, opens a year and a month without listing them again, and lists afresh only on refresh", async () => {
+  it("clears a tile's session refusal on folder change, reuses the cached listings, and lists afresh on refresh", async () => {
     // Items 1..6: odd ones in May 2026, even ones in June 2026.
     const pod = await scenario("populated", 6, (n) => (n % 2 === 0 ? 5 : 4));
-    const library = await buildPodLibrary({ getFetch: () => pod.fetch, getSessionKey: () => WEB_ID, webId: WEB_ID, signal: new AbortController().signal });
+    let fetchPod: typeof fetch = pod.fetch;
+    const library = await buildPodLibrary({ getFetch: () => fetchPod, getSessionKey: () => WEB_ID, webId: WEB_ID, signal: new AbortController().signal });
     const access: PodGalleryAccess = { sessionKey: WEB_ID, open: async () => library };
     const view = renderHook(({ folder }: { folder: PodFolder | null }) => usePodAssets(access, folder), { initialProps: { folder: null as PodFolder | null } });
     const ready = async () => {
@@ -46,11 +48,18 @@ describe("requests while moving between folders in the gallery", () => {
     // The library, the year and its two months.
     expect(containerGetsSince(mark)).toBe(4);
 
+    fetchPod = async () => new Response(null, { status: 401 });
+    const tile = await library.tileLoader.acquire(`${HTTP_POD_ROOT}creative-assets/2026/06/x.png`);
+    expect(tile.ok).toBe(false);
+    expect(library.sessionEnded?.()).toBe(true);
+    fetchPod = pod.fetch;
+
     mark = pod.requests.length;
     view.rerender({ folder: top.folders[0]! });
     const year = await ready();
     expect(year.folders.map((folder) => folder.name)).toEqual(["June", "May"]);
     expect(pod.requests.length).toBe(mark); // a year from the cached listings: no request at all
+    expect(library.sessionEnded?.()).toBe(false);
 
     mark = pod.requests.length;
     view.rerender({ folder: year.folders[1]! });

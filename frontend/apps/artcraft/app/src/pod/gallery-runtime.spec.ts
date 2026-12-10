@@ -145,13 +145,11 @@ describe("a session that has ended is 'sign in again', never 'offline'", () => {
     sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT }, features: { protocol: "solid" } });
     const store = { ...fakeStore(), list: vi.fn(async () => ({ ok: false, error: { kind: "failed" } })) };
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: store });
-    let status = 401;
-    const library = await build(() => (async () => new Response(null, { status })) as typeof fetch);
+    const library = await build(() => async () => new Response(null, { status: 401 }));
     const podFetch = (sdk.createPodClient.mock.calls[0]![0] as { fetch: typeof fetch }).fetch;
     await podFetch("https://alice.example/x");
     await expect(library.source.list({})).resolves.toEqual({ ok: false, error: "sign-in" });
-    library.invalidateListing?.();
-    status = 200;
+    library.resetSessionProblem?.();
     await expect(library.source.list({})).resolves.toEqual({ ok: false, error: "failed" });
   });
 });
