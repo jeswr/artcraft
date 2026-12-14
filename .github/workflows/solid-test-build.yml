@@ -1,0 +1,52 @@
+# AUTHORED-BY Claude Opus 5.5
+# Builds the unofficial ArtCraft Solid test AppImage (Linux x86_64) and publishes it as the
+# pre-release the home page (https://jeswr.github.io/artcraft/) links to. Fork only.
+name: ArtCraft Solid test build
+on:
+  push:
+    branches: [claude/project-thread-53f2m3]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: solid-test-build
+  cancel-in-progress: true
+jobs:
+  appimage:
+    if: github.repository == 'jeswr/artcraft'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      SQLX_OFFLINE: 'true'
+      VITE_ENVIRONMENT_TYPE: production
+      VITE_SOLID_CLIENT_ID: https://jeswr.github.io/artcraft/artcraft-client-id.jsonld
+      TAG: solid-test-2026-12-10
+      ASSET: ArtCraft-Solid-0.42.1-2d38f5b-x86_64.AppImage
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libclang-dev libasound2-dev libxdo-dev libdbus-1-dev build-essential clang file cmake nasm xdg-utils
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          cd apps/artcraft && npm run build
+      - name: Build AppImage
+        working-directory: crates/desktop/artcraft
+        run: npx -y @tauri-apps/cli@2.11.5 build --bundles appimage --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/release/bundle/appimage/*.AppImage "$ASSET"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" "$ASSET" "$ASSET.sha256" --prerelease --target "$GITHUB_SHA" \
+            --title "ArtCraft Solid test build" \
+            --notes "Unofficial test build of ArtCraft with Solid pod support, built from ${GITHUB_SHA::7} (solid/integration plus this workflow). Linux x86_64: download, chmod +x, open. Pod sign-in uses https://jeswr.github.io/artcraft/artcraft-client-id.jsonld. Launch-tested only; no macOS or Windows build. Home page: https://jeswr.github.io/artcraft/"
