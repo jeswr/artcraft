@@ -110,6 +110,14 @@ it("announces an invalid address in text and ties it to the field", () => {
   expect(alert.textContent).toBe(ERROR_TEXT["invalid-issuer"]);
 });
 
+it("says a declined address is not asked about again until a restart, instead of a failure to retry (webview R9-3)", () => {
+  renderBlock({ kind: "error", error: "connect-declined-earlier" });
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toBe(ERROR_TEXT["connect-declined-earlier"]);
+  expect(alert.textContent).toMatch(/You declined/);
+  expect(alert.textContent).not.toMatch(/could not change the window mode|Try again/);
+});
+
 it("explains why the feature is off and offers no form in an ordinary window", () => {
   renderBlock({ kind: "unsupported", reason: "web-locks-missing" });
   expect(screen.getByRole("status").textContent).toMatch(/not available.*Web Locks/);
@@ -147,6 +155,19 @@ it("lets the person cancel the wait for the browser or leave", async () => {
   expect(session.cancel).toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Leave pod mode" }));
   expect(session.leave).toHaveBeenCalledTimes(1);
+});
+
+it("says the sign-in was cancelled as soon as the session leaves the wait, and offers signing in again", () => {
+  const fake = renderBlock({ kind: "signing-in", issuer: "https://login.example", provider: "https://login.example" }, { podWindow: true, canSignInAgain: true });
+  expect(screen.getByRole("status").textContent).toMatch(/Waiting for your browser/);
+  fake.set({ kind: "disconnected", outcome: "cancelled" });
+  const status = screen.getByRole("status").textContent ?? "";
+  expect(status).toMatch(/Sign-in cancelled/);
+  expect(status).not.toMatch(/Waiting/);
+  expect(screen.queryByRole("button", { name: "Cancel sign-in" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+  // Nothing in it reads as a fault of the person's.
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("shows the WebID once connected and leaves", async () => {
@@ -258,7 +279,7 @@ function renderWithMirror(summary: MirrorSummary, overrides: Partial<PodMirrorVi
   return view;
 }
 
-const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
+const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
 const POD_LIBRARY = "https://pod.example/alice/creative-assets/";
 
 it("shows how the copy is going, in words", () => {
@@ -358,7 +379,7 @@ it("forgets the account only after a confirmation, and cancel does nothing", asy
   expect(forget).toHaveBeenCalledTimes(1);
 });
 
-const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, total: 120, saved: 20, pending: 8, failed: 1, skipped: 1 };
+const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, total: 120, queued: 30, saved: 20, pending: 8, failed: 1, skipped: 1 };
 
 it("says what copying the existing library will do before it starts, and starts only on a second click", async () => {
   const user = userEvent.setup();
@@ -414,6 +435,20 @@ it("explains a pause for lack of pod space and offers resume", async () => {
 
 it("offers to copy again after a finished or cancelled run, and renders nothing about it without a controller", () => {
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done" } });
+  expect(screen.getByRole("button", { name: "Copy my existing library again" })).toBeTruthy();
+});
+
+it("says a finished run counts what it copied, and only once nothing it queued is still waiting", () => {
+  renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done", walked: 120, queued: 7, saved: 6, pending: 0, failed: 1, skipped: 0 } });
+  expect(screen.getByTestId("pod-import-state").textContent).toMatch(/^Finished\. Saved 6, not copied 0, not saved 1\./);
+});
+
+it("says nothing needed copying when a finished run queued nothing, instead of reporting it saved nothing (webview R9-2, I7)", () => {
+  renderWithMirror({ ...SUMMARY, import: { ...SUMMARY.import, state: "done", walked: 7, total: 7, queued: 0 } });
+  const text = screen.getByTestId("pod-import-state").textContent ?? "";
+  expect(text).toMatch(/Nothing needed copying/);
+  expect(text).not.toMatch(/Saved 0/);
+  expect(screen.queryByTestId("pod-import-counts")).toBeNull();
   expect(screen.getByRole("button", { name: "Copy my existing library again" })).toBeTruthy();
 });
 

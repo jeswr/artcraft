@@ -19,6 +19,10 @@ export const ERROR_TEXT: Record<PodSessionErrorKind, string> = {
     'Sign-in was stopped because this window could not confirm its network restrictions. Restart ArtCraft and try again.',
   'window-not-clean': 'Sign-in was stopped because this window is not isolated. Restart ArtCraft and try again.',
   'request-failed': 'ArtCraft could not change the window mode. Try again.',
+  'connect-declined-earlier':
+    'You declined pod mode for this address earlier, so ArtCraft will not ask about it again until you quit and reopen ArtCraft.',
+  'connect-limit':
+    'ArtCraft has asked about entering pod mode as many times as it does in one run, so it did not ask again. Quit and reopen ArtCraft to connect.',
   'browser-open-failed': 'ArtCraft could not open your browser.',
   'sign-in-timed-out': 'Sign-in took too long and was stopped. Try again.',
   'sign-in-failed': 'Sign-in did not finish. Check the address and try again.',

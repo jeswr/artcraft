@@ -403,6 +403,76 @@ describe('BoardMirror', () => {
     expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local edit' } } });
   });
 
+  it.each([
+    ['a row that journals the written dateModified', false],
+    ['a row from before that field', true],
+  ])('recognises the untouched copy by its unchanged validator after a crash before the put, for %s (review finding 5)', async (_, legacy) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    await h.mirror.stop();
+    // The journal mark of a write that never reached the pod: its JSON is not the one there, and
+    // the copy's dateModified is not the journalled one, so only the unchanged validator says it
+    // is this board's own.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', {
+      writing: Date.now() - 60 * 60_000,
+      writingJsonHash: await jsonHash('{"never":"written"}'),
+      writtenModifiedAt: legacy ? undefined : 1,
+    });
+    // Copying is paused, so recovery runs and nothing is written after it.
+    h.gate.set('exposed');
+    await (await h.restart()).start();
+    const pod = await h.docs.get(copyId);
+    if (!pod.ok) throw new Error(pod.error.reason);
+    const row = h.journal.rows()[0]!;
+    expect(row.writing).toBeUndefined();
+    expect(row.writtenModifiedAt).toBe(pod.value.description.dateModified?.getTime());
+    // So the copy is still recognised once the record loses its validators.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { version: undefined });
+    h.gate.set(null);
+    h.source.set(board('b1', { name: 'After the crash' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'After the crash' } } });
+  });
+
+  it('journals the dateModified of a write it adopts in recovery, so the copy stays its own once the record loses its validators (review finding 5)', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    const put = h.store.put.bind(h.store);
+    // The put lands but its answer is lost; the window then closes before anything else runs.
+    vi.spyOn(h.store, 'put').mockImplementationOnce(async (input) => {
+      expect((await put(input)).ok).toBe(true);
+      return { ok: false, error: { kind: 'offline', reason: 'storage' } };
+    });
+    h.source.set(board('b1', { name: 'Landed, answer lost' }));
+    await h.settle(DEBOUNCE);
+    await h.mirror.stop();
+    const before = h.journal.rows()[0]!;
+    expect(before.writing).toBeDefined();
+    // Copying is paused, so recovery runs and nothing is written after it.
+    h.gate.set('exposed');
+    await (await h.restart()).start();
+    const landed = await h.docs.get(copyId);
+    if (!landed.ok) throw new Error(landed.error.reason);
+    expect(landed.value.description.name).toBe('Landed, answer lost');
+    const row = h.journal.rows()[0]!;
+    expect(row.writing).toBeUndefined();
+    expect(row.writtenModifiedAt).not.toBe(before.writtenModifiedAt);
+    expect(row.writtenModifiedAt).toBe(landed.value.description.dateModified?.getTime());
+    // Without validators the next put is create-only and meets the copy: the journalled
+    // dateModified is what still recognises it as this board's own.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { version: undefined });
+    h.gate.set(null);
+    h.source.set(board('b1', { name: 'Next edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Next edit' } } });
+  });
+
   it('does not adopt another writer’s description change while recovering an interrupted write', async () => {
     const h = await harness();
     h.source.set(board('b1'));

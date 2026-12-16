@@ -120,6 +120,20 @@ describe('connect', () => {
     expect(t.marker.value).toBeNull();
   });
 
+  it.each([
+    ['refused_origin', 'connect-declined-earlier'],
+    ['too_many_prompts', 'connect-limit'],
+    ['window_failed', 'request-failed'],
+  ] as const)('tells a refusal the app gives without a dialog (%s) from a failure, and forgets what was typed', async (word, error) => {
+    const t = setup();
+    t.podMode.requestEnter = async () => {
+      throw word;
+    };
+    await t.session.connect(ISSUER);
+    expect(t.session.getState()).toEqual({ kind: 'error', error });
+    expect(t.pending.value).toBeNull();
+  });
+
   it('reports request-failed and clears the marker when the app refuses', async () => {
     const t = setup({ answer: 'throws' });
     await t.session.connect(ISSUER);
@@ -474,7 +488,7 @@ describe('sign-in failures', () => {
       return { webId: WEBID };
     };
     const t = await connectThen((x) => x.session.cancel(), { auth });
-    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
     expect(t.auth.calls).toEqual(['login', 'logout', 'dispose']);
     expect(t.wipeStores).toHaveBeenCalledTimes(2);
     expect(t.session.getFetch()).toBeNull();
@@ -482,7 +496,7 @@ describe('sign-in failures', () => {
 
   it('logs out and wipes when the person cancels', async () => {
     const t = await connectThen((x) => x.session.cancel());
-    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
     expect(t.auth.calls).toEqual(['login', 'logout', 'dispose']);
     expect(t.wipeStores).toHaveBeenCalledTimes(2);
   });
@@ -502,7 +516,7 @@ describe('sign-in failures', () => {
     release();
     await started;
     expect(t.createAuth).not.toHaveBeenCalled();
-    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
   });
 
   it('does not begin when the starting wipe is only queued', async () => {
@@ -556,6 +570,152 @@ describe('sign-in failures', () => {
       },
     });
     expect(t.session.getState()).toEqual({ kind: 'error', error: 'sign-in-timed-out' });
+  });
+});
+
+describe('cancel while waiting for the browser', () => {
+  /**
+   * A pod-auth like the one in the webview: its login waits for the provider's callback and does
+   * not settle when the attempt's signal aborts. `callback` delivers the callback later.
+   */
+  function deafAuth() {
+    const auth = fakeAuth();
+    let deliver: (identity: { webId: string | null }) => void = () => undefined;
+    auth.login = (hint) => {
+      auth.calls.push('login');
+      auth.loginHints.push(hint);
+      return new Promise((resolve) => {
+        deliver = resolve;
+      });
+    };
+    return { auth, callback: (webId: string) => deliver({ webId }) };
+  }
+
+  async function waiting() {
+    const { auth, callback } = deafAuth();
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, auth });
+    await t.session.start();
+    let finished = false;
+    const started = t.session.beginSignIn().then(() => {
+      finished = true;
+    });
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    expect(t.session.getState().kind).toBe('signing-in');
+    return { t, started, callback, finished: () => finished };
+  }
+
+  it('takes effect at once, then logs out and wipes without waiting for the browser', async () => {
+    const { t, started, finished } = await waiting();
+    t.session.cancel();
+    // Synchronously: the wait is over and the page says the sign-in was cancelled.
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    expect(t.pending.value).toBeNull();
+    // The login never settles, and the attempt still ends: logged out, disposed, stores wiped.
+    await started;
+    expect(finished()).toBe(true);
+    expect(t.auth.calls).toEqual(['login', 'logout', 'dispose']);
+    expect(t.wipeStores).toHaveBeenCalledTimes(2);
+    expect(t.marker.value).toBeNull();
+    expect(t.session.getFetch()).toBeNull();
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+  });
+
+  it('ignores a callback that arrives after the cancel: no session, no error', async () => {
+    const { t, started, callback } = await waiting();
+    t.session.cancel();
+    await started;
+    const before = t.states.length;
+    callback(WEBID);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(t.states.length).toBe(before);
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    expect(t.states.some((s) => s.kind === 'connected' || s.kind === 'error')).toBe(false);
+    expect(t.session.getFetch()).toBeNull();
+    expect(t.signedIn.value).toBeNull();
+    expect(t.pending.value).toBeNull();
+  });
+
+  it('can sign in again after a cancel, and the rebuilt window connects', async () => {
+    const { t, started, callback } = await waiting();
+    t.session.cancel();
+    await started;
+    expect(t.session.canSignInAgain()).toBe(true);
+    await t.session.signInAgain();
+    expect(t.podMode.log).toContain('sign-in-again');
+    const hint = t.pending.value;
+    expect(hint).not.toBeNull();
+    // The shell rebuilds the window with a fresh grant; the new page reads the same storage.
+    const auth = fakeAuth();
+    const next = createPodSession({
+      config: CONFIG,
+      createAuth: () => auth,
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: ISSUER, fresh: ISSUER }),
+      marker: t.marker,
+      pending: t.pending,
+      signedIn: t.signedIn,
+      selfTest: async () => ({ ok: true }),
+    });
+    await next.start();
+    expect(next.getState().kind).toBe('ready-to-sign-in');
+    const signing = next.beginSignIn();
+    await vi.waitFor(() => expect(auth.calls).toContain('login'));
+    // The cancelled attempt's callback arriving now changes neither window.
+    callback(WEBID);
+    auth.finish(WEBID);
+    await signing;
+    expect(next.getState()).toMatchObject({ kind: 'connected', webId: WEBID });
+    // The old window waits for its rebuild; its late callback connected nothing there.
+    expect(t.session.getState().kind).toBe('connecting');
+    expect(t.states.some((s) => s.kind === 'connected' || s.kind === 'error')).toBe(false);
+    expect(t.session.getFetch()).toBeNull();
+  });
+
+  it("wipes even when the waiting pod-auth's logout never answers", async () => {
+    const { t, started } = await waiting();
+    t.auth.logout = () => {
+      t.auth.calls.push('logout');
+      return new Promise<void>(() => undefined);
+    };
+    vi.useFakeTimers();
+    try {
+      t.session.cancel();
+      expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.auth.calls).toEqual(['login', 'logout']);
+      expect(t.wipeStores).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await started;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.auth.calls).toEqual(['login', 'logout', 'dispose']);
+    expect(t.wipeStores).toHaveBeenCalledTimes(2);
+    // Wiped, so nothing is left for the next window to delete, and the answer is unchanged.
+    expect(t.marker.value).toBeNull();
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+  });
+
+  it("hands the sign-in's pod-auth the attempt's cancellation, and a restore's none", async () => {
+    const { t, started } = await waiting();
+    const options = t.createAuth.mock.calls[0]?.[0] as { signal?: AbortSignal } | undefined;
+    expect(options?.signal?.aborted).toBe(false);
+    t.session.cancel();
+    expect(options?.signal?.aborted).toBe(true);
+    await started;
+    const restored = setup({ podWindow: true, issuer: ISSUER });
+    await restored.session.start();
+    expect(restored.createAuth).toHaveBeenCalled();
+    expect((restored.createAuth.mock.calls[0]?.[0] as { signal?: AbortSignal }).signal).toBeUndefined();
+  });
+
+  it('a leave during the wait is not replaced by the cancelled answer', async () => {
+    const { t, started } = await waiting();
+    const leaving = t.session.leave();
+    await started;
+    await leaving;
+    expect(t.states.some((s) => s.kind === 'disconnected' && s.outcome === 'cancelled')).toBe(false);
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'disconnected' });
   });
 });
 
@@ -1218,7 +1378,7 @@ describe('the click that opens the browser', () => {
     t.auth.fail(new Error('aborted'));
     await started;
     expect(opened()).toBe(false);
-    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
     expect(t.pending.value).toBeNull();
   });
 

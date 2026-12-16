@@ -155,6 +155,14 @@ export interface ImportRun {
   startedAt?: number;
   finishedAt?: number;
   pausedBy?: 'quota';
+  /**
+   * Items this run queued as live work: ones newer than the connect baseline, which stay the live
+   * queue's (a pause or cancel of the run does not hold or drop them) but are still what the run
+   * did, so it counts them and is not finished until they have settled.
+   */
+  live?: string[];
+  /** How many items this run queued for copying (its own and live ones); 0 when none needed it. */
+  queued?: number;
 }
 
 /** What the walk and the verification pass remember per (WebID, hosted user). */
