@@ -8,3 +8,6 @@ export * from './lib/boards.js';
 export * from './lib/board-content.js';
 export * from './lib/board-journal.js';
 export * from './lib/board-mirror.js';
+export * from './lib/board-pod-ref.js';
+export * from './lib/board-restore-content.js';
+export * from './lib/board-restore.js';

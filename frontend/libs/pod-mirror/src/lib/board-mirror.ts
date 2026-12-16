@@ -908,6 +908,16 @@ function ownerOf(board: BoardSnapshot, ownerId: string): 'none' | 'other' | null
  */
 export async function withCopyLock<T>(copyId: string, run: () => Promise<T>): Promise<T> {
   const locks = (globalThis as { navigator?: { locks?: { request(name: string, cb: () => Promise<T>): Promise<T> } } }).navigator?.locks;
-  if (!locks) return run();
-  return locks.request(`artcraft-board-copy:${copyId}`, run);
+  if (locks) return locks.request(`artcraft-board-copy:${copyId}`, run);
+  // Without Web Locks, still one at a time within this window (two restores of one board at once).
+  const previous = localLocks.get(copyId) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const settled = result.then(() => undefined, () => undefined);
+  localLocks.set(copyId, settled);
+  void settled.then(() => {
+    if (localLocks.get(copyId) === settled) localLocks.delete(copyId);
+  });
+  return result;
 }
+
+const localLocks = new Map<string, Promise<void>>();

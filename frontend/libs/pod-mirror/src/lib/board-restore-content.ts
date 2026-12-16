@@ -100,6 +100,19 @@ export function validatedName(board: ValidatedPodBoard): string {
   return contentOf(board).name;
 }
 
+/** The distinct pod assets the board's pictures and videos name, with the kind each is used as. */
+export function validatedAssets(board: ValidatedPodBoard): { asset: string; kind: 'image' | 'video' }[] {
+  const content = contentOf(board);
+  const out = new Map<string, 'image' | 'video'>();
+  const entries = [...Object.values(content.items), ...Object.values(content.canvas?.nodes ?? {})];
+  for (const entry of entries) {
+    const pod = entry['pod'] as PodMediaRef | undefined;
+    const kind = entry['kind'];
+    if (pod && 'asset' in pod && (kind === 'image' || kind === 'video') && !out.has(`${kind}:${pod.asset}`)) out.set(`${kind}:${pod.asset}`, kind);
+  }
+  return [...out].map(([key, kind]) => ({ asset: key.slice(kind.length + 1), kind }));
+}
+
 function contentOf(board: ValidatedPodBoard): ValidatedContent {
   const content = validated.get(board);
   if (!content) throw new TypeError('not a validated pod board');
