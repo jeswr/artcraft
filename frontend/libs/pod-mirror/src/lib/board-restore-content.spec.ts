@@ -171,6 +171,19 @@ describe('parsePodBoardContent rejects the whole board', () => {
     ['a parent cycle', (c) => { c.canvas.nodes.g.parentId = 'n1'; }],
     ['a parent that does not exist', (c) => { c.canvas.nodes.tx.parentId = 'ghost'; }],
     ['a rootOrder id with no node', (c) => { c.canvas.rootOrder.push('ghost'); }],
+    // Characters ArtCraft never writes (review finding 11).
+    ['a NUL in a text note', (c) => { c.board.items.t.text = 'a\u0000b'; }],
+    ['an escape in a canvas text', (c) => { c.canvas.nodes.tx.text = '\u001b[31m'; }],
+    ['a control in a caption', (c) => { c.board.items.a.caption = 'x\u0007'; }],
+    ['a right-to-left override in a board name', (c) => { c.board.name = '\u202Egnp.tac'; }],
+    ['an isolate in a section name', (c) => { c.board.sections[0].name = 'a\u2066b\u2069'; }],
+    ['an override in a tag', (c) => { c.board.items.t.tags = ['\u202Ewarm']; }],
+    ['an override in a link title', (c) => { c.board.items.l.title = '\u202Egro.elpmaxe//:sptth'; }],
+    ['a newline in a board name', (c) => { c.board.name = 'two\nlines'; }],
+    ['a C1 control in a tag', (c) => { c.board.items.t.tags = ['a\u0085b']; }],
+    ['a link address with surrounding space', (c) => { c.board.items.l.url = ' https://example.org/ '; }],
+    ['a link address with a tab', (c) => { c.board.items.l.url = 'https://exa\tmple.org/'; }],
+    ['a link address with a newline', (c) => { c.board.items.l.url = 'https://example.org/a\nb'; }],
     // Shapes ArtCraft never writes (review findings 2 and 6): the canvas must be one tree.
     ['a child that is also a root', (c) => { c.canvas.nodes.tx.parentId = null; c.canvas.rootOrder.push('tx'); }],
     ['a child listed by two containers', (c) => { c.canvas.nodes.card.childIds.push('tx'); }],
@@ -255,6 +268,16 @@ describe('parsePodBoardContent rejects the whole board', () => {
     expect(parse(content, description).ok).toBe(true);
     c.canvas.gridSpacing = 512;
     c.canvas.viewport.zoom = 8;
+    expect(parse(content, description).ok).toBe(true);
+  });
+
+  it('accepts the text people write: lines, tabs, right-to-left words and marks in notes', async () => {
+    const { content, description } = await written();
+    const c = content as Record<string, any>;
+    c.board.items.t.text = 'first line\r\nsecond\tcolumn \u05E9\u05DC\u05D5\u05DD \u2067\u0645\u0631\u062D\u0628\u0627\u2069 \u200F';
+    c.board.items.a.caption = 'caption\nwith a line';
+    c.board.items.t.tags = ['\u05E9\u05DC\u05D5\u05DD', 'caf\u00E9'];
+    c.board.sections[0].name = 'Palette \u200E\u05D0';
     expect(parse(content, description).ok).toBe(true);
   });
 

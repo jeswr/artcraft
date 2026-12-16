@@ -72,6 +72,17 @@ export const BOARDS_ON_POD_TEXT = {
   },
 } as const;
 
+/**
+ * A board name from the pod as the dialog shows it, inside its own sentences and button names: without
+ * control characters or bidirectional embeddings, overrides and isolates, which could reorder the
+ * words around it (review finding 11). The list's names come from the board's description, which no
+ * check has read; a restored board's name has passed the restore checks, which refuse these.
+ */
+export function plainName(name: string): string {
+  const plain = name.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '');
+  return plain.trim() === '' ? 'Untitled board' : plain;
+}
+
 const media = (n: number) => (n === 0 ? 'No pictures or videos' : n === 1 ? '1 picture or video on your pod' : `${n} pictures and videos on your pod`);
 
 /** The sentence for a restore that did not happen. Nothing was changed in any of these cases. */
@@ -95,7 +106,7 @@ export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavaila
 /** The lines that say what came back, in the order the design gives; only those that apply. */
 export function restoredText(result: Extract<RestoreResult, { outcome: 'restored' }>): string[] {
   const { report } = result;
-  const lines = [`“${result.name}” is back on this computer.`];
+  const lines = [`“${plainName(result.name)}” is back on this computer.`];
   if (report.texts + report.links + report.colours > 0) {
     lines.push(`${report.texts} text notes, ${report.links} links and ${report.colours} colours came back.`);
   }
@@ -205,7 +216,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
   }, [onClose]);
 
   const bringBack = async (row: PodBoardRow) => {
-    setOutcome({ kind: 'working', name: row.name });
+    setOutcome({ kind: 'working', name: plainName(row.name) });
     const result = await view.restore(row.handle, life.current.signal).catch((): BoardRestoreUnavailable => ({ ok: false, reason: 'code' }));
     if (life.current.signal.aborted) return;
     if (!result.ok) {
@@ -216,7 +227,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
     setOutcome(
       result.outcome === 'restored'
         ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
-        : { kind: 'done', lines: [`“${result.name}” is already on this computer.`], boardId: result.boardId },
+        : { kind: 'done', lines: [`“${plainName(result.name)}” is already on this computer.`], boardId: result.boardId },
     );
   };
 
@@ -312,7 +323,7 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
   onBringBack(): void;
   onOpen(boardId: string): void;
 }) {
-  const name = row.name.trim() === '' ? 'Untitled board' : row.name;
+  const name = plainName(row.name);
   return (
     <li className="rounded-lg border border-ui-divider p-2">
       <p className="font-medium break-words">{name}</p>

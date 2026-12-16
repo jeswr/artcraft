@@ -63,6 +63,17 @@ const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
  * would be dropped and then written away. ArtCraft's ids are UUIDs and never these.
  */
 const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Characters ArtCraft never writes (review finding 11). Multi-line text (notes, captions, link
+ * descriptions) keeps tab, line feed and carriage return and may hold bidirectional controls, which
+ * right-to-left writing can need; it is shown in its own block, so a control cannot reorder the app's
+ * words. A one-line field (board, section and tag names, link titles, addresses) comes from a text box
+ * or a page title and is placed inside the app's own sentences, so it may hold no control character
+ * (C0, DEL or C1) and no bidirectional embedding, override or isolate.
+ */
+const MULTI_LINE_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const ONE_LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
 /** What the app writes: the colour picker and palette write `#RRGGBB`, the canvas defaults `#FFFFFF`. */
 const COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -179,10 +190,18 @@ function keys(value: Record<string, unknown>, required: readonly string[], optio
 class Checker {
   readonly strings: string[] = [];
 
+  /** Multi-line text: notes, captions, link descriptions. */
   text(value: unknown, max: number): string {
-    if (typeof value !== 'string' || value.length > max) fail();
+    if (typeof value !== 'string' || value.length > max || MULTI_LINE_CONTROL.test(value)) fail();
     this.strings.push(value);
     return value;
+  }
+
+  /** A one-line field: names, tags, link titles. */
+  line(value: unknown, max: number): string {
+    const text = this.text(value, max);
+    if (ONE_LINE_CONTROL.test(text)) fail();
+    return text;
   }
 
   id(value: unknown): string {
@@ -202,7 +221,9 @@ class Checker {
   }
 
   url(value: unknown): string {
-    const text = this.text(value, RESTORE_LIMITS.url);
+    // ArtCraft stores a pasted address trimmed, as typed: no surrounding space and no control.
+    const text = this.line(value, RESTORE_LIMITS.url);
+    if (text.trim() !== text) fail();
     let url: URL;
     try {
       url = new URL(text);
@@ -270,14 +291,14 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
   }
   const board = record(content['board']);
   keys(board, ['name', 'sections', 'itemOrder', 'items']);
-  const name = c.text(board['name'], RESTORE_LIMITS.name);
+  const name = c.line(board['name'], RESTORE_LIMITS.name);
 
   const rawSections = board['sections'];
   if (!Array.isArray(rawSections) || rawSections.length > RESTORE_LIMITS.sections) fail();
   const sections = rawSections.map((value) => {
     const s = record(value);
     keys(s, ['id', 'name'], ['collapsed']);
-    return { id: c.id(s['id']), name: c.text(s['name'], RESTORE_LIMITS.sectionName), ...(s['collapsed'] !== undefined ? { collapsed: c.boolean(s['collapsed']) } : {}) };
+    return { id: c.id(s['id']), name: c.line(s['name'], RESTORE_LIMITS.sectionName), ...(s['collapsed'] !== undefined ? { collapsed: c.boolean(s['collapsed']) } : {}) };
   });
   const sectionIds = new Set(sections.map((s) => s.id));
   if (sectionIds.size !== sections.length) fail();
@@ -302,7 +323,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
       kind,
       sectionId,
       createdAt: c.number(item['createdAt'], 'createdAt'),
-      tags: tags.map((t) => c.text(t, RESTORE_LIMITS.tag)),
+      tags: tags.map((t) => c.line(t, RESTORE_LIMITS.tag)),
       aspect: c.number(item['aspect'], 'aspect'),
       rating: c.number(item['rating'], 'rating'),
     };
@@ -319,7 +340,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
         break;
       case 'link':
         out['url'] = c.url(item['url']);
-        out['title'] = c.text(item['title'], RESTORE_LIMITS.linkTitle);
+        out['title'] = c.line(item['title'], RESTORE_LIMITS.linkTitle);
         out['description'] = c.text(item['description'], RESTORE_LIMITS.linkDescription);
         out['image'] = item['image'] === null ? null : c.url(item['image']);
         break;

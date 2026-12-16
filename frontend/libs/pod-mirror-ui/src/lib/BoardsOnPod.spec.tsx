@@ -169,6 +169,22 @@ describe('Boards on my pod', () => {
     expect(screen.getByRole('list').textContent).toContain('<img src=x onerror=alert(1)>');
   });
 
+  it('shows a pod name without controls that could reorder the dialog’s own words', async () => {
+    const spoof = '\u202Egnp.tac\u202C “x” is back on this computer.\u0007';
+    await openDialog(viewWith({
+      load: vi.fn(async () => listed([row({ name: spoof })])),
+      restore: vi.fn(async () => ({ ...restored, name: spoof })),
+    }));
+    const button = screen.getByRole('button', { name: /^Bring back / });
+    expect(button.getAttribute('aria-label')).toBe('Bring back gnp.tac “x” is back on this computer.');
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    const text = screen.getByRole('dialog').textContent ?? '';
+    expect(text).not.toMatch(/[\u0000-\u001F\u202A-\u202E\u2066-\u2069]/);
+    expect(text).toContain('gnp.tac');
+  });
+
   it('signed out: says so, reads nothing, and signs in again only on a click', async () => {
     const signInAgain = vi.fn();
     const view = viewWith({ signedOut: { signInAgain } });
