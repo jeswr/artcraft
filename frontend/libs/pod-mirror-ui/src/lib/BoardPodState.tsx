@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { CloudAlertIcon, CloudCheckIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
 import { type BoardCopyState, type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, canvasEntries, type PauseReason, partitionBoardMedia } from '@storyteller/pod-mirror';
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
 import { type PodMirrorView, usePodMirrorSummary, usePodMirrorView } from './view.js';
 
@@ -142,6 +142,8 @@ export function BoardPodState({ items, canvas, boardId }: {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const boards = view && !view.unavailable ? view.boards : undefined;
+  // The line's own button: where focus goes when the action button it had is removed.
+  const lineButton = useRef<HTMLButtonElement>(null);
   const nodes = useMemo(() => canvasEntries(canvas), [canvas]);
   // A value snapshot of the states these items have, so the line follows the mirror without
   // re-planning on unrelated changes.
@@ -185,9 +187,9 @@ export function BoardPodState({ items, canvas, boardId }: {
   const Icon = problem ? CloudAlertIcon : complete ? CloudCheckIcon : CloudIcon;
   return (
     <span className="flex items-center gap-1">
-      <Explained short={short} label={label} Icon={Icon} />
+      <Explained short={short} label={label} Icon={Icon} buttonRef={lineButton} />
       {boards && boardId && (
-        <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} />
+        <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} lineButton={lineButton} />
       )}
     </span>
   );
@@ -249,11 +251,28 @@ export function BoardDeleteConflicts() {
   );
 }
 
-function BoardAction({ action, boards, boardId }: {
+function BoardAction({ action, boards, boardId, lineButton }: {
   action: BoardCopyAction;
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
+  lineButton?: RefObject<HTMLButtonElement | null>;
 }) {
+  // When the action button goes away (the copier took the action up) while it had focus, focus
+  // moves to the line's own button rather than falling to the page; otherwise it is left alone.
+  // React detaches the ref before it removes the element, so focus can still be read there.
+  const refocus = useRef(false);
+  const actionButton = useRef<HTMLButtonElement | null>(null);
+  const trackAction = useCallback((node: HTMLButtonElement | null) => {
+    const previous = actionButton.current;
+    actionButton.current = node;
+    if (node === null && previous !== null && previous.ownerDocument.activeElement === previous) refocus.current = true;
+  }, []);
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    const target = lineButton?.current;
+    if (target?.isConnected && target.ownerDocument.activeElement !== target) target.focus();
+  });
   // `settled`: the state the requested check ended in, once the board leaves the copier's pass.
   const [recheck, setRecheck] = useState<{ settled?: string }>();
   const [error, setError] = useState<AttemptError>();
@@ -290,6 +309,7 @@ function BoardAction({ action, boards, boardId }: {
     <>
       {offered && (
         <button
+          ref={trackAction}
           type="button"
           data-testid="board-pod-action"
           onClick={run}
@@ -336,7 +356,7 @@ function copyStateKey(state: BoardCopyState | undefined): string {
 
 const MEDIA_KINDS = new Set(['image', 'video']);
 
-function Explained({ short, label, Icon }: { short: string; label: string; Icon: LucideIcon }) {
+function Explained({ short, label, Icon, buttonRef }: { short: string; label: string; Icon: LucideIcon; buttonRef?: RefObject<HTMLButtonElement | null> }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const wrapper = useRef<HTMLSpanElement>(null);
@@ -363,6 +383,7 @@ function Explained({ short, label, Icon }: { short: string; label: string; Icon:
       }}
     >
       <button
+        ref={buttonRef}
         type="button"
         data-testid="board-pod-state"
         aria-describedby={id}

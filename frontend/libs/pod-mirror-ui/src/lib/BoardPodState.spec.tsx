@@ -409,6 +409,52 @@ describe('BoardPodState with the board copier', () => {
     expect(region.textContent).toBe('');
   });
 
+  it.each([['conflict', 'Replace pod copy'], ['store', 'Retry']] as const)(
+    'moves focus to the line when %s action goes away while it has focus (webview R9-4)',
+    async (reason, name) => {
+      const fake = fakeView({});
+      const boards = fakeBoards({ kind: 'failed', reason });
+      const retry = vi.fn().mockImplementation(async () => {
+        boards.set({ kind: 'waiting', attempts: 0 });
+        return 'rechecking';
+      });
+      fake.view.boards = { ...boards.view, retry };
+      render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+      const action = screen.getByRole('button', { name });
+      action.focus();
+      await act(async () => { fireEvent.click(action); });
+      expect(screen.queryByTestId('board-pod-action')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByTestId('board-pod-state'));
+    },
+  );
+
+  it('leaves focus where it is when the action goes away without having it', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = boards.view;
+    render(
+      <>
+        <input aria-label="elsewhere" />
+        <PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>
+      </>,
+    );
+    const elsewhere = screen.getByRole('textbox', { name: 'elsewhere' });
+    elsewhere.focus();
+    act(() => boards.set({ kind: 'saving' }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('keeps focus on the action when it only changes from Replace to Retry', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = boards.view;
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    screen.getByRole('button', { name: 'Replace pod copy' }).focus();
+    act(() => boards.set({ kind: 'failed', reason: 'store' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' }));
+  });
+
   it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
     const fake = fakeView({});
     const confirmDelete = vi.fn();
