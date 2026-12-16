@@ -165,6 +165,13 @@ progress counter `walked` is where the walk has been, by position, and survives 
 catch-up passes and restarts. An item the pod check queued to be copied again no longer belongs to
 the run.
 
+An item newer than the connect baseline that the walk meets before the live walk does is queued as
+live work (pause and cancel of the run never hold or drop it), but the run remembers it
+(`ImportRun.live`) and counts it: the status's saved / waiting / not saved / not copied cover the
+import items plus these, and the run is not `done` while any of them is still `pending`. `queued`
+says how many items this run queued at all; a finished run with `queued: 0` found every item
+already in the copy, and Settings says nothing needed copying rather than "Saved 0" (webview R9-2).
+
 If another window upgrades the journal's database, this window's connection is closed and the
 mirror pauses as `journal-closed` (reload needed): nothing is copied or removed without a record.
 

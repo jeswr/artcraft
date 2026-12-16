@@ -271,7 +271,7 @@ function renderWithMirror(summary: MirrorSummary, overrides: Partial<PodMirrorVi
   return view;
 }
 
-const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
+const SUMMARY: MirrorSummary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 4, pending: 2, failed: 1, skipped: 3, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
 const POD_LIBRARY = "https://pod.example/alice/creative-assets/";
 
 it("shows how the copy is going, in words", () => {
@@ -371,7 +371,7 @@ it("forgets the account only after a confirmation, and cancel does nothing", asy
   expect(forget).toHaveBeenCalledTimes(1);
 });
 
-const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, total: 120, saved: 20, pending: 8, failed: 1, skipped: 1 };
+const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, total: 120, queued: 30, saved: 20, pending: 8, failed: 1, skipped: 1 };
 
 it("says what copying the existing library will do before it starts, and starts only on a second click", async () => {
   const user = userEvent.setup();
@@ -427,6 +427,20 @@ it("explains a pause for lack of pod space and offers resume", async () => {
 
 it("offers to copy again after a finished or cancelled run, and renders nothing about it without a controller", () => {
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done" } });
+  expect(screen.getByRole("button", { name: "Copy my existing library again" })).toBeTruthy();
+});
+
+it("says a finished run counts what it copied, and only once nothing it queued is still waiting", () => {
+  renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done", walked: 120, queued: 7, saved: 6, pending: 0, failed: 1, skipped: 0 } });
+  expect(screen.getByTestId("pod-import-state").textContent).toMatch(/^Finished\. Saved 6, not copied 0, not saved 1\./);
+});
+
+it("says nothing needed copying when a finished run queued nothing, instead of reporting it saved nothing (webview R9-2, I7)", () => {
+  renderWithMirror({ ...SUMMARY, import: { ...SUMMARY.import, state: "done", walked: 7, total: 7, queued: 0 } });
+  const text = screen.getByTestId("pod-import-state").textContent ?? "";
+  expect(text).toMatch(/Nothing needed copying/);
+  expect(text).not.toMatch(/Saved 0/);
+  expect(screen.queryByTestId("pod-import-counts")).toBeNull();
   expect(screen.getByRole("button", { name: "Copy my existing library again" })).toBeTruthy();
 });
 
