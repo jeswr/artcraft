@@ -455,6 +455,27 @@ describe('BoardPodState with the board copier', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' }));
   });
 
+  it.each([
+    ['saved', { kind: 'saved' }],
+    ['a conflict', { kind: 'failed', reason: 'conflict' }],
+    ['refused', { kind: 'refused', reason: 'hosted-url' }],
+  ] as const)('does not say the pod was checked when a recheck settles %s, which the copier can reach without a pod request (review finding 3)', async (_, outcome) => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    // As in the two-window case: the copier settles at once from its record, reading nothing from the pod.
+    const retry = vi.fn().mockImplementation(async () => {
+      boards.set({ kind: 'waiting', attempts: 0 });
+      return 'rechecking';
+    });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    act(() => boards.set(outcome as BoardCopyState));
+    const text = screen.getByRole('status').textContent ?? '';
+    expect(text).not.toBe('');
+    expect(text).not.toMatch(/checked/i);
+  });
+
   it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
     const fake = fakeView({});
     const confirmDelete = vi.fn();

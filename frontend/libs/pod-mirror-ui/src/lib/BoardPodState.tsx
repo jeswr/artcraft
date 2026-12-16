@@ -324,14 +324,18 @@ function BoardAction({ action, boards, boardId, lineButton }: {
   );
 }
 
-/** What a requested check of the pod copy says: requested while it runs, then what it found. */
+/**
+ * What a requested check of the pod copy says: requested while it runs, then the state it settled
+ * in. Worded by that state alone: the copier can settle without a pod request (its record already
+ * matches, another window wrote the copy, the board is refused), so it never says the pod was read.
+ */
 function recheckText(state: BoardCopyState | undefined, settled: string | undefined): string {
   if (!settled || !state) return 'ArtCraft requested another check of the pod copy.';
-  if (state.kind === 'saved') return 'ArtCraft checked the pod copy again and saved this board to your pod.';
+  if (state.kind === 'saved') return 'ArtCraft has saved this board to your pod.';
   if (state.kind === 'failed' && state.reason === 'conflict') {
-    return 'ArtCraft checked the pod copy again, and it still differs from what ArtCraft last wrote. Check it, then choose “Replace pod copy” again.';
+    return 'The pod copy still differs from what ArtCraft last wrote. Check it, then choose “Replace pod copy” again.';
   }
-  return `ArtCraft checked the pod copy again. ${describeBoardCopy(state, null).sentence}`;
+  return describeBoardCopy(state, null).sentence;
 }
 
 /**
