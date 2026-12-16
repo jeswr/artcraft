@@ -1,0 +1,242 @@
+// AUTHORED-BY Claude Opus 5.5
+import { describe, expect, it } from 'vitest';
+import { type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot } from './board-content.js';
+import { canonicalJson } from './board-pod-ref.js';
+import { pairedHostedTokens, parsePodBoardContent, toLocalBoard, type ValidatedPodBoard } from './board-restore-content.js';
+import type { JournalRecord } from './journal.js';
+import type { ItemState } from './types.js';
+
+const ROOT = 'https://pod.example/alice/';
+const DOC = (name: string) => `${ROOT}creative-assets/2026/12/${name}`;
+const PLACEHOLDER = 'data:image/svg+xml,placeholder';
+const STATES: Record<string, ItemState> = {
+  m_a: { kind: 'saved', descriptionUrl: DOC('a'), thumbnail: 'none' },
+  m_b: { kind: 'saved', descriptionUrl: DOC('b'), thumbnail: 'none' },
+  m_pending: { kind: 'pending', attempts: 0 },
+  m_failed: { kind: 'failed', reason: 'store', attempts: 3 },
+  m_skipped: { kind: 'skipped', reason: 'too-large' },
+  m_deleted: { kind: 'skipped', reason: 'hosted-deleted' },
+  m_bad: { kind: 'saved', descriptionUrl: 'https://elsewhere.example/x/a', thumbnail: 'none' },
+};
+const stateOf = (token: string) => STATES[token];
+const nothing = () => undefined;
+
+const base = (id: string, createdAt: number) => ({ id, sectionId: null, createdAt, tags: ['warm', 'dusk'], aspect: 1, rating: 3 });
+const picture = (id: string, mediaId: string | null, n: number) => ({ ...base(id, n), kind: 'image', mediaId, src: 'https://cdn-2.fakeyou.com/x.png', naturalW: 640, naturalH: 480, caption: 'dusk light' });
+const node = (id: string, extra: Record<string, unknown> & { kind: string }) => ({ id, parentId: null, x: 10, y: -20, width: 100, height: 80, rotation: 15, zIndex: 1, ...extra });
+
+function fixture(): [BoardSnapshot, CanvasSnapshot] {
+  const items: Record<string, Record<string, unknown> & { id: string; kind: string }> = {
+    a: picture('a', 'm_a', 1),
+    a2: picture('a2', 'm_a', 2),
+    v: { ...base('v', 3), kind: 'video', mediaId: 'm_b', src: 'blob:x', naturalW: 1920, naturalH: 1080 },
+    p: picture('p', 'm_pending', 4),
+    f: picture('f', 'm_failed', 5),
+    q: picture('q', 'm_unknown', 6),
+    s: picture('s', 'm_skipped', 7),
+    d: picture('d', 'm_deleted', 8),
+    u: picture('u', null, 9),
+    x: picture('x', 'm_bad', 10),
+    t: { ...base('t', 11), kind: 'text', text: 'Warm evening light <b>bold</b>' },
+    l: { ...base('l', 12), kind: 'link', url: 'https://example.org/ref?a=1', title: 'Ref', description: 'A reference', image: 'https://example.org/i.png' },
+    l2: { ...base('l2', 13), kind: 'link', url: 'http://example.org/', title: '', description: '', image: null },
+    c: { ...base('c', 14), kind: 'color', color: '#6384F4', sectionId: 's1' },
+  };
+  const board: BoardSnapshot = { id: 'b1', name: 'Colour studies', ownerId: 'u1', itemOrder: Object.keys(items), items, sections: [{ id: 's1', name: 'Palette', collapsed: true }, { id: 's2', name: 'Refs' }] };
+  const canvas: CanvasSnapshot = {
+    nodes: {
+      g: node('g', { kind: 'group', childIds: ['n1', 'tx'] }),
+      n1: node('n1', { kind: 'image', parentId: 'g', mediaId: 'm_a', src: '', naturalW: 1, naturalH: 1 }),
+      tx: node('tx', { kind: 'text', parentId: 'g', text: 'note', fontSize: 24, color: '#FFFFFF' }),
+      card: node('card', { kind: 'card', childIds: ['vn'], padding: 12, backgroundColor: '#FFF' }),
+      vn: node('vn', { kind: 'video', parentId: 'card', mediaId: 'm_pending', src: '', naturalW: 1, naturalH: 1, muted: true, loop: false, autoplay: true }),
+    },
+    rootOrder: ['g', 'card'],
+    viewport: { zoom: 1.5, pan: { x: -3, y: 4 } },
+    canvasSize: { width: 800, height: 600 },
+    gridSpacing: 32,
+    snapEnabled: true,
+  };
+  return [board, canvas];
+}
+
+async function written(board = fixture()[0], canvas: CanvasSnapshot | null = fixture()[1], copyId: string | undefined = 'copy-0001') {
+  const built = await buildPodBoardContent(board, canvas, stateOf, ROOT, copyId);
+  if (!built.ok) throw new Error('refused');
+  return { built, content: JSON.parse(built.json) as Record<string, unknown>, description: { schemaVersion: 'artcraft-mood-board/1', name: built.name, hasPart: built.hasPart } };
+}
+
+function parse(content: unknown, description: { schemaVersion?: string; name?: string; hasPart?: string[] }) {
+  return parsePodBoardContent(content, description, ROOT);
+}
+
+function valid(result: ReturnType<typeof parse>): ValidatedPodBoard {
+  if (!result.ok) throw new Error(result.reason);
+  return result.board;
+}
+
+describe('round trip', () => {
+  it('builds, parses, restores and builds again to the same JSON and members with no asset mirror', async () => {
+    const { built, content, description } = await written();
+    const local = toLocalBoard(valid(parse(content, description)), { boardId: 'local', ownerId: 'u1', placeholderSrc: PLACEHOLDER, hosted: nothing });
+    const again = await buildPodBoardContent({ ...local.board }, local.canvas, nothing, ROOT, 'copy-0001');
+    if (!again.ok) throw new Error('refused');
+    expect(canonicalJson(JSON.parse(again.json))).toBe(canonicalJson(content));
+    expect([...again.hasPart].sort()).toEqual([...built.hasPart].sort());
+    expect(again.hash).toBe(built.hash);
+  });
+
+  it('keeps every pod reference, makes placeholders without a hosted twin and inert links', async () => {
+    const { content, description } = await written();
+    const local = toLocalBoard(valid(parse(content, description)), { boardId: 'local', ownerId: 'u1', placeholderSrc: PLACEHOLDER, hosted: nothing });
+    const items = local.board.items;
+    expect(items['a']).toMatchObject({ mediaId: null, src: PLACEHOLDER, podRef: { asset: `${DOC('a')}#it` } });
+    expect(items['u']).toMatchObject({ podRef: { status: 'not-copied', reason: 'not-uploaded' } });
+    expect(items['l']).toMatchObject({ inert: true, url: 'https://example.org/ref?a=1' });
+    expect(local.canvas?.nodes['n1']).toMatchObject({ mediaId: null, src: PLACEHOLDER, podRef: { asset: `${DOC('a')}#it` } });
+    expect(JSON.stringify(local)).not.toMatch(/m_a|m_b|cdn-2|blob:/);
+    // a, a2 and n1 are one picture; v; the rest are never-saved slots.
+    expect(local.report).toMatchObject({ texts: 1, links: 2, colours: 1, fromLibrary: 0, placeholders: 2 });
+    expect(local.report.media).toBe(local.report.placeholders + local.report.neverSaved);
+  });
+
+  it('uses a hosted twin only for the asset it pairs with', async () => {
+    const { content, description } = await written();
+    const local = toLocalBoard(valid(parse(content, description)), {
+      boardId: 'local', ownerId: 'u1', placeholderSrc: PLACEHOLDER,
+      hosted: (asset, kind) => (asset === `${DOC('a')}#it` && kind === 'image' ? { token: 'm_twin', url: 'https://cdn.example/a.png' } : undefined),
+    });
+    expect(local.board.items['a']).toMatchObject({ mediaId: 'm_twin', src: 'https://cdn.example/a.png', podRef: { asset: `${DOC('a')}#it` } });
+    expect(local.board.items['v']).toMatchObject({ mediaId: null });
+    expect(local.report.fromLibrary).toBe(1);
+  });
+});
+
+describe('parsePodBoardContent rejects the whole board', () => {
+  type Mutate = (content: Record<string, any>) => void;
+  const cases: [string, Mutate][] = [
+    ['an unknown top-level key', (c) => { c.extra = 1; }],
+    ['a malformed copy id', (c) => { c.copyId = 'x'; }],
+    ['an unknown item key', (c) => { c.board.items.t.onclick = 'x'; }],
+    ['a missing item key', (c) => { delete c.board.items.t.rating; }],
+    ['an unknown node key', (c) => { c.canvas.nodes.tx.html = '<b>'; }],
+    ['an unknown kind', (c) => { c.board.items.t.kind = 'embed'; }],
+    ['an unknown pod shape', (c) => { c.board.items.u.pod = { status: 'saved' }; }],
+    ['a javascript: link', (c) => { c.board.items.l.url = 'javascript:alert(1)'; }],
+    ['a data: link image', (c) => { c.board.items.l.image = 'data:image/png;base64,AAAA'; }],
+    ['a credentialed link', (c) => { c.board.items.l.url = 'https://user:pw@example.org/'; }],
+    ['an over-long link', (c) => { c.board.items.l.url = `https://example.org/${'a'.repeat(2048)}`; }],
+    ['a url() colour', (c) => { c.board.items.c.color = 'url(https://example.org/x)'; }],
+    ['a named colour', (c) => { c.board.items.c.color = 'red'; }],
+    ['a card colour with url()', (c) => { c.canvas.nodes.card.backgroundColor = 'url(x)'; }],
+    ['an asset outside the root', (c) => { c.board.items.u.pod = { asset: 'https://evil.example/a#it' }; }],
+    ['an asset without #it', (c) => { c.board.items.u.pod = { asset: DOC('z') }; }],
+    ['an asset with a query', (c) => { c.board.items.u.pod = { asset: `${DOC('z')}?q=1#it` }; }],
+    ['an item missing from itemOrder', (c) => { c.board.itemOrder.pop(); }],
+    ['an itemOrder id with no item', (c) => { c.board.itemOrder.push('ghost'); }],
+    ['a duplicate itemOrder id', (c) => { c.board.itemOrder[1] = c.board.itemOrder[0]; }],
+    ['an item key that is not its id', (c) => { c.board.items.t.id = 'other'; }],
+    ['a section that does not exist', (c) => { c.board.items.t.sectionId = 'nope'; }],
+    ['a duplicate section id', (c) => { c.board.sections.push({ id: 's1', name: 'again' }); }],
+    ['a bad id', (c) => { c.board.sections[0].id = 'a b'; }],
+    ['a rating over 5', (c) => { c.board.items.t.rating = 6; }],
+    ['a fractional rating', (c) => { c.board.items.t.rating = 1.5; }],
+    ['a zero aspect', (c) => { c.board.items.t.aspect = 0; }],
+    ['an infinite position', (c) => { c.canvas.nodes.g.x = 1e400; }],
+    ['a zoom out of range', (c) => { c.canvas.viewport.zoom = 1000; }],
+    ['a childIds cycle', (c) => { c.canvas.nodes.n1.kind = 'group'; delete c.canvas.nodes.n1.naturalW; delete c.canvas.nodes.n1.naturalH; delete c.canvas.nodes.n1.pod; c.canvas.nodes.n1.childIds = ['g']; }],
+    ['a parent cycle', (c) => { c.canvas.nodes.g.parentId = 'n1'; }],
+    ['a parent that does not exist', (c) => { c.canvas.nodes.tx.parentId = 'ghost'; }],
+    ['a rootOrder id with no node', (c) => { c.canvas.rootOrder.push('ghost'); }],
+    ['a hosted media URL in text', (c) => { c.board.items.t.text = 'see https://cdn.storyteller.ai/m/1.png'; }],
+    ['a hosted media URL in a tag', (c) => { c.board.items.t.tags = ['cdn-2.fakeyou.com/media/x']; }],
+    ['an array where an object belongs', (c) => { c.board.items = []; }],
+    ['a nested value where a string belongs', (c) => { c.board.items.t.text = { nested: [] }; }],
+  ];
+  it.each(cases)('%s', async (_, mutate) => {
+    const { content, description } = await written();
+    mutate(content);
+    expect(parse(content, description)).toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it.each<[string, number, Mutate]>([
+    ['name', 200, (c) => { c.board.name = 'n'.repeat(201); }],
+    ['text', 20_000, (c) => { c.board.items.t.text = 't'.repeat(20_001); }],
+    ['caption', 2000, (c) => { c.board.items.a.caption = 'c'.repeat(2001); }],
+    ['tag', 100, (c) => { c.board.items.t.tags = ['g'.repeat(101)]; }],
+    ['tags', 50, (c) => { c.board.items.t.tags = Array.from({ length: 51 }, (_, i) => `t${i}`); }],
+    ['link title', 500, (c) => { c.board.items.l.title = 'x'.repeat(501); }],
+    ['link description', 2000, (c) => { c.board.items.l.description = 'x'.repeat(2001); }],
+    ['section name', 200, (c) => { c.board.sections[0].name = 's'.repeat(201); }],
+  ])('one over the %s cap (%i)', async (_, __, mutate) => {
+    const { content, description } = await written();
+    mutate(content);
+    const result = parse(content, description);
+    expect(result.ok).toBe(false);
+  });
+
+  it('one over the item, node and section counts', async () => {
+    const many = <T,>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
+    const items = Object.fromEntries(many(2001, (i) => [`t${i}`, { id: `t${i}`, kind: 'text', text: '', sectionId: null, createdAt: i, tags: [], aspect: 1, rating: 0 }]));
+    const board: BoardSnapshot = { id: 'b', name: 'Big', itemOrder: Object.keys(items), items, sections: [] };
+    const big = await written(board, null);
+    expect(parse(big.content, big.description)).toEqual({ ok: false, reason: 'invalid' });
+    const nodes = Object.fromEntries(many(2001, (i) => [`n${i}`, node(`n${i}`, { kind: 'text', text: '', fontSize: 1, color: '#FFF' })]));
+    const wide = await written({ ...board, itemOrder: [], items: {} }, { nodes, rootOrder: Object.keys(nodes) });
+    expect(parse(wide.content, wide.description)).toEqual({ ok: false, reason: 'invalid' });
+    const sections = many(201, (i) => ({ id: `s${i}`, name: '' }));
+    const tall = await written({ ...board, itemOrder: [], items: {}, sections }, null);
+    expect(parse(tall.content, tall.description)).toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it('a deeply nested value without overflowing the stack', async () => {
+    const { content, description } = await written();
+    let deep: unknown = 'x';
+    for (let i = 0; i < 200_000; i++) deep = [deep];
+    content['board'] = { ...(content['board'] as object), items: { t: deep } };
+    expect(parse(content, description)).toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it('a wrong or missing format, in either half', async () => {
+    const { content, description } = await written();
+    expect(parse({ ...content, schemaVersion: 'artcraft-mood-board/2' }, description)).toEqual({ ok: false, reason: 'format' });
+    expect(parse(content, { ...description, schemaVersion: undefined })).toEqual({ ok: false, reason: 'format' });
+    const { schemaVersion: _, ...withoutFormat } = content;
+    expect(parse(withoutFormat, description)).toEqual({ ok: false, reason: 'format' });
+  });
+
+  it('a JSON and description that disagree', async () => {
+    const { content, description } = await written();
+    expect(parse(content, { ...description, name: 'Renamed elsewhere' })).toEqual({ ok: false, reason: 'mismatch' });
+    expect(parse(content, { ...description, hasPart: [...description.hasPart, `${DOC('other')}#it`] })).toEqual({ ok: false, reason: 'mismatch' });
+  });
+
+  it('accepts a board with no canvas and no copy id', async () => {
+    const { content, description } = await written(fixture()[0], null, undefined);
+    expect(parse(content, description).ok).toBe(true);
+  });
+});
+
+describe('pairedHostedTokens', () => {
+  const account = { webId: `${ROOT}profile/card#me`, username: 'alice' };
+  const rec = (token: string, state: JournalRecord['state'], descriptionUrl?: string, who = account): JournalRecord =>
+    ({ ...who, token, state, attempts: 0, ...(descriptionUrl ? { descriptionUrl } : {}) }) as JournalRecord;
+
+  it('pairs only saved records of the signed-in account, the lowest token for a shared copy', () => {
+    const pairs = pairedHostedTokens([
+      rec('m_2', 'saved', DOC('a')),
+      rec('m_1', 'saved', DOC('a')),
+      rec('m_3', 'pending', DOC('b')),
+      rec('m_4', 'saved', DOC('c'), { webId: account.webId, username: 'bob' }),
+      rec('m_5', 'removing', DOC('d')),
+      rec('m_6', 'saved', 'not a url'),
+    ], account);
+    expect([...pairs]).toEqual([[`${DOC('a')}#it`, 'm_1']]);
+  });
+});
+
+// Compile-time guarantees: unchecked pod data cannot be turned into a local board.
+export function compileTimeChecks(raw: Record<string, unknown>) {
+  // @ts-expect-error a raw record is not a ValidatedPodBoard
+  toLocalBoard(raw, { boardId: 'b', ownerId: 'o', placeholderSrc: '', hosted: nothing });
+}

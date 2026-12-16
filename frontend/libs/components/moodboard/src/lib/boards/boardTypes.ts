@@ -11,6 +11,34 @@ export type ViewMode = "grid" | "canvas";
 // rather than numeric so it reads well in the UI and persists stably.
 export type GridDensity = "comfortable" | "cozy" | "compact";
 
+declare const boardPodRefBrand: unique symbol;
+
+// Where a picture or video brought back from the person's pod stands there
+// ("Boards on my pod"): the pod address of its copy, or the status its pod copy
+// recorded. Opaque to this library (which has no pod dependency): only the pod
+// copier reads it. Branded so it can never be used where a hosted token, URL or
+// pod asset is expected. Make one with `toBoardPodRef`.
+export type BoardPodRef = (
+  | { readonly asset: string }
+  | { readonly status: string; readonly reason?: string }
+) & { readonly [boardPodRefBrand]: true };
+
+// A copy of `value` as a BoardPodRef when it has one of the two shapes, else
+// undefined. Shape only: the pod copier checks the content.
+export function toBoardPodRef(value: unknown): BoardPodRef | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (keys.length === 1 && typeof v.asset === "string") {
+    return { asset: v.asset } as BoardPodRef;
+  }
+  if (typeof v.status === "string" && keys.every((k) => k === "status" || k === "reason")) {
+    if (v.reason !== undefined && typeof v.reason !== "string") return undefined;
+    return (v.reason === undefined ? { status: v.status } : { status: v.status, reason: v.reason }) as BoardPodRef;
+  }
+  return undefined;
+}
+
 interface BoardItemBase {
   id: string;
   kind: BoardItemKind;
@@ -31,6 +59,9 @@ export interface BoardImageItem extends BoardItemBase {
   naturalW: number;
   naturalH: number;
   caption: string;
+  // Set on an item brought back from the pod; kept so its pod copy is
+  // written back unchanged. Without a mediaId the item is a placeholder.
+  podRef?: BoardPodRef;
 }
 
 export interface BoardVideoItem extends BoardItemBase {
@@ -39,6 +70,7 @@ export interface BoardVideoItem extends BoardItemBase {
   mediaId: string | null;
   naturalW: number;
   naturalH: number;
+  podRef?: BoardPodRef;
 }
 
 export interface BoardTextItem extends BoardItemBase {
@@ -52,6 +84,9 @@ export interface BoardLinkItem extends BoardItemBase {
   title: string;
   description: string;
   image: string | null;
+  // A link brought back from the pod: shown as plain text, never opened,
+  // and its preview and favicon are not loaded.
+  inert?: true;
 }
 
 export interface BoardColorItem extends BoardItemBase {

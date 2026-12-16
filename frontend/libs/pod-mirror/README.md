@@ -277,5 +277,44 @@ sibling, stable names, conditional updates). The local board library is the sour
   deletion. The copier checks the last known validators when deleting. For a conflict, the person
   can delete the changed copy or keep it on that pod. Keeping it removes only that copy's pending
   delete. Confirmed deletes and replacements survive a temporary failure and a copier restart.
-- **No read-back (D3).** Nothing opens boards from the pod yet, and the UI does not suggest that the
-  pod copy restores a board.
+- **Copy id in the JSON.** `buildPodBoardContent` writes the board's copy id (`copyId`, right after
+  `schemaVersion`). A copy written before this carries none; the next write that has another reason
+  to happen adds it with one conditional put. A copy id read from the pod is trusted only when the
+  store, asked for that id, returns the same document (its key is derived from the id), so a forged
+  or copied id cannot pair a board with another document.
+
+### Boards on my pod (restore)
+
+"Boards on my pod" on the mood board page lists the account's boards on the pod
+(`listPodBoards`, at most 200, newest first, with counts of items that are not boards, still being
+saved, or unreadable) and brings one back (`restorePodBoard`). The app opens the store read only:
+every request goes through the session's background fetch for the gallery (never the system
+browser), the store's exposure probe answers "unknown", and a pod without a library gets none
+created.
+
+- **Checks, all or nothing.** `parsePodBoardContent` requires the exact keys ArtCraft writes, ids of
+  1 to 128 letters, digits, `-` or `_`, colours as `#` hex (3, 4, 6 or 8 digits), http(s) addresses
+  without credentials of at most 2,048 characters, numbers in range, complete item and section
+  order, a canvas tree without cycles, every string free of hosted media addresses, and the caps in
+  `RESTORE_LIMITS`; then the description's name and members must agree with the JSON. Any failure
+  refuses the whole board and nothing is added.
+- **Paired with the same document.** Under the copier's lock (`withCopyLock`), the document is read
+  again at the same version and the journal row for its description is created or updated with that
+  copy id and the validators read at restore, before the board enters the library. The restore never
+  claims authorship: the written hash is recorded only when the board projects to exactly the pod's
+  JSON, name and members, so a restore followed by a copier pass makes no request; otherwise the copier
+  rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
+  that already conflicted keeps its old validators, so the first later 412 asks the person. A board
+  already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
+  text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
+  Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when
+  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and as a
+  grey placeholder otherwise. Pod bytes are not fetched for a restored board.
+- **What does not come back.** Pictures and videos never saved to the pod (only their places), any
+  picture not in the hosted library on this computer (a placeholder that stays on the pod), the
+  hosted copy of the board, and anything outside what ArtCraft writes.
+- **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
+  a member and a status reference as written, so the pod's members and media references do not change;
+  the hosted document serialiser strips `podRef`, and a hosted hydration carries it across from the
+  local board.

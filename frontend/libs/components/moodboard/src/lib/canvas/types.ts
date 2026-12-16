@@ -1,3 +1,5 @@
+import type { BoardPodRef } from "../boards/boardTypes";
+
 export type Vec2 = { x: number; y: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Tool = "select" | "lasso" | "text";
@@ -21,6 +23,8 @@ export type ImageNode = BaseNode & {
   mediaId: string | null;
   naturalW: number;
   naturalH: number;
+  // See BoardImageItem.podRef.
+  podRef?: BoardPodRef;
 };
 
 export type VideoNode = BaseNode & {
@@ -32,6 +36,7 @@ export type VideoNode = BaseNode & {
   muted: boolean;
   loop: boolean;
   autoplay: boolean;
+  podRef?: BoardPodRef;
 };
 
 export type TextNode = BaseNode & {

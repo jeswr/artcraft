@@ -39,6 +39,8 @@ export function describeBoardPodState(
   if (skipped > 0) parts.push(`${skipped} not copied (the item in your library says why)`);
   const deleted = count('deleted');
   if (deleted > 0) parts.push(`${deleted} deleted from ArtCraft`);
+  const fromPod = plan.fromPod.length + plan.carried.length;
+  if (fromPod > 0) parts.push(`${fromPod} came from the pod copy without a picture on this computer`);
   const unusable = count('unusable-record');
   if (unusable > 0) parts.push(`${unusable} with a damaged record on this computer, so not counted as on your pod`);
   const label = `${parts.join('; ')}. ${NOT_COPIED_SENTENCE}`;
@@ -46,8 +48,8 @@ export function describeBoardPodState(
 }
 
 const NOT_COPIED_SENTENCE = 'The board itself is not copied to your pod yet.';
-/** D3: nothing opens boards from the pod yet, so no sentence may suggest the pod copy restores one. */
-const NO_READ_BACK = 'ArtCraft cannot open boards from your pod yet, so this copy does not bring the board back if it is removed from this computer.';
+/** What the pod copy brings back ("Boards on my pod"); pictures and videos stay on the pod. */
+const NO_READ_BACK = 'If it is removed from this computer, Boards on my pod can bring back its layout, text, links and colours.';
 
 /** The action the line offers for a board copy state, if any. */
 export type BoardCopyAction = 'retry' | 'replace' | 'assign' | null;

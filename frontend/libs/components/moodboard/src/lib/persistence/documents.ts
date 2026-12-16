@@ -43,6 +43,9 @@ export const EMPTY_CANVAS_DOCUMENT: MoodboardCanvasDocument = {
 //  - tokenless blob items/nodes are dropped entirely (nothing could ever
 //    display them again). Dropped canvas nodes are also pruned from
 //    rootOrder and from group/card childIds.
+//
+// A pod reference (`podRef`, "Boards on my pod") never enters this document:
+// it is a pod address, and this document goes to the hosted server.
 export function serializeMoodboardDocument({
   board,
   canvas,
@@ -50,15 +53,67 @@ export function serializeMoodboardDocument({
   board: Board;
   canvas: MoodboardCanvasDocument;
 }): MoodboardDocument {
+  const content = persistableBoardContent(board);
+  const persisted = persistableCanvas(canvas);
   return {
     version: 1,
     board: {
       name: board.name,
-      ...persistableBoardContent(board),
+      itemOrder: content.itemOrder,
+      items: mapValues(content.items, withoutPodRef),
       sections: board.sections,
     },
-    canvas: persistableCanvas(canvas),
+    canvas: { ...persisted, nodes: mapValues(persisted.nodes, withoutPodRef) },
   };
+}
+
+// A placeholder for a picture or video brought back from the pod without a
+// copy in the ArtCraft library here. Not a blob and not UNRESOLVED_MEDIA_SRC,
+// so both persistence paths keep the item (and its pod reference).
+export const EXTERNAL_MEDIA_SRC =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">' +
+      '<rect width="96" height="96" fill="#3a3a40"/>' +
+      '<rect x="24" y="30" width="48" height="36" rx="4" fill="none" stroke="#6a6a72" stroke-width="3"/>' +
+      "</svg>",
+  );
+
+// The hosted copy of a board holds no pod references (see above). When it is
+// applied over the local board, each item and node with the same id and kind
+// keeps the pod reference it had here, so the pod copy is not written back
+// without it.
+export function carryPodRefs(
+  document: MoodboardDocument,
+  local: { items: Record<string, BoardItem> } | undefined,
+  localCanvas: MoodboardCanvasDocument | null | undefined,
+): MoodboardDocument {
+  const carry = <T extends { kind: string }>(incoming: T, previous: { kind: string } | undefined): T => {
+    const ref = previous && previous.kind === incoming.kind ? (previous as { podRef?: unknown }).podRef : undefined;
+    return ref === undefined || (incoming as { podRef?: unknown }).podRef !== undefined ? incoming : { ...incoming, podRef: ref };
+  };
+  if (!local && !localCanvas) return document;
+  return {
+    ...document,
+    board: { ...document.board, items: mapEntries(document.board.items, (id, item) => carry(item, local?.items[id])) },
+    canvas: { ...document.canvas, nodes: mapEntries(document.canvas.nodes, (id, node) => carry(node, localCanvas?.nodes[id])) },
+  };
+}
+
+function withoutPodRef<T extends object>(entry: T): T {
+  if (!("podRef" in entry)) return entry;
+  const { podRef: _podRef, ...rest } = entry as T & { podRef?: unknown };
+  return rest as T;
+}
+
+function mapValues<T>(record: Record<string, T>, map: (value: T) => T): Record<string, T> {
+  return mapEntries(record, (_, value) => map(value));
+}
+
+function mapEntries<T>(record: Record<string, T>, map: (id: string, value: T) => T): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [id, value] of Object.entries(record)) out[id] = map(id, value);
+  return out;
 }
 
 export function deserializeMoodboardDocument(

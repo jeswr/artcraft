@@ -1,4 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
+import { readPodMediaRef } from './board-pod-ref.js';
 import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from './boards.js';
 import type { ItemState } from './types.js';
 
@@ -197,6 +198,8 @@ function mediaRefOf(entry: BoardItemRef, stateOf: (token: string) => ItemState |
   if (iri !== undefined) {
     return storageRoot === undefined || isUnderStorageRoot(iri, storageRoot) ? { asset: iri } : { status: 'not-copied', reason: 'unusable-record' };
   }
+  const carried = one.carried[0];
+  if (carried) return { ...carried.ref };
   if (one.pending.length) return { status: 'pending' };
   if (one.failed.length) return { status: 'failed' };
   if (one.notQueued.length) return { status: 'not-queued' };
@@ -215,7 +218,7 @@ export function partitionBoardMedia(
   stateOf: (token: string) => ItemState | undefined,
   storageRoot?: string,
 ): BoardMediaPartition {
-  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], mediaTotal: 0, mediaSaved: 0 };
+  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], carried: [], fromPod: [], mediaTotal: 0, mediaSaved: 0 };
   const seen = new Set<string>();
   const members = new Set<string>();
   const sort = (source: readonly BoardItemRef[], prefix: string): Map<string, PodMediaRef> => {
@@ -225,11 +228,19 @@ export function partitionBoardMedia(
       const ref = mediaRefOf(entry, stateOf, storageRoot);
       refs.set(entry.id, ref);
       const token = typeof entry.mediaId === 'string' && entry.mediaId !== '' ? entry.mediaId : undefined;
-      const key = token === undefined ? `${prefix}:${entry.id}` : `t:${token}`;
+      // A restored placeholder has no token: its pod asset names the picture instead.
+      const podAsset = token === undefined ? readPodMediaRef(entry.podRef) : undefined;
+      const key = token !== undefined ? `t:${token}` : podAsset && 'asset' in podAsset ? `a:${podAsset.asset}` : `${prefix}:${entry.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       plan.mediaTotal++;
+      const one = planBoardPodCopy([entry], stateOf);
+      if (one.carried.length && !('asset' in ref)) {
+        plan.carried.push({ id: entry.id, ref });
+        continue;
+      }
       if ('asset' in ref) {
+        if (one.fromPod.length) plan.fromPod.push(entry.id);
         plan.mediaSaved++;
         if (!members.has(ref.asset)) {
           members.add(ref.asset);
@@ -295,6 +306,7 @@ export async function buildPodBoardContent(
   canvas: CanvasSnapshot | null,
   stateOf: (token: string) => ItemState | undefined,
   storageRoot: string,
+  copyId?: string,
 ): Promise<BoardContentResult> {
   const gridEntries = boardGridEntries(board);
   const nodeEntries = canvasEntries(canvas);
@@ -337,6 +349,9 @@ export async function buildPodBoardContent(
 
   const document = {
     schemaVersion: BOARD_POD_FORMAT,
+    // The store's `localId` of this copy: it names the document and grants nothing. A computer
+    // that brings the board back pairs with the same document through it (restore design 2.2).
+    ...(copyId !== undefined ? { copyId } : {}),
     board: {
       name: board.name,
       sections: board.sections.map((s) => pick(s as Record<string, unknown>, ['id', 'name', 'collapsed'])),

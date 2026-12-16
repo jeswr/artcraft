@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardDeleteConflicts, BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
-import { planBoardPodCopy } from '@storyteller/pod-mirror';
+import { partitionBoardMedia, planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
@@ -288,7 +288,7 @@ describe('BoardPodState with the board copier', () => {
     const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
     expect(text).toMatch(/This board is copied to your pod/);
     expect(text).not.toMatch(/not copied to your pod yet/);
-    expect(text).toMatch(/cannot open boards from your pod/);
+    expect(text).toMatch(/Boards on my pod can bring back its layout, text, links and colours/);
   });
 
   it('shows the board line for a board without pictures, with the copier', () => {
@@ -611,5 +611,23 @@ describe('BoardPodState over the grid and the canvas (D4)', () => {
     );
     expect(screen.queryByRole('status')).toBeNull();
     expect(document.querySelector('[aria-live]')).toBeNull();
+  });
+});
+
+describe('a board brought back from the pod', () => {
+  it('says how many of its pictures came from the pod copy without a picture on this computer', () => {
+    const asset = 'https://pod.example/alice/creative-assets/2026/12/a#it';
+    const { plan } = partitionBoardMedia({
+      grid: [
+        { id: 'p', kind: 'image', mediaId: null, podRef: { asset } },
+        { id: 's', kind: 'image', mediaId: null, podRef: { status: 'pending' } },
+        { id: 'm', kind: 'image', mediaId: null },
+      ],
+      nodes: [],
+    }, () => undefined, 'https://pod.example/alice/');
+    const { label } = describeBoardPodState(plan);
+    expect(label).toMatch(/^1 of 3 /);
+    expect(label).toMatch(/2 came from the pod copy without a picture on this computer/);
+    expect(label).toMatch(/1 not uploaded to ArtCraft yet/);
   });
 });

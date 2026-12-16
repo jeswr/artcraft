@@ -5,7 +5,7 @@ import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCreativeAssetStore } from './assets-store.js';
-import { boardGridEntries, type BoardSnapshot, type CanvasSnapshot, canvasEntries, partitionBoardMedia } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, jsonHash, partitionBoardMedia } from './board-content.js';
 import { createMemoryBoardJournal } from './board-journal.js';
 import { BoardMirror, type BoardSource, recordBoardDeletion } from './board-mirror.js';
 import { createMemoryMirrorJournal } from './journal.js';
@@ -503,6 +503,46 @@ describe('BoardMirror', () => {
     expect(new Set(got.value.description.hasPart)).toEqual(new Set(plan.members));
     expect(plan.members).toHaveLength(2);
     expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 4]);
+  });
+
+  it('writes the copy id into the board JSON and keeps it across writes (restore design 2.2)', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const row = h.journal.rows()[0]!;
+    const got = await h.docs.get(row.copyId);
+    expect(got.ok && got.value.content.copyId).toBe(row.copyId);
+  });
+
+  it('upgrades a copy written before the copy id with one conditional put, then needs none (restore design 2.2)', async () => {
+    const h = await harness();
+    const asset = `${ROOT}creative-assets/2026/12/a`;
+    h.assets.set('m_1', { kind: 'saved', descriptionUrl: asset, thumbnail: 'none' });
+    h.source.set(board('b1', { items: { i1: image('i1', 'm_1') } }));
+    await h.start();
+    await h.mirror.stop();
+    // Make the pod copy and the row what an earlier version wrote: the same board without `copyId`.
+    const row = h.journal.rows()[0]!;
+    const old = await buildPodBoardContent(board('b1', { items: { i1: image('i1', 'm_1') } }), null, (t) => (t === 'm_1' ? { kind: 'saved', descriptionUrl: asset, thumbnail: 'none' } : undefined), ROOT);
+    if (!old.ok) throw new Error('refused');
+    const at = Date.now();
+    const written = await h.docs.put({ localId: row.copyId, name: old.name, hasPart: old.hasPart, json: old.json, schemaVersion: 'artcraft-mood-board/1',
+      dateCreated: new Date(row.firstCopiedAt), dateModified: new Date(at), ifMatch: row.version });
+    if (!written.ok) throw new Error('put');
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { version: written.value.version, writtenHash: old.hash, writtenJsonHash: await jsonHash(old.json), writtenModifiedAt: at });
+    const put = vi.spyOn(h.store, 'put');
+    const before = h.puts();
+    await (await h.restart()).start();
+    expect(h.puts()).toBe(before + 1);
+    expect(put.mock.calls[0]?.[0].ifMatch).toEqual(written.value.version);
+    const got = await h.docs.get(row.copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    expect(got.value.content.copyId).toBe(row.copyId);
+    expect(got.value.description.hasPart).toEqual(old.hasPart);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    await h.settle(10 * DEBOUNCE);
+    await (await h.restart()).start();
+    expect(h.puts()).toBe(before + 1);
   });
 
   describe('deletes (D2)', () => {
