@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot } from './board-content.js';
 import { canonicalJson } from './board-pod-ref.js';
-import { pairedHostedTokens, parsePodBoardContent, toLocalBoard, type ValidatedPodBoard } from './board-restore-content.js';
+import { checkCanvasTree, pairedHostedTokens, parsePodBoardContent, RESTORE_LIMITS, toLocalBoard, type TreeNode, type ValidatedPodBoard } from './board-restore-content.js';
 import type { JournalRecord } from './journal.js';
 import type { ItemState } from './types.js';
 
@@ -171,6 +171,14 @@ describe('parsePodBoardContent rejects the whole board', () => {
     ['a parent cycle', (c) => { c.canvas.nodes.g.parentId = 'n1'; }],
     ['a parent that does not exist', (c) => { c.canvas.nodes.tx.parentId = 'ghost'; }],
     ['a rootOrder id with no node', (c) => { c.canvas.rootOrder.push('ghost'); }],
+    // Shapes ArtCraft never writes (review findings 2 and 6): the canvas must be one tree.
+    ['a child that is also a root', (c) => { c.canvas.nodes.tx.parentId = null; c.canvas.rootOrder.push('tx'); }],
+    ['a child listed by two containers', (c) => { c.canvas.nodes.card.childIds.push('tx'); }],
+    ['a parent that does not list its child', (c) => { c.canvas.nodes.g.childIds = ['n1']; }],
+    ['a child whose parentId names another node', (c) => { c.canvas.nodes.tx.parentId = 'card'; }],
+    ['a root missing from rootOrder', (c) => { c.canvas.rootOrder = ['g']; }],
+    ['a child listed in rootOrder', (c) => { c.canvas.rootOrder.push('n1'); }],
+    ['a parent that is not a container', (c) => { c.canvas.nodes.g.childIds = ['n1']; c.canvas.nodes.tx.parentId = 'n1'; }],
     ['a hosted media URL in text', (c) => { c.board.items.t.text = 'see https://cdn.storyteller.ai/m/1.png'; }],
     ['a hosted media URL in a tag', (c) => { c.board.items.t.tags = ['cdn-2.fakeyou.com/media/x']; }],
     ['an array where an object belongs', (c) => { c.board.items = []; }],
@@ -253,6 +261,61 @@ describe('parsePodBoardContent rejects the whole board', () => {
   it('accepts a board with no canvas and no copy id', async () => {
     const { content, description } = await written(fixture()[0], null, undefined);
     expect(parse(content, description).ok).toBe(true);
+  });
+});
+
+describe('the canvas tree check', () => {
+  /** Layers of `width` groups, each listing every group of the next layer (review finding 2). */
+  function layered(width: number, layers: number): Record<string, Record<string, unknown>> {
+    const nodes: Record<string, Record<string, unknown>> = {};
+    for (let layer = 0; layer < layers; layer++) {
+      for (let i = 0; i < width; i++) {
+        const childIds = layer + 1 < layers ? Array.from({ length: width }, (_, j) => `g${layer + 1}_${j}`) : [];
+        nodes[`g${layer}_${i}`] = node(`g${layer}_${i}`, { kind: 'group', childIds });
+      }
+    }
+    return nodes;
+  }
+  const asTree = (nodes: Record<string, Record<string, unknown>>) =>
+    new Map<string, TreeNode>(Object.entries(nodes).map(([id, n]) => [id, { parentId: n['parentId'] as string | null, childIds: n['childIds'] as string[] | undefined }]));
+  const size = (nodes: Record<string, Record<string, unknown>>) =>
+    Object.values(nodes).reduce((total, n) => total + 1 + ((n['childIds'] as string[] | undefined)?.length ?? 0), 0);
+
+  it('refuses a board whose containers share children, after work linear in its size', async () => {
+    const nodes = layered(30, 8);
+    const { content, description } = await written();
+    (content as Record<string, any>).canvas.nodes = nodes;
+    (content as Record<string, any>).canvas.rootOrder = [];
+    expect(parse(content, description)).toEqual({ ok: false, reason: 'invalid' });
+    const checked = checkCanvasTree(asTree(nodes), [], RESTORE_LIMITS.depth);
+    expect(checked.ok).toBe(false);
+    expect(checked.steps).toBeLessThanOrEqual(size(nodes));
+  });
+
+  it('accepts the deepest and the widest tree ArtCraft can write, after work linear in its size', () => {
+    // A chain of RESTORE_LIMITS.depth groups under one root, and a root group with 1,990 children.
+    const nodes: Record<string, Record<string, unknown>> = {};
+    for (let i = 0; i <= RESTORE_LIMITS.depth; i++) {
+      nodes[`d${i}`] = node(`d${i}`, { kind: 'group', parentId: i === 0 ? null : `d${i - 1}`, childIds: i < RESTORE_LIMITS.depth ? [`d${i + 1}`] : [] });
+    }
+    const wide = Array.from({ length: 1990 }, (_, i) => `w${i}`);
+    nodes['wide'] = node('wide', { kind: 'group', childIds: wide });
+    for (const id of wide) nodes[id] = node(id, { kind: 'text', parentId: 'wide', text: '', fontSize: 24, color: '#FFF' });
+    const checked = checkCanvasTree(asTree(nodes), ['d0', 'wide'], RESTORE_LIMITS.depth);
+    expect(checked.ok).toBe(true);
+    expect(checked.steps).toBeLessThanOrEqual(3 * size(nodes));
+    // One level deeper is refused.
+    nodes[`d${RESTORE_LIMITS.depth}`]!['childIds'] = ['extra'];
+    nodes['extra'] = node('extra', { kind: 'group', parentId: `d${RESTORE_LIMITS.depth}`, childIds: [] });
+    expect(checkCanvasTree(asTree(nodes), ['d0', 'wide'], RESTORE_LIMITS.depth).ok).toBe(false);
+  });
+
+  it('refuses a cycle that never reaches a root', () => {
+    const tree = new Map<string, TreeNode>([
+      ['a', { parentId: 'b', childIds: ['b'] }],
+      ['b', { parentId: 'a', childIds: ['a'] }],
+    ]);
+    expect(checkCanvasTree(tree, [], RESTORE_LIMITS.depth).ok).toBe(false);
   });
 });
 

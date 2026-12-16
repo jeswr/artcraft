@@ -386,33 +386,9 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
     }
     nodes[key] = out;
   }
-  const has = (id: unknown) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(nodes, id);
-  for (const node of Object.values(nodes)) {
-    if (node['parentId'] !== null && !has(node['parentId'])) fail();
-    const children = node['childIds'];
-    if (Array.isArray(children) && children.some((id) => !has(id) || id === node['id'])) fail();
-    // No cycle through parents, and no deeper nesting than a group in a card can make.
-    let at: unknown = node['parentId'];
-    for (let depth = 0; at !== null; depth++) {
-      if (depth >= RESTORE_LIMITS.depth || at === node['id']) fail();
-      at = nodes[at as string]?.['parentId'];
-    }
-  }
-  // childIds must not form a cycle either (they are walked by the canvas renderer).
-  for (const start of Object.keys(nodes)) {
-    const stack: [string, number][] = [[start, 0]];
-    while (stack.length) {
-      const [id, depth] = stack.pop()!;
-      const children = nodes[id]?.['childIds'];
-      if (!Array.isArray(children)) continue;
-      for (const child of children as string[]) {
-        if (child === start || depth + 1 > RESTORE_LIMITS.depth) fail();
-        stack.push([child, depth + 1]);
-      }
-    }
-  }
   const rootOrder = c.ids(canvas['rootOrder'], RESTORE_LIMITS.nodes);
-  if (rootOrder.some((id) => !has(id))) fail();
+  const tree = new Map(Object.entries(nodes).map(([id, node]) => [id, { parentId: node['parentId'] as string | null, childIds: node['childIds'] as string[] | undefined }]));
+  if (!checkCanvasTree(tree, rootOrder, RESTORE_LIMITS.depth).ok) fail();
   const out: NonNullable<ValidatedContent['canvas']> = { nodes, rootOrder };
   if (canvas['viewport'] !== undefined) {
     const viewport = record(canvas['viewport']);
@@ -429,6 +405,65 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
   if (canvas['gridSpacing'] !== undefined) out.gridSpacing = c.number(canvas['gridSpacing'], 'gridSpacing');
   if (canvas['snapEnabled'] !== undefined) out.snapEnabled = c.boolean(canvas['snapEnabled']);
   return out;
+}
+
+/** One canvas node as the tree check sees it: `childIds` only on a group or card. */
+export interface TreeNode {
+  parentId: string | null;
+  childIds?: readonly string[];
+}
+
+/**
+ * The canvas is the tree ArtCraft writes (review findings 2 and 6): every `parentId` names a group or
+ * card that lists the node in its `childIds`, every id in a `childIds` names a node whose `parentId`
+ * is that container, so each node is in at most one container; no node has more than `maxDepth`
+ * ancestors (so there is no cycle); and `rootOrder` holds exactly the nodes with no parent. Linear in
+ * nodes plus `childIds` entries: each node's depth is found once and remembered. `steps` counts the
+ * work done, for the tests.
+ */
+export function checkCanvasTree(nodes: ReadonlyMap<string, TreeNode>, rootOrder: readonly string[], maxDepth: number): { ok: boolean; steps: number } {
+  let steps = 0;
+  const refuse = () => ({ ok: false, steps });
+  const claimed = new Set<string>();
+  let roots = 0;
+  for (const [id, node] of nodes) {
+    steps++;
+    if (node.parentId === null) roots++;
+    else if (node.parentId === id || nodes.get(node.parentId)?.childIds === undefined) return refuse();
+    for (const child of node.childIds ?? []) {
+      steps++;
+      if (nodes.get(child)?.parentId !== id || claimed.has(child)) return refuse();
+      claimed.add(child);
+    }
+  }
+  // Every node with a parent is listed by it (each listing was matched to its parentId above).
+  if (claimed.size !== nodes.size - roots || rootOrder.length !== roots) return refuse();
+  for (const id of rootOrder) {
+    steps++;
+    if (nodes.get(id)?.parentId !== null) return refuse();
+  }
+  const depth = new Map<string, number>();
+  for (const start of nodes.keys()) {
+    const path: string[] = [];
+    let base = -1;
+    for (let at: string | null = start; at !== null; ) {
+      steps++;
+      const known = depth.get(at);
+      if (known !== undefined) {
+        base = known;
+        break;
+      }
+      path.push(at);
+      if (path.length > maxDepth + 1) return refuse();
+      at = nodes.get(at)?.parentId ?? null;
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      base++;
+      if (base > maxDepth) return refuse();
+      depth.set(path[i]!, base);
+    }
+  }
+  return { ok: true, steps };
 }
 
 /** What came back, for the result the person reads. */
