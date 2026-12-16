@@ -315,14 +315,14 @@ export class BoardMirror {
     if (changed.length) this.debounce(changed);
   }
 
-  private project(board: BoardSnapshot, root: string) {
+  private project(board: BoardSnapshot, root: string, copyId?: string) {
     const tokens = new Map<string, ItemState | undefined>();
     this.assetStates.set(board.id, tokens);
     return buildPodBoardContent(board, this.o.boards.canvasFor(board.id), (token) => {
       const state = this.o.assets.stateOf(token);
       tokens.set(token, state);
       return state;
-    }, root);
+    }, root, copyId);
   }
 
   private debounce(ids: readonly string[]): void {
@@ -561,7 +561,7 @@ export class BoardMirror {
     for (const [boardId, row] of byBoard) {
       const board = this.o.boards.get(boardId);
       if (!board || ownerOf(board, this.o.account.ownerId) || !row.writtenHash || row.conflictVersion || row.confirmed === 'replace') continue;
-      const content = await this.project(board, row.storageRoot);
+      const content = await this.project(board, row.storageRoot, row.copyId);
       if (content.ok && content.hash === row.writtenHash) this.states.set(boardId, { kind: 'saved' });
     }
     this.changed();
@@ -581,13 +581,14 @@ export class BoardMirror {
       this.states.delete(boardId);
       return;
     }
-    const content = await this.project(board, store.root);
+    const { webId } = this.o.account;
+    let row = await this.o.journal.get(webId, store.root, boardId);
+    // The copy id is part of the JSON (restore design 2.2), so the row is read before projecting.
+    let content = await this.project(board, store.root, row?.copyId);
     if (!content.ok) {
       this.states.set(boardId, { kind: 'refused', reason: content.reason });
       return;
     }
-    const { webId } = this.o.account;
-    let row = await this.o.journal.get(webId, store.root, boardId);
     if (row && (row.state === 'deleting' || row.ownerId !== this.o.account.ownerId)) return;
     if (row?.lastError === 'unreadable') {
       this.states.set(boardId, { kind: 'failed', reason: 'unreadable' });
@@ -618,6 +619,12 @@ export class BoardMirror {
       }
       row = made.record;
       if (row.state === 'deleting' || row.ownerId !== this.o.account.ownerId) return;
+      const minted = await this.project(board, store.root, row.copyId);
+      if (!minted.ok) {
+        this.states.set(boardId, { kind: 'refused', reason: minted.reason });
+        return;
+      }
+      content = minted;
     }
     this.states.set(boardId, { kind: 'saving' });
     this.changed();
@@ -895,8 +902,11 @@ function ownerOf(board: BoardSnapshot, ownerId: string): 'none' | 'other' | null
   return board.ownerId === ownerId ? null : 'other';
 }
 
-/** One write or delete per copy across this app's windows, where the browser has Web Locks. */
-async function withCopyLock<T>(copyId: string, run: () => Promise<T>): Promise<T> {
+/**
+ * One write, delete or restore per copy across this app's windows, where the browser has Web Locks.
+ * Exported for the restore (`restorePodBoard`), which pairs a board with a copy under the same lock.
+ */
+export async function withCopyLock<T>(copyId: string, run: () => Promise<T>): Promise<T> {
   const locks = (globalThis as { navigator?: { locks?: { request(name: string, cb: () => Promise<T>): Promise<T> } } }).navigator?.locks;
   if (!locks) return run();
   return locks.request(`artcraft-board-copy:${copyId}`, run);
