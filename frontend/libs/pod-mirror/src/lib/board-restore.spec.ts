@@ -208,6 +208,39 @@ describe('restore cases', () => {
   });
 });
 
+describe('a restore that is stopped (review finding 4)', () => {
+  it('before the journal write: stops with "cancelled" and changes nothing', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    // The dialog closes while the hosted twins are looked up, the last step before the journal write.
+    b.hosted = async () => {
+      controller.abort();
+      return new Map();
+    };
+    expect(await restorePodBoard(b.deps(), row.handle, controller.signal)).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    // Aborted before it starts: no request at all.
+    expect(await restorePodBoard(b.deps(), row.handle, AbortSignal.abort())).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+  });
+
+  it('after the journal write: completes and reports the board, so the caller can tell the person', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    const create = b.journal.create.bind(b.journal);
+    b.journal.create = async (record) => {
+      const made = await create(record);
+      controller.abort();
+      return made;
+    };
+    const result = await restorePodBoard(b.deps(), row.handle, controller.signal);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored' });
+    expect(b.boards.size).toBe(1);
+    expect(b.journal.rows()).toHaveLength(1);
+  });
+});
+
 describe('authorship (rule 3)', () => {
   it('after a restore on a fresh journal, a pod change and a local edit end in a conflict, not an overwrite', async () => {
     const { b, row, pod } = await restoredSetup();

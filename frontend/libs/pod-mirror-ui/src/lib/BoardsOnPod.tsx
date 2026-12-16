@@ -47,6 +47,7 @@ export const BOARDS_ON_POD_TEXT = {
   refresh: 'Refresh',
   close: 'Close',
   openBoard: 'Open board',
+  dismiss: 'Dismiss',
   linksInert: 'Links came back as plain text. ArtCraft does not open them or load their previews.',
   rewrite: 'ArtCraft will update the pod copy once to match this version.',
   localOnly: 'It is kept on this computer and your pod, and is not uploaded to your ArtCraft account.',
@@ -65,6 +66,7 @@ export const BOARDS_ON_POD_TEXT = {
     mismatch: 'The two files of this board on your pod do not agree. Another app may have changed it, so ArtCraft did not open it.',
     'no-copy-id':
       'This board was saved by an earlier version of ArtCraft, which did not record how to pair it with another computer. Open ArtCraft on the computer that saved it and it will update the pod copy; then it can be brought back here.',
+    cancelled: 'Bringing the board back was stopped before anything changed.',
     journal: 'ArtCraft could not update its local record, so the board was not brought back. Try again or restart ArtCraft.',
     local: 'ArtCraft could not add the board on this computer. Nothing on your pod was changed.',
     offline: 'ArtCraft could not reach your pod. Check your connection and try again.',
@@ -132,38 +134,147 @@ type Outcome =
   | { kind: 'done'; lines: string[]; boardId: string }
   | { kind: 'failed'; message: string };
 
-/** The button and the dialog. Render it only while a pod is connected or can be signed in to again. */
+type Done = Extract<Outcome, { kind: 'done' }>;
+
+/**
+ * A restore that completed after the view that started it had gone (review finding 4): the next
+ * `BoardsOnPod` to mount shows it. Past the point of no return a restore always completes, so its
+ * outcome must reach the person.
+ */
+let unannounced: Done | null = null;
+
+/**
+ * The button and the dialog. Render it only while a pod is connected or can be signed in to again.
+ * A restore belongs to this component, not to the dialog: closing the dialog stops a restore that has
+ * not yet reached its point of no return (nothing changes), and a restore that completes after the
+ * dialog closed is shown in a notice beside the button, with "Open board".
+ */
 export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
   const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [notice, setNotice] = useState(false);
+  const [here, setHere] = useState<Map<PodBoardHandle, string>>(new Map());
   const button = useRef<HTMLButtonElement>(null);
+  const isOpen = useRef(false);
+  isOpen.current = open;
+  const mounted = useRef(false);
+  const restoring = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    if (unannounced) {
+      setOutcome(unannounced);
+      setNotice(true);
+      unannounced = null;
+    }
+    return () => {
+      mounted.current = false;
+      restoring.current?.abort();
+    };
+  }, []);
+
   const close = useCallback(() => {
+    restoring.current?.abort();
     setOpen(false);
+    // A result read in the dialog is not repeated; one still on its way is shown in the notice.
+    setOutcome((current) => (current?.kind === 'working' ? current : null));
     // Focus goes back to the control that opened the dialog.
     queueMicrotask(() => button.current?.focus());
   }, []);
+
+  const bringBack = useCallback(async (row: PodBoardRow) => {
+    restoring.current?.abort();
+    const controller = new AbortController();
+    restoring.current = controller;
+    setNotice(false);
+    setOutcome({ kind: 'working', name: plainName(row.name) });
+    const result = await view.restore(row.handle, controller.signal).catch((): BoardRestoreUnavailable => ({ ok: false, reason: 'code' }));
+    if (restoring.current === controller) restoring.current = null;
+    if (!result.ok) {
+      // Every failure leaves the library as it was: say why only while the dialog is open.
+      if (!mounted.current) return;
+      setOutcome(isOpen.current ? { kind: 'failed', message: restoreFailureText(result.reason) } : null);
+      return;
+    }
+    const done: Done =
+      result.outcome === 'restored'
+        ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
+        : { kind: 'done', lines: [`“${plainName(result.name)}” is already on this computer.`], boardId: result.boardId };
+    if (!mounted.current) {
+      if (result.outcome === 'restored') unannounced = done;
+      return;
+    }
+    setHere((previous) => new Map(previous).set(row.handle, result.boardId));
+    setOutcome(done);
+    if (!isOpen.current && result.outcome === 'restored') setNotice(true);
+  }, [view]);
+
+  const openBoard = useCallback((boardId: string) => {
+    view.open(boardId);
+    setNotice(false);
+    setOutcome(null);
+  }, [view]);
+
+  const shown = notice && !open && outcome?.kind === 'done' ? outcome : null;
   return (
     <>
       <button
         ref={button}
         type="button"
         aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setNotice(false);
+          setOpen(true);
+        }}
         className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-base-fg/80 hover:text-base-fg focus-visible:outline focus-visible:outline-2"
       >
         {BOARDS_ON_POD_TEXT.button}
       </button>
-      {open && <BoardsOnPodDialog view={view} onClose={close} />}
+      {open && (
+        <BoardsOnPodDialog
+          view={view}
+          onClose={close}
+          outcome={outcome}
+          here={here}
+          onBringBack={bringBack}
+          onOpenBoard={(boardId) => {
+            openBoard(boardId);
+            close();
+          }}
+        />
+      )}
+      {/* Mounted empty, so screen readers announce a restore that completed after the dialog closed. */}
+      <div aria-live="polite" className={shown ? 'fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2 rounded-xl border border-ui-divider bg-ui-panel p-3 text-sm text-base-fg shadow-lg' : undefined}>
+        {shown && (
+          <>
+            {shown.lines.map((line) => <p key={line}>{line}</p>)}
+            <div className="flex justify-end gap-2">
+              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(shown.boardId)}>
+                {BOARDS_ON_POD_TEXT.openBoard}
+              </button>
+              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => setNotice(false)}>
+                {BOARDS_ON_POD_TEXT.dismiss}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </>
   );
 }
 
-function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(): void }) {
+function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBoard }: {
+  view: BoardRestoreView;
+  onClose(): void;
+  outcome: Outcome | null;
+  here: ReadonlyMap<PodBoardHandle, string>;
+  onBringBack(row: PodBoardRow): void;
+  onOpenBoard(boardId: string): void;
+}) {
   const headingId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [list, setList] = useState<ListState>({ kind: 'idle' });
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [here, setHere] = useState<Map<PodBoardHandle, string>>(new Map());
   const life = useRef<AbortController>(new AbortController());
   const reads = !view.signedOut && !view.storageUnknown;
 
@@ -216,26 +327,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
     return () => document.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
-  const bringBack = async (row: PodBoardRow) => {
-    setOutcome({ kind: 'working', name: plainName(row.name) });
-    const result = await view.restore(row.handle, life.current.signal).catch((): BoardRestoreUnavailable => ({ ok: false, reason: 'code' }));
-    if (life.current.signal.aborted) return;
-    if (!result.ok) {
-      setOutcome({ kind: 'failed', message: restoreFailureText(result.reason) });
-      return;
-    }
-    setHere((previous) => new Map(previous).set(row.handle, result.boardId));
-    setOutcome(
-      result.outcome === 'restored'
-        ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
-        : { kind: 'done', lines: [`“${plainName(result.name)}” is already on this computer.`], boardId: result.boardId },
-    );
-  };
-
-  const openBoard = (boardId: string) => {
-    view.open(boardId);
-    onClose();
-  };
+  const openBoard = onOpenBoard;
 
   const working = outcome?.kind === 'working';
   return (
@@ -283,7 +375,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
                 hereId={here.get(row.handle) ?? (row.state === 'here' ? row.boardId : undefined)}
                 canRestore={view.canRestore}
                 working={working}
-                onBringBack={() => void bringBack(row)}
+                onBringBack={() => onBringBack(row)}
                 onOpen={openBoard}
               />
             ))}

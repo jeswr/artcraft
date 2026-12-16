@@ -323,6 +323,10 @@ created.
   rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
   that already conflicted keeps its old validators, so the first later 412 asks the person. A board
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
+  the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
+  component keeps the result and, when the dialog has closed, shows it beside the button with
+  "Open board" (or in the next view, when the page itself has gone).
 - **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
   text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
   Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when

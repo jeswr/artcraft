@@ -107,6 +107,75 @@ describe('Boards on my pod', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  describe('a restore under way when the dialog closes (review finding 4)', () => {
+    function pending() {
+      let settle: (result: RestoreResult) => void = () => undefined;
+      const signals: AbortSignal[] = [];
+      const restore = vi.fn((_: PodBoardHandle, signal?: AbortSignal) => {
+        if (signal) signals.push(signal);
+        return new Promise<RestoreResult>((r) => { settle = r; });
+      });
+      return { restore, signals, settle: (result: RestoreResult) => settle(result) };
+    }
+    async function startThenEscape(view: BoardRestoreView) {
+      await openDialog(view);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+      });
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+
+    it('stops it: the restore is told, and a stop before the point of no return shows nothing', async () => {
+      const p = pending();
+      await startThenEscape(viewWith({ restore: p.restore }));
+      expect(p.signals[0]?.aborted).toBe(true);
+      await act(async () => p.settle({ ok: false, reason: 'cancelled' }));
+      expect(document.body.textContent).not.toMatch(/is back on this computer|stopped/);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('past the point of no return: says what came back beside the button, and again when the dialog reopens', async () => {
+      const p = pending();
+      const view = viewWith({ restore: p.restore });
+      await startThenEscape(view);
+      await act(async () => p.settle(restored));
+      const live = Array.from(document.querySelectorAll('[aria-live="polite"]')).find((n) => !n.closest('[role="dialog"]'))!;
+      expect(live.textContent).toContain('“Colour studies” is back on this computer.');
+      expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.localOnly);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+      });
+      expect(screen.getByRole('dialog').textContent).toContain('“Colour studies” is back on this computer.');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.openBoard }));
+      });
+      expect(view.open).toHaveBeenCalledWith('local-1');
+      expect(document.body.textContent).not.toContain('is back on this computer');
+    });
+
+    it('after the page has gone: no update to the old view, and the next view says what came back', async () => {
+      const p = pending();
+      const view = viewWith({ restore: p.restore });
+      await openDialog(view);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+      });
+      cleanup();
+      expect(p.signals[0]?.aborted).toBe(true);
+      await act(async () => p.settle(restored));
+      render(<BoardsOnPod view={view} />);
+      await act(async () => undefined);
+      expect(document.body.textContent).toContain('“Colour studies” is back on this computer.');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.dismiss }));
+      });
+      expect(document.body.textContent).not.toContain('is back on this computer');
+    });
+  });
+
   it.each([
     ['gone', BOARDS_ON_POD_TEXT.restore.gone],
     ['mismatch', BOARDS_ON_POD_TEXT.restore.mismatch],
