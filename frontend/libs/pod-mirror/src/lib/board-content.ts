@@ -86,7 +86,9 @@ function hostedCandidate(candidate: string): boolean {
     const site = SITE_DOMAINS.find((domain) => host === domain || host.endsWith(`.${domain}`));
     if (site) {
       if (host !== 'studio.fakeyou.com' && !WEBSITE_PREFIXES.has(host.slice(0, -site.length))) return true;
-      return /^\/(?:media|v1\/media_files)\//i.test(url.pathname.replace(/\/{2,}/g, '/'));
+      // Website pages pass; the media path, API-shaped paths (`/v1/`, `/v2/`, ...) and the media bucket do not.
+      const path = url.pathname.replace(/\/{2,}/g, '/');
+      return /^\/(?:media|v\d+)\//i.test(path) || path.toLowerCase().split('/').includes(MEDIA_BUCKET);
     }
     return (host.endsWith('.googleapis.com') || host === 'storage.cloud.google.com')
       && url.pathname.split('/').includes(MEDIA_BUCKET);

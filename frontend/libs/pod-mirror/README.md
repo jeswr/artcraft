@@ -249,7 +249,12 @@ sibling, stable names, conditional updates). The local board library is the sour
   retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
   says the library is exposed. A conflicting update is not overwritten unless the pod holds the
-  board's confirmed or in-flight JSON and its description has the matching board name and members.
+  board's confirmed or in-flight JSON, its description has the matching board name and members, and
+  either the description's validator is the last confirmed one or the description holds every other
+  field ArtCraft writes as it wrote them (`dateCreated`, `dateModified`, `schemaVersion`). Recovery
+  adopts a pod copy by the same rule; anything else is a conflict. The store does not report
+  statements outside its model, so after a lost answer (the validator has changed anyway) a change
+  made only to such statements cannot be seen, and the store's next put drops them.
   "Replace pod copy" authorizes a write against the two validators seen in the conflict. If either
   changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is

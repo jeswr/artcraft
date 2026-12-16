@@ -136,6 +136,13 @@ describe('containsHostedMediaUrl', () => {
     'https://upload.storyteller.ai./media/x',
     'https://desktop.getartcraft.com/media/x',
     'https://storage.googleapis.com./vocodes-public/x',
+    'https://www.storyteller.ai/v1/media_file/rename/x',
+    'https://www.storyteller.ai/v1/media/x',
+    'https://www.storyteller.ai/v2/media_files/x',
+    'https://app.fakeyou.com/V3/anything',
+    'https://www.storyteller.ai/vocodes-public/x',
+    'https://getartcraft.com/assets/Vocodes-Public/x.png',
+    'https://studio.fakeyou.com/media/x.png',
   ])('refuses hosted media in %s', (text) => {
     expect(containsHostedMediaUrl(text)).toBe(true);
   });
@@ -163,6 +170,9 @@ describe('containsHostedMediaUrl', () => {
     'see getartcraft.com/download for the app',
     'https://desktop.getartcraft.com/help',
     'https:/getartcraft.com/media-kit',
+    'https://www.storyteller.ai/videos/intro',
+    'https://www.storyteller.ai/v2-launch',
+    'https://storyteller.ai/blog/v1/notes',
   ])('preserves an ordinary website link in the board: %s', async (url) => {
     const built = await buildPodBoardContent(board({
       itemOrder: ['link'], items: { link: { id: 'link', kind: 'link', url } },

@@ -361,6 +361,68 @@ describe('BoardMirror', () => {
     expect(await h.docs.get(h.journal.rows()[0]!.copyId)).toMatchObject({ value: { description: { name: 'Latest edit' } } });
   });
 
+  it.each(['dateCreated', 'dateModified', 'schemaVersion'])('keeps another writer’s %s change on the pod until Replace', async (field) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    const got = await h.docs.get(copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    const { description } = got.value;
+    const changed = {
+      dateCreated: new Date(Date.UTC(2001, 0, 1)), dateModified: new Date(Date.UTC(2001, 0, 2)), schemaVersion: 'another-app/1',
+    }[field];
+    // Same JSON, name and members: only a field the board model does not edit differs.
+    expect((await h.docs.put({ localId: copyId, name: description.name!, hasPart: description.hasPart ?? [],
+      json: JSON.stringify(got.value.content), dateCreated: description.dateCreated!, dateModified: description.dateModified!,
+      schemaVersion: description.schemaVersion, [field]: changed, ifMatch: got.value.version })).ok).toBe(true);
+    h.source.set(board('b1', { name: 'Local edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    const kept = await h.docs.get(copyId);
+    if (!kept.ok) throw new Error(kept.error.reason);
+    expect(kept.value.description[field as 'schemaVersion']).toEqual(changed);
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { [field]: changed } } });
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local edit' } } });
+  });
+
+  it('still adopts its own last write when the record lost its validators', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    // A record with no pair: the next put is create-only and meets the existing copy.
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { version: undefined });
+    h.source.set(board('b1', { name: 'Local edit' }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { name: 'Local edit' } } });
+  });
+
+  it('does not adopt another writer’s description change while recovering an interrupted write', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const { copyId } = h.journal.rows()[0]!;
+    await h.mirror.stop();
+    const got = await h.docs.get(copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    const { description } = got.value;
+    const foreignCreated = new Date(Date.UTC(2001, 0, 1));
+    expect((await h.docs.put({ localId: copyId, name: description.name!, hasPart: description.hasPart ?? [],
+      json: JSON.stringify(got.value.content), dateCreated: foreignCreated, dateModified: description.dateModified!,
+      schemaVersion: description.schemaVersion, ifMatch: got.value.version })).ok).toBe(true);
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { writing: Date.now() - 60 * 60_000 });
+    h.source.set(board('b1', { name: 'After the crash' }));
+    await (await h.restart()).start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect(await h.docs.get(copyId)).toMatchObject({ value: { description: { dateCreated: foreignCreated } } });
+  });
+
   it('an ordinary Retry after a store failure preserves a foreign edit', async () => {
     const h = await harness();
     h.source.set(board('b1'));

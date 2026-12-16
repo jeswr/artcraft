@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
-import type { ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
+import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
 import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash, matchesBoardDescription } from './board-content.js';
 import type { BoardAccount, BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
 import { backoffDelay } from './mirror.js';
@@ -499,13 +499,14 @@ export class BoardMirror {
       // Only a recognisable interrupted put can advance that pairing.
       const inFlight = hash === row.writingJsonHash;
       const ownJson = inFlight || (row.state === 'active' && hash === row.writtenJsonHash);
-      const complete = ownJson && matchesBoardDescription(current.value.content, current.value.description);
+      const complete = ownJson && ownDescription(row, current.value, hash);
       // A skipped rollback can leave our new JSON with the unchanged, previously checked description.
       const torn = rollbackSkipped && inFlight && current.value.version.descriptionEtag === row.version?.descriptionEtag;
       const replaced = row.confirmed === 'replace' && inFlight && complete;
       if (replaced || (!row.conflictVersion && (complete || torn))) {
         patch.version = current.value.version;
         patch.writtenJsonHash = hash;
+        patch.writtenModifiedAt = complete ? current.value.description.dateModified?.getTime() : undefined;
         if (replaced) {
           patch.conflictVersion = undefined;
           patch.confirmed = undefined;
@@ -652,7 +653,8 @@ export class BoardMirror {
           name: content.name,
           hasPart: content.hasPart,
           dateCreated: new Date(writing.firstCopiedAt),
-          dateModified: new Date(this.o.now()),
+          // The journalled mark, so the description can be recognised as this write later.
+          dateModified: new Date(writing.writing ?? this.o.now()),
           schemaVersion: BOARD_POD_FORMAT,
           json: content.json,
           ...(ifMatch ? { ifMatch } : {}),
@@ -668,7 +670,7 @@ export class BoardMirror {
         if (remote.ok) {
           const hash = await jsonHash(JSON.stringify(remote.value.content));
           const ownJson = hash === writing.writtenJsonHash || hash === writing.writingJsonHash;
-          if (replacing || retried || !ownJson || !matchesBoardDescription(remote.value.content, remote.value.description)) {
+          if (replacing || retried || !ownJson || !ownDescription(writing, remote.value, hash)) {
             return this.writeFailed(writing, result.error, signal, remote.value.version);
           }
         } else {
@@ -688,6 +690,7 @@ export class BoardMirror {
         writtenHash: content.hash,
         writtenJsonHash: writingJsonHash,
         writingJsonHash: undefined,
+        writtenModifiedAt: writing.writing,
         boardName: content.name,
         confirmed: undefined,
         conflictVersion: undefined,
@@ -859,6 +862,23 @@ export class BoardMirror {
     this.lifecycle?.abort();
     this.lifecycle = new AbortController();
   }
+}
+
+/**
+ * Whether the pod description is this board's own write, given the hash of the pod JSON. Its name and
+ * members must match the JSON, and either its validator is the last confirmed one (nothing changed it
+ * since) or it holds every field ArtCraft writes: the `dateModified` journalled with that JSON, the
+ * first-copy `dateCreated` and the board format. `creator` and `additionalType` are not compared: a
+ * put leaves them as they are. The store does not report statements outside its model, so a change
+ * made only there is caught by the validator alone.
+ */
+function ownDescription(row: BoardRecord, doc: ProjectDocument, hash: string): boolean {
+  if (!matchesBoardDescription(doc.content, doc.description)) return false;
+  if (row.version && doc.version.descriptionEtag === row.version.descriptionEtag) return true;
+  const { dateCreated, dateModified, schemaVersion } = doc.description;
+  const modified = dateModified?.getTime();
+  if (modified === undefined || schemaVersion !== BOARD_POD_FORMAT || dateCreated?.getTime() !== row.firstCopiedAt) return false;
+  return (hash === row.writingJsonHash && modified === row.writing) || (hash === row.writtenJsonHash && modified === row.writtenModifiedAt);
 }
 
 function unreadablePair(error: MediaStoreError): boolean {
