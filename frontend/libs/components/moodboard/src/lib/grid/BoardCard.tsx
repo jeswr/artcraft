@@ -282,6 +282,19 @@ const CardContent = ({
         </div>
       );
     case "link":
+      if (item.inert) {
+        // Brought back from the pod: text only. Nothing is opened or loaded.
+        return (
+          <div className="flex h-full w-full flex-col justify-end px-3 py-2.5">
+            <span className="truncate text-xs font-medium text-base-fg/90">
+              {item.title || hostnameOf(item.url)}
+            </span>
+            <span className="truncate text-[10px] text-base-fg/45">
+              {item.url}
+            </span>
+          </div>
+        );
+      }
       return (
         <a
           href={item.url}

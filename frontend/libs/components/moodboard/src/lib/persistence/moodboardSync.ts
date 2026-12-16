@@ -10,6 +10,7 @@ import type {
 } from "../adapter";
 import {
   applyResolvedMediaUrls,
+  carryPodRefs,
   collectUnresolvedMediaTokens,
   deserializeMoodboardDocument,
   serializeMoodboardDocument,
@@ -19,6 +20,7 @@ import {
   applyCanvasDocument,
   dropCanvasForBoard,
   getCanvasForBoard,
+  getCanvasSnapshotForBoard,
   persistCanvasReplicaNow,
   restoreLiveCanvasForBoard,
   setCanvasForBoard,
@@ -538,17 +540,22 @@ async function hydrateBoard(
       return;
     }
 
+    // The hosted copy holds no pod references: keep the ones this computer
+    // has, so the board's pod copy keeps its members.
+    const withRefs = current
+      ? carryPodRefs(applied, current, getCanvasSnapshotForBoard(current.id))
+      : applied;
     const boardId = store.upsertRemoteBoard({
       token,
-      name: applied.board.name || name,
+      name: withRefs.board.name || name,
       ownerId: userId,
-      itemOrder: applied.board.itemOrder,
-      items: applied.board.items,
-      sections: applied.board.sections,
+      itemOrder: withRefs.board.itemOrder,
+      items: withRefs.board.items,
+      sections: withRefs.board.sections,
     });
-    setCanvasForBoard(boardId, applied.canvas);
+    setCanvasForBoard(boardId, withRefs.canvas);
     if (boardId === store.activeBoardId) {
-      applyCanvasDocument(applied.canvas);
+      applyCanvasDocument(withRefs.canvas);
     }
   });
 }

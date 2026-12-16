@@ -116,6 +116,17 @@ const Stage = ({ item }: { item: BoardItem }) => {
         </p>
       );
     case "link":
+      if (item.inert) {
+        // Brought back from the pod: text only. Nothing is opened or loaded.
+        return (
+          <div className="flex max-w-2xl flex-col items-center gap-2 text-center">
+            <span className="text-xl font-medium text-white">
+              {item.title || item.url}
+            </span>
+            <span className="break-all text-sm text-white/70">{item.url}</span>
+          </div>
+        );
+      }
       return (
         <a
           href={item.url}

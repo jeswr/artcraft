@@ -1,6 +1,7 @@
 import { useMoodboardStore } from "../canvas/MoodboardStore";
 import { useMoodboardHistoryStore } from "../canvas/MoodboardHistoryStore";
 import { useBoardLibraryStore } from "../boards/BoardLibraryStore";
+import type { Board } from "../boards/boardTypes";
 import { withDirtySuppressed } from "./dirtySuppression";
 import {
   EMPTY_CANVAS_DOCUMENT,
@@ -144,6 +145,36 @@ export function createBoardAndSwitch(): string {
   return boardId;
 }
 
+// Adds a board built elsewhere (brought back from the pod) with its canvas:
+// the canvas first, so the board never appears without it, then the board.
+// Does not switch to it. False, with nothing added, when the id is taken or
+// either part could not be saved to this computer's storage.
+export function importBoard({
+  board,
+  canvas,
+}: {
+  board: Board;
+  canvas: MoodboardCanvasDocument | null;
+}): boolean {
+  if (useBoardLibraryStore.getState().boards[board.id]) return false;
+  ensureLoaded();
+  if (canvas) {
+    canvasByBoard.set(board.id, canvas);
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (!writeToStorage()) {
+      canvasByBoard.delete(board.id);
+      schedulePersist();
+      return false;
+    }
+  }
+  const added = useBoardLibraryStore.getState().insertBoard(board);
+  if (!added && canvas) dropCanvasForBoard(board.id);
+  return added;
+}
+
 // Synchronous write for pagehide/teardown — the debounce must not be the
 // reason a closing tab loses its last edit.
 export function persistCanvasReplicaNow(): void {
@@ -179,16 +210,18 @@ function schedulePersist(): void {
   }, PERSIST_DEBOUNCE_MS);
 }
 
-function writeToStorage(): void {
+function writeToStorage(): boolean {
   try {
     const serializable: Record<string, MoodboardCanvasDocument> = {};
     for (const [boardId, doc] of canvasByBoard.entries()) {
       serializable[boardId] = persistableCanvas(doc);
     }
     localStorage.setItem(CANVAS_STORAGE_KEY, JSON.stringify(serializable));
+    return true;
   } catch (error) {
     // Quota or serialization failure: the in-memory map still covers the
     // session; the server replica covers durability for synced boards.
     console.error("[Moodboard] canvas replica persist failed:", error);
+    return false;
   }
 }

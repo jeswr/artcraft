@@ -65,6 +65,12 @@ interface BoardLibraryState extends PersistedLibrary {
     sections: Board["sections"];
   }) => string;
 
+  // Add a whole board built elsewhere (one brought back from the pod). Refuses
+  // an id that is already in the library; appends it to the board order and
+  // does not activate it. False when it was not added, including when the
+  // library could not be saved to this computer's storage.
+  insertBoard: (board: Board) => boolean;
+
   // Item entry — typed creators that fill base fields + aspect.
   addImageItem: (
     boardId: string,
@@ -298,6 +304,39 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           boardOrder: [...s.boardOrder, id],
         }));
         return id;
+      },
+
+      insertBoard: (board) => {
+        if (get().boards[board.id]) return false;
+        // Keep `seq` ahead of the board's item ordering values.
+        let max = 0;
+        Object.values(board.items).forEach((it) => {
+          if (Number.isFinite(it.createdAt)) max = Math.max(max, it.createdAt);
+        });
+        seq = Math.max(seq, max);
+        const order = nextSeq();
+        const added: Board = { ...board, createdAt: order, updatedAt: order };
+        try {
+          set((s) => ({
+            boards: { ...s.boards, [added.id]: added },
+            boardOrder: [...s.boardOrder, added.id],
+          }));
+        } catch {
+          // The persist middleware throws when localStorage refuses the write
+          // (over quota), after the board entered memory: take it out again,
+          // so nothing claims the board was kept.
+          try {
+            set((s) => {
+              const boards = { ...s.boards };
+              delete boards[added.id];
+              return { boards, boardOrder: s.boardOrder.filter((id) => id !== added.id) };
+            });
+          } catch {
+            // Memory is already back to the previous library.
+          }
+          return false;
+        }
+        return true;
       },
 
       addImageItem: (boardId, data) =>
