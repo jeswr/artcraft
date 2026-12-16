@@ -275,6 +275,14 @@ const StatusText = ({
         return <>Disconnected. Your sign-in data was removed from this computer.</>;
       }
       if (state.outcome === "declined") return <>Not connected. You declined the confirmation.</>;
+      if (state.outcome === "cancelled") {
+        return (
+          <>
+            Sign-in cancelled. ArtCraft stopped waiting for your browser and is not connected; you can close
+            the sign-in page there.{podWindow ? " This window is in pod mode." : ""}
+          </>
+        );
+      }
       return <>{podWindow ? "Not connected. This window is in pod mode." : "Not connected."}</>;
   }
 };

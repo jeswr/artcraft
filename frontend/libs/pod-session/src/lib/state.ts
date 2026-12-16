@@ -46,8 +46,11 @@ export type PodSessionErrorKind =
   | 'wipe-failed';
 
 export type PodSessionState =
-  /** `outcome` says how the last attempt ended, so a reload does not hide the answer. */
-  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' }
+  /**
+   * `outcome` says how the last attempt ended, so a reload does not hide the answer. `cancelled`:
+   * the person pressed Cancel sign-in; the stores are then logged out and wiped behind it.
+   */
+  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' | 'cancelled' }
   /** The app's own confirmation dialog is open and names the sign-in server. */
   | { kind: 'connecting'; issuer: string }
   /**

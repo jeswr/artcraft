@@ -48,6 +48,43 @@ describe('createDefaultAuth', () => {
     expect(driver).toHaveBeenCalledWith(url, signal);
   });
 
+  it("stops the driver when the attempt is cancelled, even though pod-auth's own signal has not aborted", async () => {
+    let seen: AbortSignal | undefined;
+    // A driver that honours its signal, as suite-native's does: it rejects at once on abort.
+    const driver = vi.fn(
+      (_url: URL, signal: AbortSignal) =>
+        new Promise<string>((_, reject) => {
+          seen = signal;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    codeDriver.mockReturnValue(driver as never);
+    const attempt = new AbortController();
+    createDefaultAuth(config, host, { authorizeSignIn: () => undefined, signal: attempt.signal });
+    const engine = new AbortController();
+    const code = created.options?.['ui'].getCode(new URL('https://login.example/authorize'), engine.signal);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    expect(seen?.aborted).toBe(false);
+    attempt.abort(new Error('cancelled'));
+    await expect(code).rejects.toThrow('cancelled');
+    expect(seen?.aborted).toBe(true);
+    expect(engine.signal.aborted).toBe(false);
+  });
+
+  it("still stops the driver when pod-auth's own signal aborts", async () => {
+    let seen: AbortSignal | undefined;
+    codeDriver.mockReturnValue(((_url: URL, signal: AbortSignal) => {
+      seen = signal;
+      return new Promise<string>(() => undefined);
+    }) as never);
+    createDefaultAuth(config, host, { authorizeSignIn: () => undefined, signal: new AbortController().signal });
+    const engine = new AbortController();
+    void created.options?.['ui'].getCode(new URL('https://login.example/authorize'), engine.signal);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    engine.abort();
+    expect(seen?.aborted).toBe(true);
+  });
+
   it('refuses when no gate is supplied at all', async () => {
     const driver = vi.fn(async () => 'code');
     codeDriver.mockReturnValue(driver as never);

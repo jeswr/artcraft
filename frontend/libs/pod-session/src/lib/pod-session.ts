@@ -39,6 +39,13 @@ export type AuthOptions = {
    * it throws `SignInNotInProgressError` and the session ends (see `getFetch`).
    */
   authorizeSignIn?: SignInGate;
+  /**
+   * The sign-in attempt's own cancellation, for a pod-auth built for one attempt. The code driver
+   * stops waiting for the browser (and stops listening for its callback) as soon as it aborts,
+   * whatever signal pod-auth hands the driver: in a real webview pod-auth's own signal may not
+   * reach the driver until the provider answers.
+   */
+  signal?: AbortSignal;
 };
 
 /** The part of `@jeswr/pod-auth`'s `PodAuth` this machine uses. */
@@ -64,6 +71,14 @@ export interface SignedInIdentity {
   webId: string | null;
   /** How pod-auth found the storage its credentials are for (`source: 'none'`: it found none). */
   storageDiscovery?: { source: string; reason?: string; declaredBy?: string };
+}
+
+/** Never resolves; rejects when `signal` aborts. */
+function untilAborted(signal: AbortSignal): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 }
 
 /** What the machine needs from the window and the shell, replaceable in tests. */
@@ -223,6 +238,8 @@ export interface PodSession {
 }
 
 const MARKER_KEY = 'artcraft.podSession.marker';
+/** How long a cancelled attempt waits for its logout before it disposes pod-auth and wipes. */
+const CANCEL_REVOKE_BOUND_MS = 5_000;
 const MARKER_VALUES: readonly MarkerValue[] = ['wipe', 'leave', 'leave-revocation-failed', 'done', 'done-revocation-failed'];
 
 export function createPodSession(deps: PodSessionDeps): PodSession {
@@ -294,6 +311,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     let built: PodAuthPort | null = null;
     built = deps.createAuth({
       ...(authFetch ? { fetch: authFetch } : {}),
+      ...(owner !== null ? { signal: owner.controller.signal } : {}),
       confirmOpen,
       authorizeSignIn: () => {
         if (owner !== null && attempt === owner && !owner.controller.signal.aborted && !owner.browserOpened) {
@@ -358,8 +376,13 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     return shell === 'ok' ? null : 'window-not-clean';
   }
 
-  /** Revoke at the provider and purge pod-auth's stored sessions. True when that worked. */
-  async function revoke(): Promise<boolean> {
+  /**
+   * Revoke at the provider and purge pod-auth's stored sessions. True when that worked. With
+   * `boundMs`, a logout that has not answered by then counts as failed: pod-auth is disposed and
+   * the wipe goes ahead, so the stores do not wait on it.
+   */
+  async function revoke(boundMs?: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (auth === null) {
         // An ordinary window, or a build with no client yet, has never held a session.
@@ -367,11 +390,20 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         if (gate() !== null) return false;
         auth = buildAuth(null);
       }
-      await auth.logout();
+      const logout = auth.logout();
+      if (boundMs === undefined) await logout;
+      else {
+        logout.catch(() => undefined);
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('revocation did not answer')), boundMs);
+        });
+        await Promise.race([logout, late]);
+      }
       return true;
     } catch {
       return false;
     } finally {
+      clearTimeout(timer);
       releaseAuth();
     }
   }
@@ -379,10 +411,10 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /**
    * After any failure once credentials may exist: revoke and wipe, both best effort. A delete
    * that is only queued, or one that failed, is remembered, so the next window deletes before
-   * anything opens the stores.
+   * anything opens the stores. `boundMs`: see `revoke`.
    */
-  async function scrub(): Promise<void> {
-    const revoked = await revoke();
+  async function scrub(boundMs?: number): Promise<void> {
+    const revoked = await revoke(boundMs);
     let wiped = false;
     try {
       wiped = (await deps.wipeStores()) === 'wiped';
@@ -411,9 +443,15 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       if (controller.signal.aborted) return settleCancelled();
       const created = buildAuth(mine);
       auth = created;
-      const identity = await created.login(loginHint(hint), { signal: controller.signal });
+      const login = created.login(loginHint(hint), { signal: controller.signal });
+      // A cancel settles the wait at once: pod-auth may not see its signal until the provider
+      // answers (it waits on the browser), so the session does not wait for it. What the login
+      // does later (a late callback) is dropped: the scrub below logs out and disposes this
+      // pod-auth, and nothing reads its result.
+      login.catch(() => undefined);
+      const identity = await Promise.race([login, untilAborted(controller.signal)]);
       if (controller.signal.aborted) {
-        await scrub();
+        await scrub(CANCEL_REVOKE_BOUND_MS);
         return settleCancelled();
       }
       if (identity.webId === null) {
@@ -425,9 +463,12 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       signedIn.set(hint);
       set(connectedAs(identity.webId, identity));
     } catch (error) {
-      // Tokens may already be stored when the failure came after the exchange.
-      await scrub();
-      if (controller.signal.aborted) return settleCancelled();
+      // Tokens may already be stored when the failure came after the exchange. After a cancel the
+      // attempt's own pod-auth may still be waiting on the browser, so its logout is not waited
+      // for beyond a bound: the wipe must not depend on it.
+      const cancelled = controller.signal.aborted;
+      await scrub(cancelled ? CANCEL_REVOKE_BOUND_MS : undefined);
+      if (cancelled || controller.signal.aborted) return settleCancelled();
       settleFailure(error, 'sign-in', hint);
     } finally {
       if (abort === controller) abort = null;
@@ -548,10 +589,14 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     }
   }
 
+  /**
+   * The end of an aborted attempt. `cancel()` already showed the answer; an abort by `leave()`
+   * shows its own steps, so the state is set only when nothing else has taken over since.
+   */
   function settleCancelled(): void {
     pending.set(null);
     releaseAuth();
-    set({ kind: 'disconnected' });
+    if (state.kind === 'signing-in' || state.kind === 'confirm-provider') set({ kind: 'disconnected', outcome: 'cancelled' });
   }
 
   /** The final step of a disconnect, after the stored data is gone. */
@@ -835,8 +880,12 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     },
 
     cancel() {
-      if (state.kind === 'signing-in' || state.kind === 'confirm-provider') abort?.abort();
-      else if (state.kind === 'ready-to-sign-in') {
+      if (state.kind === 'signing-in' || state.kind === 'confirm-provider') {
+        // The answer shows at once; the attempt then logs out and wipes the stores behind it.
+        pending.set(null);
+        set({ kind: 'disconnected', outcome: 'cancelled' });
+        abort?.abort();
+      } else if (state.kind === 'ready-to-sign-in') {
         pending.set(null);
         set({ kind: 'disconnected' });
       }

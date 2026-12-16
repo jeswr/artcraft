@@ -149,6 +149,19 @@ it("lets the person cancel the wait for the browser or leave", async () => {
   expect(session.leave).toHaveBeenCalledTimes(1);
 });
 
+it("says the sign-in was cancelled as soon as the session leaves the wait, and offers signing in again", () => {
+  const fake = renderBlock({ kind: "signing-in", issuer: "https://login.example", provider: "https://login.example" }, { podWindow: true, canSignInAgain: true });
+  expect(screen.getByRole("status").textContent).toMatch(/Waiting for your browser/);
+  fake.set({ kind: "disconnected", outcome: "cancelled" });
+  const status = screen.getByRole("status").textContent ?? "";
+  expect(status).toMatch(/Sign-in cancelled/);
+  expect(status).not.toMatch(/Waiting/);
+  expect(screen.queryByRole("button", { name: "Cancel sign-in" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+  // Nothing in it reads as a fault of the person's.
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("shows the WebID once connected and leaves", async () => {
   const user = userEvent.setup();
   const fake = renderBlock({ kind: "connected", webId: WEBID }, { podWindow: true });

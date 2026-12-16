@@ -47,6 +47,15 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
   throwing factory is a closed error too.
 - Any failure after the token exchange (including a missing WebID or a cancel) logs out and
   wipes the stores.
+- **Cancel sign-in** takes effect at once: the state becomes `disconnected` with
+  `outcome: 'cancelled'` and the pending hint is cleared before anything else runs, without waiting
+  for pod-auth (whose login, in a real webview, may wait on the browser until the provider
+  answers). The attempt's signal also goes straight to the desktop code driver
+  (`AuthOptions.signal`), which stops listening for the callback, so a callback that arrives
+  later reaches nothing; a late login result is dropped. The attempt then logs out (waiting at
+  most 5 s for that logout, then disposing pod-auth) and wipes the stores as for any failure. A
+  `leave()` during the wait keeps its own answer. The state, PKCE, issuer and click-only checks
+  are unchanged: a cancel only ends an attempt.
 - `leave()` works from every state. It revokes through pod-auth if it can, **always** deletes
   the local pod-auth databases, then asks the app to leave pod mode. A failed revocation does
   not stop the wipe and ends in `signed-out-locally`. A delete that is only queued behind an
