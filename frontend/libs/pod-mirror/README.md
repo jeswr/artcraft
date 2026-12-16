@@ -271,7 +271,13 @@ sibling, stable names, conditional updates). The local board library is the sour
   changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
-  progress within ten debounce intervals is left to that writer.
+  progress within ten debounce intervals is left to that writer. One known case asks the person
+  once: a put that a build before this rule sent (it wrote `dateModified` at put time, later than
+  the journal's mark) and whose answer was lost when that build stopped. The new build does not
+  recognise that copy as its own (the validator changed, and `dateModified` is not the mark), so the
+  board shows "The pod copy may have changed" and waits for "Replace pod copy". Nothing is lost,
+  and it can happen at most once per board, for a put in flight at the upgrade; adopting it
+  silently would also adopt a foreign change made in the same window, so it is left this way.
 - **Deletes (D2).** Before a stamped board leaves the local library, ArtCraft records a durable
   marker for its owner and board ID when the board journal exists. It queues that owner's recorded
   copies across WebIDs and storage roots, even while signed out. The marker also blocks a racing first copy. Unstamped

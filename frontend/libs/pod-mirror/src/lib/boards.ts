@@ -76,9 +76,13 @@ export interface BoardPodPlan {
    * never downgraded, whatever the mirror says, with or without a token).
    */
   fromPod: string[];
-  /** How many image and video items the board holds. */
+  /**
+   * How many image and video items the board holds. `planBoardPodCopy` counts every item it is
+   * given (an item placed twice counts twice); `partitionBoardMedia`, which the board line and the
+   * copier use, counts each distinct picture or video once over the grid and the canvas.
+   */
   mediaTotal: number;
-  /** How many of those are saved to the pod (an item placed twice counts twice). */
+  /** How many of those are saved to the pod, counted the same way as `mediaTotal`. */
   mediaSaved: number;
 }
 
