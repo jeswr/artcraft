@@ -264,6 +264,39 @@ describe('parsePodBoardContent rejects the whole board', () => {
   });
 });
 
+describe('ids that are object machinery (review finding 5)', () => {
+  /** Re-keys an entry of a parsed record under `key`, as `JSON.parse` would make it (an own key). */
+  const rekey = (record: Record<string, any>, from: string, key: string) => {
+    const entry = { ...record[from], id: key };
+    delete record[from];
+    Object.defineProperty(record, key, { value: entry, enumerable: true, configurable: true, writable: true });
+  };
+
+  it.each(['__proto__', 'constructor', 'prototype'])('refuses %s as a node, item or section id, and as a copy id', async (key) => {
+    const cases: ((c: Record<string, any>) => void)[] = [
+      (c) => { rekey(c.canvas.nodes, 'card', key); c.canvas.rootOrder = c.canvas.rootOrder.map((id: string) => (id === 'card' ? key : id)); c.canvas.nodes.vn.parentId = key; },
+      (c) => { rekey(c.board.items, 't', key); c.board.itemOrder = c.board.itemOrder.map((id: string) => (id === 't' ? key : id)); },
+      (c) => { c.board.sections[1].id = key; },
+      (c) => { c.copyId = key; },
+    ];
+    for (const mutate of cases) {
+      const { content, description } = await written();
+      mutate(content);
+      expect(parse(content, description)).toEqual({ ok: false, reason: 'invalid' });
+    }
+  });
+
+  it('refuses a node keyed __proto__ in JSON text, rather than dropping it', async () => {
+    const { content, description } = await written();
+    // A root text node no other entry names: a map that dropped it would see a consistent tree.
+    const extra = JSON.stringify({ id: '__proto__', kind: 'text', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, text: 'kept', fontSize: 24, color: '#FFFFFF' });
+    const text = JSON.stringify(content).replace('"nodes":{', `"nodes":{"__proto__":${extra},`);
+    const parsed = JSON.parse(text) as Record<string, any>;
+    expect(Object.prototype.hasOwnProperty.call(parsed.canvas.nodes, '__proto__')).toBe(true);
+    expect(parse(parsed, description)).toEqual({ ok: false, reason: 'invalid' });
+  });
+});
+
 describe('the canvas tree check', () => {
   /** Layers of `width` groups, each listing every group of the next layer (review finding 2). */
   function layered(width: number, layers: number): Record<string, Record<string, unknown>> {

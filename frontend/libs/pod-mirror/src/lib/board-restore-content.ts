@@ -57,6 +57,12 @@ export const RESTORE_NUMBERS = {
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
+/**
+ * Names an object key cannot safely be (review finding 5): `JSON.parse` makes `__proto__` an own key,
+ * and assigning it to an ordinary object sets the prototype instead of adding an entry, so the entry
+ * would be dropped and then written away. ArtCraft's ids are UUIDs and never these.
+ */
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 /** What the app writes: the colour picker and palette write `#RRGGBB`, the canvas defaults `#FFFFFF`. */
 const COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -90,9 +96,10 @@ interface ValidatedContent {
   name: string;
   sections: { id: string; name: string; collapsed?: boolean }[];
   itemOrder: string[];
-  items: Record<string, Record<string, unknown>>;
+  /** Keyed by id; a Map, so no id can collide with an object's own machinery. */
+  items: Map<string, Record<string, unknown>>;
   canvas: {
-    nodes: Record<string, Record<string, unknown>>;
+    nodes: Map<string, Record<string, unknown>>;
     rootOrder: string[];
     viewport?: { zoom: number; pan: { x: number; y: number } };
     canvasSize?: { width: number; height: number };
@@ -127,7 +134,7 @@ export function validatedName(board: ValidatedPodBoard): string {
 export function validatedAssets(board: ValidatedPodBoard): { asset: string; kind: 'image' | 'video' }[] {
   const content = contentOf(board);
   const out = new Map<string, 'image' | 'video'>();
-  const entries = [...Object.values(content.items), ...Object.values(content.canvas?.nodes ?? {})];
+  const entries = [...content.items.values(), ...(content.canvas?.nodes.values() ?? [])];
   for (const entry of entries) {
     const pod = entry['pod'] as PodMediaRef | undefined;
     const kind = entry['kind'];
@@ -179,7 +186,7 @@ class Checker {
   }
 
   id(value: unknown): string {
-    if (typeof value !== 'string' || !ID.test(value)) fail();
+    if (typeof value !== 'string' || !ID.test(value) || RESERVED_IDS.has(value)) fail();
     return value;
   }
 
@@ -258,7 +265,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
   let copyId: string | undefined;
   if (content['copyId'] !== undefined) {
     const value = content['copyId'];
-    if (typeof value !== 'string' || !COPY_ID.test(value)) fail();
+    if (typeof value !== 'string' || !COPY_ID.test(value) || RESERVED_IDS.has(value)) fail();
     copyId = value;
   }
   const board = record(content['board']);
@@ -278,7 +285,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
   const rawItems = record(board['items']);
   const itemIds = Object.keys(rawItems);
   if (itemIds.length > RESTORE_LIMITS.items) fail();
-  const items: Record<string, Record<string, unknown>> = {};
+  const items = new Map<string, Record<string, unknown>>();
   for (const key of itemIds) {
     const item = record(rawItems[key]);
     const kind = item['kind'];
@@ -320,10 +327,12 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
         out['color'] = c.colour(item['color']);
         break;
     }
-    items[key] = out;
+    items.set(key, out);
   }
+  // Every entry of the input is checked and kept, none dropped.
+  if (items.size !== itemIds.length) fail();
   const itemOrder = c.ids(board['itemOrder'], RESTORE_LIMITS.items);
-  if (itemOrder.length !== itemIds.length || itemOrder.some((id) => !Object.prototype.hasOwnProperty.call(items, id))) fail();
+  if (itemOrder.length !== itemIds.length || itemOrder.some((id) => !items.has(id))) fail();
 
   const canvas = content['canvas'] === null ? null : checkCanvas(record(content['canvas']), c, storageRoot);
   for (const text of c.strings) if (containsHostedMediaUrl(text)) fail();
@@ -335,7 +344,7 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
   const rawNodes = record(canvas['nodes']);
   const nodeIds = Object.keys(rawNodes);
   if (nodeIds.length > RESTORE_LIMITS.nodes) fail();
-  const nodes: Record<string, Record<string, unknown>> = {};
+  const nodes = new Map<string, Record<string, unknown>>();
   const size = (v: unknown) => c.number(v, 'size');
   const position = (v: unknown) => c.number(v, 'position');
   for (const key of nodeIds) {
@@ -384,10 +393,11 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
         }
         break;
     }
-    nodes[key] = out;
+    nodes.set(key, out);
   }
+  if (nodes.size !== nodeIds.length) fail();
   const rootOrder = c.ids(canvas['rootOrder'], RESTORE_LIMITS.nodes);
-  const tree = new Map(Object.entries(nodes).map(([id, node]) => [id, { parentId: node['parentId'] as string | null, childIds: node['childIds'] as string[] | undefined }]));
+  const tree = new Map([...nodes].map(([id, node]) => [id, { parentId: node['parentId'] as string | null, childIds: node['childIds'] as string[] | undefined }]));
   if (!checkCanvasTree(tree, rootOrder, RESTORE_LIMITS.depth).ok) fail();
   const out: NonNullable<ValidatedContent['canvas']> = { nodes, rootOrder };
   if (canvas['viewport'] !== undefined) {
@@ -538,7 +548,7 @@ export function toLocalBoard(
   };
   const items: Record<string, RestoredItem> = {};
   for (const id of content.itemOrder) {
-    const source = content.items[id]!;
+    const source = content.items.get(id)!;
     const item: Record<string, unknown> = { ...source, tags: [...(source['tags'] as string[])] };
     const kind = item['kind'] as RestoredItem['kind'];
     if (kind === 'image' || kind === 'video') {
@@ -553,7 +563,7 @@ export function toLocalBoard(
   let canvas: LocalBoardParts['canvas'] = null;
   if (content.canvas) {
     const nodes: Record<string, RestoredNode> = {};
-    for (const [id, node] of Object.entries(content.canvas.nodes)) {
+    for (const [id, node] of content.canvas.nodes) {
       const kind = node['kind'] as RestoredNode['kind'];
       if (kind === 'image' || kind === 'video') nodes[id] = media(node, kind, 'n') as RestoredNode;
       else nodes[id] = (Array.isArray(node['childIds']) ? { ...node, childIds: [...(node['childIds'] as string[])] } : { ...node }) as RestoredNode;

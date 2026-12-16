@@ -184,6 +184,24 @@ describe('restore cases', () => {
     expect(b.journal.rows()[0]!.firstCopiedAt).toBeLessThanOrEqual(Date.now());
   });
 
+  it('refuses a board whose JSON holds a node keyed __proto__, and leaves that node on the pod', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const record = (await onlyDocument(pod.docs)).content as { copyId: string };
+    // Another writer adds a text node under the key __proto__ (an own key, as JSON.parse makes it),
+    // named by nothing else: a validator that dropped it would see a consistent board.
+    await rewriteJson(pod.docs, record.copyId, (json) => {
+      const canvas = (json['canvas'] ?? { nodes: {}, rootOrder: [] }) as { nodes: Record<string, unknown>; rootOrder: string[] };
+      const nodes = JSON.parse(`{"__proto__":${JSON.stringify({ id: '__proto__', kind: 'text', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, text: 'kept', fontSize: 24, color: '#FFFFFF' })}}`) as Record<string, unknown>;
+      return { ...json, canvas: { ...canvas, nodes: Object.assign(nodes, canvas.nodes), rootOrder: canvas.rootOrder } };
+    });
+    const puts = pod.puts();
+    expect(await restorePodBoard(b.deps(), row.handle)).toEqual({ ok: false, reason: 'invalid' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    expect(pod.puts()).toBe(puts);
+    expect(JSON.stringify((await onlyDocument(pod.docs)).content)).toContain('"kept"');
+  });
+
   it('needs a signed-in ArtCraft account', async () => {
     const { b, row } = await restoredSetup();
     expect(await restorePodBoard({ ...b.deps(), account: { webId: WEB_ID, ownerId: null } }, row.handle)).toEqual({ ok: false, reason: 'no-account' });
