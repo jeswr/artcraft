@@ -174,7 +174,7 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
   return (
     <span className="flex items-center gap-1">
       <Explained short={short} label={label} Icon={Icon} />
-      {!board.saved && boards && boardId && (
+      {boards && boardId && (
         <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} />
       )}
     </span>
@@ -242,45 +242,64 @@ function BoardAction({ action, boards, boardId }: {
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
 }) {
-  const [feedback, setFeedback] = useState<'rechecking'>();
+  // `settled`: the state the requested check ended in, once the board leaves the copier's pass.
+  const [recheck, setRecheck] = useState<{ settled?: string }>();
   const [error, setError] = useState<AttemptError>();
   const current = useSyncExternalStore(boards.subscribe, () => copyStateKey(boards.stateOf(boardId)), () => '');
   // An error belongs to the attempt that produced it: it goes when the board moves on.
   if (error && isStale(error, current)) setError(undefined);
-  const recheckStatus = feedback === 'rechecking' ? <span role="status">ArtCraft requested another check of the pod copy.</span> : null;
-  if (!action) return recheckStatus;
-  if (action === 'assign' && !boards.assign) return null;
+  // The check's result stays only while it describes the board as it is.
+  if (recheck && !recheck.settled && !TRANSIENT_STATES.has(current)) setRecheck(current ? { settled: current } : undefined);
+  if (recheck?.settled && recheck.settled !== current) setRecheck(undefined);
+  // Mounted empty before it has anything to say, so screen readers announce the text when it arrives.
+  const recheckStatus = <span role="status">{recheck ? recheckText(boards.stateOf(boardId), recheck.settled) : ''}</span>;
+  const offered = action === 'assign' ? (boards.assign ? action : null) : action;
   const run = async () => {
-    if (action === 'assign') return boards.assign?.(boardId);
-    setFeedback(undefined);
+    if (!offered) return;
+    if (offered === 'assign') return boards.assign?.(boardId);
+    setRecheck(undefined);
     setError(undefined);
     const fail = (message: string, survivesWork: boolean) =>
-      setError({ action, message, state: copyStateKey(boards.stateOf(boardId)), survivesWork });
+      setError({ action: offered, message, state: copyStateKey(boards.stateOf(boardId)), survivesWork });
     try {
-      const result = await boards.retry(boardId, action);
+      const result = await boards.retry(boardId, offered);
       if (result === 'conflict-changed') {
         fail('The pod copy changed again. Check it, then choose Replace again.', true);
       } else if (result === 'rechecking') {
-        setFeedback(result);
+        // The copier has already reset the board for a new pass: the next settled state is the result.
+        setRecheck({});
       }
     } catch {
       fail(RECORD_ERROR, false);
     }
   };
+  // One shape for every state, so the status region is never remounted.
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-pod-action"
-        onClick={run}
-        className="rounded-lg px-2 py-1 text-xs font-medium text-base-fg/80 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
-      >
-        {action === 'assign' ? 'Copy to my pod' : action === 'replace' ? 'Replace pod copy' : 'Retry'}
-      </button>
-      {action === 'replace' && recheckStatus}
-      {error && error.action === action && <span role="alert">{error.message}</span>}
+      {offered && (
+        <button
+          type="button"
+          data-testid="board-pod-action"
+          onClick={run}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-base-fg/80 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+        >
+          {offered === 'assign' ? 'Copy to my pod' : offered === 'replace' ? 'Replace pod copy' : 'Retry'}
+        </button>
+      )}
+      {recheckStatus}
+      {offered && error && error.action === offered && <span role="alert">{error.message}</span>}
     </>
   );
+}
+
+/** What a requested check of the pod copy says: requested while it runs, then what it found. */
+function recheckText(state: BoardCopyState | undefined, settled: string | undefined): string {
+  if (!settled || !state) return 'ArtCraft requested another check of the pod copy.';
+  if (state.kind === 'saved') return 'ArtCraft checked the pod copy again and saved this board to your pod.';
+  if (state.kind === 'failed' && state.reason === 'conflict') {
+    return 'ArtCraft checked the pod copy again, and it still differs from what ArtCraft last wrote. Check it, then choose “Replace pod copy” again.';
+  }
+  return `ArtCraft checked the pod copy again. ${describeBoardCopy(state, null).sentence}`;
 }
 
 /**
