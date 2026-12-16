@@ -48,8 +48,13 @@ export function describeBoardPodState(
 }
 
 const NOT_COPIED_SENTENCE = 'The board itself is not copied to your pod yet.';
-/** What the pod copy brings back ("Boards on my pod"); pictures and videos stay on the pod. */
-const NO_READ_BACK = 'If it is removed from this computer, Boards on my pod can bring back its layout, text, links and colours.';
+/**
+ * What the pod copy brings back ("Boards on my pod"); pictures and videos stay on the pod. Shown only
+ * while the copy is saved. Deleting the board in ArtCraft also deletes its pod copy (D2), so the
+ * sentence names the case it covers, losing the board here, and says that deleting is not it.
+ */
+const NO_READ_BACK =
+  'If this computer loses the board, Boards on my pod can bring back its layout, text, links and colours. Deleting the board in ArtCraft also deletes this pod copy.';
 
 /** The action the line offers for a board copy state, if any. */
 export type BoardCopyAction = 'retry' | 'replace' | 'assign' | null;

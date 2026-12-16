@@ -289,6 +289,20 @@ describe('BoardPodState with the board copier', () => {
     expect(text).toMatch(/This board is copied to your pod/);
     expect(text).not.toMatch(/not copied to your pod yet/);
     expect(text).toMatch(/Boards on my pod can bring back its layout, text, links and colours/);
+    // Review finding 7: an ordinary delete also deletes the pod copy, so the promise names its case.
+    expect(text).toMatch(/If this computer loses the board/);
+    expect(text).toMatch(/Deleting the board in ArtCraft also deletes this pod copy/);
+  });
+
+  it('promises a bring-back only while the pod copy is saved', () => {
+    const states: BoardCopyState[] = [
+      { kind: 'saving' },
+      { kind: 'waiting', attempts: 0 },
+      { kind: 'failed', reason: 'conflict' },
+      { kind: 'refused', reason: 'hosted-url' },
+      { kind: 'not-owned', owner: 'none' },
+    ];
+    for (const state of states) expect(describeBoardCopy(state, null).sentence).not.toMatch(/bring back/);
   });
 
   it('shows the board line for a board without pictures, with the copier', () => {
