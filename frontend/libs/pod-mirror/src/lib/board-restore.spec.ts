@@ -241,6 +241,67 @@ describe('a restore that is stopped (review finding 4)', () => {
   });
 });
 
+describe('checks that guard the pairing (review finding 9)', () => {
+  it('a restored board that does not project to the pod copy is rewritten once, conditionally, with its members', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    const before = await onlyDocument(pod.docs);
+    // A copy written before copy ids: the restored board projects to a JSON with one, so not exactly.
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, ({ copyId: _, ...json }) => json);
+    const read = await onlyDocument(pod.docs);
+    a.boards.delete('b1');
+    const result = await restorePodBoard(a.deps(), (await listed(a))[0]!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: true });
+    expect(a.journal.rows()[0]!.writtenHash).toBeUndefined();
+    const puts = pod.puts();
+    await a.run();
+    expect(pod.puts()).toBe(puts + 1);
+    expect(pod.lastPut()?.ifMatch).toEqual(read.version);
+    const after = await onlyDocument(pod.docs);
+    expect(after.description.hasPart).toEqual(before.description.hasPart);
+    expect(podRefs(after.content)).toEqual(podRefs(before.content));
+    expect(after.content['copyId']).toBe(a.journal.rows()[0]!.copyId);
+  });
+
+  it('refuses when the copy id proof reads another version than the first read', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        const got = await pod.store.get(id, signal);
+        // The proof (a get by copy id) answers a newer version than the listing's get by key.
+        return typeof id === 'string' && got.ok ? { ...got, value: { ...got.value, version: { ...got.value.version, contentEtag: '"newer"' } } } : got;
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+  });
+
+  it('refuses when the board changes on the pod between the first read and the read under the lock', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const copyId = ((await onlyDocument(pod.docs)).content as { copyId: string }).copyId;
+    let byKey = 0;
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        if (typeof id !== 'string' && ++byKey === 2) {
+          // Another computer renames a section just before the read under the lock.
+          await rewriteJson(pod.docs, copyId, (json) => ({ ...json, board: { ...(json.board as object), sections: [{ id: 'z', name: 'Added elsewhere' }] } }));
+        }
+        return pod.store.get(id, signal);
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(byKey).toBe(2);
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+  });
+});
+
 describe('authorship (rule 3)', () => {
   it('after a restore on a fresh journal, a pod change and a local edit end in a conflict, not an overwrite', async () => {
     const { b, row, pod } = await restoredSetup();

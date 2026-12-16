@@ -151,6 +151,31 @@ describe("a board brought back from the pod stays out of hosted sync (review fin
   });
 });
 
+describe("hosted hydration over a board with pod references (review finding 9)", () => {
+  it("keeps this computer's pod references when the hosted copy is applied", async () => {
+    const m = await load();
+    // A board that holds pod references and also has a hosted row (one restored by an earlier build,
+    // before restored boards were kept out of hosted sync): an ordinary board, not marked "pod".
+    const { board, canvas } = fromPod(m, "legacy");
+    const node = { id: "n", kind: "image" as const, src: m.EXTERNAL_MEDIA_SRC, mediaId: null, naturalW: 1, naturalH: 1, podRef: m.toBoardPodRef({ asset: ASSET })!, parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 };
+    const withNode = { ...canvas, nodes: { n: node }, rootOrder: ["n"] };
+    expect(m.useBoardLibraryStore.getState().insertBoard({ ...board, remoteToken: "tok_l", needsSync: false })).toBe(true);
+    m.setCanvasForBoard("legacy", withNode);
+    const hostedCopy = JSON.stringify(m.serializeMoodboardDocument({ board: { ...board, name: "Renamed on the host" }, canvas: withNode }));
+    expect(hostedCopy).not.toContain(ASSET);
+    const { persistence, adapter } = fakeHost([{ token: "tok_l", name: "Renamed on the host", updatedAt: "2026-12-16T00:00:00Z" }], { tok_l: hostedCopy });
+    await start(m, adapter);
+    await settle();
+    expect(persistence.loadBoard).toHaveBeenCalledWith("tok_l");
+    const hydrated = m.useBoardLibraryStore.getState().boards.legacy!;
+    // The hosted copy was applied...
+    expect(hydrated.name).toBe("Renamed on the host");
+    // ...and the pod references stayed, so the pod copy keeps its members.
+    expect(hydrated.items.p).toMatchObject({ podRef: { asset: ASSET } });
+    expect(m.getCanvasForBoard("legacy")?.nodes.n).toMatchObject({ podRef: { asset: ASSET } });
+  });
+});
+
 describe("a pod reference inside a hosted document (review finding 12)", () => {
   it("is dropped, never trusted", async () => {
     const m = await load();
