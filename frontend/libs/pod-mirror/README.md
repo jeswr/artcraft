@@ -307,7 +307,9 @@ created.
 
 - **Checks, all or nothing.** `parsePodBoardContent` requires the exact keys ArtCraft writes, ids of
   1 to 128 letters, digits, `-` or `_`, colours as `#` hex (3, 4, 6 or 8 digits), http(s) addresses
-  without credentials of at most 2,048 characters, numbers in range, complete item and section
+  without credentials of at most 2,048 characters, finite numbers in the range ArtCraft writes for
+  each field (`RESTORE_NUMBERS`: for example a grid spacing of 4 to 512 and the zoom control's 0.1 to
+  8, so a stored number cannot stall the canvas), complete item and section
   order, a canvas tree without cycles, every string free of hosted media addresses, and the caps in
   `RESTORE_LIMITS`; then the description's name and members must agree with the JSON. Any failure
   refuses the whole board and nothing is added.

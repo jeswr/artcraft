@@ -27,10 +27,33 @@ export const RESTORE_LIMITS = {
   linkTitle: 500,
   linkDescription: 2000,
   url: 2048,
-  size: 100_000,
   /** How many parents a canvas node may have (groups inside cards). */
   depth: 8,
 } as const;
+
+/**
+ * The range of each number ArtCraft writes, `[min, max]`, inclusive; `integer` where it writes only
+ * whole numbers. A value outside its range, or not a finite number, refuses the whole board. The ranges
+ * follow what the app itself produces and what its views can draw without hanging: the grid's item
+ * sequence (`createdAt`), the masonry aspect, the canvas camera (`zoom` is the zoom control's range),
+ * and a dotted-grid step the background can draw (ArtCraft writes 32).
+ */
+export const RESTORE_NUMBERS = {
+  createdAt: { min: 0, max: 2 ** 42, integer: true },
+  aspect: { min: 0.01, max: 100 },
+  rating: { min: 0, max: 5, integer: true },
+  natural: { min: 0, max: 100_000 },
+  position: { min: -10_000_000, max: 10_000_000 },
+  size: { min: 0, max: 100_000 },
+  rotation: { min: -3600, max: 3600 },
+  zIndex: { min: 0, max: 1_000_000, integer: true },
+  fontSize: { min: 0.1, max: 4000 },
+  padding: { min: 0, max: 1000 },
+  zoom: { min: 0.1, max: 8 },
+  pan: { min: -100_000_000, max: 100_000_000 },
+  canvasSize: { min: 0, max: 100_000, integer: true },
+  gridSpacing: { min: 4, max: 512, integer: true },
+} as const satisfies Record<string, { min: number; max: number; integer?: boolean }>;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
@@ -160,9 +183,10 @@ class Checker {
     return value;
   }
 
-  number(value: unknown, min: number, max: number, { open = false, integer = false } = {}): number {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value > max || value < min || (open && value === min)) fail();
-    if (integer && !Number.isInteger(value)) fail();
+  number(value: unknown, field: keyof typeof RESTORE_NUMBERS): number {
+    const bounds: { min: number; max: number; integer?: boolean } = RESTORE_NUMBERS[field];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value > bounds.max || value < bounds.min) fail();
+    if (bounds.integer && !Number.isInteger(value)) fail();
     return value;
   }
 
@@ -270,16 +294,16 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
       id: key,
       kind,
       sectionId,
-      createdAt: c.number(item['createdAt'], 0, Number.MAX_SAFE_INTEGER),
+      createdAt: c.number(item['createdAt'], 'createdAt'),
       tags: tags.map((t) => c.text(t, RESTORE_LIMITS.tag)),
-      aspect: c.number(item['aspect'], 0, 100, { open: true }),
-      rating: c.number(item['rating'], 0, 5, { integer: true }),
+      aspect: c.number(item['aspect'], 'aspect'),
+      rating: c.number(item['rating'], 'rating'),
     };
     switch (kind) {
       case 'image':
       case 'video':
-        out['naturalW'] = c.number(item['naturalW'], 0, RESTORE_LIMITS.size);
-        out['naturalH'] = c.number(item['naturalH'], 0, RESTORE_LIMITS.size);
+        out['naturalW'] = c.number(item['naturalW'], 'natural');
+        out['naturalH'] = c.number(item['naturalH'], 'natural');
         if (kind === 'image') out['caption'] = c.text(item['caption'], RESTORE_LIMITS.caption);
         out['pod'] = c.pod(item['pod'], storageRoot);
         break;
@@ -312,8 +336,8 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
   const nodeIds = Object.keys(rawNodes);
   if (nodeIds.length > RESTORE_LIMITS.nodes) fail();
   const nodes: Record<string, Record<string, unknown>> = {};
-  const size = (v: unknown) => c.number(v, 0, RESTORE_LIMITS.size);
-  const position = (v: unknown) => c.number(v, -10_000_000, 10_000_000);
+  const size = (v: unknown) => c.number(v, 'size');
+  const position = (v: unknown) => c.number(v, 'position');
   for (const key of nodeIds) {
     const node = record(rawNodes[key]);
     const kind = node['kind'];
@@ -331,14 +355,14 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
       y: position(node['y']),
       width: size(node['width']),
       height: size(node['height']),
-      rotation: c.number(node['rotation'], -100_000, 100_000),
-      zIndex: c.number(node['zIndex'], -1_000_000_000, 1_000_000_000),
+      rotation: c.number(node['rotation'], 'rotation'),
+      zIndex: c.number(node['zIndex'], 'zIndex'),
     };
     switch (kind) {
       case 'image':
       case 'video':
-        out['naturalW'] = size(node['naturalW']);
-        out['naturalH'] = size(node['naturalH']);
+        out['naturalW'] = c.number(node['naturalW'], 'natural');
+        out['naturalH'] = c.number(node['naturalH'], 'natural');
         if (kind === 'video') {
           out['muted'] = c.boolean(node['muted']);
           out['loop'] = c.boolean(node['loop']);
@@ -348,14 +372,14 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
         break;
       case 'text':
         out['text'] = c.text(node['text'], RESTORE_LIMITS.text);
-        out['fontSize'] = size(node['fontSize']);
+        out['fontSize'] = c.number(node['fontSize'], 'fontSize');
         out['color'] = c.colour(node['color']);
         break;
       case 'group':
       case 'card':
         out['childIds'] = c.ids(node['childIds'], RESTORE_LIMITS.nodes);
         if (kind === 'card') {
-          out['padding'] = size(node['padding']);
+          out['padding'] = c.number(node['padding'], 'padding');
           out['backgroundColor'] = c.colour(node['backgroundColor']);
         }
         break;
@@ -395,14 +419,14 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
     keys(viewport, ['zoom', 'pan']);
     const pan = record(viewport['pan']);
     keys(pan, ['x', 'y']);
-    out.viewport = { zoom: c.number(viewport['zoom'], 0.01, 100), pan: { x: position(pan['x']), y: position(pan['y']) } };
+    out.viewport = { zoom: c.number(viewport['zoom'], 'zoom'), pan: { x: c.number(pan['x'], 'pan'), y: c.number(pan['y'], 'pan') } };
   }
   if (canvas['canvasSize'] !== undefined) {
     const s = record(canvas['canvasSize']);
     keys(s, ['width', 'height']);
-    out.canvasSize = { width: size(s['width']), height: size(s['height']) };
+    out.canvasSize = { width: c.number(s['width'], 'canvasSize'), height: c.number(s['height'], 'canvasSize') };
   }
-  if (canvas['gridSpacing'] !== undefined) out.gridSpacing = size(canvas['gridSpacing']);
+  if (canvas['gridSpacing'] !== undefined) out.gridSpacing = c.number(canvas['gridSpacing'], 'gridSpacing');
   if (canvas['snapEnabled'] !== undefined) out.snapEnabled = c.boolean(canvas['snapEnabled']);
   return out;
 }

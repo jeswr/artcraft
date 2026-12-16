@@ -144,6 +144,29 @@ describe('parsePodBoardContent rejects the whole board', () => {
     ['a zero aspect', (c) => { c.board.items.t.aspect = 0; }],
     ['an infinite position', (c) => { c.canvas.nodes.g.x = 1e400; }],
     ['a zoom out of range', (c) => { c.canvas.viewport.zoom = 1000; }],
+    // Numbers ArtCraft never writes (review findings 1 and 10): each would hang a view or saturate a counter.
+    ['a sub-pixel grid spacing', (c) => { c.canvas.gridSpacing = 1e-12; }],
+    ['a grid spacing below float resolution', (c) => { c.canvas.gridSpacing = 1e-300; }],
+    ['a zero grid spacing', (c) => { c.canvas.gridSpacing = 0; }],
+    ['a fractional grid spacing', (c) => { c.canvas.gridSpacing = 31.5; }],
+    ['a huge grid spacing', (c) => { c.canvas.gridSpacing = 100_000; }],
+    ['a zoom below the zoom control', (c) => { c.canvas.viewport.zoom = 0.01; }],
+    ['a zoom above the zoom control', (c) => { c.canvas.viewport.zoom = 8.5; }],
+    ['a pan that is not finite', (c) => { c.canvas.viewport.pan.x = 1e400; }],
+    ['an item order number at the safe-integer limit', (c) => { c.board.items.t.createdAt = Number.MAX_SAFE_INTEGER; }],
+    ['a fractional item order number', (c) => { c.board.items.t.createdAt = 1.5; }],
+    ['a negative item order number', (c) => { c.board.items.t.createdAt = -1; }],
+    ['a vanishing aspect', (c) => { c.board.items.t.aspect = 1e-300; }],
+    ['a huge aspect', (c) => { c.board.items.t.aspect = 1e6; }],
+    ['a huge font size', (c) => { c.canvas.nodes.tx.fontSize = 100_000; }],
+    ['a zero font size', (c) => { c.canvas.nodes.tx.fontSize = 0; }],
+    ['a huge card padding', (c) => { c.canvas.nodes.card.padding = 50_000; }],
+    ['a negative node size', (c) => { c.canvas.nodes.g.width = -1; }],
+    ['a huge rotation', (c) => { c.canvas.nodes.g.rotation = 1e9; }],
+    ['a fractional zIndex', (c) => { c.canvas.nodes.g.zIndex = 0.5; }],
+    ['a negative zIndex', (c) => { c.canvas.nodes.g.zIndex = -1; }],
+    ['a fractional canvas size', (c) => { c.canvas.canvasSize.width = 0.5; }],
+    ['a huge natural size', (c) => { c.board.items.a.naturalW = 1e9; }],
     ['a childIds cycle', (c) => { c.canvas.nodes.n1.kind = 'group'; delete c.canvas.nodes.n1.naturalW; delete c.canvas.nodes.n1.naturalH; delete c.canvas.nodes.n1.pod; c.canvas.nodes.n1.childIds = ['g']; }],
     ['a parent cycle', (c) => { c.canvas.nodes.g.parentId = 'n1'; }],
     ['a parent that does not exist', (c) => { c.canvas.nodes.tx.parentId = 'ghost'; }],
@@ -209,6 +232,22 @@ describe('parsePodBoardContent rejects the whole board', () => {
     const { content, description } = await written();
     expect(parse(content, { ...description, name: 'Renamed elsewhere' })).toEqual({ ok: false, reason: 'mismatch' });
     expect(parse(content, { ...description, hasPart: [...description.hasPart, `${DOC('other')}#it`] })).toEqual({ ok: false, reason: 'mismatch' });
+  });
+
+  it('accepts the edges of every numeric range ArtCraft writes', async () => {
+    const { content, description } = await written();
+    const c = content as Record<string, any>;
+    c.canvas.gridSpacing = 4;
+    c.canvas.viewport.zoom = 0.1;
+    c.canvas.canvasSize = { width: 0, height: 0 };
+    c.board.items.t.createdAt = 2 ** 42;
+    c.board.items.t.aspect = 0.62;
+    c.canvas.nodes.tx.fontSize = 0.5;
+    c.canvas.nodes.g.rotation = -540;
+    expect(parse(content, description).ok).toBe(true);
+    c.canvas.gridSpacing = 512;
+    c.canvas.viewport.zoom = 8;
+    expect(parse(content, description).ok).toBe(true);
   });
 
   it('accepts a board with no canvas and no copy id', async () => {
