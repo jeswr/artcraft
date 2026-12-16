@@ -18,6 +18,7 @@ import { boardDeleteNotice, guardBoardDelete, registerMoodboardSeam } from "../.
 import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
 import { ActiveBoardPodState } from "./ActiveBoardPodState";
+import { BoardsOnPodHost } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
 // with the signed-in ArtCraft account, and a delete first records that the
@@ -37,7 +38,12 @@ export const PageMoodboard = () => {
   return (
     <MoodboardWorkspace
       adapter={desktopMoodboardAdapter}
-      topBarEndSlot={<BoardDeleteConflicts />}
+      topBarEndSlot={
+        <>
+          <BoardsOnPodHost />
+          <BoardDeleteConflicts />
+        </>
+      }
       boardStatusSlot={renderBoardPodState}
     />
   );

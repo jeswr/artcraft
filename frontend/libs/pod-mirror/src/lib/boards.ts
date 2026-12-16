@@ -71,10 +71,9 @@ export interface BoardPodPlan {
    */
   carried: { id: string; ref: Exclude<PodMediaRef, { asset: string }> }[];
   /**
-   * Item ids counted as saved only because their restored `podRef` names a pod asset: the mirror on
-   * this computer does not say it saved them (no token, or a token in another state). Also in
+   * Restored placeholders: item ids with no hosted token whose `podRef` names a pod asset. Also in
    * `members` and `mediaSaved` (rule 1 of the restore design: a reference read from the pod is
-   * never downgraded).
+   * never downgraded, whatever the mirror says, with or without a token).
    */
   fromPod: string[];
   /** How many image and video items the board holds. */
@@ -133,7 +132,7 @@ export function planBoardPodCopy(
     const podRef = readPodMediaRef(item.podRef);
     if (podRef && 'asset' in podRef) {
       member(podRef.asset);
-      plan.fromPod.push(item.id);
+      if (token === undefined) plan.fromPod.push(item.id);
       continue;
     }
     if (token === undefined) {

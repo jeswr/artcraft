@@ -1,0 +1,193 @@
+// AUTHORED-BY Claude Opus 5.5
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView } from './BoardsOnPod.js';
+
+const handle = () => Object.freeze({}) as PodBoardHandle;
+const row = (over: Partial<PodBoardRow> = {}): PodBoardRow => ({ handle: handle(), name: 'Colour studies', savedAt: new Date('2026-12-10T10:00:00Z'), media: 3, state: 'can-restore', ...over });
+const listed = (rows: PodBoardRow[], counts: Partial<Extract<PodBoardList, { ok: true }>> = {}): PodBoardList => ({ ok: true, rows, notBoards: 0, pending: 0, unreadable: 0, more: 0, ...counts });
+const restored: RestoreResult = {
+  ok: true, outcome: 'restored', boardId: 'local-1', name: 'Colour studies', rewrite: true,
+  report: { texts: 2, links: 1, colours: 1, media: 3, fromLibrary: 1, placeholders: 1, neverSaved: 1 },
+};
+
+function viewWith(over: Partial<BoardRestoreView> = {}): BoardRestoreView & { load: ReturnType<typeof vi.fn>; restore: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn> } {
+  return {
+    load: vi.fn(async () => listed([row()])),
+    restore: vi.fn(async () => restored),
+    open: vi.fn(),
+    canRestore: true,
+    signedOut: null,
+    blocked: null,
+    storageUnknown: null,
+    ...over,
+  } as never;
+}
+
+async function openDialog(view: BoardRestoreView) {
+  render(<BoardsOnPod view={view} />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+  });
+  return screen.getByRole('dialog');
+}
+
+const log = { error: vi.spyOn(console, 'error'), warn: vi.spyOn(console, 'warn'), log: vi.spyOn(console, 'log'), info: vi.spyOn(console, 'info') };
+beforeEach(() => Object.values(log).forEach((spy) => spy.mockClear()));
+afterEach(() => {
+  cleanup();
+  for (const spy of Object.values(log)) expect(spy).not.toHaveBeenCalled();
+});
+
+describe('Boards on my pod', () => {
+  it('reads nothing until the dialog opens, then lists the boards', async () => {
+    const view = viewWith();
+    render(<BoardsOnPod view={view} />);
+    expect(view.load).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+    });
+    expect(view.load).toHaveBeenCalledTimes(1);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.textContent).toContain(BOARDS_ON_POD_TEXT.intro);
+    expect(screen.getByRole('list').textContent).toContain('3 pictures and videos on your pod');
+    expect(screen.getByRole('button', { name: 'Bring back Colour studies' })).toBeTruthy();
+  });
+
+  it('moves focus to the heading, keeps Tab inside, and returns focus on Escape before board shortcuts', async () => {
+    const shortcut = vi.fn();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') shortcut();
+    };
+    document.addEventListener('keydown', onKey);
+    try {
+      const dialog = await openDialog(viewWith());
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: BOARDS_ON_POD_TEXT.heading }));
+      const buttons = [...dialog.querySelectorAll('button')];
+      buttons[buttons.length - 1]!.focus();
+      fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(buttons[0]);
+      fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(shortcut).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+    } finally {
+      document.removeEventListener('keydown', onKey);
+    }
+  });
+
+  it('brings a board back and announces what came back, once, until the dialog closes', async () => {
+    const view = viewWith();
+    await openDialog(view);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+    });
+    const live = document.querySelector('[aria-live="polite"]')!;
+    expect(live.textContent).toContain('“Colour studies” is back on this computer.');
+    expect(live.textContent).toContain('2 text notes, 1 links and 1 colours came back.');
+    expect(live.textContent).toContain('1 of 3 pictures and videos came back from your ArtCraft library.');
+    expect(live.textContent).toContain('1 are on your pod but not in your ArtCraft library on this computer.');
+    expect(live.textContent).toContain('1 were never saved to your pod.');
+    expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.linksInert);
+    expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.rewrite);
+    expect(live.textContent?.match(/is back on this computer/g)).toHaveLength(1);
+    expect(screen.getByRole('list').textContent).toContain(BOARDS_ON_POD_TEXT.here);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.openBoard }));
+    });
+    expect(view.open).toHaveBeenCalledWith('local-1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['gone', BOARDS_ON_POD_TEXT.restore.gone],
+    ['mismatch', BOARDS_ON_POD_TEXT.restore.mismatch],
+    ['no-copy-id', BOARDS_ON_POD_TEXT.restore['no-copy-id']],
+    ['local', BOARDS_ON_POD_TEXT.restore.local],
+  ] as const)('says why a board was not brought back (%s)', async (reason, text) => {
+    await openDialog(viewWith({ restore: vi.fn(async () => ({ ok: false, reason })) }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+    });
+    expect(screen.getByRole('alert').textContent).toBe(text);
+  });
+
+  it('shows each row state and the counts under the list', async () => {
+    await openDialog(viewWith({
+      load: vi.fn(async () => listed([
+        row({ name: 'Here', state: 'here', boardId: 'b' }),
+        row({ name: 'Deleted', state: 'deleting' }),
+        row({ name: 'Theirs', state: 'other-account' }),
+        row({ name: 'One', media: 1 }),
+        row({ name: 'None', media: 0 }),
+      ], { notBoards: 2, pending: 1, unreadable: 3, more: 4 })),
+    }));
+    const text = screen.getByRole('dialog').textContent ?? '';
+    for (const sentence of [BOARDS_ON_POD_TEXT.here, BOARDS_ON_POD_TEXT.deleting, BOARDS_ON_POD_TEXT.otherAccount, '1 picture or video on your pod', 'No pictures or videos',
+      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 boards are still being saved from another window or computer. Refresh in a minute.',
+      '3 boards on your pod could not be read.', 'Showing the 200 most recently saved boards; 4 more are not shown.']) {
+      expect(text).toContain(sentence);
+    }
+    expect(screen.getByRole('button', { name: 'Open Here' })).toBeTruthy();
+  });
+
+  it('says when there are no boards, and why a listing failed, with Try again', async () => {
+    await openDialog(viewWith({ load: vi.fn(async () => listed([])) }));
+    expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.empty);
+    cleanup();
+    const failing = viewWith({ load: vi.fn(async () => ({ ok: false, reason: 'offline' })) });
+    await openDialog(failing);
+    expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.offline);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.tryAgain }));
+    });
+    expect(failing.load).toHaveBeenCalledTimes(2);
+    cleanup();
+    await openDialog(viewWith({ load: vi.fn(async () => ({ ok: false, reason: 'code' })) }));
+    expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.code);
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.tryAgain })).toBeNull();
+  });
+
+  it('shows a loading status while the list is read', async () => {
+    let resolve: (list: PodBoardList) => void = () => undefined;
+    await openDialog(viewWith({ load: vi.fn(() => new Promise<PodBoardList>((r) => { resolve = r; })) }));
+    expect(screen.getByRole('status').textContent).toBe(BOARDS_ON_POD_TEXT.loading);
+    await act(async () => resolve(listed([])));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('renders a pod name with markup as text', async () => {
+    await openDialog(viewWith({ load: vi.fn(async () => listed([row({ name: '<img src=x onerror=alert(1)>' })])) }));
+    expect(screen.getByRole('dialog').querySelector('img')).toBeNull();
+    expect(screen.getByRole('list').textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  it('signed out: says so, reads nothing, and signs in again only on a click', async () => {
+    const signInAgain = vi.fn();
+    const view = viewWith({ signedOut: { signInAgain } });
+    await openDialog(view);
+    expect(view.load).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.signedOut);
+    expect(signInAgain).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.signInAgain }));
+    expect(signInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('without an ArtCraft account lists the boards but offers no Bring back', async () => {
+    await openDialog(viewWith({ canRestore: false }));
+    expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.noAccount);
+    expect(screen.queryByRole('button', { name: /Bring back/ })).toBeNull();
+  });
+
+  it('shows the gallery sentence for an address that is not allowed yet', async () => {
+    await openDialog(viewWith({ blocked: 'ArtCraft may not contact pod.example yet.' }));
+    expect(screen.getAllByRole('alert').some((a) => a.textContent === 'ArtCraft may not contact pod.example yet.')).toBe(true);
+  });
+});
