@@ -184,7 +184,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
         return;
       }
       if (event.key !== 'Tab' || !dialog.current) return;
-      const focusable = [...dialog.current.querySelectorAll<HTMLElement>('button:not([disabled])')];
+      const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>('button:not([disabled])'));
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (!first || !last) {

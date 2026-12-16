@@ -65,7 +65,7 @@ describe('Boards on my pod', () => {
     try {
       const dialog = await openDialog(viewWith());
       expect(document.activeElement).toBe(screen.getByRole('heading', { name: BOARDS_ON_POD_TEXT.heading }));
-      const buttons = [...dialog.querySelectorAll('button')];
+      const buttons = Array.from(dialog.querySelectorAll('button'));
       buttons[buttons.length - 1]!.focus();
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
       expect(dialog.contains(document.activeElement)).toBe(true);
@@ -112,7 +112,7 @@ describe('Boards on my pod', () => {
     ['no-copy-id', BOARDS_ON_POD_TEXT.restore['no-copy-id']],
     ['local', BOARDS_ON_POD_TEXT.restore.local],
   ] as const)('says why a board was not brought back (%s)', async (reason, text) => {
-    await openDialog(viewWith({ restore: vi.fn(async () => ({ ok: false, reason })) }));
+    await openDialog(viewWith({ restore: vi.fn(async () => ({ ok: false as const, reason })) }));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
     });
@@ -142,7 +142,7 @@ describe('Boards on my pod', () => {
     await openDialog(viewWith({ load: vi.fn(async () => listed([])) }));
     expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.empty);
     cleanup();
-    const failing = viewWith({ load: vi.fn(async () => ({ ok: false, reason: 'offline' })) });
+    const failing = viewWith({ load: vi.fn(async () => ({ ok: false as const, reason: 'offline' as const })) });
     await openDialog(failing);
     expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.offline);
     await act(async () => {
@@ -150,7 +150,7 @@ describe('Boards on my pod', () => {
     });
     expect(failing.load).toHaveBeenCalledTimes(2);
     cleanup();
-    await openDialog(viewWith({ load: vi.fn(async () => ({ ok: false, reason: 'code' })) }));
+    await openDialog(viewWith({ load: vi.fn(async () => ({ ok: false as const, reason: 'code' as const })) }));
     expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.code);
     expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.tryAgain })).toBeNull();
   });
