@@ -474,3 +474,98 @@ function fakeView(states: Record<string, ItemState>) {
     set: (token: string, state: ItemState) => { states[token] = state; for (const l of listeners) l(); },
   };
 }
+
+describe('BoardPodState over the grid and the canvas (D4)', () => {
+  const saved = (n: string, root = 'https://pod.example/'): ItemState => ({ kind: 'saved', descriptionUrl: `${root}lib/2026/12/${n}`, thumbnail: 'none' });
+  const node = (id: string, kind: string, mediaId?: string | null) => ({ id, kind, mediaId, x: 0, y: 0 });
+  const GRID = [{ id: 'a', kind: 'image', mediaId: 'm_1' }, { id: 't', kind: 'text' }];
+
+  it('counts canvas pictures and videos too, a picture on both the grid and the canvas once', () => {
+    const fake = fakeView({ m_1: saved('a'), m_3: { kind: 'pending', attempts: 0 } });
+    const canvas = { nodes: { n1: node('n1', 'image', 'm_1'), n2: node('n2', 'video', 'm_3'), n3: node('n3', 'text') } };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'Pictures and videos on pod: 1/2' });
+    expect(button.textContent).toBe('Pictures and videos on pod: 1/2');
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/1 of 2 pictures and videos on this board's grid and canvas is saved to your pod/);
+    expect(text).toMatch(/placed more than once counts once/);
+    expect(text).toMatch(/1 waiting to be saved/);
+    // The explanation no longer says it counts the grid only.
+    expect(text).not.toMatch(/board's grid (is|are)|in this board's grid/);
+  });
+
+  it('shows the line for a board whose only pictures are on the canvas, also when copying is not running', () => {
+    const fake = fakeView({ m_9: saved('z') });
+    const canvas = { nodes: { n1: node('n1', 'image', 'm_9') } };
+    const { unmount } = render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 't', kind: 'text' }]} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('button').textContent).toBe('Pictures and videos on pod: 1/1');
+    unmount();
+    fake.view.unavailable = true;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 't', kind: 'text' }]} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('button').textContent).toBe('Pod copying not running');
+  });
+
+  it('follows canvas nodes being added, removed or uploaded, and their mirror state', () => {
+    const fake = fakeView({ m_1: saved('a') });
+    const tree = (canvas: { nodes: Record<string, ReturnType<typeof node>> } | null) => (
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={canvas} />
+      </PodMirrorViewProvider>
+    );
+    const shown = () => screen.getByTestId('board-pod-state').textContent;
+    const { rerender } = render(tree(null));
+    expect(shown()).toBe('Pictures and videos on pod: 1/1');
+    rerender(tree({ nodes: { n1: node('n1', 'image', null) } }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/2');
+    expect(screen.getByTestId('board-pod-state-explanation').textContent).toMatch(/1 not uploaded to ArtCraft yet/);
+    rerender(tree({ nodes: { n1: node('n1', 'image', 'm_2') } }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/2');
+    act(() => fake.set('m_2', saved('b')));
+    expect(shown()).toBe('Pictures and videos on pod: 2/2');
+    rerender(tree({ nodes: {} }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/1');
+  });
+
+  it("counts a saved address outside the copier's pod as the copy writes it, not as saved", () => {
+    const fake = fakeView({ m_1: saved('a'), m_far: saved('f', 'https://other.example/') });
+    const boards = fakeBoards({ kind: 'saved' });
+    fake.view.boards = { ...boards.view, summary: () => ({ version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [], storageRoot: 'https://pod.example/' }) };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n1: node('n1', 'image', 'm_far') } }} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByTestId('board-pod-state');
+    expect(button.textContent).toMatch(/pictures and videos 1\/2$/);
+    expect(button.querySelector('.lucide-cloud-check')).toBeNull();
+    expect(screen.getByTestId('board-pod-state-explanation').textContent).toMatch(/1 with a damaged record on this computer/);
+  });
+
+  it('stays out of live regions when canvas counts change', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    const { rerender } = render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n1: node('n1', 'image', 'm_1') } }} />
+      </PodMirrorViewProvider>,
+    );
+    rerender(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n2: node('n2', 'video', 'm_2') } }} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[aria-live]')).toBeNull();
+  });
+});

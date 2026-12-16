@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { CloudAlertIcon, CloudCheckIcon, CloudIcon, CloudOffIcon, type LucideIcon } from 'lucide-react';
-import { type BoardCopyState, type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, type PauseReason, planBoardPodCopy } from '@storyteller/pod-mirror';
+import { type BoardCopyState, type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, canvasEntries, type PauseReason, partitionBoardMedia } from '@storyteller/pod-mirror';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
 import { type PodMirrorView, usePodMirrorSummary, usePodMirrorView } from './view.js';
@@ -16,17 +16,17 @@ export const BOARD_POD_UNAVAILABLE = {
 };
 
 /**
- * The words for a board's pod state. The board itself is not copied to the pod yet (design phase
- * 3 starts with its items), so the line says how many of its pictures and videos are, and says
- * plainly that the board is not. `paused` is the mirror's pause reason: while paused, nothing is
- * being saved, so pending items say why instead of "waiting".
+ * The words for a board's pod state: how many of its pictures and videos are on the pod, and (without
+ * a board copier) that the board itself is not. `plan` is `partitionBoardMedia`'s, over the grid and
+ * the canvas with each picture once (D4). `paused` is the mirror's pause reason: while paused,
+ * nothing is being saved, so pending items say why instead of "waiting".
  */
 export function describeBoardPodState(
   plan: BoardPodPlan,
   paused: PauseReason | null = null,
 ): { short: string; label: string; problem: boolean } {
   const { mediaSaved, mediaTotal } = plan;
-  const parts = [`${mediaSaved} of ${mediaTotal} ${mediaTotal === 1 ? 'picture or video' : 'pictures and videos'} in this board's grid ${mediaSaved === 1 ? 'is' : 'are'} saved to your pod`];
+  const parts = [`${mediaSaved} of ${mediaTotal} ${mediaTotal === 1 ? 'picture or video' : 'pictures and videos'} on this board's grid and canvas ${mediaSaved === 1 ? 'is' : 'are'} saved to your pod (a picture placed more than once counts once)`];
   if (plan.pending.length > 0) {
     parts.push(paused ? `${plan.pending.length} paused, not yet saved: ${pauseReasonText(paused)}` : `${plan.pending.length} waiting to be saved`);
   }
@@ -128,16 +128,24 @@ const FAILURES: Record<Exclude<Extract<BoardCopyState, { kind: 'failed' }>['reas
  * without a connected pod or when the board holds no pictures or videos; says "not running" when
  * copying cannot run here. It is not a live region: counts change on every item saved, and a
  * screen reader user reads the line when they reach it.
+ *
+ * `items` are the board's grid items and `canvas` its canvas as it is now (the live canvas of the
+ * board on screen, the copier's `canvasFor`); the counts cover both (D4).
  */
-export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef[]; boardId?: string }) {
+export function BoardPodState({ items, canvas, boardId }: {
+  items: readonly BoardItemRef[];
+  canvas?: { nodes: Readonly<Record<string, BoardItemRef>> } | null;
+  boardId?: string;
+}) {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const boards = view && !view.unavailable ? view.boards : undefined;
+  const nodes = useMemo(() => canvasEntries(canvas), [canvas]);
   // A value snapshot of the states these items have, so the line follows the mirror without
   // re-planning on unrelated changes.
   const key = useSyncExternalStore(
     view ? view.subscribe : none,
-    () => (view && !view.unavailable ? items.map((i) => (i.mediaId ? stateKey(view.stateOf(i.mediaId)) : '')).join('|') : ''),
+    () => (view && !view.unavailable ? [...items, ...nodes].map((i) => (i.mediaId ? stateKey(view.stateOf(i.mediaId)) : '')).join('|') : ''),
     () => '',
   );
   const boardKey = useSyncExternalStore(
@@ -145,9 +153,11 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
     () => (boards && boardId ? JSON.stringify([boards.stateOf(boardId) ?? null, boards.summary().paused]) : ''),
     () => '',
   );
+  // The pod the copier writes to, so a saved address outside it is counted as the copy writes it.
+  const storageRoot = useSyncExternalStore(boards ? boards.subscribe : none, () => boards?.summary().storageRoot, () => undefined);
   const plan = useMemo(
-    () => (view && !view.unavailable ? planBoardPodCopy(items, (token) => view.stateOf(token)) : null),
-    [view, items, key],
+    () => (view && !view.unavailable ? partitionBoardMedia({ grid: items, nodes }, (token) => view.stateOf(token), storageRoot).plan : null),
+    [view, items, nodes, key, storageRoot],
   );
   const board = useMemo(() => {
     if (!boardKey) return null;
@@ -156,7 +166,7 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
   }, [boardKey]);
   if (!view) return null;
   if (view.unavailable) {
-    if (!items.some((i) => MEDIA_KINDS.has(i.kind))) return null;
+    if (![...items, ...nodes].some((i) => MEDIA_KINDS.has(i.kind))) return null;
     return <Explained short={BOARD_POD_UNAVAILABLE.short} label={BOARD_POD_UNAVAILABLE.label} Icon={CloudOffIcon} />;
   }
   const media = plan && plan.mediaTotal > 0 ? describeBoardPodState(plan, summary?.paused ?? null) : null;
@@ -168,7 +178,7 @@ export function BoardPodState({ items, boardId }: { items: readonly BoardItemRef
   const short = media && plan ? `${board.short} \u00b7 pictures and videos ${plan.mediaSaved}/${plan.mediaTotal}` : board.short;
   const label = media ? `${board.sentence} ${media.label.replace(` ${NOT_COPIED_SENTENCE}`, '')}` : board.sentence;
   const problem = board.problem || Boolean(media?.problem);
-  // A check mark only when the board and every picture and video in its grid are on the pod.
+  // A check mark only when the board and every picture and video on its grid and canvas are on the pod.
   const complete = board.saved && (!plan || plan.mediaSaved === plan.mediaTotal);
   const Icon = problem ? CloudAlertIcon : complete ? CloudCheckIcon : CloudIcon;
   return (
