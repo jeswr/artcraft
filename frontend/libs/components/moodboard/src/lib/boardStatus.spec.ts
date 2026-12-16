@@ -11,12 +11,14 @@ describe("boardStatusFor", () => {
     expect(boardStatusFor("grid", board, slot)).toBe("status for b1");
   });
 
-  it("shows nothing in Canvas view, whose nodes are not board items (review 4)", () => {
-    expect(boardStatusFor("canvas", board, slot)).toBeNull();
+  it("shows the host status in Canvas view too, since it covers the grid and the canvas (D4)", () => {
+    expect(boardStatusFor("canvas", board, slot)).toBe("status for b1");
   });
 
   it("shows nothing without a board or a slot", () => {
     expect(boardStatusFor("grid", null, slot)).toBeNull();
     expect(boardStatusFor("grid", board, undefined)).toBeNull();
+    expect(boardStatusFor("canvas", null, slot)).toBeNull();
+    expect(boardStatusFor("canvas", board, undefined)).toBeNull();
   });
 });
