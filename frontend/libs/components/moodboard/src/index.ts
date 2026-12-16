@@ -71,6 +71,6 @@ export { getCanvasSnapshotForBoard, importBoard, switchActiveBoard } from "./lib
 
 // "Boards on my pod": a picture or video brought back from the pod keeps its
 // pod reference (opaque here) and, without a copy in the library, shows this.
-export { EXTERNAL_MEDIA_SRC } from "./lib/persistence/documents";
+export { EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC } from "./lib/persistence/documents";
 export { toBoardPodRef } from "./lib/boards/boardTypes";
 export type { BoardPodRef } from "./lib/boards/boardTypes";
