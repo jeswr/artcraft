@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
+import { documentUrl, FRAGMENTS } from '@jeswr/solid-creative-assets';
 import type { PodMediaRef } from './board-content.js';
-import { savedAssetIri } from './boards.js';
 
 /**
  * Design phase 3, step 3 (restore): the pod reference a restored picture or video keeps on this
@@ -32,7 +32,11 @@ export function readAssetIri(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  return savedAssetIri(document) === value ? value : undefined;
+  try {
+    return `${documentUrl(document)}#${FRAGMENTS.asset}` === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

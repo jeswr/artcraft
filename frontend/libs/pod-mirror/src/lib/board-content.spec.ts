@@ -149,6 +149,54 @@ describe('partitionBoardMedia (D4: the board line counts what the copier writes)
   });
 });
 
+describe('restored pod references in the shared partition (restore rule 1)', () => {
+  const ASSET = `${ROOT}creative-assets/2026/12/r#it`;
+  const restored = (): [BoardSnapshot, CanvasSnapshot] => [
+    board({
+      itemOrder: ['p1', 'p2', 'p3', 't'],
+      items: {
+        p1: { id: 'p1', kind: 'image', mediaId: null, src: 'data:image/svg+xml,x', podRef: { asset: ASSET }, sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' },
+        p2: { id: 'p2', kind: 'video', mediaId: null, podRef: { status: 'pending' }, sectionId: null, createdAt: 2, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1 },
+        p3: { id: 'p3', kind: 'image', mediaId: null, podRef: { asset: 'https://elsewhere.example/x/a#it' }, sectionId: null, createdAt: 3, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' },
+        t: { id: 't', kind: 'text', text: 'note', sectionId: null, createdAt: 4, tags: [], aspect: 1, rating: 0 },
+      },
+    }),
+    {
+      nodes: { n1: { id: 'n1', kind: 'image', mediaId: null, podRef: { asset: ASSET }, parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0, naturalW: 1, naturalH: 1 } },
+      rootOrder: ['n1'],
+    },
+  ];
+
+  it('writes what the board line counts: the asset as a member, the status verbatim, an outside address as unusable', async () => {
+    const [b, c] = restored();
+    const nothing = () => undefined;
+    const built = await buildPodBoardContent(b, c, nothing, ROOT);
+    if (!built.ok) throw new Error('refused');
+    const part = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, nothing, ROOT);
+    expect(built.hasPart).toEqual([ASSET]);
+    expect(part.plan.members).toEqual(built.hasPart);
+    const doc = JSON.parse(built.json);
+    for (const [id, ref] of part.grid) expect(doc.board.items[id].pod).toEqual(ref);
+    for (const [id, ref] of part.nodes) expect(doc.canvas.nodes[id].pod).toEqual(ref);
+    expect(doc.board.items.p2.pod).toEqual({ status: 'pending' });
+    expect(doc.board.items.p3.pod).toEqual({ status: 'not-copied', reason: 'unusable-record' });
+    expect(JSON.stringify(doc)).not.toContain('podRef');
+    // The same asset on the grid and the canvas is one picture.
+    expect(part.plan.mediaTotal).toBe(3);
+    expect(part.plan.carried.map((c) => c.id)).toEqual(['p2']);
+  });
+
+  it('writes the copy id only when it is given, and it changes the hash', async () => {
+    const [b] = restored();
+    const without = await buildPodBoardContent(b, null, () => undefined, ROOT);
+    const withId = await buildPodBoardContent(b, null, () => undefined, ROOT, 'copy-1234');
+    if (!without.ok || !withId.ok) throw new Error('refused');
+    expect('copyId' in JSON.parse(without.json)).toBe(false);
+    expect(Object.keys(JSON.parse(withId.json)).slice(0, 2)).toEqual(['schemaVersion', 'copyId']);
+    expect(withId.hash).not.toBe(without.hash);
+  });
+});
+
 describe('containsHostedMediaUrl', () => {
   it('finds hosted addresses with or without a scheme, encoded, and on subdomains', () => {
     for (const text of ['https://cdn-2.fakeyou.com/a.png', 'look: cdn.storyteller.ai/m/1', 'https%3A%2F%2Fcdn.storyteller.ai%2Fx', 'storage.googleapis.com/vocodes-public/x', 'HTTPS://API.STORYTELLER.AI/v1/media']) {
