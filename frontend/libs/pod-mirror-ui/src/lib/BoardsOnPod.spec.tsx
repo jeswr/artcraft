@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView } from './BoardsOnPod.js';
+import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredText } from './BoardsOnPod.js';
 
 const handle = () => Object.freeze({}) as PodBoardHandle;
 const row = (over: Partial<PodBoardRow> = {}): PodBoardRow => ({ handle: handle(), name: 'Colour studies', savedAt: new Date('2026-12-10T10:00:00Z'), media: 3, state: 'can-restore', ...over });
@@ -92,10 +92,10 @@ describe('Boards on my pod', () => {
     const live = document.querySelector('[aria-live="polite"]')!;
     expect(live.textContent).toContain('“Colour studies” is back on this computer.');
     expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.localOnly);
-    expect(live.textContent).toContain('2 text notes, 1 links and 1 colours came back.');
+    expect(live.textContent).toContain('2 text notes, 1 link and 1 colour came back.');
     expect(live.textContent).toContain('1 of 3 pictures and videos came back from your ArtCraft library.');
-    expect(live.textContent).toContain('1 are on your pod but not in your ArtCraft library on this computer.');
-    expect(live.textContent).toContain('1 were never saved to your pod.');
+    expect(live.textContent).toContain('1 picture or video is on your pod but not in your ArtCraft library on this computer.');
+    expect(live.textContent).toContain('1 picture or video was never saved to your pod.');
     expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.linksInert);
     expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.rewrite);
     expect(live.textContent?.match(/is back on this computer/g)).toHaveLength(1);
@@ -201,7 +201,7 @@ describe('Boards on my pod', () => {
     }));
     const text = screen.getByRole('dialog').textContent ?? '';
     for (const sentence of [BOARDS_ON_POD_TEXT.here, BOARDS_ON_POD_TEXT.deleting, BOARDS_ON_POD_TEXT.otherAccount, '1 picture or video on your pod', 'No pictures or videos',
-      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 boards are still being saved from another window or computer. Refresh in a minute.',
+      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 board is still being saved from another window or computer. Refresh in a minute.',
       '3 boards on your pod could not be read.', 'Showing the 200 most recently saved boards; 4 more are not shown.']) {
       expect(text).toContain(sentence);
     }
@@ -223,6 +223,75 @@ describe('Boards on my pod', () => {
     await openDialog(viewWith({ load: vi.fn(async () => ({ ok: false as const, reason: 'code' as const })) }));
     expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.code);
     expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.tryAgain })).toBeNull();
+  });
+
+  describe('focus, signing in again and counts (review finding 8)', () => {
+    it('moves focus to "Open board" when a board comes back, and to the reason when it does not', async () => {
+      await openDialog(viewWith());
+      const pressed = screen.getByRole('button', { name: 'Bring back Colour studies' });
+      pressed.focus();
+      await act(async () => {
+        fireEvent.click(pressed);
+      });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.openBoard }));
+      cleanup();
+      await openDialog(viewWith({ restore: vi.fn(async () => ({ ok: false as const, reason: 'gone' as const })) }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+      });
+      expect(document.activeElement).toBe(screen.getByRole('alert'));
+    });
+
+    it('keeps focus on the pressed button while the restore runs, and ignores a second press', async () => {
+      let settle: (result: RestoreResult) => void = () => undefined;
+      const view = viewWith({ restore: vi.fn(() => new Promise<RestoreResult>((r) => { settle = r; })) });
+      await openDialog(view);
+      const pressed = screen.getByRole('button', { name: 'Bring back Colour studies' });
+      pressed.focus();
+      await act(async () => {
+        fireEvent.click(pressed);
+      });
+      expect(document.activeElement).toBe(pressed);
+      expect(pressed.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(pressed);
+      expect(view.restore).toHaveBeenCalledTimes(1);
+      await act(async () => settle(restored));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.openBoard }));
+    });
+
+    it('reads the list when the person signs in again while the dialog is open', async () => {
+      const signedOut = viewWith({ signedOut: { signInAgain: vi.fn() } });
+      const { rerender } = render(<BoardsOnPod view={signedOut} />);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+      });
+      expect(signedOut.load).not.toHaveBeenCalled();
+      const back = viewWith();
+      await act(async () => {
+        rerender(<BoardsOnPod view={back} />);
+      });
+      expect(back.load).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Bring back Colour studies' })).toBeTruthy();
+    });
+
+    it('reads counts of one in the singular and leaves out zero counts', () => {
+      const lines = restoredText({ ...restored, rewrite: false, report: { texts: 1, links: 0, colours: 0, media: 1, fromLibrary: 0, placeholders: 1, neverSaved: 0 } }).join(' ');
+      expect(lines).toContain('1 text note came back.');
+      expect(lines).toContain('1 picture or video is on your pod but not in your ArtCraft library on this computer. It is shown as a grey placeholder');
+      expect(lines).not.toMatch(/\b0 |1 text notes|1 are|1 were/);
+      const one = restoredText({ ...restored, rewrite: false, report: { texts: 0, links: 1, colours: 2, media: 1, fromLibrary: 1, placeholders: 0, neverSaved: 0 } }).join(' ');
+      expect(one).toContain('1 link and 2 colours came back.');
+      expect(one).toContain('Its picture or video came back from your ArtCraft library.');
+    });
+
+    it('reads the list counts of one in the singular', async () => {
+      await openDialog(viewWith({ load: vi.fn(async () => listed([row()], { notBoards: 1, pending: 1, unreadable: 1, more: 1 })) }));
+      const text = screen.getByRole('dialog').textContent ?? '';
+      for (const sentence of ['1 other document in the same folder is not an ArtCraft mood board and is not shown.', '1 board is still being saved',
+        '1 board on your pod could not be read.', '1 more is not shown.']) {
+        expect(text).toContain(sentence);
+      }
+    });
   });
 
   it('shows a loading status while the list is read', async () => {

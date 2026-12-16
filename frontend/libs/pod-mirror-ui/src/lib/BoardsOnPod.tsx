@@ -106,18 +106,37 @@ export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavaila
   }
 }
 
-/** The lines that say what came back, in the order the design gives; only those that apply. */
+/** `n` and the noun, singular for one. */
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "a", "a and b", "a, b and c". */
+const listed = (parts: string[]) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
+/** The lines that say what came back, in the order the design gives; only those that apply, and no zero counts. */
 export function restoredText(result: Extract<RestoreResult, { outcome: 'restored' }>): string[] {
   const { report } = result;
   const lines = [`“${plainName(result.name)}” is back on this computer.`, BOARDS_ON_POD_TEXT.localOnly];
-  if (report.texts + report.links + report.colours > 0) {
-    lines.push(`${report.texts} text notes, ${report.links} links and ${report.colours} colours came back.`);
+  const kinds = [
+    report.texts > 0 ? count(report.texts, 'text note', 'text notes') : '',
+    report.links > 0 ? count(report.links, 'link', 'links') : '',
+    report.colours > 0 ? count(report.colours, 'colour', 'colours') : '',
+  ].filter((part) => part !== '');
+  if (kinds.length > 0) lines.push(`${listed(kinds)} came back.`);
+  if (report.fromLibrary > 0) {
+    lines.push(report.media === 1
+      ? 'Its picture or video came back from your ArtCraft library.'
+      : `${report.fromLibrary} of ${report.media} pictures and videos came back from your ArtCraft library.`);
   }
-  if (report.media > 0) lines.push(`${report.fromLibrary} of ${report.media} pictures and videos came back from your ArtCraft library.`);
   if (report.placeholders > 0) {
-    lines.push(`${report.placeholders} are on your pod but not in your ArtCraft library on this computer. They are shown as grey placeholders and stay on your pod.`);
+    lines.push(report.placeholders === 1
+      ? '1 picture or video is on your pod but not in your ArtCraft library on this computer. It is shown as a grey placeholder and stays on your pod.'
+      : `${report.placeholders} pictures and videos are on your pod but not in your ArtCraft library on this computer. They are shown as grey placeholders and stay on your pod.`);
   }
-  if (report.neverSaved > 0) lines.push(`${report.neverSaved} were never saved to your pod. Only their places came back.`);
+  if (report.neverSaved > 0) {
+    lines.push(report.neverSaved === 1
+      ? '1 picture or video was never saved to your pod. Only its place came back.'
+      : `${report.neverSaved} pictures and videos were never saved to your pod. Only their places came back.`);
+  }
   if (report.links > 0) lines.push(BOARDS_ON_POD_TEXT.linksInert);
   if (result.rewrite) lines.push(BOARDS_ON_POD_TEXT.rewrite);
   return lines;
@@ -291,11 +310,13 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
     return () => controller.abort();
   }, []);
 
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
   useEffect(() => {
-    if (reads) void load();
-    // Read once on open; "Refresh" reads again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Read on open, and again whenever reading becomes possible (signing in again while the dialog
+    // is open); "Refresh" reads again.
+    if (reads) void latestLoad.current();
+  }, [reads]);
 
   useEffect(() => {
     // Escape closes the dialog before board shortcuts see it; Tab stays inside the dialog.
@@ -328,6 +349,22 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
   }, [onClose]);
 
   const openBoard = onOpenBoard;
+
+  // When a restore started here finishes, focus moves to its result (rule 21): the "Open board"
+  // button, or the sentence that says why not. The pressed row button may be gone by then.
+  const openBoardButton = useRef<HTMLButtonElement>(null);
+  const failure = useRef<HTMLParagraphElement>(null);
+  const awaiting = useRef(false);
+  const bringBack = (row: PodBoardRow) => {
+    awaiting.current = true;
+    onBringBack(row);
+  };
+  useEffect(() => {
+    if (!awaiting.current || !outcome || outcome.kind === 'working') return;
+    awaiting.current = false;
+    if (outcome.kind === 'done') openBoardButton.current?.focus();
+    else failure.current?.focus();
+  }, [outcome]);
 
   const working = outcome?.kind === 'working';
   return (
@@ -375,7 +412,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
                 hereId={here.get(row.handle) ?? (row.state === 'here' ? row.boardId : undefined)}
                 canRestore={view.canRestore}
                 working={working}
-                onBringBack={() => onBringBack(row)}
+                onBringBack={() => bringBack(row)}
                 onOpen={openBoard}
               />
             ))}
@@ -387,10 +424,14 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
           {outcome?.kind === 'working' && <p>{`Bringing back “${outcome.name}”…`}</p>}
           {outcome?.kind === 'done' && outcome.lines.map((line) => <p key={line}>{line}</p>)}
         </div>
-        {outcome?.kind === 'failed' && <p role="alert">{outcome.message}</p>}
+        {outcome?.kind === 'failed' && (
+          <p ref={failure} role="alert" tabIndex={-1} className="focus:outline-none">
+            {outcome.message}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           {outcome?.kind === 'done' && (
-            <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(outcome.boardId)}>
+            <button ref={openBoardButton} type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(outcome.boardId)}>
               {BOARDS_ON_POD_TEXT.openBoard}
             </button>
           )}
@@ -434,7 +475,16 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
       ) : row.state === 'other-account' ? (
         <p className="text-xs">{BOARDS_ON_POD_TEXT.otherAccount}</p>
       ) : canRestore ? (
-        <button type="button" aria-label={`${BOARDS_ON_POD_TEXT.bringBack} ${name}`} disabled={working} className="text-xs underline focus-visible:outline" onClick={onBringBack}>
+        // aria-disabled, not disabled, while a restore runs: a disabled button loses focus to the page.
+        <button
+          type="button"
+          aria-label={`${BOARDS_ON_POD_TEXT.bringBack} ${name}`}
+          aria-disabled={working}
+          className="text-xs underline focus-visible:outline aria-disabled:opacity-50"
+          onClick={() => {
+            if (!working) onBringBack();
+          }}
+        >
           {BOARDS_ON_POD_TEXT.bringBack}
         </button>
       ) : null}
@@ -444,10 +494,16 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
 
 function Counts({ list }: { list: Extract<PodBoardList, { ok: true }> }) {
   const lines: string[] = [];
-  if (list.notBoards > 0) lines.push(`${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
-  if (list.pending > 0) lines.push(`${list.pending} boards are still being saved from another window or computer. Refresh in a minute.`);
-  if (list.unreadable > 0) lines.push(`${list.unreadable} boards on your pod could not be read.`);
-  if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more are not shown.`);
+  if (list.notBoards > 0) {
+    lines.push(list.notBoards === 1
+      ? '1 other document in the same folder is not an ArtCraft mood board and is not shown.'
+      : `${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
+  }
+  if (list.pending > 0) {
+    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved from another window or computer. Refresh in a minute.`);
+  }
+  if (list.unreadable > 0) lines.push(`${count(list.unreadable, 'board', 'boards')} on your pod could not be read.`);
+  if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more ${list.more === 1 ? 'is' : 'are'} not shown.`);
   if (lines.length === 0) return null;
   return (
     <div className="text-xs text-base-fg/70">
