@@ -32,7 +32,7 @@ export const BOARDS_ON_POD_TEXT = {
   button: 'Boards on my pod',
   heading: 'Boards on my pod',
   intro:
-    'These are the mood boards ArtCraft saved to your pod. Bringing one back copies its layout, text, links and colours to this computer. Its pictures and videos stay on your pod.',
+    'These are the mood boards ArtCraft saved to your pod. Bringing one back copies its layout, text, links and colours to this computer. Its pictures and videos stay on your pod. A board brought back is kept on this computer and your pod only; it is not uploaded to your ArtCraft account.',
   loading: 'Reading the list of boards from your pod…',
   empty: 'There are no ArtCraft mood boards on your pod.',
   bringBack: 'Bring back',
@@ -49,6 +49,7 @@ export const BOARDS_ON_POD_TEXT = {
   openBoard: 'Open board',
   linksInert: 'Links came back as plain text. ArtCraft does not open them or load their previews.',
   rewrite: 'ArtCraft will update the pod copy once to match this version.',
+  localOnly: 'It is kept on this computer and your pod, and is not uploaded to your ArtCraft account.',
   list: {
     offline: 'ArtCraft could not reach your pod. Check your connection and try again.',
     forbidden: 'Your pod did not let ArtCraft read the folder that holds your boards.',
@@ -106,7 +107,7 @@ export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavaila
 /** The lines that say what came back, in the order the design gives; only those that apply. */
 export function restoredText(result: Extract<RestoreResult, { outcome: 'restored' }>): string[] {
   const { report } = result;
-  const lines = [`“${plainName(result.name)}” is back on this computer.`];
+  const lines = [`“${plainName(result.name)}” is back on this computer.`, BOARDS_ON_POD_TEXT.localOnly];
   if (report.texts + report.links + report.colours > 0) {
     lines.push(`${report.texts} text notes, ${report.links} links and ${report.colours} colours came back.`);
   }

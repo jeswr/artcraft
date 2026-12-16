@@ -130,6 +130,14 @@ export interface Board {
   // yet. Persisted so a closed tab resumes its pending push next session,
   // and so hydration knows local content is newer than the server copy.
   needsSync?: boolean;
+  // "pod": brought back from the person's pod ("Boards on my pod"). Such a
+  // board lives on this computer and its pod copy only: the hosted sync never
+  // saves, creates, deletes or hydrates it, so nothing read from the pod
+  // reaches the hosted server (pod content goes to hosted code only through
+  // the pod gallery's HostedRelay.import). Set when the board is inserted and
+  // persisted with it; it does not depend on the board still holding a pod
+  // picture.
+  origin?: "pod";
 }
 
 // Nominal aspect ratios for non-media items, so masonry stays deterministic.

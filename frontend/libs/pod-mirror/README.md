@@ -331,7 +331,14 @@ created.
 - **What does not come back.** Pictures and videos never saved to the pod (only their places), any
   picture not in the hosted library on this computer (a placeholder that stays on the pod), the
   hosted copy of the board, and anything outside what ArtCraft writes.
+- **Not uploaded to the hosted library.** A restored board is inserted marked `origin: "pod"` and
+  lives on this computer and the pod only: the moodboard's hosted sync never saves, creates, deletes
+  or hydrates it, and the hosted save control is not shown for it, so nothing read from the pod
+  reaches hosted code except through `HostedRelay.import`. This is a policy call (reversible): a
+  later "add to my ArtCraft account" would be an explicit action. The desktop app passes no hosted
+  persistence adapter today; the rule guards hosts that do.
 - **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
   a member and a status reference as written, so the pod's members and media references do not change;
-  the hosted document serialiser strips `podRef`, and a hosted hydration carries it across from the
-  local board.
+  the hosted document serialiser strips `podRef`, reading a hosted document drops any `podRef` it
+  holds (one there was not written by ArtCraft), and a hosted hydration carries this computer's own
+  across from the local board.

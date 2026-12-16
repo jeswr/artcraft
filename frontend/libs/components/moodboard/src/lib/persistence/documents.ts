@@ -106,6 +106,13 @@ function withoutPodRef<T extends object>(entry: T): T {
   return rest as T;
 }
 
+function dropPodRefs<T>(record: Record<string, T>): Record<string, T> {
+  if (!record || typeof record !== "object") return record;
+  return mapValues(record, (value) =>
+    value && typeof value === "object" ? withoutPodRef(value) : value,
+  );
+}
+
 function mapValues<T>(record: Record<string, T>, map: (value: T) => T): Record<string, T> {
   return mapEntries(record, (_, value) => map(value));
 }
@@ -128,18 +135,20 @@ export function deserializeMoodboardDocument(
   if (!parsed || typeof parsed !== "object") return null;
   const document = parsed as MoodboardDocument;
   if (!document.board || typeof document.board !== "object") return null;
+  // The hosted document never holds a pod reference (the serialiser strips
+  // them), so one arriving here was not written by this app: drop it, never
+  // trust it. Pod references come only from the pod copier's restore, and
+  // `carryPodRefs` keeps this computer's own.
+  const canvas = { ...EMPTY_CANVAS_DOCUMENT, ...(document.canvas ?? {}) };
   return {
     version: 1,
     board: {
       name: document.board.name ?? "Untitled board",
       itemOrder: document.board.itemOrder ?? [],
-      items: document.board.items ?? {},
+      items: dropPodRefs(document.board.items ?? {}),
       sections: document.board.sections ?? [],
     },
-    canvas: {
-      ...EMPTY_CANVAS_DOCUMENT,
-      ...(document.canvas ?? {}),
-    },
+    canvas: { ...canvas, nodes: dropPodRefs(canvas.nodes ?? {}) },
   };
 }
 

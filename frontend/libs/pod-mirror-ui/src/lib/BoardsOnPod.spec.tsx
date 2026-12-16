@@ -91,6 +91,7 @@ describe('Boards on my pod', () => {
     });
     const live = document.querySelector('[aria-live="polite"]')!;
     expect(live.textContent).toContain('“Colour studies” is back on this computer.');
+    expect(live.textContent).toContain(BOARDS_ON_POD_TEXT.localOnly);
     expect(live.textContent).toContain('2 text notes, 1 links and 1 colours came back.');
     expect(live.textContent).toContain('1 of 3 pictures and videos came back from your ArtCraft library.');
     expect(live.textContent).toContain('1 are on your pod but not in your ArtCraft library on this computer.');

@@ -73,8 +73,10 @@ export const MoodboardWorkspace = ({
       <TopLeftCluster mode={viewMode} onChange={setViewMode} />
       <TopRightCluster
         onPresent={() => setPresenting(true)}
-        saveStatus={syncEnabled ? status : null}
-        onSave={syncEnabled ? saveNow : undefined}
+        // A board from the pod is not saved to the hosted library, so the
+        // hosted save control is not offered for it (see Board.origin).
+        saveStatus={syncEnabled && board?.origin !== "pod" ? status : null}
+        onSave={syncEnabled && board?.origin !== "pod" ? saveNow : undefined}
         endSlot={topBarEndSlot}
         status={boardStatusFor(viewMode, board, boardStatusSlot)}
       />
