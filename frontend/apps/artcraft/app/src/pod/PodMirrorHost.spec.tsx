@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const world = vi.hoisted(() => {
@@ -13,6 +14,8 @@ const world = vi.hoisted(() => {
     startFails: false,
     startError: null as Error | null,
     gate: null as Promise<void> | null,
+    // How the next mirror to start will stop (used once); null for at once.
+    disposeImpl: null as (() => Promise<void>) | null,
   };
   function fakeMirror() {
     const summary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
@@ -31,7 +34,8 @@ vi.mock("./mirror-runtime", () => {
       if (world.gate) await world.gate;
       if (world.startFails) throw world.startError ?? new Error("no journal");
       const mirror = world.fakeMirror();
-      const entry = { webId: deps.webId, username: deps.username, mirror, dispose: vi.fn(async () => undefined) };
+      const entry = { webId: deps.webId, username: deps.username, mirror, dispose: vi.fn(world.disposeImpl ?? (async () => undefined)) };
+      world.disposeImpl = null;
       world.started.push(entry);
       return { mirror, dispose: entry.dispose };
     },
@@ -67,6 +71,7 @@ beforeEach(() => {
   world.startFails = false;
   world.startError = null;
   world.gate = null;
+  world.disposeImpl = null;
 });
 afterEach(cleanup);
 
@@ -155,6 +160,38 @@ describe("the host that runs the mirror", () => {
     expect(world.started[1].webId).toBe("https://bob.example/profile/card#me");
   });
 
+  it("starts one mirror under StrictMode, whose effects mount, clean up and mount again", async () => {
+    // The app renders in StrictMode. The first effect run is cleaned up before it gets past waiting
+    // for the (already stopped) previous run, so it never starts a mirror of its own.
+    const pod = fakePodSession(connected(ALICE));
+    render(<StrictMode><PodMirrorHost session={pod.session}><Probe /></PodMirrorHost></StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("mirror:summary"));
+    await act(async () => undefined);
+    expect(world.started.map((s) => s.webId)).toEqual([ALICE]);
+    expect(world.started[0].dispose).not.toHaveBeenCalled();
+  });
+
+  it("starts the next mirror only after one that was still starting has stopped", async () => {
+    let open: () => void = () => undefined;
+    world.gate = new Promise<void>((resolve) => (open = resolve));
+    let stop: () => void = () => undefined;
+    world.disposeImpl = () => new Promise<void>((resolve) => (stop = resolve));
+    const pod = fakePodSession(connected(ALICE));
+    render(<PodMirrorHost session={pod.session}><Probe /></PodMirrorHost>);
+    await act(async () => undefined);
+    pod.set(connected("https://bob.example/profile/card#me"));
+    await act(async () => open());
+    // Alice's mirror finished starting after the switch: it is being stopped, and Bob's waits for that.
+    await waitFor(() => expect(world.started[0]?.dispose).toHaveBeenCalledTimes(1));
+    await act(async () => undefined);
+    expect(world.started.map((s) => s.webId)).toEqual([ALICE]);
+    expect(screen.getByTestId("probe").textContent).toBe("none:-");
+    await act(async () => stop());
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("mirror:summary"));
+    expect(world.started.map((s) => s.webId)).toEqual([ALICE, "https://bob.example/profile/card#me"]);
+    expect(world.started[1].dispose).not.toHaveBeenCalled();
+  });
+
   it("stops a mirror that finished starting after the pod had already gone", async () => {
     let open: () => void = () => undefined;
     world.gate = new Promise<void>((resolve) => (open = resolve));
@@ -203,8 +240,11 @@ describe("the host that runs the mirror", () => {
       remove = () => view!.removeGoneFromPod();
       return null;
     }
-    render(<PodMirrorHost session={pod.session}><Remove /></PodMirrorHost>);
-    await waitFor(() => expect(world.started).toHaveLength(1));
+    render(<PodMirrorHost session={pod.session}><Remove /><Probe /></PodMirrorHost>);
+    // Wait for the view the test calls into, not for the fake engine: the engine has started a
+    // render before the view below it holds that engine.
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("mirror:summary"));
+    expect(world.started).toHaveLength(1);
     expect(world.started[0].mirror.removeGoneFromPod).not.toHaveBeenCalled();
     let n = 0;
     await act(async () => { n = await remove(); });
@@ -220,8 +260,9 @@ describe("the host that runs the mirror", () => {
       forget = () => view!.forgetAccount();
       return null;
     }
-    render(<PodMirrorHost session={pod.session}><Forget /></PodMirrorHost>);
-    await waitFor(() => expect(world.started).toHaveLength(1));
+    render(<PodMirrorHost session={pod.session}><Forget /><Probe /></PodMirrorHost>);
+    await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("mirror:summary"));
+    expect(world.started).toHaveLength(1);
     await act(async () => forget());
     expect(world.started[0].mirror.forgetAccount).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(world.started).toHaveLength(2));
