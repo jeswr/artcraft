@@ -71,7 +71,7 @@ export interface PodBoardRow {
   handle: PodBoardHandle;
   /** The description's name, at most 200 characters; plain text, never markup. */
   name: string;
-  /** The description's `dateModified`, when it has one. */
+  /** The description's `dateModified`, when it has one between 2020 and a day from now. */
   savedAt?: Date;
   /** How many pictures and videos the board names on the pod (`hasPart`). */
   media: number;
@@ -116,6 +116,17 @@ export interface BoardRestoreDeps {
   randomId?: () => string;
 }
 
+/** Timestamps from the pod are another app's input: none before this floor or past now plus this skew. */
+const EARLIEST_POD_TIME = Date.UTC(2020, 0, 1);
+const POD_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
+
+/** A pod date as milliseconds, when it is a real date in the range ArtCraft could have written. */
+function podTime(value: unknown, now: number): number | undefined {
+  if (!(value instanceof Date)) return undefined;
+  const time = value.getTime();
+  return Number.isFinite(time) && time >= EARLIEST_POD_TIME && time <= now + POD_CLOCK_SKEW_MS ? time : undefined;
+}
+
 function readFailure(error: Pick<MediaStoreError, 'kind'>): PodReadFailure {
   return error.kind === 'offline' ? 'offline' : error.kind === 'forbidden' ? 'forbidden' : 'failed';
 }
@@ -133,7 +144,7 @@ function rowState(row: BoardRecord | undefined, deps: Pick<BoardRestoreDeps, 'ac
  * ones are counted and never opened; the JSON is not read.
  */
 export async function listPodBoards(
-  deps: Pick<BoardRestoreDeps, 'account' | 'journal' | 'store' | 'storageRoot' | 'boards'>,
+  deps: Pick<BoardRestoreDeps, 'account' | 'journal' | 'store' | 'storageRoot' | 'boards' | 'now'>,
   signal?: AbortSignal,
 ): Promise<PodBoardList> {
   const listed = await deps.store.list(signal);
@@ -148,17 +159,18 @@ export async function listPodBoards(
   let pending = 0;
   let unreadable = 0;
   const boards: PodBoardRow[] = [];
+  const now = (deps.now ?? Date.now)();
   for (const item of listed.value) {
     if (item.state === 'pending') pending++;
     else if (item.state === 'damaged') unreadable++;
     else if (item.description.schemaVersion !== BOARD_POD_FORMAT) notBoards++;
     else {
       const row = rows.find((r) => r.descriptionUrl === item.descriptionUrl);
-      const modified = item.description.dateModified;
+      const modified = podTime(item.description.dateModified, now);
       boards.push({
         handle: mintHandle(item.key, item.descriptionUrl),
         name: (item.description.name ?? '').slice(0, 200),
-        ...(modified instanceof Date && Number.isFinite(modified.getTime()) ? { savedAt: modified } : {}),
+        ...(modified !== undefined ? { savedAt: new Date(modified) } : {}),
         media: item.description.hasPart?.length ?? 0,
         ...rowState(row, deps),
       });
@@ -315,7 +327,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       } else {
         let made: Awaited<ReturnType<BoardJournal['create']>> | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          const created = doc.description.dateCreated?.getTime();
+          const created = podTime(doc.description.dateCreated, at);
           made = await deps.journal.create({
             ...(fields as Omit<BoardRecord, 'webId' | 'storageRoot' | 'boardId' | 'copyId' | 'ownerId' | 'state' | 'firstCopiedAt' | 'createdAt'>),
             webId,
@@ -324,7 +336,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
             copyId: pairedCopyId,
             ownerId,
             state: 'active',
-            firstCopiedAt: created !== undefined && Number.isFinite(created) ? created : at,
+            firstCopiedAt: created ?? at,
             attempts: 0,
             createdAt: at,
             updatedAt: at,

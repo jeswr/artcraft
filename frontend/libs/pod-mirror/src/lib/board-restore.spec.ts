@@ -172,6 +172,18 @@ describe('restore cases', () => {
     expect(blocked.boards.size).toBe(0);
   });
 
+  it('records the first copy time from the pod only when it is a plausible date', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const doc = await onlyDocument(pod.docs);
+    const put = await pod.docs.put({
+      localId: (doc.content as { copyId: string }).copyId, name: doc.description.name ?? '', hasPart: doc.description.hasPart ?? [],
+      schemaVersion: doc.description.schemaVersion, dateCreated: new Date(8.64e15), dateModified: new Date(), json: JSON.stringify(doc.content), ifMatch: doc.version,
+    });
+    expect(put.ok).toBe(true);
+    expect(await restorePodBoard(b.deps(), row.handle)).toMatchObject({ ok: true });
+    expect(b.journal.rows()[0]!.firstCopiedAt).toBeLessThanOrEqual(Date.now());
+  });
+
   it('needs a signed-in ArtCraft account', async () => {
     const { b, row } = await restoredSetup();
     expect(await restorePodBoard({ ...b.deps(), account: { webId: WEB_ID, ownerId: null } }, row.handle)).toEqual({ ok: false, reason: 'no-account' });
@@ -237,6 +249,18 @@ describe('listing', () => {
     expect(result.rows).toHaveLength(200);
     expect(result.more).toBe(5);
     expect(result.rows[0]!.name).toBe('Board 204');
+  });
+
+  it('shows no saved date from the far future, before 2020 or that is not a date', async () => {
+    const at = (key: string, dateModified: unknown): ProjectListItem => ({
+      state: 'ok', key, descriptionUrl: `${ROOT}${key}`, contentUrl: `${ROOT}${key}.json`, version: { descriptionEtag: 'a', contentEtag: 'b' },
+      description: { schemaVersion: 'artcraft-mood-board/1', name: key, dateModified: dateModified as Date, hasPart: [] },
+    });
+    const deps = computer(await memoryPod(), {}).deps();
+    const items = [at('future', new Date(8.64e15)), at('old', new Date(Date.UTC(1999, 0, 1))), at('nan', new Date(Number.NaN)), at('ok', new Date())];
+    const result = await listPodBoards({ ...deps, store: { list: async () => ({ ok: true, value: items }), get: deps.store.get } });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.rows.filter((r) => r.savedAt).map((r) => r.name)).toEqual(['ok']);
   });
 
   it('says why a listing failed', async () => {

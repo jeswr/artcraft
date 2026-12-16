@@ -64,6 +64,16 @@ describe("a board brought back from the pod", () => {
     expect(useBoardLibraryStore.getState().boards[boardId].items[next].createdAt).toBeGreaterThan(901);
   });
 
+  it("keeps ordering new items when a board arrives with an order number past the counter's range", () => {
+    const huge = { ...placeholder, createdAt: Number.MAX_SAFE_INTEGER };
+    expect(useBoardLibraryStore.getState().insertBoard({ ...restored(), items: { ...restored().items, p: huge } })).toBe(true);
+    const boardId = useBoardLibraryStore.getState().createBoard("Next");
+    const first = useBoardLibraryStore.getState().addTextItem(boardId, "x");
+    const second = useBoardLibraryStore.getState().addTextItem(boardId, "y");
+    const items = useBoardLibraryStore.getState().boards[boardId].items;
+    expect(items[second].createdAt).toBeGreaterThan(items[first].createdAt);
+  });
+
   it("refuses an id that is already in the library", () => {
     expect(useBoardLibraryStore.getState().insertBoard(restored())).toBe(true);
     const before = useBoardLibraryStore.getState().boards;
