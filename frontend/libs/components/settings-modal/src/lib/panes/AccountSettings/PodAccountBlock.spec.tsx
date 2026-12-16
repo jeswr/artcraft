@@ -110,6 +110,14 @@ it("announces an invalid address in text and ties it to the field", () => {
   expect(alert.textContent).toBe(ERROR_TEXT["invalid-issuer"]);
 });
 
+it("says a declined address is not asked about again until a restart, instead of a failure to retry (webview R9-3)", () => {
+  renderBlock({ kind: "error", error: "connect-declined-earlier" });
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toBe(ERROR_TEXT["connect-declined-earlier"]);
+  expect(alert.textContent).toMatch(/You declined/);
+  expect(alert.textContent).not.toMatch(/could not change the window mode|Try again/);
+});
+
 it("explains why the feature is off and offers no form in an ordinary window", () => {
   renderBlock({ kind: "unsupported", reason: "web-locks-missing" });
   expect(screen.getByRole("status").textContent).toMatch(/not available.*Web Locks/);

@@ -40,7 +40,10 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
   autofocus) consumes that approval once, using the hint it displayed, and then wipes pod-auth's
   stores and signs in. A record merely loaded from disk only restores a session and never starts
   a sign-in. A declined dialog is shown as such; an answer that came too fast is reported as a
-  too-fast answer, not as a decline.
+  too-fast answer, not as a decline. The app turns a connect away without a dialog for an address
+  the person declined earlier in this run (`refused_origin`, until ArtCraft restarts) and once its
+  dialogs for the run are used up (`too_many_prompts`); these are `connect-declined-earlier` and
+  `connect-limit`, whose sentences say a restart is needed, not "try again".
 - pod-auth is built only in a pod window, only when `sessionRestoreAllowed()`, only when a
   narrowing policy is confirmed (`podPolicyApplied()`), and only when the config is valid.
   Otherwise the state is a closed error. Building it happens inside the guarded section, so a

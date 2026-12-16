@@ -770,8 +770,14 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           fail('approval-too-fast');
         }
         // 'requested': the app rebuilds this window; the person clicks Continue in the new one.
-      } catch {
+      } catch (error) {
         pending.set(null);
+        // The app turns the request away without a dialog for an address the person declined
+        // earlier in this run, and once its dialogs for this run are used up: neither is a
+        // failure a retry fixes, so neither says "try again".
+        const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+        if (word === 'refused_origin') return fail('connect-declined-earlier');
+        if (word === 'too_many_prompts') return fail('connect-limit');
         fail('request-failed');
       }
     },

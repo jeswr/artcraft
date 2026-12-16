@@ -120,6 +120,20 @@ describe('connect', () => {
     expect(t.marker.value).toBeNull();
   });
 
+  it.each([
+    ['refused_origin', 'connect-declined-earlier'],
+    ['too_many_prompts', 'connect-limit'],
+    ['window_failed', 'request-failed'],
+  ] as const)('tells a refusal the app gives without a dialog (%s) from a failure, and forgets what was typed', async (word, error) => {
+    const t = setup();
+    t.podMode.requestEnter = async () => {
+      throw word;
+    };
+    await t.session.connect(ISSUER);
+    expect(t.session.getState()).toEqual({ kind: 'error', error });
+    expect(t.pending.value).toBeNull();
+  });
+
   it('reports request-failed and clears the marker when the app refuses', async () => {
     const t = setup({ answer: 'throws' });
     await t.session.connect(ISSUER);
