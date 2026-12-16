@@ -82,6 +82,11 @@ export interface BoardMirrorSummary {
   /** Deleted boards whose pod copy is still to be removed on this pod. */
   pendingDeletes: number;
   deleteConflicts: { boardId: string; copyId: string; name?: string }[];
+  /**
+   * The storage root of the pod boards are written to, once the copier has opened it. The board
+   * line passes it to `partitionBoardMedia`, so it counts what the copier writes (D4).
+   */
+  storageRoot?: string;
 }
 
 type Store = { docs: ProjectDocumentStore; root: string };
@@ -182,7 +187,7 @@ export class BoardMirror {
   summary(): BoardMirrorSummary {
     const deleteConflicts = [...this.deletes.values()].filter((row) => row.lastError === 'conflict')
       .map((row) => ({ boardId: row.boardId, copyId: row.copyId, name: row.boardName }));
-    return { version: this.version, paused: this.pauseReason(), pendingDeletes: this.deletes.size, deleteConflicts };
+    return { version: this.version, paused: this.pauseReason(), pendingDeletes: this.deletes.size, deleteConflicts, ...(this.store ? { storageRoot: this.store.root } : {}) };
   }
 
   subscribe(listener: () => void): () => void {

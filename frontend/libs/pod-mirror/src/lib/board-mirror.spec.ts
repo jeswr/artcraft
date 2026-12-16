@@ -5,7 +5,7 @@ import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCreativeAssetStore } from './assets-store.js';
-import type { BoardSnapshot, CanvasSnapshot } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, type CanvasSnapshot, canvasEntries, partitionBoardMedia } from './board-content.js';
 import { createMemoryBoardJournal } from './board-journal.js';
 import { BoardMirror, type BoardSource, recordBoardDeletion } from './board-mirror.js';
 import { createMemoryMirrorJournal } from './journal.js';
@@ -417,6 +417,30 @@ describe('BoardMirror', () => {
     }
     expect(h.puts()).toBeGreaterThan(2);
     expect(canvas).not.toHaveBeenCalledWith('unrelated');
+  });
+
+  it('writes the members the board line counts, from grid and canvas, and reports its storage root (D4)', async () => {
+    const h = await harness();
+    expect(h.mirror.summary().storageRoot).toBeUndefined();
+    h.assets.set('m_1', { kind: 'saved', descriptionUrl: `${ROOT}creative-assets/2026/12/a`, thumbnail: 'none' });
+    h.assets.set('m_2', { kind: 'saved', descriptionUrl: `${ROOT}creative-assets/2026/12/b`, thumbnail: 'none' });
+    h.assets.set('m_3', { kind: 'pending', attempts: 0 });
+    h.assets.set('m_far', { kind: 'saved', descriptionUrl: 'https://other.example/creative-assets/2026/12/f', thumbnail: 'none' });
+    const b = board('b1', { items: { i1: image('i1', 'm_1'), i2: image('i2', 'm_3') } });
+    const node = (id: string, mediaId: string) => ({ id, kind: 'image', mediaId, src: '', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 });
+    const c: CanvasSnapshot = { nodes: { n1: node('n1', 'm_1'), n2: node('n2', 'm_2'), n3: node('n3', 'm_far') }, rootOrder: ['n1', 'n2', 'n3'] };
+    h.canvases.set('b1', c);
+    h.source.set(b);
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    const root = h.mirror.summary().storageRoot;
+    expect(root).toBe(ROOT);
+    const { plan } = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, h.assets.stateOf, root);
+    const got = await h.docs.get(h.journal.rows()[0]!.copyId);
+    if (!got.ok) throw new Error(got.error.reason);
+    expect(new Set(got.value.description.hasPart)).toEqual(new Set(plan.members));
+    expect(plan.members).toHaveLength(2);
+    expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 4]);
   });
 
   describe('deletes (D2)', () => {

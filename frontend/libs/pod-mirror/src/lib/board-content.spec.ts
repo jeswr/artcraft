@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from 'vitest';
-import { type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, containsHostedMediaUrl } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, partitionBoardMedia } from './board-content.js';
 import type { ItemState } from './types.js';
 
 const ROOT = 'https://pod.example/alice/';
@@ -78,6 +78,74 @@ describe('the pod-side board document', () => {
     expect(a.hash).toBe(b.hash);
     expect(renamed.hash).not.toBe(a.hash);
     expect(saved.hash).not.toBe(a.hash);
+  });
+});
+
+describe('partitionBoardMedia (D4: the board line counts what the copier writes)', () => {
+  // Grid: i1 (saved m_secret1), i2 (pending m_secret2), a duplicate placement of m_secret1, an
+  // image not uploaded yet. Canvas: n1 (m_secret1 again), n2 (saved outside the root), a video not
+  // uploaded yet, a failed one and a text node.
+  const mixed = (): [BoardSnapshot, CanvasSnapshot] => {
+    const b = board();
+    const grid = board({
+      itemOrder: [...b.itemOrder, 'i5', 'i6', 'gone'],
+      items: {
+        ...b.items,
+        i5: { ...b.items['i1']!, id: 'i5' },
+        i6: { id: 'i6', kind: 'image', mediaId: null, sectionId: null, createdAt: 6, tags: [], aspect: 1, rating: 0 },
+      },
+    });
+    const c = canvas('');
+    return [grid, {
+      ...c,
+      nodes: {
+        ...c.nodes,
+        n3: { id: 'n3', kind: 'video', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 2 },
+        n4: { id: 'n4', kind: 'image', mediaId: 'm_failed', parentId: 'g', x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 3 },
+        n5: { id: 'n5', kind: 'text', text: 'note', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 4 },
+      },
+    }];
+  };
+  const states = (t: string): ItemState | undefined => (t === 'm_failed' ? { kind: 'failed', reason: 'forbidden', attempts: 3 } : stateOf(t));
+
+  it('counts grid items and canvas nodes, a picture on both (or placed twice) once', () => {
+    const [b, c] = mixed();
+    const { plan } = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, states, ROOT);
+    // m_secret1, m_secret2, i6, m_elsewhere, n3, m_failed.
+    expect(plan.mediaTotal).toBe(6);
+    expect(plan.mediaSaved).toBe(1);
+    expect(plan.members).toEqual([`${ROOT}creative-assets/2026/12/a#it`]);
+    expect(plan.pending).toEqual(['i2']);
+    expect(plan.failed).toEqual(['n4']);
+    expect(plan.notCopied).toEqual([
+      { id: 'i6', reason: 'not-uploaded' },
+      { id: 'n2', reason: 'unusable-record' },
+      { id: 'n3', reason: 'not-uploaded' },
+    ]);
+  });
+
+  it('gives the members and references the copier writes, for the same board and canvas', async () => {
+    const [b, c] = mixed();
+    const built = await buildPodBoardContent(b, c, states, ROOT);
+    if (!built.ok) throw new Error('refused');
+    const part = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, states, ROOT);
+    expect(part.plan.members).toEqual(built.hasPart);
+    const doc = JSON.parse(built.json);
+    for (const [id, ref] of part.grid) expect(doc.board.items[id].pod).toEqual(ref);
+    for (const [id, ref] of part.nodes) expect(doc.canvas.nodes[id].pod).toEqual(ref);
+    // Every written media entry has a reference from the partition.
+    const writtenMedia = [...Object.values(doc.board.items), ...Object.values(doc.canvas.nodes)].filter((e) => (e as { pod?: unknown }).pod).length;
+    expect(writtenMedia).toBe(part.grid.size + part.nodes.size);
+  });
+
+  it('counts canvas pictures when the grid has none', () => {
+    const { plan } = partitionBoardMedia({ grid: [], nodes: canvasEntries(canvas('')) }, stateOf, ROOT);
+    expect([plan.mediaSaved, plan.mediaTotal]).toEqual([1, 2]);
+  });
+
+  it('sets no saved picture aside for its address until the storage root is known', () => {
+    const { plan } = partitionBoardMedia({ grid: [], nodes: canvasEntries(canvas('')) }, stateOf);
+    expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 2]);
   });
 });
 
