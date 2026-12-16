@@ -71,7 +71,7 @@ export interface PodBoardRow {
   handle: PodBoardHandle;
   /** The description's name, at most 200 characters; plain text, never markup. */
   name: string;
-  /** The description's `dateModified`, when it has one. */
+  /** The description's `dateModified`, when it has one between 2020 and a day from now. */
   savedAt?: Date;
   /** How many pictures and videos the board names on the pod (`hasPart`). */
   media: number;
@@ -116,6 +116,17 @@ export interface BoardRestoreDeps {
   randomId?: () => string;
 }
 
+/** Timestamps from the pod are another app's input: none before this floor or past now plus this skew. */
+const EARLIEST_POD_TIME = Date.UTC(2020, 0, 1);
+const POD_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
+
+/** A pod date as milliseconds, when it is a real date in the range ArtCraft could have written. */
+function podTime(value: unknown, now: number): number | undefined {
+  if (!(value instanceof Date)) return undefined;
+  const time = value.getTime();
+  return Number.isFinite(time) && time >= EARLIEST_POD_TIME && time <= now + POD_CLOCK_SKEW_MS ? time : undefined;
+}
+
 function readFailure(error: Pick<MediaStoreError, 'kind'>): PodReadFailure {
   return error.kind === 'offline' ? 'offline' : error.kind === 'forbidden' ? 'forbidden' : 'failed';
 }
@@ -133,7 +144,7 @@ function rowState(row: BoardRecord | undefined, deps: Pick<BoardRestoreDeps, 'ac
  * ones are counted and never opened; the JSON is not read.
  */
 export async function listPodBoards(
-  deps: Pick<BoardRestoreDeps, 'account' | 'journal' | 'store' | 'storageRoot' | 'boards'>,
+  deps: Pick<BoardRestoreDeps, 'account' | 'journal' | 'store' | 'storageRoot' | 'boards' | 'now'>,
   signal?: AbortSignal,
 ): Promise<PodBoardList> {
   const listed = await deps.store.list(signal);
@@ -148,17 +159,18 @@ export async function listPodBoards(
   let pending = 0;
   let unreadable = 0;
   const boards: PodBoardRow[] = [];
+  const now = (deps.now ?? Date.now)();
   for (const item of listed.value) {
     if (item.state === 'pending') pending++;
     else if (item.state === 'damaged') unreadable++;
     else if (item.description.schemaVersion !== BOARD_POD_FORMAT) notBoards++;
     else {
       const row = rows.find((r) => r.descriptionUrl === item.descriptionUrl);
-      const modified = item.description.dateModified;
+      const modified = podTime(item.description.dateModified, now);
       boards.push({
         handle: mintHandle(item.key, item.descriptionUrl),
         name: (item.description.name ?? '').slice(0, 200),
-        ...(modified instanceof Date && Number.isFinite(modified.getTime()) ? { savedAt: modified } : {}),
+        ...(modified !== undefined ? { savedAt: new Date(modified) } : {}),
         media: item.description.hasPart?.length ?? 0,
         ...rowState(row, deps),
       });
@@ -169,6 +181,8 @@ export async function listPodBoards(
 }
 
 export type RestoreFailure =
+  /** The signal was aborted before the point of no return (the journal write): nothing changed. */
+  | 'cancelled'
   | 'no-account'
   | 'gone'
   | 'pending'
@@ -211,10 +225,18 @@ const sameVersion = (a: ProjectVersion, b: ProjectVersion) => a.descriptionEtag 
  * Brings one listed board back to this computer: get, validate, resolve the copy id, lock, get
  * again, check the journal, look up hosted twins, build, project, journal, insert. Nothing on the pod
  * is changed. Every failure leaves the local library as it was.
+ *
+ * `signal` is honoured up to the point of no return, the journal write (review finding 4): aborted
+ * before it, the restore stops with `cancelled` and nothing has changed. Once the journal is written
+ * the board is inserted whatever the signal says, and the result reports it; the caller must tell
+ * the person even when the view that asked has gone.
  */
 export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHandle, signal?: AbortSignal): Promise<RestoreResult> {
   const where = handles.get(handle);
   if (!where) throw new TypeError('not a listed pod board');
+  const cancelled = { ok: false, reason: 'cancelled' } as const;
+  const stopped = () => signal?.aborted === true;
+  if (stopped()) return cancelled;
   const ownerId = deps.account.ownerId;
   if (!ownerId) return { ok: false, reason: 'no-account' };
   const { webId } = deps.account;
@@ -222,6 +244,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
   const randomId = deps.randomId ?? (() => crypto.randomUUID());
 
   const first = await deps.store.get({ key: where.key }, signal);
+  if (stopped()) return cancelled;
   if (!first.ok) return { ok: false, reason: getFailure(first.error) };
   if (first.value.descriptionUrl !== where.descriptionUrl) return { ok: false, reason: 'gone' };
   const parsed = parsePodBoardContent(first.value.content, first.value.description, deps.storageRoot);
@@ -232,13 +255,15 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
   try {
     rows = await deps.journal.list(webId, deps.storageRoot);
   } catch {
-    return { ok: false, reason: 'journal' };
+    return stopped() ? cancelled : { ok: false, reason: 'journal' };
   }
+  if (stopped()) return cancelled;
   let copyId = rows.find((r) => r.descriptionUrl === first.value.descriptionUrl)?.copyId;
   if (copyId === undefined) {
     const claimed = validatedCopyId(parsed.board);
     if (claimed === undefined) return { ok: false, reason: 'no-copy-id' };
     const proof = await deps.store.get(claimed, signal);
+    if (stopped()) return cancelled;
     if (!proof.ok) return { ok: false, reason: proof.error.kind === 'offline' || proof.error.kind === 'forbidden' ? proof.error.kind : 'invalid' };
     if (proof.value.key !== where.key) return { ok: false, reason: 'invalid' };
     if (!sameVersion(proof.value.version, first.value.version)) return { ok: false, reason: 'changed' };
@@ -248,6 +273,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
 
   return withCopyLock(pairedCopyId, async (): Promise<RestoreResult> => {
     const again = await deps.store.get({ key: where.key }, signal);
+    if (stopped()) return cancelled;
     if (!again.ok) return { ok: false, reason: getFailure(again.error) };
     if (!sameVersion(again.value.version, first.value.version)) return { ok: false, reason: 'changed' };
     const doc: ProjectDocument = again.value;
@@ -257,8 +283,9 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
     try {
       row = (await deps.journal.list(webId, deps.storageRoot)).find((r) => r.copyId === pairedCopyId || r.descriptionUrl === doc.descriptionUrl);
     } catch {
-      return { ok: false, reason: 'journal' };
+      return stopped() ? cancelled : { ok: false, reason: 'journal' };
     }
+    if (stopped()) return cancelled;
     if (row) {
       if (row.copyId !== pairedCopyId) return { ok: false, reason: 'invalid' };
       if (row.state === 'deleting') return { ok: false, reason: 'deleting' };
@@ -267,6 +294,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
     }
 
     const twins = await deps.hosted(validatedAssets(parsed.board), signal).catch(() => new Map<string, HostedTwin & { kind: 'image' | 'video' }>());
+    if (stopped()) return cancelled;
     const parts = toLocalBoard(parsed.board, {
       boardId: row?.boardId ?? randomId(),
       ownerId,
@@ -287,6 +315,8 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       && projected.hasPart.length === described.size && projected.hasPart.every((iri) => described.has(iri));
     // Rule 3: never claim authorship of what is on the pod.
     const podJsonHash = await jsonHash(JSON.stringify(doc.content));
+    // The point of no return: from the journal write on, the restore completes whatever the signal says.
+    if (stopped()) return cancelled;
     const ours = row?.writtenJsonHash === podJsonHash;
     const at = now();
     const fields: BoardRecordPatch = {
@@ -315,7 +345,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       } else {
         let made: Awaited<ReturnType<BoardJournal['create']>> | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          const created = doc.description.dateCreated?.getTime();
+          const created = podTime(doc.description.dateCreated, at);
           made = await deps.journal.create({
             ...(fields as Omit<BoardRecord, 'webId' | 'storageRoot' | 'boardId' | 'copyId' | 'ownerId' | 'state' | 'firstCopiedAt' | 'createdAt'>),
             webId,
@@ -324,7 +354,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
             copyId: pairedCopyId,
             ownerId,
             state: 'active',
-            firstCopiedAt: created !== undefined && Number.isFinite(created) ? created : at,
+            firstCopiedAt: created ?? at,
             attempts: 0,
             createdAt: at,
             updatedAt: at,

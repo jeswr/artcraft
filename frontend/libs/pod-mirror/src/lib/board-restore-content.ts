@@ -27,13 +27,53 @@ export const RESTORE_LIMITS = {
   linkTitle: 500,
   linkDescription: 2000,
   url: 2048,
-  size: 100_000,
   /** How many parents a canvas node may have (groups inside cards). */
   depth: 8,
 } as const;
 
+/**
+ * The range of each number ArtCraft writes, `[min, max]`, inclusive; `integer` where it writes only
+ * whole numbers. A value outside its range, or not a finite number, refuses the whole board. The ranges
+ * follow what the app itself produces and what its views can draw without hanging: the grid's item
+ * sequence (`createdAt`), the masonry aspect, the canvas camera (`zoom` is the zoom control's range),
+ * and a dotted-grid step the background can draw (ArtCraft writes 32).
+ */
+export const RESTORE_NUMBERS = {
+  createdAt: { min: 0, max: 2 ** 42, integer: true },
+  aspect: { min: 0.01, max: 100 },
+  rating: { min: 0, max: 5, integer: true },
+  natural: { min: 0, max: 100_000 },
+  position: { min: -10_000_000, max: 10_000_000 },
+  size: { min: 0, max: 100_000 },
+  rotation: { min: -3600, max: 3600 },
+  zIndex: { min: 0, max: 1_000_000, integer: true },
+  fontSize: { min: 0.1, max: 4000 },
+  padding: { min: 0, max: 1000 },
+  zoom: { min: 0.1, max: 8 },
+  pan: { min: -100_000_000, max: 100_000_000 },
+  canvasSize: { min: 0, max: 100_000, integer: true },
+  gridSpacing: { min: 4, max: 512, integer: true },
+} as const satisfies Record<string, { min: number; max: number; integer?: boolean }>;
+
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
+/**
+ * Names an object key cannot safely be (review finding 5): `JSON.parse` makes `__proto__` an own key,
+ * and assigning it to an ordinary object sets the prototype instead of adding an entry, so the entry
+ * would be dropped and then written away. ArtCraft's ids are UUIDs and never these.
+ */
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Characters ArtCraft never writes (review finding 11). Multi-line text (notes, captions, link
+ * descriptions) keeps tab, line feed and carriage return and may hold bidirectional controls, which
+ * right-to-left writing can need; it is shown in its own block, so a control cannot reorder the app's
+ * words. A one-line field (board, section and tag names, link titles, addresses) comes from a text box
+ * or a page title and is placed inside the app's own sentences, so it may hold no control character
+ * (C0, DEL or C1) and no bidirectional embedding, override or isolate.
+ */
+const MULTI_LINE_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const ONE_LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
 /** What the app writes: the colour picker and palette write `#RRGGBB`, the canvas defaults `#FFFFFF`. */
 const COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -67,9 +107,10 @@ interface ValidatedContent {
   name: string;
   sections: { id: string; name: string; collapsed?: boolean }[];
   itemOrder: string[];
-  items: Record<string, Record<string, unknown>>;
+  /** Keyed by id; a Map, so no id can collide with an object's own machinery. */
+  items: Map<string, Record<string, unknown>>;
   canvas: {
-    nodes: Record<string, Record<string, unknown>>;
+    nodes: Map<string, Record<string, unknown>>;
     rootOrder: string[];
     viewport?: { zoom: number; pan: { x: number; y: number } };
     canvasSize?: { width: number; height: number };
@@ -104,7 +145,7 @@ export function validatedName(board: ValidatedPodBoard): string {
 export function validatedAssets(board: ValidatedPodBoard): { asset: string; kind: 'image' | 'video' }[] {
   const content = contentOf(board);
   const out = new Map<string, 'image' | 'video'>();
-  const entries = [...Object.values(content.items), ...Object.values(content.canvas?.nodes ?? {})];
+  const entries = [...content.items.values(), ...(content.canvas?.nodes.values() ?? [])];
   for (const entry of entries) {
     const pod = entry['pod'] as PodMediaRef | undefined;
     const kind = entry['kind'];
@@ -149,20 +190,29 @@ function keys(value: Record<string, unknown>, required: readonly string[], optio
 class Checker {
   readonly strings: string[] = [];
 
+  /** Multi-line text: notes, captions, link descriptions. */
   text(value: unknown, max: number): string {
-    if (typeof value !== 'string' || value.length > max) fail();
+    if (typeof value !== 'string' || value.length > max || MULTI_LINE_CONTROL.test(value)) fail();
     this.strings.push(value);
     return value;
   }
 
+  /** A one-line field: names, tags, link titles. */
+  line(value: unknown, max: number): string {
+    const text = this.text(value, max);
+    if (ONE_LINE_CONTROL.test(text)) fail();
+    return text;
+  }
+
   id(value: unknown): string {
-    if (typeof value !== 'string' || !ID.test(value)) fail();
+    if (typeof value !== 'string' || !ID.test(value) || RESERVED_IDS.has(value)) fail();
     return value;
   }
 
-  number(value: unknown, min: number, max: number, { open = false, integer = false } = {}): number {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value > max || value < min || (open && value === min)) fail();
-    if (integer && !Number.isInteger(value)) fail();
+  number(value: unknown, field: keyof typeof RESTORE_NUMBERS): number {
+    const bounds: { min: number; max: number; integer?: boolean } = RESTORE_NUMBERS[field];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value > bounds.max || value < bounds.min) fail();
+    if (bounds.integer && !Number.isInteger(value)) fail();
     return value;
   }
 
@@ -171,7 +221,9 @@ class Checker {
   }
 
   url(value: unknown): string {
-    const text = this.text(value, RESTORE_LIMITS.url);
+    // ArtCraft stores a pasted address trimmed, as typed: no surrounding space and no control.
+    const text = this.line(value, RESTORE_LIMITS.url);
+    if (text.trim() !== text) fail();
     let url: URL;
     try {
       url = new URL(text);
@@ -234,19 +286,19 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
   let copyId: string | undefined;
   if (content['copyId'] !== undefined) {
     const value = content['copyId'];
-    if (typeof value !== 'string' || !COPY_ID.test(value)) fail();
+    if (typeof value !== 'string' || !COPY_ID.test(value) || RESERVED_IDS.has(value)) fail();
     copyId = value;
   }
   const board = record(content['board']);
   keys(board, ['name', 'sections', 'itemOrder', 'items']);
-  const name = c.text(board['name'], RESTORE_LIMITS.name);
+  const name = c.line(board['name'], RESTORE_LIMITS.name);
 
   const rawSections = board['sections'];
   if (!Array.isArray(rawSections) || rawSections.length > RESTORE_LIMITS.sections) fail();
   const sections = rawSections.map((value) => {
     const s = record(value);
     keys(s, ['id', 'name'], ['collapsed']);
-    return { id: c.id(s['id']), name: c.text(s['name'], RESTORE_LIMITS.sectionName), ...(s['collapsed'] !== undefined ? { collapsed: c.boolean(s['collapsed']) } : {}) };
+    return { id: c.id(s['id']), name: c.line(s['name'], RESTORE_LIMITS.sectionName), ...(s['collapsed'] !== undefined ? { collapsed: c.boolean(s['collapsed']) } : {}) };
   });
   const sectionIds = new Set(sections.map((s) => s.id));
   if (sectionIds.size !== sections.length) fail();
@@ -254,7 +306,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
   const rawItems = record(board['items']);
   const itemIds = Object.keys(rawItems);
   if (itemIds.length > RESTORE_LIMITS.items) fail();
-  const items: Record<string, Record<string, unknown>> = {};
+  const items = new Map<string, Record<string, unknown>>();
   for (const key of itemIds) {
     const item = record(rawItems[key]);
     const kind = item['kind'];
@@ -270,16 +322,16 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
       id: key,
       kind,
       sectionId,
-      createdAt: c.number(item['createdAt'], 0, Number.MAX_SAFE_INTEGER),
-      tags: tags.map((t) => c.text(t, RESTORE_LIMITS.tag)),
-      aspect: c.number(item['aspect'], 0, 100, { open: true }),
-      rating: c.number(item['rating'], 0, 5, { integer: true }),
+      createdAt: c.number(item['createdAt'], 'createdAt'),
+      tags: tags.map((t) => c.line(t, RESTORE_LIMITS.tag)),
+      aspect: c.number(item['aspect'], 'aspect'),
+      rating: c.number(item['rating'], 'rating'),
     };
     switch (kind) {
       case 'image':
       case 'video':
-        out['naturalW'] = c.number(item['naturalW'], 0, RESTORE_LIMITS.size);
-        out['naturalH'] = c.number(item['naturalH'], 0, RESTORE_LIMITS.size);
+        out['naturalW'] = c.number(item['naturalW'], 'natural');
+        out['naturalH'] = c.number(item['naturalH'], 'natural');
         if (kind === 'image') out['caption'] = c.text(item['caption'], RESTORE_LIMITS.caption);
         out['pod'] = c.pod(item['pod'], storageRoot);
         break;
@@ -288,7 +340,7 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
         break;
       case 'link':
         out['url'] = c.url(item['url']);
-        out['title'] = c.text(item['title'], RESTORE_LIMITS.linkTitle);
+        out['title'] = c.line(item['title'], RESTORE_LIMITS.linkTitle);
         out['description'] = c.text(item['description'], RESTORE_LIMITS.linkDescription);
         out['image'] = item['image'] === null ? null : c.url(item['image']);
         break;
@@ -296,10 +348,12 @@ function check(content: Record<string, unknown>, storageRoot: string): Validated
         out['color'] = c.colour(item['color']);
         break;
     }
-    items[key] = out;
+    items.set(key, out);
   }
+  // Every entry of the input is checked and kept, none dropped.
+  if (items.size !== itemIds.length) fail();
   const itemOrder = c.ids(board['itemOrder'], RESTORE_LIMITS.items);
-  if (itemOrder.length !== itemIds.length || itemOrder.some((id) => !Object.prototype.hasOwnProperty.call(items, id))) fail();
+  if (itemOrder.length !== itemIds.length || itemOrder.some((id) => !items.has(id))) fail();
 
   const canvas = content['canvas'] === null ? null : checkCanvas(record(content['canvas']), c, storageRoot);
   for (const text of c.strings) if (containsHostedMediaUrl(text)) fail();
@@ -311,9 +365,9 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
   const rawNodes = record(canvas['nodes']);
   const nodeIds = Object.keys(rawNodes);
   if (nodeIds.length > RESTORE_LIMITS.nodes) fail();
-  const nodes: Record<string, Record<string, unknown>> = {};
-  const size = (v: unknown) => c.number(v, 0, RESTORE_LIMITS.size);
-  const position = (v: unknown) => c.number(v, -10_000_000, 10_000_000);
+  const nodes = new Map<string, Record<string, unknown>>();
+  const size = (v: unknown) => c.number(v, 'size');
+  const position = (v: unknown) => c.number(v, 'position');
   for (const key of nodeIds) {
     const node = record(rawNodes[key]);
     const kind = node['kind'];
@@ -331,14 +385,14 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
       y: position(node['y']),
       width: size(node['width']),
       height: size(node['height']),
-      rotation: c.number(node['rotation'], -100_000, 100_000),
-      zIndex: c.number(node['zIndex'], -1_000_000_000, 1_000_000_000),
+      rotation: c.number(node['rotation'], 'rotation'),
+      zIndex: c.number(node['zIndex'], 'zIndex'),
     };
     switch (kind) {
       case 'image':
       case 'video':
-        out['naturalW'] = size(node['naturalW']);
-        out['naturalH'] = size(node['naturalH']);
+        out['naturalW'] = c.number(node['naturalW'], 'natural');
+        out['naturalH'] = c.number(node['naturalH'], 'natural');
         if (kind === 'video') {
           out['muted'] = c.boolean(node['muted']);
           out['loop'] = c.boolean(node['loop']);
@@ -348,63 +402,99 @@ function checkCanvas(canvas: Record<string, unknown>, c: Checker, storageRoot: s
         break;
       case 'text':
         out['text'] = c.text(node['text'], RESTORE_LIMITS.text);
-        out['fontSize'] = size(node['fontSize']);
+        out['fontSize'] = c.number(node['fontSize'], 'fontSize');
         out['color'] = c.colour(node['color']);
         break;
       case 'group':
       case 'card':
         out['childIds'] = c.ids(node['childIds'], RESTORE_LIMITS.nodes);
         if (kind === 'card') {
-          out['padding'] = size(node['padding']);
+          out['padding'] = c.number(node['padding'], 'padding');
           out['backgroundColor'] = c.colour(node['backgroundColor']);
         }
         break;
     }
-    nodes[key] = out;
+    nodes.set(key, out);
   }
-  const has = (id: unknown) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(nodes, id);
-  for (const node of Object.values(nodes)) {
-    if (node['parentId'] !== null && !has(node['parentId'])) fail();
-    const children = node['childIds'];
-    if (Array.isArray(children) && children.some((id) => !has(id) || id === node['id'])) fail();
-    // No cycle through parents, and no deeper nesting than a group in a card can make.
-    let at: unknown = node['parentId'];
-    for (let depth = 0; at !== null; depth++) {
-      if (depth >= RESTORE_LIMITS.depth || at === node['id']) fail();
-      at = nodes[at as string]?.['parentId'];
-    }
-  }
-  // childIds must not form a cycle either (they are walked by the canvas renderer).
-  for (const start of Object.keys(nodes)) {
-    const stack: [string, number][] = [[start, 0]];
-    while (stack.length) {
-      const [id, depth] = stack.pop()!;
-      const children = nodes[id]?.['childIds'];
-      if (!Array.isArray(children)) continue;
-      for (const child of children as string[]) {
-        if (child === start || depth + 1 > RESTORE_LIMITS.depth) fail();
-        stack.push([child, depth + 1]);
-      }
-    }
-  }
+  if (nodes.size !== nodeIds.length) fail();
   const rootOrder = c.ids(canvas['rootOrder'], RESTORE_LIMITS.nodes);
-  if (rootOrder.some((id) => !has(id))) fail();
+  const tree = new Map([...nodes].map(([id, node]) => [id, { parentId: node['parentId'] as string | null, childIds: node['childIds'] as string[] | undefined }]));
+  if (!checkCanvasTree(tree, rootOrder, RESTORE_LIMITS.depth).ok) fail();
   const out: NonNullable<ValidatedContent['canvas']> = { nodes, rootOrder };
   if (canvas['viewport'] !== undefined) {
     const viewport = record(canvas['viewport']);
     keys(viewport, ['zoom', 'pan']);
     const pan = record(viewport['pan']);
     keys(pan, ['x', 'y']);
-    out.viewport = { zoom: c.number(viewport['zoom'], 0.01, 100), pan: { x: position(pan['x']), y: position(pan['y']) } };
+    out.viewport = { zoom: c.number(viewport['zoom'], 'zoom'), pan: { x: c.number(pan['x'], 'pan'), y: c.number(pan['y'], 'pan') } };
   }
   if (canvas['canvasSize'] !== undefined) {
     const s = record(canvas['canvasSize']);
     keys(s, ['width', 'height']);
-    out.canvasSize = { width: size(s['width']), height: size(s['height']) };
+    out.canvasSize = { width: c.number(s['width'], 'canvasSize'), height: c.number(s['height'], 'canvasSize') };
   }
-  if (canvas['gridSpacing'] !== undefined) out.gridSpacing = size(canvas['gridSpacing']);
+  if (canvas['gridSpacing'] !== undefined) out.gridSpacing = c.number(canvas['gridSpacing'], 'gridSpacing');
   if (canvas['snapEnabled'] !== undefined) out.snapEnabled = c.boolean(canvas['snapEnabled']);
   return out;
+}
+
+/** One canvas node as the tree check sees it: `childIds` only on a group or card. */
+export interface TreeNode {
+  parentId: string | null;
+  childIds?: readonly string[];
+}
+
+/**
+ * The canvas is the tree ArtCraft writes (review findings 2 and 6): every `parentId` names a group or
+ * card that lists the node in its `childIds`, every id in a `childIds` names a node whose `parentId`
+ * is that container, so each node is in at most one container; no node has more than `maxDepth`
+ * ancestors (so there is no cycle); and `rootOrder` holds exactly the nodes with no parent. Linear in
+ * nodes plus `childIds` entries: each node's depth is found once and remembered. `steps` counts the
+ * work done, for the tests.
+ */
+export function checkCanvasTree(nodes: ReadonlyMap<string, TreeNode>, rootOrder: readonly string[], maxDepth: number): { ok: boolean; steps: number } {
+  let steps = 0;
+  const refuse = () => ({ ok: false, steps });
+  const claimed = new Set<string>();
+  let roots = 0;
+  for (const [id, node] of nodes) {
+    steps++;
+    if (node.parentId === null) roots++;
+    else if (node.parentId === id || nodes.get(node.parentId)?.childIds === undefined) return refuse();
+    for (const child of node.childIds ?? []) {
+      steps++;
+      if (nodes.get(child)?.parentId !== id || claimed.has(child)) return refuse();
+      claimed.add(child);
+    }
+  }
+  // Every node with a parent is listed by it (each listing was matched to its parentId above).
+  if (claimed.size !== nodes.size - roots || rootOrder.length !== roots) return refuse();
+  for (const id of rootOrder) {
+    steps++;
+    if (nodes.get(id)?.parentId !== null) return refuse();
+  }
+  const depth = new Map<string, number>();
+  for (const start of nodes.keys()) {
+    const path: string[] = [];
+    let base = -1;
+    for (let at: string | null = start; at !== null; ) {
+      steps++;
+      const known = depth.get(at);
+      if (known !== undefined) {
+        base = known;
+        break;
+      }
+      path.push(at);
+      if (path.length > maxDepth + 1) return refuse();
+      at = nodes.get(at)?.parentId ?? null;
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      base++;
+      if (base > maxDepth) return refuse();
+      depth.set(path[i]!, base);
+    }
+  }
+  return { ok: true, steps };
 }
 
 /** What came back, for the result the person reads. */
@@ -479,7 +569,7 @@ export function toLocalBoard(
   };
   const items: Record<string, RestoredItem> = {};
   for (const id of content.itemOrder) {
-    const source = content.items[id]!;
+    const source = content.items.get(id)!;
     const item: Record<string, unknown> = { ...source, tags: [...(source['tags'] as string[])] };
     const kind = item['kind'] as RestoredItem['kind'];
     if (kind === 'image' || kind === 'video') {
@@ -494,7 +584,7 @@ export function toLocalBoard(
   let canvas: LocalBoardParts['canvas'] = null;
   if (content.canvas) {
     const nodes: Record<string, RestoredNode> = {};
-    for (const [id, node] of Object.entries(content.canvas.nodes)) {
+    for (const [id, node] of content.canvas.nodes) {
       const kind = node['kind'] as RestoredNode['kind'];
       if (kind === 'image' || kind === 'video') nodes[id] = media(node, kind, 'n') as RestoredNode;
       else nodes[id] = (Array.isArray(node['childIds']) ? { ...node, childIds: [...(node['childIds'] as string[])] } : { ...node }) as RestoredNode;

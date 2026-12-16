@@ -145,10 +145,11 @@ export function createBoardAndSwitch(): string {
   return boardId;
 }
 
-// Adds a board built elsewhere (brought back from the pod) with its canvas:
-// the canvas first, so the board never appears without it, then the board.
-// Does not switch to it. False, with nothing added, when the id is taken or
-// either part could not be saved to this computer's storage.
+// Adds a board brought back from the pod with its canvas: the canvas first,
+// so the board never appears without it, then the board, marked
+// `origin: "pod"` (kept out of hosted sync, see Board.origin). Does not
+// switch to it. False, with nothing added, when the id is taken or either
+// part could not be saved to this computer's storage.
 export function importBoard({
   board,
   canvas,
@@ -170,7 +171,9 @@ export function importBoard({
       return false;
     }
   }
-  const added = useBoardLibraryStore.getState().insertBoard(board);
+  const added = useBoardLibraryStore
+    .getState()
+    .insertBoard({ ...board, origin: "pod" });
   if (!added && canvas) dropCanvasForBoard(board.id);
   return added;
 }

@@ -172,9 +172,133 @@ describe('restore cases', () => {
     expect(blocked.boards.size).toBe(0);
   });
 
+  it('records the first copy time from the pod only when it is a plausible date', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const doc = await onlyDocument(pod.docs);
+    const put = await pod.docs.put({
+      localId: (doc.content as { copyId: string }).copyId, name: doc.description.name ?? '', hasPart: doc.description.hasPart ?? [],
+      schemaVersion: doc.description.schemaVersion, dateCreated: new Date(8.64e15), dateModified: new Date(), json: JSON.stringify(doc.content), ifMatch: doc.version,
+    });
+    expect(put.ok).toBe(true);
+    expect(await restorePodBoard(b.deps(), row.handle)).toMatchObject({ ok: true });
+    expect(b.journal.rows()[0]!.firstCopiedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('refuses a board whose JSON holds a node keyed __proto__, and leaves that node on the pod', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const record = (await onlyDocument(pod.docs)).content as { copyId: string };
+    // Another writer adds a text node under the key __proto__ (an own key, as JSON.parse makes it),
+    // named by nothing else: a validator that dropped it would see a consistent board.
+    await rewriteJson(pod.docs, record.copyId, (json) => {
+      const canvas = (json['canvas'] ?? { nodes: {}, rootOrder: [] }) as { nodes: Record<string, unknown>; rootOrder: string[] };
+      const nodes = JSON.parse(`{"__proto__":${JSON.stringify({ id: '__proto__', kind: 'text', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, text: 'kept', fontSize: 24, color: '#FFFFFF' })}}`) as Record<string, unknown>;
+      return { ...json, canvas: { ...canvas, nodes: Object.assign(nodes, canvas.nodes), rootOrder: canvas.rootOrder } };
+    });
+    const puts = pod.puts();
+    expect(await restorePodBoard(b.deps(), row.handle)).toEqual({ ok: false, reason: 'invalid' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    expect(pod.puts()).toBe(puts);
+    expect(JSON.stringify((await onlyDocument(pod.docs)).content)).toContain('"kept"');
+  });
+
   it('needs a signed-in ArtCraft account', async () => {
     const { b, row } = await restoredSetup();
     expect(await restorePodBoard({ ...b.deps(), account: { webId: WEB_ID, ownerId: null } }, row.handle)).toEqual({ ok: false, reason: 'no-account' });
+  });
+});
+
+describe('a restore that is stopped (review finding 4)', () => {
+  it('before the journal write: stops with "cancelled" and changes nothing', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    // The dialog closes while the hosted twins are looked up, the last step before the journal write.
+    b.hosted = async () => {
+      controller.abort();
+      return new Map();
+    };
+    expect(await restorePodBoard(b.deps(), row.handle, controller.signal)).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    // Aborted before it starts: no request at all.
+    expect(await restorePodBoard(b.deps(), row.handle, AbortSignal.abort())).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+  });
+
+  it('after the journal write: completes and reports the board, so the caller can tell the person', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    const create = b.journal.create.bind(b.journal);
+    b.journal.create = async (record) => {
+      const made = await create(record);
+      controller.abort();
+      return made;
+    };
+    const result = await restorePodBoard(b.deps(), row.handle, controller.signal);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored' });
+    expect(b.boards.size).toBe(1);
+    expect(b.journal.rows()).toHaveLength(1);
+  });
+});
+
+describe('checks that guard the pairing (review finding 9)', () => {
+  it('a restored board that does not project to the pod copy is rewritten once, conditionally, with its members', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    const before = await onlyDocument(pod.docs);
+    // A copy written before copy ids: the restored board projects to a JSON with one, so not exactly.
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, ({ copyId: _, ...json }) => json);
+    const read = await onlyDocument(pod.docs);
+    a.boards.delete('b1');
+    const result = await restorePodBoard(a.deps(), (await listed(a))[0]!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: true });
+    expect(a.journal.rows()[0]!.writtenHash).toBeUndefined();
+    const puts = pod.puts();
+    await a.run();
+    expect(pod.puts()).toBe(puts + 1);
+    expect(pod.lastPut()?.ifMatch).toEqual(read.version);
+    const after = await onlyDocument(pod.docs);
+    expect(after.description.hasPart).toEqual(before.description.hasPart);
+    expect(podRefs(after.content)).toEqual(podRefs(before.content));
+    expect(after.content['copyId']).toBe(a.journal.rows()[0]!.copyId);
+  });
+
+  it('refuses when the copy id proof reads another version than the first read', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        const got = await pod.store.get(id, signal);
+        // The proof (a get by copy id) answers a newer version than the listing's get by key.
+        return typeof id === 'string' && got.ok ? { ...got, value: { ...got.value, version: { ...got.value.version, contentEtag: '"newer"' } } } : got;
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+  });
+
+  it('refuses when the board changes on the pod between the first read and the read under the lock', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const copyId = ((await onlyDocument(pod.docs)).content as { copyId: string }).copyId;
+    let byKey = 0;
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        if (typeof id !== 'string' && ++byKey === 2) {
+          // Another computer renames a section just before the read under the lock.
+          await rewriteJson(pod.docs, copyId, (json) => ({ ...json, board: { ...(json.board as object), sections: [{ id: 'z', name: 'Added elsewhere' }] } }));
+        }
+        return pod.store.get(id, signal);
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(byKey).toBe(2);
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
   });
 });
 
@@ -237,6 +361,18 @@ describe('listing', () => {
     expect(result.rows).toHaveLength(200);
     expect(result.more).toBe(5);
     expect(result.rows[0]!.name).toBe('Board 204');
+  });
+
+  it('shows no saved date from the far future, before 2020 or that is not a date', async () => {
+    const at = (key: string, dateModified: unknown): ProjectListItem => ({
+      state: 'ok', key, descriptionUrl: `${ROOT}${key}`, contentUrl: `${ROOT}${key}.json`, version: { descriptionEtag: 'a', contentEtag: 'b' },
+      description: { schemaVersion: 'artcraft-mood-board/1', name: key, dateModified: dateModified as Date, hasPart: [] },
+    });
+    const deps = computer(await memoryPod(), {}).deps();
+    const items = [at('future', new Date(8.64e15)), at('old', new Date(Date.UTC(1999, 0, 1))), at('nan', new Date(Number.NaN)), at('ok', new Date())];
+    const result = await listPodBoards({ ...deps, store: { list: async () => ({ ok: true, value: items }), get: deps.store.get } });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.rows.filter((r) => r.savedAt).map((r) => r.name)).toEqual(['ok']);
   });
 
   it('says why a listing failed', async () => {

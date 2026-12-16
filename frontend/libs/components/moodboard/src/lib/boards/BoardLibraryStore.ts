@@ -129,6 +129,12 @@ const DEFAULT_SECTION_NAME = "New section";
 // so behaviour stays deterministic and testable; ordering is all we need.
 let seq = 0;
 const nextSeq = () => ++seq;
+// The largest ordering value the counter follows. A stored or imported
+// value above it (another app's pod copy, damaged storage) is ignored, so it
+// cannot push the counter to 2^53, where ++seq stops changing it.
+export const MAX_ORDER_VALUE = 2 ** 42;
+const followable = (value: number): boolean =>
+  Number.isFinite(value) && value <= MAX_ORDER_VALUE;
 
 const mediaAspect = (naturalW: number, naturalH: number): number => {
   if (naturalW > 0 && naturalH > 0) return naturalH / naturalW;
@@ -311,7 +317,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         // Keep `seq` ahead of the board's item ordering values.
         let max = 0;
         Object.values(board.items).forEach((it) => {
-          if (Number.isFinite(it.createdAt)) max = Math.max(max, it.createdAt);
+          if (followable(it.createdAt)) max = Math.max(max, it.createdAt);
         });
         seq = Math.max(seq, max);
         const order = nextSeq();
@@ -611,9 +617,11 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         if (!state) return;
         let max = 0;
         Object.values(state.boards).forEach((b) => {
-          max = Math.max(max, b.createdAt, b.updatedAt);
+          for (const value of [b.createdAt, b.updatedAt]) {
+            if (followable(value)) max = Math.max(max, value);
+          }
           Object.values(b.items).forEach((it) => {
-            max = Math.max(max, it.createdAt);
+            if (followable(it.createdAt)) max = Math.max(max, it.createdAt);
           });
         });
         seq = Math.max(seq, max);

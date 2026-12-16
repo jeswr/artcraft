@@ -307,7 +307,11 @@ created.
 
 - **Checks, all or nothing.** `parsePodBoardContent` requires the exact keys ArtCraft writes, ids of
   1 to 128 letters, digits, `-` or `_`, colours as `#` hex (3, 4, 6 or 8 digits), http(s) addresses
-  without credentials of at most 2,048 characters, numbers in range, complete item and section
+  without credentials of at most 2,048 characters, finite numbers in the range ArtCraft writes for
+  each field (`RESTORE_NUMBERS`: for example a grid spacing of 4 to 512 and the zoom control's 0.1 to
+  8, so a stored number cannot stall the canvas), no control character in text other than tab and
+  line breaks, no control or bidirectional override or isolate in a one-line field (names, tags, link
+  titles and addresses; addresses also without surrounding space), complete item and section
   order, a canvas tree without cycles, every string free of hosted media addresses, and the caps in
   `RESTORE_LIMITS`; then the description's name and members must agree with the JSON. Any failure
   refuses the whole board and nothing is added.
@@ -319,6 +323,10 @@ created.
   rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
   that already conflicted keeps its old validators, so the first later 412 asks the person. A board
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
+  the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
+  component keeps the result and, when the dialog has closed, shows it beside the button with
+  "Open board" (or in the next view, when the page itself has gone).
 - **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
   text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
   Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when
@@ -327,7 +335,14 @@ created.
 - **What does not come back.** Pictures and videos never saved to the pod (only their places), any
   picture not in the hosted library on this computer (a placeholder that stays on the pod), the
   hosted copy of the board, and anything outside what ArtCraft writes.
+- **Not uploaded to the hosted library.** A restored board is inserted marked `origin: "pod"` and
+  lives on this computer and the pod only: the moodboard's hosted sync never saves, creates, deletes
+  or hydrates it, and the hosted save control is not shown for it, so nothing read from the pod
+  reaches hosted code except through `HostedRelay.import`. This is a policy call (reversible): a
+  later "add to my ArtCraft account" would be an explicit action. The desktop app passes no hosted
+  persistence adapter today; the rule guards hosts that do.
 - **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
   a member and a status reference as written, so the pod's members and media references do not change;
-  the hosted document serialiser strips `podRef`, and a hosted hydration carries it across from the
-  local board.
+  the hosted document serialiser strips `podRef`, reading a hosted document drops any `podRef` it
+  holds (one there was not written by ArtCraft), and a hosted hydration carries this computer's own
+  across from the local board.

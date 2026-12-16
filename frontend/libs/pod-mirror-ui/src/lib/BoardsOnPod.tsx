@@ -32,7 +32,7 @@ export const BOARDS_ON_POD_TEXT = {
   button: 'Boards on my pod',
   heading: 'Boards on my pod',
   intro:
-    'These are the mood boards ArtCraft saved to your pod. Bringing one back copies its layout, text, links and colours to this computer. Its pictures and videos stay on your pod.',
+    'These are the mood boards ArtCraft saved to your pod. Bringing one back copies its layout, text, links and colours to this computer. Its pictures and videos stay on your pod. A board brought back is kept on this computer and your pod only; it is not uploaded to your ArtCraft account.',
   loading: 'Reading the list of boards from your pod…',
   empty: 'There are no ArtCraft mood boards on your pod.',
   bringBack: 'Bring back',
@@ -47,8 +47,10 @@ export const BOARDS_ON_POD_TEXT = {
   refresh: 'Refresh',
   close: 'Close',
   openBoard: 'Open board',
+  dismiss: 'Dismiss',
   linksInert: 'Links came back as plain text. ArtCraft does not open them or load their previews.',
   rewrite: 'ArtCraft will update the pod copy once to match this version.',
+  localOnly: 'It is kept on this computer and your pod, and is not uploaded to your ArtCraft account.',
   list: {
     offline: 'ArtCraft could not reach your pod. Check your connection and try again.',
     forbidden: 'Your pod did not let ArtCraft read the folder that holds your boards.',
@@ -64,6 +66,7 @@ export const BOARDS_ON_POD_TEXT = {
     mismatch: 'The two files of this board on your pod do not agree. Another app may have changed it, so ArtCraft did not open it.',
     'no-copy-id':
       'This board was saved by an earlier version of ArtCraft, which did not record how to pair it with another computer. Open ArtCraft on the computer that saved it and it will update the pod copy; then it can be brought back here.',
+    cancelled: 'Bringing the board back was stopped before anything changed.',
     journal: 'ArtCraft could not update its local record, so the board was not brought back. Try again or restart ArtCraft.',
     local: 'ArtCraft could not add the board on this computer. Nothing on your pod was changed.',
     offline: 'ArtCraft could not reach your pod. Check your connection and try again.',
@@ -71,6 +74,17 @@ export const BOARDS_ON_POD_TEXT = {
     failed: 'ArtCraft could not read this board from your pod.',
   },
 } as const;
+
+/**
+ * A board name from the pod as the dialog shows it, inside its own sentences and button names: without
+ * control characters or bidirectional embeddings, overrides and isolates, which could reorder the
+ * words around it (review finding 11). The list's names come from the board's description, which no
+ * check has read; a restored board's name has passed the restore checks, which refuse these.
+ */
+export function plainName(name: string): string {
+  const plain = name.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '');
+  return plain.trim() === '' ? 'Untitled board' : plain;
+}
 
 const media = (n: number) => (n === 0 ? 'No pictures or videos' : n === 1 ? '1 picture or video on your pod' : `${n} pictures and videos on your pod`);
 
@@ -92,18 +106,37 @@ export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavaila
   }
 }
 
-/** The lines that say what came back, in the order the design gives; only those that apply. */
+/** `n` and the noun, singular for one. */
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "a", "a and b", "a, b and c". */
+const listed = (parts: string[]) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
+/** The lines that say what came back, in the order the design gives; only those that apply, and no zero counts. */
 export function restoredText(result: Extract<RestoreResult, { outcome: 'restored' }>): string[] {
   const { report } = result;
-  const lines = [`“${result.name}” is back on this computer.`];
-  if (report.texts + report.links + report.colours > 0) {
-    lines.push(`${report.texts} text notes, ${report.links} links and ${report.colours} colours came back.`);
+  const lines = [`“${plainName(result.name)}” is back on this computer.`, BOARDS_ON_POD_TEXT.localOnly];
+  const kinds = [
+    report.texts > 0 ? count(report.texts, 'text note', 'text notes') : '',
+    report.links > 0 ? count(report.links, 'link', 'links') : '',
+    report.colours > 0 ? count(report.colours, 'colour', 'colours') : '',
+  ].filter((part) => part !== '');
+  if (kinds.length > 0) lines.push(`${listed(kinds)} came back.`);
+  if (report.fromLibrary > 0) {
+    lines.push(report.media === 1
+      ? 'Its picture or video came back from your ArtCraft library.'
+      : `${report.fromLibrary} of ${report.media} pictures and videos came back from your ArtCraft library.`);
   }
-  if (report.media > 0) lines.push(`${report.fromLibrary} of ${report.media} pictures and videos came back from your ArtCraft library.`);
   if (report.placeholders > 0) {
-    lines.push(`${report.placeholders} are on your pod but not in your ArtCraft library on this computer. They are shown as grey placeholders and stay on your pod.`);
+    lines.push(report.placeholders === 1
+      ? '1 picture or video is on your pod but not in your ArtCraft library on this computer. It is shown as a grey placeholder and stays on your pod.'
+      : `${report.placeholders} pictures and videos are on your pod but not in your ArtCraft library on this computer. They are shown as grey placeholders and stay on your pod.`);
   }
-  if (report.neverSaved > 0) lines.push(`${report.neverSaved} were never saved to your pod. Only their places came back.`);
+  if (report.neverSaved > 0) {
+    lines.push(report.neverSaved === 1
+      ? '1 picture or video was never saved to your pod. Only its place came back.'
+      : `${report.neverSaved} pictures and videos were never saved to your pod. Only their places came back.`);
+  }
   if (report.links > 0) lines.push(BOARDS_ON_POD_TEXT.linksInert);
   if (result.rewrite) lines.push(BOARDS_ON_POD_TEXT.rewrite);
   return lines;
@@ -120,38 +153,147 @@ type Outcome =
   | { kind: 'done'; lines: string[]; boardId: string }
   | { kind: 'failed'; message: string };
 
-/** The button and the dialog. Render it only while a pod is connected or can be signed in to again. */
+type Done = Extract<Outcome, { kind: 'done' }>;
+
+/**
+ * A restore that completed after the view that started it had gone (review finding 4): the next
+ * `BoardsOnPod` to mount shows it. Past the point of no return a restore always completes, so its
+ * outcome must reach the person.
+ */
+let unannounced: Done | null = null;
+
+/**
+ * The button and the dialog. Render it only while a pod is connected or can be signed in to again.
+ * A restore belongs to this component, not to the dialog: closing the dialog stops a restore that has
+ * not yet reached its point of no return (nothing changes), and a restore that completes after the
+ * dialog closed is shown in a notice beside the button, with "Open board".
+ */
 export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
   const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [notice, setNotice] = useState(false);
+  const [here, setHere] = useState<Map<PodBoardHandle, string>>(new Map());
   const button = useRef<HTMLButtonElement>(null);
+  const isOpen = useRef(false);
+  isOpen.current = open;
+  const mounted = useRef(false);
+  const restoring = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    if (unannounced) {
+      setOutcome(unannounced);
+      setNotice(true);
+      unannounced = null;
+    }
+    return () => {
+      mounted.current = false;
+      restoring.current?.abort();
+    };
+  }, []);
+
   const close = useCallback(() => {
+    restoring.current?.abort();
     setOpen(false);
+    // A result read in the dialog is not repeated; one still on its way is shown in the notice.
+    setOutcome((current) => (current?.kind === 'working' ? current : null));
     // Focus goes back to the control that opened the dialog.
     queueMicrotask(() => button.current?.focus());
   }, []);
+
+  const bringBack = useCallback(async (row: PodBoardRow) => {
+    restoring.current?.abort();
+    const controller = new AbortController();
+    restoring.current = controller;
+    setNotice(false);
+    setOutcome({ kind: 'working', name: plainName(row.name) });
+    const result = await view.restore(row.handle, controller.signal).catch((): BoardRestoreUnavailable => ({ ok: false, reason: 'code' }));
+    if (restoring.current === controller) restoring.current = null;
+    if (!result.ok) {
+      // Every failure leaves the library as it was: say why only while the dialog is open.
+      if (!mounted.current) return;
+      setOutcome(isOpen.current ? { kind: 'failed', message: restoreFailureText(result.reason) } : null);
+      return;
+    }
+    const done: Done =
+      result.outcome === 'restored'
+        ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
+        : { kind: 'done', lines: [`“${plainName(result.name)}” is already on this computer.`], boardId: result.boardId };
+    if (!mounted.current) {
+      if (result.outcome === 'restored') unannounced = done;
+      return;
+    }
+    setHere((previous) => new Map(previous).set(row.handle, result.boardId));
+    setOutcome(done);
+    if (!isOpen.current && result.outcome === 'restored') setNotice(true);
+  }, [view]);
+
+  const openBoard = useCallback((boardId: string) => {
+    view.open(boardId);
+    setNotice(false);
+    setOutcome(null);
+  }, [view]);
+
+  const shown = notice && !open && outcome?.kind === 'done' ? outcome : null;
   return (
     <>
       <button
         ref={button}
         type="button"
         aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setNotice(false);
+          setOpen(true);
+        }}
         className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-base-fg/80 hover:text-base-fg focus-visible:outline focus-visible:outline-2"
       >
         {BOARDS_ON_POD_TEXT.button}
       </button>
-      {open && <BoardsOnPodDialog view={view} onClose={close} />}
+      {open && (
+        <BoardsOnPodDialog
+          view={view}
+          onClose={close}
+          outcome={outcome}
+          here={here}
+          onBringBack={bringBack}
+          onOpenBoard={(boardId) => {
+            openBoard(boardId);
+            close();
+          }}
+        />
+      )}
+      {/* Mounted empty, so screen readers announce a restore that completed after the dialog closed. */}
+      <div aria-live="polite" className={shown ? 'fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2 rounded-xl border border-ui-divider bg-ui-panel p-3 text-sm text-base-fg shadow-lg' : undefined}>
+        {shown && (
+          <>
+            {shown.lines.map((line) => <p key={line}>{line}</p>)}
+            <div className="flex justify-end gap-2">
+              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(shown.boardId)}>
+                {BOARDS_ON_POD_TEXT.openBoard}
+              </button>
+              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => setNotice(false)}>
+                {BOARDS_ON_POD_TEXT.dismiss}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </>
   );
 }
 
-function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(): void }) {
+function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBoard }: {
+  view: BoardRestoreView;
+  onClose(): void;
+  outcome: Outcome | null;
+  here: ReadonlyMap<PodBoardHandle, string>;
+  onBringBack(row: PodBoardRow): void;
+  onOpenBoard(boardId: string): void;
+}) {
   const headingId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [list, setList] = useState<ListState>({ kind: 'idle' });
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [here, setHere] = useState<Map<PodBoardHandle, string>>(new Map());
   const life = useRef<AbortController>(new AbortController());
   const reads = !view.signedOut && !view.storageUnknown;
 
@@ -168,11 +310,13 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
     return () => controller.abort();
   }, []);
 
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
   useEffect(() => {
-    if (reads) void load();
-    // Read once on open; "Refresh" reads again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Read on open, and again whenever reading becomes possible (signing in again while the dialog
+    // is open); "Refresh" reads again.
+    if (reads) void latestLoad.current();
+  }, [reads]);
 
   useEffect(() => {
     // Escape closes the dialog before board shortcuts see it; Tab stays inside the dialog.
@@ -204,26 +348,23 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
     return () => document.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
-  const bringBack = async (row: PodBoardRow) => {
-    setOutcome({ kind: 'working', name: row.name });
-    const result = await view.restore(row.handle, life.current.signal).catch((): BoardRestoreUnavailable => ({ ok: false, reason: 'code' }));
-    if (life.current.signal.aborted) return;
-    if (!result.ok) {
-      setOutcome({ kind: 'failed', message: restoreFailureText(result.reason) });
-      return;
-    }
-    setHere((previous) => new Map(previous).set(row.handle, result.boardId));
-    setOutcome(
-      result.outcome === 'restored'
-        ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
-        : { kind: 'done', lines: [`“${result.name}” is already on this computer.`], boardId: result.boardId },
-    );
-  };
+  const openBoard = onOpenBoard;
 
-  const openBoard = (boardId: string) => {
-    view.open(boardId);
-    onClose();
+  // When a restore started here finishes, focus moves to its result (rule 21): the "Open board"
+  // button, or the sentence that says why not. The pressed row button may be gone by then.
+  const openBoardButton = useRef<HTMLButtonElement>(null);
+  const failure = useRef<HTMLParagraphElement>(null);
+  const awaiting = useRef(false);
+  const bringBack = (row: PodBoardRow) => {
+    awaiting.current = true;
+    onBringBack(row);
   };
+  useEffect(() => {
+    if (!awaiting.current || !outcome || outcome.kind === 'working') return;
+    awaiting.current = false;
+    if (outcome.kind === 'done') openBoardButton.current?.focus();
+    else failure.current?.focus();
+  }, [outcome]);
 
   const working = outcome?.kind === 'working';
   return (
@@ -271,7 +412,7 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
                 hereId={here.get(row.handle) ?? (row.state === 'here' ? row.boardId : undefined)}
                 canRestore={view.canRestore}
                 working={working}
-                onBringBack={() => void bringBack(row)}
+                onBringBack={() => bringBack(row)}
                 onOpen={openBoard}
               />
             ))}
@@ -283,10 +424,14 @@ function BoardsOnPodDialog({ view, onClose }: { view: BoardRestoreView; onClose(
           {outcome?.kind === 'working' && <p>{`Bringing back “${outcome.name}”…`}</p>}
           {outcome?.kind === 'done' && outcome.lines.map((line) => <p key={line}>{line}</p>)}
         </div>
-        {outcome?.kind === 'failed' && <p role="alert">{outcome.message}</p>}
+        {outcome?.kind === 'failed' && (
+          <p ref={failure} role="alert" tabIndex={-1} className="focus:outline-none">
+            {outcome.message}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           {outcome?.kind === 'done' && (
-            <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(outcome.boardId)}>
+            <button ref={openBoardButton} type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(outcome.boardId)}>
               {BOARDS_ON_POD_TEXT.openBoard}
             </button>
           )}
@@ -312,7 +457,7 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
   onBringBack(): void;
   onOpen(boardId: string): void;
 }) {
-  const name = row.name.trim() === '' ? 'Untitled board' : row.name;
+  const name = plainName(row.name);
   return (
     <li className="rounded-lg border border-ui-divider p-2">
       <p className="font-medium break-words">{name}</p>
@@ -330,7 +475,16 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
       ) : row.state === 'other-account' ? (
         <p className="text-xs">{BOARDS_ON_POD_TEXT.otherAccount}</p>
       ) : canRestore ? (
-        <button type="button" aria-label={`${BOARDS_ON_POD_TEXT.bringBack} ${name}`} disabled={working} className="text-xs underline focus-visible:outline" onClick={onBringBack}>
+        // aria-disabled, not disabled, while a restore runs: a disabled button loses focus to the page.
+        <button
+          type="button"
+          aria-label={`${BOARDS_ON_POD_TEXT.bringBack} ${name}`}
+          aria-disabled={working}
+          className="text-xs underline focus-visible:outline aria-disabled:opacity-50"
+          onClick={() => {
+            if (!working) onBringBack();
+          }}
+        >
           {BOARDS_ON_POD_TEXT.bringBack}
         </button>
       ) : null}
@@ -340,10 +494,16 @@ function BoardRow({ row, hereId, canRestore, working, onBringBack, onOpen }: {
 
 function Counts({ list }: { list: Extract<PodBoardList, { ok: true }> }) {
   const lines: string[] = [];
-  if (list.notBoards > 0) lines.push(`${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
-  if (list.pending > 0) lines.push(`${list.pending} boards are still being saved from another window or computer. Refresh in a minute.`);
-  if (list.unreadable > 0) lines.push(`${list.unreadable} boards on your pod could not be read.`);
-  if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more are not shown.`);
+  if (list.notBoards > 0) {
+    lines.push(list.notBoards === 1
+      ? '1 other document in the same folder is not an ArtCraft mood board and is not shown.'
+      : `${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
+  }
+  if (list.pending > 0) {
+    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved from another window or computer. Refresh in a minute.`);
+  }
+  if (list.unreadable > 0) lines.push(`${count(list.unreadable, 'board', 'boards')} on your pod could not be read.`);
+  if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more ${list.more === 1 ? 'is' : 'are'} not shown.`);
   if (lines.length === 0) return null;
   return (
     <div className="text-xs text-base-fg/70">
