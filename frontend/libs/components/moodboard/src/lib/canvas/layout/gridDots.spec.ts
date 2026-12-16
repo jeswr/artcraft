@@ -20,13 +20,13 @@ describe("the dotted grid", () => {
     expect(visited).toBe(26 * 19);
   });
 
-  it.each([
+  it.each<[string, number, number, typeof stage?]>([
     ["a spacing far below a pixel", 1e-12, 1],
     ["a spacing below float resolution", 1e-300, 1],
     ["a denormal spacing", 5e-324, 1],
     ["a huge viewport", 32, 1, { x: -1e300, y: -1e300, width: 1e300, height: 1e300 }],
     ["a viewport far from the origin", 1, 1, { x: 1e300, y: 1e300, width: 800, height: 600 }],
-  ] as const)("stays bounded for %s", (_, spacing, zoom, viewport = stage) => {
+  ])("stays bounded for %s", (_, spacing, zoom, viewport = stage) => {
     const { visited } = dots(viewport, spacing, zoom);
     expect(visited).toBeLessThanOrEqual(MAX_GRID_DOTS);
   });
