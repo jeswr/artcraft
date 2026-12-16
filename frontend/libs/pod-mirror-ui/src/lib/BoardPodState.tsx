@@ -242,22 +242,29 @@ function BoardAction({ action, boards, boardId }: {
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
 }) {
-  const [feedback, setFeedback] = useState<'rechecking' | { action: BoardCopyAction; message: string }>();
+  const [feedback, setFeedback] = useState<'rechecking'>();
+  const [error, setError] = useState<AttemptError>();
+  const current = useSyncExternalStore(boards.subscribe, () => copyStateKey(boards.stateOf(boardId)), () => '');
+  // An error belongs to the attempt that produced it: it goes when the board moves on.
+  if (error && isStale(error, current)) setError(undefined);
   const recheckStatus = feedback === 'rechecking' ? <span role="status">ArtCraft requested another check of the pod copy.</span> : null;
   if (!action) return recheckStatus;
   if (action === 'assign' && !boards.assign) return null;
   const run = async () => {
     if (action === 'assign') return boards.assign?.(boardId);
     setFeedback(undefined);
+    setError(undefined);
+    const fail = (message: string, survivesWork: boolean) =>
+      setError({ action, message, state: copyStateKey(boards.stateOf(boardId)), survivesWork });
     try {
       const result = await boards.retry(boardId, action);
       if (result === 'conflict-changed') {
-        setFeedback({ action, message: 'The pod copy changed again. Check it, then choose Replace again.' });
+        fail('The pod copy changed again. Check it, then choose Replace again.', true);
       } else if (result === 'rechecking') {
         setFeedback(result);
       }
     } catch {
-      setFeedback({ action, message: RECORD_ERROR });
+      fail(RECORD_ERROR, false);
     }
   };
   return (
@@ -271,9 +278,29 @@ function BoardAction({ action, boards, boardId }: {
         {action === 'assign' ? 'Copy to my pod' : action === 'replace' ? 'Replace pod copy' : 'Retry'}
       </button>
       {action === 'replace' && recheckStatus}
-      {feedback && feedback !== 'rechecking' && feedback.action === action && <span role="alert">{feedback.message}</span>}
+      {error && error.action === action && <span role="alert">{error.message}</span>}
     </>
   );
+}
+
+/**
+ * An action's error and the board state it was raised in. A local record error is dropped on any
+ * change of the board's state. "Changed again" outlives the copier's own pass (waiting, saving) and
+ * a return to the same conflict, and is dropped when the board settles anywhere else.
+ */
+type AttemptError = { action: BoardCopyAction; message: string; state: string; survivesWork: boolean };
+
+function isStale(error: AttemptError, current: string): boolean {
+  if (!error.survivesWork) return current !== error.state;
+  return current !== error.state && !TRANSIENT_STATES.has(current);
+}
+
+const TRANSIENT_STATES = new Set([copyStateKey({ kind: 'saving' }), copyStateKey({ kind: 'waiting', attempts: 0 })]);
+
+/** The board's copy state without its retry count, or '' for a board that is not in the library. */
+function copyStateKey(state: BoardCopyState | undefined): string {
+  if (!state) return '';
+  return state.kind === 'waiting' ? 'waiting' : JSON.stringify(state);
 }
 
 const MEDIA_KINDS = new Set(['image', 'video']);

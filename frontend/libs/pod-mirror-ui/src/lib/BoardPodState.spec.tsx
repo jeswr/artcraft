@@ -334,6 +334,24 @@ describe('BoardPodState with the board copier', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it.each([
+    ['a conflict', { kind: 'failed', reason: 'conflict' }],
+    ['another failure', { kind: 'failed', reason: 'forbidden' }],
+    ['a new pass of the copier', { kind: 'saving' }],
+  ] as const)('drops a record error once the board moves on to %s, so a later Retry does not show it', async (_, next) => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'store' });
+    const retry = vi.fn().mockRejectedValueOnce(new Error('journal closed'));
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(screen.getByRole('alert').textContent).toBe('ArtCraft could not update the local record. Try again.');
+    act(() => boards.set(next));
+    act(() => boards.set({ kind: 'failed', reason: 'store' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('announces a stale Replace and clears the message on the next choice', async () => {
     const fake = fakeView({});
     const retry = vi.fn().mockResolvedValueOnce('conflict-changed').mockResolvedValue(undefined);
