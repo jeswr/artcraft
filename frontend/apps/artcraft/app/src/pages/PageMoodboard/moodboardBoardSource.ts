@@ -37,8 +37,9 @@ export function moodboardSource(): BoardSource {
       });
       // The live canvas is the active board's canvas (D4).
       const offCanvas = useMoodboardStore.subscribe((next, previous) => {
+        // The stage's measured size is view-only state (VIEW_ONLY_CANVAS_KEYS): measuring it is no edit.
         if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder || next.viewport !== previous.viewport
-          || next.canvasSize !== previous.canvasSize || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
+          || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
           const id = useBoardLibraryStore.getState().activeBoardId;
           if (id) listener([id]);
         }

@@ -257,6 +257,13 @@ sibling, stable names, conditional updates). The local board library is the sour
   references and the board line counts its plan, one picture once however often it is placed on
   the grid and canvas. Its `members` are the written `hasPart`. The line passes the storage root
   from `BoardMirror.summary()`, so a saved address outside the pod is counted as the copy writes it.
+- **View-only state (webview round 10, R10-3).** The canvas's `canvasSize` is the stage's measured
+  size, which the moodboard never applies when it opens a board and which differs between Grid view
+  (not measured) and Canvas view. It is written with the board but left out of the copier's hash and
+  of the restore's "exactly the pod copy" check (`VIEW_ONLY_CANVAS_KEYS`), and the app's board source
+  does not report a change of it, so opening or resizing never rewrites a pod copy; the next real edit
+  writes the size of the moment. The hash's change means each board with a canvas is written once more
+  after this build first runs (the content is the same).
 - **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
   retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store

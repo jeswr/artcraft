@@ -64,6 +64,42 @@ describe('restore followed by a copier pass (the write-back hazard)', () => {
   });
 });
 
+describe('opening a restored board (webview round 10, R10-3)', () => {
+  it('makes no pod request when the board is opened in Grid view or Canvas view, until a real edit', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    a.canvases.set('b1', { ...canvasWith(), canvasSize: { width: 1440, height: 844 } });
+    await a.run();
+    const before = await onlyDocument(pod.docs);
+
+    const b = computer(pod, {});
+    const [row] = await listed(b);
+    const result = await restorePodBoard(b.deps(), row!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: false });
+    const boardId = b.journal.rows()[0]!.boardId;
+    await b.run();
+    const puts = pod.puts();
+    const restored = b.canvases.get(boardId)!;
+    // Grid view: the live canvas has the stage's default size, never measured.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 800, height: 600 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    // Canvas view: the stage measures this window.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 1280, height: 720 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts);
+    expect((await onlyDocument(pod.docs)).version).toEqual(before.version);
+    expect(b.mirror!.stateOf(boardId)).toEqual({ kind: 'saved' });
+    // A real edit writes, with the size of the moment.
+    b.boards.set(boardId, { ...b.boards.get(boardId)!, name: 'Evening colours' });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts + 1);
+    expect((await onlyDocument(pod.docs)).content).toMatchObject({ canvas: { canvasSize: { width: 1280, height: 720 } } });
+  });
+});
+
 describe('pairing (restore design 2.2)', () => {
   it('on the same computer reuses the row’s board id and copy id', async () => {
     const pod = await memoryPod();

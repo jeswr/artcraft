@@ -382,13 +382,32 @@ export async function buildPodBoardContent(
   if (all.some(containsHostedMediaUrl)) return { ok: false, reason: 'hosted-url' };
   const hasPart = boardMembers([...itemOrder.map((id) => items[id]), ...Object.values(nodes)]);
   const json = JSON.stringify(document);
-  const hash = await sha256Hex(JSON.stringify([json, board.name, [...hasPart].sort()]));
+  // The hash leaves out view-only state (`VIEW_ONLY_CANVAS_KEYS`): a change of it alone is no reason to write.
+  const hash = await sha256Hex(JSON.stringify([JSON.stringify(withoutViewOnly(document)), board.name, [...hasPart].sort()]));
   return { ok: true, json, name: board.name, hasPart, hash };
 }
 
 /**
+ * Canvas state that belongs to the window, not the board (webview round 10, R10-3): `canvasSize` is
+ * the stage's measured size. It is written with the board (the reader accepts it) but never applied
+ * when a board is opened (the stage measures itself), and it changes when the window is resized or
+ * the board is opened in Grid view, where the stage is not measured. Neither the copier's hash nor
+ * the restore's "exactly the pod copy" comparison counts it, so opening or resizing never rewrites
+ * the pod copy; the next real edit writes the size of the moment.
+ */
+export const VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize'];
+
+function withoutViewOnly(content: Record<string, unknown>): Record<string, unknown> {
+  const canvas = content['canvas'];
+  if (!isRecord(canvas)) return content;
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(canvas)) if (!VIEW_ONLY_CANVAS_KEYS.includes(key)) kept[key] = value;
+  return { ...content, canvas: kept };
+}
+
+/**
  * True when a projection (`buildPodBoardContent`) is exactly what a pod copy holds: the same JSON
- * (key order aside), name and members. Then the copier has nothing to write. The pod content is only
+ * (key order and view-only state aside), name and members. Then the copier has nothing to write. The pod content is only
  * compared, never followed; content too deep to compare is not the same.
  */
 export function sameAsPodCopy(
@@ -397,7 +416,7 @@ export function sameAsPodCopy(
 ): boolean {
   let same: boolean;
   try {
-    same = canonicalJson(JSON.parse(projected.json)) === canonicalJson(pod.content);
+    same = canonicalJson(withoutViewOnly(JSON.parse(projected.json))) === canonicalJson(withoutViewOnly(pod.content));
   } catch {
     return false;
   }
