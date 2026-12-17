@@ -1,10 +1,9 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash } from './board-content.js';
+import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash, sameAsPodCopy } from './board-content.js';
 import type { BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
 import { withCopyLock } from './board-mirror.js';
-import { canonicalJson } from './board-pod-ref.js';
 import {
   type HostedTwin,
   type LocalBoardParts,
@@ -103,7 +102,15 @@ export interface BoardRestoreDeps {
   journal: BoardJournal;
   store: Pick<ProjectDocumentStore, 'list' | 'get'>;
   storageRoot: string;
-  boards: { get(boardId: string): unknown };
+  boards: {
+    get(boardId: string): unknown;
+    /**
+     * The local board that records this copy id (`BoardSnapshot.podCopyId`), if any. When this
+     * computer's board journal is lost, it tells a board that is still here from one to bring back
+     * (webview round 10, R10-4), so a restore never makes a second local board of the same copy.
+     */
+    withCopyId?(copyId: string): { boardId: string; ownerId?: string | null } | undefined;
+  };
   /** Adds the restored board and canvas to the local library; false when it could not. */
   insert(parts: LocalBoardParts): boolean;
   /** The asset mirror's item states, as the copier projects with them. */
@@ -291,6 +298,14 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       if (row.state === 'deleting') return { ok: false, reason: 'deleting' };
       if (row.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
       if (deps.boards.get(row.boardId) !== undefined) return { ok: true, outcome: 'here', boardId: row.boardId, name };
+    } else {
+      // No row here (the journal was lost): a board of the library that records this copy id is this
+      // board, still on this computer. The copier pairs it again; nothing is brought back twice.
+      const local = deps.boards.withCopyId?.(pairedCopyId);
+      if (local) {
+        if (local.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
+        return { ok: true, outcome: 'here', boardId: local.boardId, name };
+      }
     }
 
     const twins = await deps.hosted(validatedAssets(parsed.board), signal).catch(() => new Map<string, HostedTwin & { kind: 'image' | 'video' }>());
@@ -309,10 +324,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
     // restored board projects to exactly what the pod holds.
     const projected = await buildPodBoardContent(parts.board as unknown as BoardSnapshot, parts.canvas as unknown as CanvasSnapshot | null, deps.stateOf, deps.storageRoot, pairedCopyId);
     if (!projected.ok) return { ok: false, reason: 'invalid' };
-    const described = new Set(doc.description.hasPart ?? []);
-    const exact = canonicalJson(JSON.parse(projected.json)) === canonicalJson(doc.content)
-      && projected.name === doc.description.name
-      && projected.hasPart.length === described.size && projected.hasPart.every((iri) => described.has(iri));
+    const exact = sameAsPodCopy(projected, doc);
     // Rule 3: never claim authorship of what is on the pod.
     const podJsonHash = await jsonHash(JSON.stringify(doc.content));
     // The point of no return: from the journal write on, the restore completes whatever the signal says.
@@ -368,7 +380,8 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       return { ok: false, reason: 'journal' };
     }
 
-    const local = boardId === parts.board.id ? parts : { ...parts, board: { ...parts.board, id: boardId } };
+    // The board records the copy it is paired with, so a lost journal can be paired again (R10-4).
+    const local: LocalBoardParts = { ...parts, board: { ...parts.board, id: boardId, podCopyId: pairedCopyId } };
     let inserted = false;
     try {
       inserted = deps.insert(local);

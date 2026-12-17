@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { readPodMediaRef } from './board-pod-ref.js';
+import { canonicalJson, readPodMediaRef } from './board-pod-ref.js';
 import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from './boards.js';
 import type { ItemState } from './types.js';
 
@@ -26,7 +26,17 @@ export interface BoardSnapshot {
   itemOrder: readonly string[];
   items: Readonly<Record<string, BoardItemLike>>;
   sections: readonly { id: string; name: string; collapsed?: boolean }[];
+  /**
+   * The copy id of this board's pod copy, recorded on the board when it was first copied or brought
+   * back (`BoardSource.recordCopyId`). Never written to the pod or the hosted side. It lets the copier
+   * pair with the existing pod copy when this computer's board journal is lost, instead of making a
+   * second document (webview round 10, R10-4).
+   */
+  podCopyId?: string | null;
 }
+
+/** The pattern of a copy id (the store's `localId`) as ArtCraft mints it: a UUID, or the tests' ids. */
+export const COPY_ID_PATTERN = /^[A-Za-z0-9-]{8,128}$/;
 
 /** A board item as the moodboard stores it; only known fields of known kinds are copied. */
 export type BoardItemLike = BoardItemRef & Record<string, unknown>;
@@ -367,6 +377,26 @@ export async function buildPodBoardContent(
   const json = JSON.stringify(document);
   const hash = await sha256Hex(JSON.stringify([json, board.name, [...hasPart].sort()]));
   return { ok: true, json, name: board.name, hasPart, hash };
+}
+
+/**
+ * True when a projection (`buildPodBoardContent`) is exactly what a pod copy holds: the same JSON
+ * (key order aside), name and members. Then the copier has nothing to write. The pod content is only
+ * compared, never followed; content too deep to compare is not the same.
+ */
+export function sameAsPodCopy(
+  projected: { json: string; name: string; hasPart: readonly string[] },
+  pod: { content: Record<string, unknown>; description: { name?: string; hasPart?: string[] } },
+): boolean {
+  let same: boolean;
+  try {
+    same = canonicalJson(JSON.parse(projected.json)) === canonicalJson(pod.content);
+  } catch {
+    return false;
+  }
+  const described = new Set(pod.description.hasPart ?? []);
+  return same && projected.name === pod.description.name
+    && projected.hasPart.length === described.size && projected.hasPart.every((iri) => described.has(iri));
 }
 
 /** SHA-256 (hex) of a JSON text, to tell the board's own last write from a change made elsewhere. */

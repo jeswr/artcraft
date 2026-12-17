@@ -59,7 +59,7 @@ export const BOARDS_ON_POD_TEXT = {
   },
   restore: {
     gone: 'This board is no longer on your pod.',
-    pending: 'This board is still being saved from another window or computer. Try again in a minute.',
+    pending: 'This board is still being saved to your pod. Try again in a minute.',
     changed: 'This board changed on your pod while ArtCraft was reading it, so it was not brought back. Try again.',
     format: 'This board was saved in a format this version of ArtCraft does not open.',
     invalid: "This board's pod copy did not pass ArtCraft's checks, so it was not opened.",
@@ -500,7 +500,7 @@ function Counts({ list }: { list: Extract<PodBoardList, { ok: true }> }) {
       : `${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
   }
   if (list.pending > 0) {
-    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved from another window or computer. Refresh in a minute.`);
+    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved to your pod. Refresh in a minute.`);
   }
   if (list.unreadable > 0) lines.push(`${count(list.unreadable, 'board', 'boards')} on your pod could not be read.`);
   if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more ${list.more === 1 ? 'is' : 'are'} not shown.`);

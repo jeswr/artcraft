@@ -116,6 +116,37 @@ describe('pairing (restore design 2.2)', () => {
   });
 });
 
+describe('a lost board journal with a board still here (webview round 10, R10-4)', () => {
+  it('the round-10 scenario: no second document, the old copy reads as already here, restoring it adds nothing', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('kept', boardWith({ id: 'kept', name: 'Untitled board', itemOrder: [], items: {} }));
+    a.boards.set('lost', boardWith({ id: 'lost', name: 'Lost board' }));
+    await a.run();
+    await a.mirror!.stop();
+    const keptCopy = a.journal.rows().find((r) => r.boardId === 'kept')!.copyId;
+    // The journal is lost, and so is one board; the other is still in the library.
+    a.journal = createMemoryBoardJournal();
+    a.boards.delete('lost');
+    const before = await listed(a);
+    const kept = before.find((r) => r.name === 'Untitled board')!;
+    // Before the copier has paired it again, bringing it back answers "already here".
+    expect(await restorePodBoard(a.deps(), kept.handle)).toMatchObject({ ok: true, outcome: 'here', boardId: 'kept' });
+    const lost = before.find((r) => r.name === 'Lost board')!;
+    expect(await restorePodBoard(a.deps(), lost.handle)).toMatchObject({ ok: true, outcome: 'restored' });
+    await a.run();
+    const docs = await pod.docs.list();
+    expect(docs.ok && docs.value.length).toBe(2);
+    expect(a.journal.rows().find((r) => r.boardId === 'kept')?.copyId).toBe(keptCopy);
+    // Once paired, the list says so.
+    const after = await listed(a);
+    expect(after.find((r) => r.name === 'Untitled board')).toMatchObject({ state: 'here', boardId: 'kept' });
+    // The restored board records the copy it is paired with.
+    const restoredId = a.journal.rows().find((r) => r.boardId !== 'kept')!.boardId;
+    expect(a.boards.get(restoredId)?.podCopyId).toBe(a.journal.rows().find((r) => r.boardId === restoredId)!.copyId);
+  });
+});
+
 describe('restore cases', () => {
   it('answers "already here" for a board in the library, and restoring twice adds it once', async () => {
     const { b, row } = await restoredSetup();
@@ -575,6 +606,10 @@ function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OW
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    recordCopyId(id, copyId) {
+      const current = boards.get(id);
+      if (current) boards.set(id, { ...current, podCopyId: copyId });
+    },
   };
   let ids = 0;
   const c = {
@@ -590,7 +625,13 @@ function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OW
         journal: c.journal,
         store: pod.store,
         storageRoot: ROOT,
-        boards: { get: (id) => boards.get(id) },
+        boards: {
+          get: (id) => boards.get(id),
+          withCopyId: (copyId) => {
+            const found = [...boards.values()].find((b) => b.podCopyId === copyId);
+            return found && { boardId: found.id, ownerId: found.ownerId };
+          },
+        },
         insert(parts: LocalBoardParts) {
           if (c.failInsert) throw new Error('quota');
           if (boards.has(parts.board.id)) return false;

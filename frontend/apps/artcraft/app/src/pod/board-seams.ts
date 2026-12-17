@@ -39,6 +39,7 @@ export const lateBoardSource: BoardSource = {
   list: () => seam?.source.list() ?? [],
   get: (boardId) => seam?.source.get(boardId),
   canvasFor: (boardId) => seam?.source.canvasFor(boardId) ?? null,
+  recordCopyId: (boardId, copyId) => seam?.source.recordCopyId?.(boardId, copyId),
   subscribe(listener) {
     let inner = seam?.source.subscribe(listener);
     const onRegister = () => {

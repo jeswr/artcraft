@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { BOARD_POD_FORMAT, containsHostedMediaUrl, isUnderStorageRoot, matchesBoardDescription, type PodMediaRef } from './board-content.js';
+import { BOARD_POD_FORMAT, COPY_ID_PATTERN, containsHostedMediaUrl, isUnderStorageRoot, matchesBoardDescription, type PodMediaRef } from './board-content.js';
 import { readPodMediaRef } from './board-pod-ref.js';
 import { savedAssetIri } from './boards.js';
 import type { JournalRecord } from './journal.js';
@@ -56,7 +56,7 @@ export const RESTORE_NUMBERS = {
 } as const satisfies Record<string, { min: number; max: number; integer?: boolean }>;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
+const COPY_ID = COPY_ID_PATTERN;
 /**
  * Names an object key cannot safely be (review finding 5): `JSON.parse` makes `__proto__` an own key,
  * and assigning it to an ordinary object sets the prototype instead of adding an entry, so the entry
@@ -526,6 +526,8 @@ export interface LocalBoardParts {
     itemOrder: string[];
     items: Record<string, RestoredItem>;
     sections: { id: string; name: string; collapsed?: boolean }[];
+    /** The copy id of the pod copy the board is paired with; set by `restorePodBoard`. */
+    podCopyId?: string;
   };
   /** The canvas, or null when the pod copy had none. */
   canvas: {

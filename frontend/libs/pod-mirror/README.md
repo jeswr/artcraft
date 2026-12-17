@@ -295,6 +295,24 @@ sibling, stable names, conditional updates). The local board library is the sour
   to happen adds it with one conditional put. A copy id read from the pod is trusted only when the
   store, asked for that id, returns the same document (its key is derived from the id), so a forged
   or copied id cannot pair a board with another document.
+- **A lost board journal (webview round 10, R10-4).** The copier records each board's copy id on
+  the local board (`BoardSnapshot.podCopyId`, through `BoardSource.recordCopyId`) when it first
+  copies it, on the next pass for a board copied before boards carried it, and the restore sets it
+  on the board it brings back. Recording it is not an edit: the board is not marked changed, for
+  the copier or the hosted sync, and the id never enters the pod JSON or the hosted document. A board
+  with no journal row on this pod that records a copy id is paired with that copy, under the copy
+  lock, only when the store proves it is this board's (`get(copyId)` answers a document whose JSON
+  carries that copy id, the restore's proof). Like a restore, the pairing never claims authorship
+  (no `writtenJsonHash`): if the board projects to exactly the pod's JSON it reads as saved with no
+  request; otherwise the board shows the conflict and "Replace pod copy" writes over the same
+  document, conditionally on the validators read. A copy id the store does not know is written
+  under the same id; one another row here holds, or a document whose JSON names another id, gets a
+  new copy. An unreadable or unreachable answer waits; a second document is never made on a guess.
+  "Boards on my pod" answers "already here" for a copy that a library board records, before the
+  copier has paired it again. Left as before: a board whose journal row was lost before this build first ran with
+  it (the start-up walk records the copy id of every board with a row) cannot be matched (nothing
+  local proves which copy is its own), so it gets a new document and its old copy stays on the pod, listed
+  under "Bring back". Bringing that one back adds a second local board.
 
 ### Boards on my pod (restore)
 

@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, jsonHash, matchesBoardDescription } from './board-content.js';
+import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, COPY_ID_PATTERN, jsonHash, matchesBoardDescription, sameAsPodCopy } from './board-content.js';
 import type { BoardAccount, BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
 import { backoffDelay } from './mirror.js';
 import type { ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
@@ -31,6 +31,13 @@ export interface BoardSource {
   /** The board's canvas as it is now (the live canvas for the board on screen), or null. */
   canvasFor(boardId: string): CanvasSnapshot | null;
   subscribe(listener: (boardIds?: readonly string[]) => void): () => void;
+  /**
+   * Records on the local board the copy id of its pod copy (`BoardSnapshot.podCopyId`), when it is
+   * first copied and for boards copied before boards carried it. Not an edit: the board's content and
+   * its hosted copy are unchanged. With it, a board whose journal row is lost pairs with its existing
+   * pod copy instead of getting a second one (webview round 10, R10-4).
+   */
+  recordCopyId?(boardId: string, copyId: string): void;
 }
 
 export type OpenDocumentsResult = { ok: true; store: ProjectDocumentStore; storageRoot: string } | { ok: false; reason: 'offline' | 'failed' | 'refused' };
@@ -595,8 +602,27 @@ export class BoardMirror {
       return;
     }
     if (row && row.writing === undefined && row.writtenHash === content.hash && !row.conflictVersion && row.confirmed !== 'replace') {
+      this.recordCopyId(board, row);
       this.states.set(boardId, { kind: 'saved' });
       return;
+    }
+    if (!row) {
+      // R10-4: a board that records the copy id of a pod copy is paired with that copy when the store
+      // proves it is this board's, instead of getting a second document.
+      const claimed = claimedCopyId(board);
+      if (claimed !== undefined) {
+        const paired = await this.pairWithPodCopy(board, claimed, store, signal);
+        if (paired === 'handled') return;
+        if (paired !== 'new') {
+          row = paired;
+          const projected = await this.project(board, store.root, row.copyId);
+          if (!projected.ok) {
+            this.states.set(boardId, { kind: 'refused', reason: projected.reason });
+            return;
+          }
+          content = projected;
+        }
+      }
     }
     if (!row) {
       // D1: the copy id is minted and recorded before anything reaches the pod.
@@ -626,6 +652,7 @@ export class BoardMirror {
       }
       content = minted;
     }
+    this.recordCopyId(board, row);
     this.states.set(boardId, { kind: 'saving' });
     this.changed();
     const copyId = row.copyId;
@@ -716,6 +743,139 @@ export class BoardMirror {
       this.due.delete(boardId);
       this.states.set(boardId, { kind: 'saved' });
     });
+  }
+
+  /** Records the row's copy id on the local board when it does not hold it yet (boards copied before boards carried it). */
+  private recordCopyId(board: BoardSnapshot, row: BoardRecord): void {
+    if (row.state !== 'active' || row.ownerId !== this.o.account.ownerId || board.podCopyId === row.copyId) return;
+    try {
+      this.o.boards.recordCopyId?.(board.id, row.copyId);
+    } catch {
+      // Not recorded: the journal still pairs the board; the next write tries again.
+    }
+  }
+
+  /**
+   * R10-4: the board has no journal row on this pod but records a copy id (its journal was lost, or it
+   * was copied from another window whose row is gone). The copy is paired only when the store proves it
+   * is this board's: `get(copyId)` answers a document whose JSON carries that copy id (the proof the
+   * restore uses). Like a restore, the pairing never claims authorship: the row keeps the validators
+   * read now and no `writtenJsonHash`. When the board projects to exactly the pod's JSON it is saved
+   * with no request; otherwise the person is asked, as for any copy changed since this computer's last
+   * write (Replace pod copy writes conditionally on what was read). A copy id the store does not know
+   * gets a first write under the same id; one held by another row here, or a document that does not
+   * prove it, gets a new copy (`new`). Any other answer waits: never a second document on a guess.
+   */
+  private async pairWithPodCopy(board: BoardSnapshot, claimed: string, store: Store, signal: AbortSignal): Promise<BoardRecord | 'new' | 'handled'> {
+    const { webId, ownerId } = this.o.account;
+    const boardId = board.id;
+    return withCopyLock(claimed, async (): Promise<BoardRecord | 'new' | 'handled'> => {
+      const rows = await this.o.journal.list(webId, store.root);
+      if (rows.some((r) => r.boardId === boardId)) {
+        // Another window paired or copied it meanwhile: the next pass reads that row.
+        this.dirty.add(boardId);
+        return 'handled';
+      }
+      if (rows.some((r) => r.copyId === claimed)) return 'new';
+      let got = await store.docs.get(claimed, signal);
+      if (!got.ok && got.error.reason === 'description-pending') {
+        const last = got.error.lastProgressAt ?? got.error.startedAt;
+        if (last === undefined || this.o.now() - last >= this.o.recoverAfterMs) {
+          // A write interrupted before the journal was lost: finish or roll it back, then read again.
+          const recovered = await store.docs.recover(claimed, signal);
+          got = recovered.ok ? await store.docs.get(claimed, signal) : { ok: false, error: recovered.error };
+        }
+      }
+      const now = this.o.now();
+      const base = { webId, storageRoot: store.root, boardId, copyId: claimed, ownerId, state: 'active' as const, attempts: 0, createdAt: now, updatedAt: now };
+      if (!got.ok) {
+        if (got.error.kind !== 'not-found') {
+          this.pairFailed(board, got.error, signal);
+          return 'handled';
+        }
+        const made = await this.o.journal.create({ ...base, firstCopiedAt: now });
+        if ('blocked' in made) {
+          if (made.blocked === 'damaged') this.states.set(boardId, { kind: 'failed', reason: 'damaged-record' });
+          return 'handled';
+        }
+        if (!made.created) {
+          this.dirty.add(boardId);
+          return 'handled';
+        }
+        return made.record;
+      }
+      const doc = got.value;
+      if (doc.content['copyId'] !== claimed) return 'new';
+      const content = await this.project(board, store.root, claimed);
+      if (!content.ok) {
+        this.states.set(boardId, { kind: 'refused', reason: content.reason });
+        return 'handled';
+      }
+      const exact = sameAsPodCopy(content, doc);
+      const created = doc.description.dateCreated?.getTime();
+      const made = await this.o.journal.create({
+        ...base,
+        firstCopiedAt: created !== undefined && Number.isSafeInteger(created) && created > 0 && created <= now ? created : now,
+        descriptionUrl: doc.descriptionUrl,
+        contentUrl: doc.contentUrl,
+        version: { ...doc.version },
+        ...(doc.description.name !== undefined ? { boardName: doc.description.name.slice(0, 200) } : {}),
+        ...(exact ? { writtenHash: content.hash } : { lastError: 'conflict', conflictVersion: { ...doc.version } }),
+      });
+      if ('blocked' in made) {
+        if (made.blocked === 'damaged') this.states.set(boardId, { kind: 'failed', reason: 'damaged-record' });
+        return 'handled';
+      }
+      if (!made.created) {
+        this.dirty.add(boardId);
+        return 'handled';
+      }
+      if (exact) this.states.set(boardId, { kind: 'saved' });
+      else {
+        this.writeConflicts.set(boardId, made.record);
+        this.states.set(boardId, { kind: 'failed', reason: 'conflict' });
+      }
+      return 'handled';
+    });
+  }
+
+  /** A pod answer that stopped a pairing: wait and ask again, as a failed write would; never mint a new copy for it. */
+  private pairFailed(board: BoardSnapshot, error: MediaStoreError, signal: AbortSignal): void {
+    const boardId = board.id;
+    const previous = this.states.get(boardId);
+    const attempts = (previous?.kind === 'waiting' ? previous.attempts : 0) + 1;
+    if (error.kind === 'exposed') {
+      this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
+      this.dirty.add(boardId);
+      this.states.set(boardId, { kind: 'waiting', attempts: 0 });
+      return;
+    }
+    if (error.reason === 'description-pending') {
+      this.dirty.add(boardId);
+      this.due.set(boardId, this.o.now() + this.o.recoverAfterMs);
+      this.states.set(boardId, { kind: 'waiting', attempts: 0 });
+      return;
+    }
+    if (error.kind === 'offline' || error.reason === 'aborted' || signal.aborted) {
+      this.dirty.add(boardId);
+      this.states.set(boardId, { kind: 'waiting', attempts: 0 });
+      if (!signal.aborted) this.scheduleAgain(boardId, 1);
+      return;
+    }
+    if (unreadablePair(error)) {
+      // The document at this copy id cannot be read: the person's retry asks again.
+      this.states.set(boardId, { kind: 'failed', reason: 'unreadable' });
+      return;
+    }
+    if (error.kind === 'forbidden') this.store = null;
+    if (attempts >= this.o.maxAttempts) {
+      this.states.set(boardId, { kind: 'failed', reason: error.kind === 'forbidden' ? 'forbidden' : 'store' });
+      return;
+    }
+    this.scheduleAgain(boardId, attempts);
+    this.dirty.add(boardId);
+    this.states.set(boardId, { kind: 'waiting', attempts });
+    if (!this.store) void this.prepare();
   }
 
   private async writeFailed(row: BoardRecord, error: MediaStoreError, signal: AbortSignal, conflictVersion?: ProjectVersion): Promise<void> {
@@ -895,6 +1055,12 @@ function ownDescription(row: BoardRecord, doc: ProjectDocument, hash: string): b
 
 function unreadablePair(error: MediaStoreError): boolean {
   return ['description-invalid', 'invalid-input', 'type-mismatch', 'payload-too-large', 'no-validator'].includes(error.reason);
+}
+
+/** The copy id the local board records, when it has the shape ArtCraft mints. */
+function claimedCopyId(board: BoardSnapshot): string | undefined {
+  const id = board.podCopyId;
+  return typeof id === 'string' && COPY_ID_PATTERN.test(id) ? id : undefined;
 }
 
 function ownerOf(board: BoardSnapshot, ownerId: string): 'none' | 'other' | null {

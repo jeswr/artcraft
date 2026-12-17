@@ -32,7 +32,7 @@ export interface BoardRestoreRuntimeDeps {
   /** The asset mirror's item states, when it runs here; the copier projects with the same. */
   stateOf: (token: string) => ItemState | undefined;
   /** The local board library (moodboard seam). */
-  boards: { get(boardId: string): unknown };
+  boards: BoardRestoreDeps["boards"];
   insert(parts: LocalBoardParts): boolean;
   placeholderSrc: string;
 }

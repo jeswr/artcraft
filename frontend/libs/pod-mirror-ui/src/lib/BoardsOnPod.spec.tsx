@@ -201,7 +201,7 @@ describe('Boards on my pod', () => {
     }));
     const text = screen.getByRole('dialog').textContent ?? '';
     for (const sentence of [BOARDS_ON_POD_TEXT.here, BOARDS_ON_POD_TEXT.deleting, BOARDS_ON_POD_TEXT.otherAccount, '1 picture or video on your pod', 'No pictures or videos',
-      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 board is still being saved from another window or computer. Refresh in a minute.',
+      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 board is still being saved to your pod. Refresh in a minute.',
       '3 boards on your pod could not be read.', 'Showing the 200 most recently saved boards; 4 more are not shown.']) {
       expect(text).toContain(sentence);
     }

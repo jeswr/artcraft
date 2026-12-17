@@ -53,6 +53,9 @@ interface BoardLibraryState extends PersistedLibrary {
   // The person assigns an unowned board to their signed-in account (pod
   // copying only copies boards their account owns). Never changes an owner.
   assignBoardOwner: (id: string, ownerId: string) => void;
+  // Records the copy id of the board's pod copy (see Board.podCopyId). Not
+  // an edit: `updatedAt` is unchanged.
+  setBoardPodCopyId: (id: string, copyId: string) => void;
   // Insert a remotely loaded board, or replace the content of the local
   // board already linked to the token. Does not change the active board.
   // Returns the (existing or new) local board id.
@@ -258,6 +261,14 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           const board = s.boards[id];
           if (!board || board.ownerId || !ownerId) return s;
           return { boards: { ...s.boards, [id]: { ...board, ownerId } } };
+        });
+      },
+
+      setBoardPodCopyId: (id, copyId) => {
+        set((s) => {
+          const board = s.boards[id];
+          if (!board || !copyId || board.podCopyId === copyId) return s;
+          return { boards: { ...s.boards, [id]: { ...board, podCopyId: copyId } } };
         });
       },
 

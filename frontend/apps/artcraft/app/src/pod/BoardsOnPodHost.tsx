@@ -72,7 +72,13 @@ export function BoardsOnPodHost() {
                 ? current.stateOf(token)
                 : undefined;
             },
-            boards: { get: (boardId) => lateBoardSource.get(boardId) },
+            boards: {
+              get: (boardId) => lateBoardSource.get(boardId),
+              withCopyId: (copyId) => {
+                const board = lateBoardSource.list().find((b) => b.podCopyId === copyId);
+                return board ? { boardId: board.id, ownerId: board.ownerId } : undefined;
+              },
+            },
             insert: (parts) => moodboardSeamNow()?.restore?.(parts) ?? false,
             placeholderSrc: EXTERNAL_MEDIA_SRC,
           }),

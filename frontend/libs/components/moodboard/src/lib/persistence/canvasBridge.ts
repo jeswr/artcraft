@@ -178,6 +178,14 @@ export function importBoard({
   return added;
 }
 
+// Records the copy id of a board's pod copy (the pod copier calls it). Not an
+// edit: the hosted sync does not mark the board dirty for it.
+export function recordBoardPodCopyId(boardId: string, copyId: string): void {
+  withDirtySuppressed(() => {
+    useBoardLibraryStore.getState().setBoardPodCopyId(boardId, copyId);
+  });
+}
+
 // Synchronous write for pagehide/teardown — the debounce must not be the
 // reason a closing tab loses its last edit.
 export function persistCanvasReplicaNow(): void {
