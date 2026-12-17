@@ -130,7 +130,7 @@ export function describeBoardCopy(
       if (state.reason === 'unrestorable') {
         return {
           short: 'Board not copied to pod',
-          sentence: 'This board holds something ArtCraft could not read back from a pod copy (a link with a user name or password in it, a note or name longer than ArtCraft copies, or groups nested more deeply than ArtCraft copies), so it is not copied to your pod. It stays on this computer as it is.',
+          sentence: 'This board holds something ArtCraft could not read back from a pod copy, so it is not copied to your pod. ArtCraft copies a board only within its limits: for example no link with a user name or password in it, no note, caption, name or address longer than ArtCraft copies, no more than 2,000 items, 50 tags on one item or 64 levels of groups. The board stays on this computer as it is; a copy already on your pod is not updated.',
           problem: true,
           saved: false,
           action: null,
