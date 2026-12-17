@@ -361,6 +361,11 @@ created.
   | Notes, captions, descriptions | any characters, within the caps   | as typed                                                       |
   | `createdAt`, `rating`, `zIndex`, `padding`, `canvasSize`, grid step | as before | as before                     |
 
+  Accepting any finite geometry does not let a board stall the canvas: a text note is laid out
+  from at most its first 2,000 characters and 100 lines (`textLayout` in the moodboard's
+  `TextNode`), the note itself is kept whole, and the canvas says when part of a note is not
+  drawn.
+
   A one-line field is made plain when it enters this computer's library (`plainLine`: controls
   become spaces, bidirectional marks are removed), so a name read from the pod cannot reorder the
   app's sentences; a board whose names held such marks is then rewritten once, and the restore

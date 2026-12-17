@@ -96,7 +96,10 @@ export const useTransformer = (stageRef: React.RefObject<Konva.Stage | null>) =>
         // Bake the scale into the node's own width/height too, then reset
         // the Konva scale so subsequent transforms compose cleanly.
         const baseW = node.width() || 1;
-        const baseH = node.height() || 1;
+        // A text node may be laid out shorter than it is (TextNode's layout
+        // bound); its stored height is the one to scale.
+        const baseH =
+          (storeNode.kind === "text" ? storeNode.height : node.height()) || 1;
         // A resize dragged past the opposite edge flips the node: Konva reports
         // a negative scale, so the stored size is negative. The pod copy's
         // reader accepts any finite size; a size past what a number can hold
@@ -106,7 +109,9 @@ export const useTransformer = (stageRef: React.RefObject<Konva.Stage | null>) =>
         node.scaleX(1);
         node.scaleY(1);
         node.width(newWidth);
-        node.height(newHeight);
+        // Konva's own height scales as drawn; the next render hands it the
+        // bounded layout height for the new size.
+        node.height(finite(node.height() * scaleY, node.height()));
 
         patches.push({
           id,
