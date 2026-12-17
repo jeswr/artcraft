@@ -269,4 +269,31 @@ describe("what the gallery lets go of", () => {
     fireEvent.click(screen.getByRole("button", { name: "ArtCraft library" }));
     expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
   });
+
+  it("says the session has ended only when it did, and otherwise that the window is not connected", async () => {
+    const pod = testPod([page([asset(1)])], { files: pngFiles(1) });
+    const { rerender } = render(
+      <PodGalleryProvider access={accessFor(pod)}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "My pod" }));
+    // A stored sign-in that could not be restored (the provider unreachable at launch): not ended.
+    const signedOut: PodGallerySignedOut = { signInAgain: vi.fn(), ended: false };
+    rerender(
+      <PodGalleryProvider access={null} signedOut={signedOut}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/ArtCraft is not connected to your pod/);
+    expect(screen.getByRole("alert").textContent).not.toMatch(/ended/);
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    // A connected session that ended: says so.
+    rerender(
+      <PodGalleryProvider access={null} signedOut={{ ...signedOut, ended: true }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/Your pod session has ended/);
+  });
 });

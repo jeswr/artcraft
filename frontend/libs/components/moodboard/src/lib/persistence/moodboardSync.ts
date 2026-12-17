@@ -10,6 +10,7 @@ import type {
 } from "../adapter";
 import {
   applyResolvedMediaUrls,
+  carryPodRefs,
   collectUnresolvedMediaTokens,
   deserializeMoodboardDocument,
   serializeMoodboardDocument,
@@ -19,6 +20,7 @@ import {
   applyCanvasDocument,
   dropCanvasForBoard,
   getCanvasForBoard,
+  getCanvasSnapshotForBoard,
   persistCanvasReplicaNow,
   restoreLiveCanvasForBoard,
   setCanvasForBoard,
@@ -45,6 +47,9 @@ import { isDirtySuppressed, withDirtySuppressed } from "./dirtySuppression";
 //  - Failed pushes stay dirty and retry with exponential backoff. Deletes
 //    are tombstoned so a board removed while offline can't resurrect from
 //    the server on the next hydration.
+//  - A board brought back from the pod (`origin: "pod"`) is never sent:
+//    no save, create or delete call, and hydration never writes over it.
+//    Pod content reaches hosted code only through HostedRelay.import.
 
 const AUTOSAVE_DEBOUNCE_MS = 2000;
 const RETRY_BASE_MS = 5000;
@@ -86,6 +91,10 @@ let hasPendingFlush = false;
 let retryAttempt = 0;
 let pageHideHooked = false;
 let restoredLiveCanvas = false;
+
+// A board from the pod stays out of hosted sync (see Board.origin).
+const isPodBoard = (board: Board | undefined): boolean =>
+  board?.origin === "pod";
 
 const setStatus = (status: MoodboardSaveStatus) =>
   useMoodboardSyncStore.getState().setStatus(status);
@@ -213,7 +222,8 @@ export async function deleteBoardEverywhere(
   const guarded = await guardBoardDelete(boardId);
   if (!guarded.ok) return guarded;
   const store = useBoardLibraryStore.getState();
-  const token = store.boards[boardId]?.remoteToken;
+  const board = store.boards[boardId];
+  const token = isPodBoard(board) ? undefined : board?.remoteToken;
   store.deleteBoard(boardId);
   dropCanvasForBoard(boardId);
   dirtyBoardIds.delete(boardId);
@@ -234,6 +244,7 @@ export async function deleteBoardEverywhere(
 // ---------- dirty tracking + scheduling ----------
 
 function markBoardDirty(boardId: string): void {
+  if (isPodBoard(useBoardLibraryStore.getState().boards[boardId])) return;
   dirtyBoardIds.add(boardId);
   // Durable flag: survives reload, and tells hydration that local wins.
   withDirtySuppressed(() => {
@@ -279,6 +290,7 @@ function seedDirtyFromDurableFlags(userId: string): void {
   const { boards } = useBoardLibraryStore.getState();
   for (const board of Object.values(boards)) {
     if (board.ownerId && board.ownerId !== userId) continue;
+    if (isPodBoard(board)) continue;
     if (board.needsSync) dirtyBoardIds.add(board.id);
   }
   if (dirtyBoardIds.size > 0) setStatus("dirty");
@@ -348,7 +360,7 @@ async function saveBoard(
 ): Promise<boolean> {
   const state = useBoardLibraryStore.getState();
   const board = state.boards[boardId];
-  if (!board) return true;
+  if (!board || isPodBoard(board)) return true;
 
   // Cross-account write protection: a board stamped for another account is
   // never pushed from this one, even though it is visible in the
@@ -503,8 +515,9 @@ async function hydrateBoard(
     dirtyBoardIds.add(local.id);
     return;
   }
-  // Owned by a different account: hands off entirely.
+  // Owned by a different account, or brought back from the pod: hands off.
   if (local?.ownerId && local.ownerId !== userId) return;
+  if (isPodBoard(local)) return;
 
   const loaded = await persistence.loadBoard(token);
   if (syncUserId !== userId) return;
@@ -537,18 +550,24 @@ async function hydrateBoard(
       dirtyBoardIds.add(current.id);
       return;
     }
+    if (isPodBoard(current)) return;
 
+    // The hosted copy holds no pod references: keep the ones this computer
+    // has, so the board's pod copy keeps its members.
+    const withRefs = current
+      ? carryPodRefs(applied, current, getCanvasSnapshotForBoard(current.id))
+      : applied;
     const boardId = store.upsertRemoteBoard({
       token,
-      name: applied.board.name || name,
+      name: withRefs.board.name || name,
       ownerId: userId,
-      itemOrder: applied.board.itemOrder,
-      items: applied.board.items,
-      sections: applied.board.sections,
+      itemOrder: withRefs.board.itemOrder,
+      items: withRefs.board.items,
+      sections: withRefs.board.sections,
     });
-    setCanvasForBoard(boardId, applied.canvas);
+    setCanvasForBoard(boardId, withRefs.canvas);
     if (boardId === store.activeBoardId) {
-      applyCanvasDocument(applied.canvas);
+      applyCanvasDocument(withRefs.canvas);
     }
   });
 }
@@ -560,6 +579,7 @@ function seedUnsyncedLocalBoards(userId: string): void {
   for (const board of Object.values(boards)) {
     if (board.remoteToken) continue;
     if (board.ownerId && board.ownerId !== userId) continue;
+    if (isPodBoard(board)) continue;
     const canvas = getCanvasForBoard(board.id);
     const hasContent =
       board.itemOrder.length > 0 ||

@@ -3,6 +3,11 @@ import Konva from "konva";
 import { useMoodboardStore } from "../MoodboardStore";
 import { MoodboardNode } from "../types";
 
+// Stored geometry is always a finite number (the canvas and the pod copy's
+// reader need nothing more).
+const finite = (value: number, fallback: number): number =>
+  Number.isFinite(value) ? value : fallback;
+
 interface NodePatch {
   id: string;
   patch: Partial<MoodboardNode>;
@@ -73,16 +78,16 @@ export const useTransformer = (stageRef: React.RefObject<Konva.Stage | null>) =>
             const child = store.nodes[childId];
             if (!child) continue;
             const childPatch: Partial<MoodboardNode> = {
-              x: child.x * scaleX,
-              y: child.y * scaleY,
-              width: child.width * scaleX,
-              height: child.height * scaleY,
+              x: finite(child.x * scaleX, child.x),
+              y: finite(child.y * scaleY, child.y),
+              width: finite(child.width * scaleX, child.width),
+              height: finite(child.height * scaleY, child.height),
             };
             // Text inside a scaled group needs fontSize to track the scale,
             // otherwise the text stays the same size and overflows / floats.
             if (child.kind === "text") {
               (childPatch as Partial<MoodboardNode> & { fontSize?: number })
-                .fontSize = child.fontSize * uniformScale;
+                .fontSize = finite(child.fontSize * uniformScale, child.fontSize);
             }
             patches.push({ id: childId, patch: childPatch });
           }
@@ -91,13 +96,22 @@ export const useTransformer = (stageRef: React.RefObject<Konva.Stage | null>) =>
         // Bake the scale into the node's own width/height too, then reset
         // the Konva scale so subsequent transforms compose cleanly.
         const baseW = node.width() || 1;
-        const baseH = node.height() || 1;
-        const newWidth = baseW * scaleX;
-        const newHeight = baseH * scaleY;
+        // A text node may be laid out shorter than it is (TextNode's layout
+        // bound); its stored height is the one to scale.
+        const baseH =
+          (storeNode.kind === "text" ? storeNode.height : node.height()) || 1;
+        // A resize dragged past the opposite edge flips the node: Konva reports
+        // a negative scale, so the stored size is negative. The pod copy's
+        // reader accepts any finite size; a size past what a number can hold
+        // keeps the previous one.
+        const newWidth = finite(baseW * scaleX, baseW);
+        const newHeight = finite(baseH * scaleY, baseH);
         node.scaleX(1);
         node.scaleY(1);
         node.width(newWidth);
-        node.height(newHeight);
+        // Konva's own height scales as drawn; on the next render TextNode
+        // sets it to the bounded layout height for the new size.
+        node.height(finite(node.height() * scaleY, node.height()));
 
         patches.push({
           id,

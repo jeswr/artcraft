@@ -84,6 +84,8 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
   // Without a press in this page (a reloaded pod window whose sign-in step failed), still say what
   // failed, so "Sign in again" is not offered under the generic "session ended" text alone.
   const problem = followUp?.problem ?? (webId === null ? unpressedProblem(state) : null);
+  // Only an ended session is called one; a window that is just not connected is not (R11-2).
+  const ended = state.kind === "error" && state.error === "session-ended";
   const signedOut = useMemo<PodGallerySignedOut | null>(
     () =>
       offered
@@ -96,9 +98,10 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
             problem,
             canPress: canSignInAgain,
             step,
+            ended,
           }
         : null,
-    [session, offered, asking, problem, canSignInAgain, step],
+    [session, offered, asking, problem, canSignInAgain, step, ended],
   );
 
   return (

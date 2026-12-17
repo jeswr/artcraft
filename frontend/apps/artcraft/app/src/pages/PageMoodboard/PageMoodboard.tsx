@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import {
   type Board,
   BOARD_DELETE_NOT_RECORDED,
@@ -6,7 +6,7 @@ import {
   dispatchGalleryMoodboardDrop,
   setBoardPodHooks,
 } from "@storyteller/ui-moodboard";
-import { BoardDeleteConflicts, BoardPodState } from "@storyteller/pod-mirror-ui";
+import { BoardDeleteConflicts } from "@storyteller/pod-mirror-ui";
 import {
   GalleryItem,
   onImageDrop,
@@ -17,6 +17,8 @@ import { authentication } from "~/signals";
 import { boardDeleteNotice, guardBoardDelete, registerMoodboardSeam } from "../../pod/board-seams";
 import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
+import { ActiveBoardPodState } from "./ActiveBoardPodState";
+import { BoardsOnPodHost } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
 // with the signed-in ArtCraft account, and a delete first records that the
@@ -36,25 +38,21 @@ export const PageMoodboard = () => {
   return (
     <MoodboardWorkspace
       adapter={desktopMoodboardAdapter}
-      topBarEndSlot={<BoardDeleteConflicts />}
+      topBarEndSlot={
+        <>
+          <BoardsOnPodHost />
+          <BoardDeleteConflicts />
+        </>
+      }
       boardStatusSlot={renderBoardPodState}
     />
   );
 };
 
-// Whether the active board itself is on the person's pod (the board copier,
-// design phase 3 step 2), and how much of its grid is. Renders nothing without
-// a connected pod. The workspace shows it in Grid view only: the picture and
-// video count is of grid items (the pod copy carries canvas nodes too).
+// Whether the active board itself is on the person's pod, and how many of its
+// pictures and videos are, on the grid and the canvas (D4). The workspace shows
+// it in Grid and Canvas view.
 const renderBoardPodState = (board: Board) => <ActiveBoardPodState board={board} />;
-
-const ActiveBoardPodState = ({ board }: { board: Board }) => {
-  const items = useMemo(
-    () => board.itemOrder.map((id) => board.items[id]).filter((item) => Boolean(item)),
-    [board.itemOrder, board.items],
-  );
-  return <BoardPodState items={items} boardId={board.id} />;
-};
 
 // Bridges gallery-modal's onImageDrop into the moodboard's board-drop event, so
 // dragging a library image onto the grid/canvas adds it. Mounted only while the

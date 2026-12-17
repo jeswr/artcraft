@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { CheckIcon, Maximize2Icon, StarIcon, Trash2Icon, WandSparklesIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardItem } from "../boards/boardTypes";
-import { hostnameOf } from "../boards/linkMeta";
+import { hostnameOf, shownAddress } from "../boards/linkMeta";
 import { PositionedItem } from "./gridLayout";
 import { Favicon } from "./Favicon";
 
@@ -282,6 +282,19 @@ const CardContent = ({
         </div>
       );
     case "link":
+      if (item.inert) {
+        // Brought back from the pod: text only. Nothing is opened or loaded.
+        return (
+          <div className="flex h-full w-full flex-col justify-end px-3 py-2.5">
+            <span className="truncate text-xs font-medium text-base-fg/90">
+              {item.title || shownAddress(hostnameOf(item.url))}
+            </span>
+            <span className="truncate text-[10px] text-base-fg/45">
+              {shownAddress(item.url)}
+            </span>
+          </div>
+        );
+      }
       return (
         <a
           href={item.url}

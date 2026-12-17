@@ -91,9 +91,9 @@ describe('the gate on opening the system browser', () => {
     const { gate, done } = await startSignIn(w);
     w.session.cancel();
     await done;
-    expect(w.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(w.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
     expect(() => gate()).toThrow(SignInNotInProgressError);
-    expect(w.session.getState()).toEqual({ kind: 'disconnected' });
+    expect(w.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
   });
 
   it('refuses a gate that was never used once the sign-in is aborted, even before it settles', async () => {

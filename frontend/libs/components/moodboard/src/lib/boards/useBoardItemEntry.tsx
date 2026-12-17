@@ -178,11 +178,13 @@ export const useBoardItemEntry = (
 
 // ---------- helpers ----------
 
+// An address with a user name or password is not made a link: it would carry
+// a secret into the board and its copies, and its pod copy is not brought back.
 const isUrl = (text: string): boolean => {
   if (!/^https?:\/\//i.test(text)) return false;
   try {
-    new URL(text);
-    return true;
+    const url = new URL(text);
+    return url.username === "" && url.password === "";
   } catch {
     return false;
   }

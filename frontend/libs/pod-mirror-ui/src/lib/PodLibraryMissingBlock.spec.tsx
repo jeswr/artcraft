@@ -10,7 +10,7 @@ afterEach(cleanup);
 const summary = (libraryMissing: MirrorSummary['libraryMissing']): MirrorSummary => ({
   version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 40, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0 },
   goneFromArtcraft: 0, mediaHostBlocked: false, libraryMissing,
-  import: { state: 'idle', pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },
+  import: { state: 'idle', pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },
 });
 const viewOf = (found: MirrorSummary['libraryMissing'], copyAgain = vi.fn(async () => 6)): PodMirrorView => {
   const stable = summary(found);

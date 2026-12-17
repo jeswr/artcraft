@@ -40,13 +40,25 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
   autofocus) consumes that approval once, using the hint it displayed, and then wipes pod-auth's
   stores and signs in. A record merely loaded from disk only restores a session and never starts
   a sign-in. A declined dialog is shown as such; an answer that came too fast is reported as a
-  too-fast answer, not as a decline.
+  too-fast answer, not as a decline. The app turns a connect away without a dialog for an address
+  the person declined earlier in this run (`refused_origin`, until ArtCraft restarts) and once its
+  dialogs for the run are used up (`too_many_prompts`); these are `connect-declined-earlier` and
+  `connect-limit`, whose sentences say a restart is needed, not "try again".
 - pod-auth is built only in a pod window, only when `sessionRestoreAllowed()`, only when a
   narrowing policy is confirmed (`podPolicyApplied()`), and only when the config is valid.
   Otherwise the state is a closed error. Building it happens inside the guarded section, so a
   throwing factory is a closed error too.
 - Any failure after the token exchange (including a missing WebID or a cancel) logs out and
   wipes the stores.
+- **Cancel sign-in** takes effect at once: the state becomes `disconnected` with
+  `outcome: 'cancelled'` and the pending hint is cleared before anything else runs, without waiting
+  for pod-auth (whose login, in a real webview, may wait on the browser until the provider
+  answers). The attempt's signal also goes straight to the desktop code driver
+  (`AuthOptions.signal`), which stops listening for the callback, so a callback that arrives
+  later reaches nothing; a late login result is dropped. The attempt then logs out (waiting at
+  most 5 s for that logout, then disposing pod-auth) and wipes the stores as for any failure. A
+  `leave()` during the wait keeps its own answer. The state, PKCE, issuer and click-only checks
+  are unchanged: a cancel only ends an attempt.
 - `leave()` works from every state. It revokes through pod-auth if it can, **always** deletes
   the local pod-auth databases, then asks the app to leave pod mode. A failed revocation does
   not stop the wipe and ends in `signed-out-locally`. A delete that is only queued behind an

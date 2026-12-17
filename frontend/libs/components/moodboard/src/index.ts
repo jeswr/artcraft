@@ -9,8 +9,8 @@ export { PresentationView as MoodboardPresentation } from "./lib/grid/Presentati
 
 // Stores + selectors. useMoodboardStore is the Konva canvas runtime state
 // (separate from the durable board model in useBoardLibraryStore).
-export { useBoardLibraryStore } from "./lib/boards/BoardLibraryStore";
-export { useMoodboardStore } from "./lib/canvas/MoodboardStore";
+export { MAX_MEDIA_ASPECT, MAX_NAME_LENGTH, MAX_NATURAL_SIZE, MAX_TAG_LENGTH, useBoardLibraryStore } from "./lib/boards/BoardLibraryStore";
+export { MAX_CANVAS_NESTING, useMoodboardStore } from "./lib/canvas/MoodboardStore";
 export {
   useActiveBoard,
   filterItems,
@@ -67,4 +67,10 @@ export type {
 // Host seams for the pod board copier (the lib has no pod dependency).
 export { setBoardPodHooks, BOARD_DELETE_NOT_RECORDED } from "./lib/boards/boardHooks";
 export type { BoardPodHooks, BoardDeleteGuardResult } from "./lib/boards/boardHooks";
-export { getCanvasSnapshotForBoard } from "./lib/persistence/canvasBridge";
+export { getCanvasSnapshotForBoard, importBoard, recordBoardPodCopyId, switchActiveBoard } from "./lib/persistence/canvasBridge";
+
+// "Boards on my pod": a picture or video brought back from the pod keeps its
+// pod reference (opaque here) and, without a copy in the library, shows this.
+export { EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC } from "./lib/persistence/documents";
+export { toBoardPodRef } from "./lib/boards/boardTypes";
+export type { BoardPodRef } from "./lib/boards/boardTypes";

@@ -168,7 +168,7 @@ const UNAVAILABLE_SUMMARY = {
   counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 },
   goneFromArtcraft: 0,
   mediaHostBlocked: false,
-  import: { state: "idle", pausedBy: null, walked: 0, total: null, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },
+  import: { state: "idle", pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null },
 } as const;
 
 /** What the person sees when copying cannot run: no mirror, and a line saying why (`unavailableReason`). */

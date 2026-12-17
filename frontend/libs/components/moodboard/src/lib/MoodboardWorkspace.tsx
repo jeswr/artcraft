@@ -11,7 +11,7 @@ import type { Board, ViewMode } from "./boards/boardTypes";
 import type { MoodboardAdapter } from "./adapter";
 import { Moodboard } from "./canvas/Moodboard";
 import { BoardPicker } from "./BoardPicker";
-import { boardStatusFor } from "./boardStatus";
+import { boardStatusFor, offersHostedSave } from "./boardStatus";
 import {
   useMoodboardSync,
   type MoodboardSaveStatus,
@@ -26,8 +26,8 @@ interface Props {
   topBarEndSlot?: ReactNode;
   // Host status for the active board, shown in the top-right cluster before
   // Save (the desktop app shows how much of the board is on the person's pod).
-  // Called only while a board is active, and only in Grid view: the canvas is
-  // a separate document whose nodes are not board items (see boardStatus.ts).
+  // Called only while a board is active, in Grid and Canvas view: it should
+  // cover the grid items and the canvas nodes (see boardStatus.ts).
   boardStatusSlot?: (board: Board) => ReactNode;
 }
 
@@ -73,8 +73,10 @@ export const MoodboardWorkspace = ({
       <TopLeftCluster mode={viewMode} onChange={setViewMode} />
       <TopRightCluster
         onPresent={() => setPresenting(true)}
-        saveStatus={syncEnabled ? status : null}
-        onSave={syncEnabled ? saveNow : undefined}
+        // A board from the pod is not saved to the hosted library, so the
+        // hosted save control is not offered for it (see Board.origin).
+        saveStatus={offersHostedSave(syncEnabled, board) ? status : null}
+        onSave={offersHostedSave(syncEnabled, board) ? saveNow : undefined}
         endSlot={topBarEndSlot}
         status={boardStatusFor(viewMode, board, boardStatusSlot)}
       />

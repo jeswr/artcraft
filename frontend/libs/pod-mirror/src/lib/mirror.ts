@@ -413,6 +413,12 @@ export class PodMirror {
     this.bytesEverOk = state?.bytesEverOk === true;
     this.byteFailures = 0;
     this.importRun = state?.import ? { ...state.import } : { state: 'idle', walked: 0 };
+    // Stored by this build or an older one (which kept no list): only a list of tokens is kept.
+    if (this.importRun.live !== undefined) {
+      const live = Array.isArray(this.importRun.live) ? this.importRun.live.filter((token): token is string => typeof token === 'string') : [];
+      if (live.length > 0) this.importRun.live = live;
+      else delete this.importRun.live;
+    }
     this.libraryMissing = state?.libraryMissing ? { ...state.libraryMissing } : null;
     this.confirmed.clear();
     for (const url of state?.confirmedPrivate ?? []) this.confirmed.add(url);
@@ -877,6 +883,7 @@ export class PodMirror {
       pausedBy: this.importRun.pausedBy ?? null,
       walked: this.importRun.walked,
       total: this.importRun.total ?? null,
+      queued: typeof this.importRun.queued === 'number' && Number.isFinite(this.importRun.queued) ? this.importRun.queued : 0,
       saved: 0,
       skipped: 0,
       failed: 0,
@@ -884,14 +891,30 @@ export class PodMirror {
       startedAt: this.importRun.startedAt ?? null,
       finishedAt: this.importRun.finishedAt ?? null,
     };
-    for (const record of this.records.values()) {
-      if (record.source !== 'import') continue;
+    for (const record of this.importRecords()) {
       if (record.state === 'saved') status.saved++;
       else if (record.state === 'skipped') status.skipped++;
       else if (record.state === 'failed' || record.state === 'remove-failed') status.failed++;
       else status.pending++;
     }
     return status;
+  }
+
+  /**
+   * The records of what this run queued: its own import items, and the newer items it queued as
+   * live work. A record that is gone (the item was deleted in ArtCraft) is no longer counted.
+   */
+  private *importRecords(): Generator<JournalRecord> {
+    for (const record of this.records.values()) if (record.source === 'import') yield record;
+    for (const token of this.importRun.live ?? []) {
+      const record = this.records.get(token);
+      if (record && record.source !== 'import') yield record;
+    }
+  }
+
+  /** A run that is still the person's (running or paused) counts what it queued. */
+  private importCounts(): boolean {
+    return this.importRun.state === 'running' || this.importRun.state === 'paused';
   }
 
   private async saveImport(): Promise<void> {
@@ -935,9 +958,10 @@ export class PodMirror {
     return count;
   }
 
+  /** What the run queued that has not settled (saved, skipped or failed) yet, live work included. */
   private importPending(): number {
     let count = 0;
-    for (const record of this.records.values()) if (record.source === 'import' && record.state === 'pending') count++;
+    for (const record of this.importRecords()) if (record.state === 'pending') count++;
     return count;
   }
 
@@ -992,9 +1016,22 @@ export class PodMirror {
         admitted++;
         const created = parseDate(file.created_at)?.getTime();
         const old = created === undefined || (baseline.kind === 'item' && created <= baseline.createdAt);
-        if (!old) await this.admit(file.token, file);
-        else if (created === undefined) await this.admit(file.token, undefined, 'bad-date', 'import');
-        else await this.admit(file.token, file, undefined, 'import');
+        let queued: boolean;
+        if (!old) queued = await this.admit(file.token, file);
+        else if (created === undefined) queued = await this.admit(file.token, undefined, 'bad-date', 'import');
+        else queued = await this.admit(file.token, file, undefined, 'import');
+        // The record is journalled already, so the next start skips it as known: the run counts it
+        // and is saved now, not at the end of the page, so a quit or a pause landing during the
+        // admission does not lose it from the run's totals (delta review 5). A cancelled run counts
+        // nothing more.
+        if (queued && this.importCounts()) {
+          this.importRun = {
+            ...this.importRun,
+            ...(old ? {} : { live: [...(this.importRun.live ?? []), file.token] }),
+            queued: (this.importRun.queued ?? 0) + 1,
+          };
+          await this.saveImport();
+        }
         // A cancel that came in during the admission leaves nothing of this run behind.
         if (!running() && this.records.get(file.token)?.source === 'import' && !this.inflight.has(file.token)) await this.dropRecord(file.token);
       }

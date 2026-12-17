@@ -59,7 +59,7 @@ export const PodImportBlock = ({ controls, status, engineStatus }: { controls: P
         {stateText(status, engineStatus)}
       </div>
       {active && <Progress status={status} />}
-      {!active && status.state !== "idle" && <Counts status={status} />}
+      {!active && status.state !== "idle" && !nothingNeeded(status) && <Counts status={status} />}
       {asking === null && !active && (
         <div>
           <Button variant="secondary" onClick={() => void ask()}>
@@ -129,11 +129,19 @@ function stateText(status: ImportStatus, engine: PauseReason | null): string {
     case "cancelled":
       return "Cancelled. Items already copied stay on your pod.";
     case "done":
+      if (nothingNeeded(status)) {
+        // Items the live copy queued before the run are not the run's: they may still be waiting
+        // (delta review 9), so this does not say nothing needed copying.
+        return "Finished. ArtCraft was already copying or had copied every item in your library. “Saved to pod” above shows how many of them are on your pod.";
+      }
       return `Finished. Saved ${status.saved}, not copied ${status.skipped}, not saved ${status.failed}. Items that were not saved are still only in ArtCraft.`;
     default:
       return "";
   }
 }
+
+/** A finished run that queued nothing: every item it looked at was already in the copy to the pod. */
+const nothingNeeded = (status: ImportStatus): boolean => status.state === "done" && status.queued === 0;
 
 const Progress = ({ status }: { status: ImportStatus }) => (
   <div className="flex flex-col gap-1">

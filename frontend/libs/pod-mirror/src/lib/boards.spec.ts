@@ -87,3 +87,49 @@ describe('planBoardPodCopy', () => {
     expect(p.notCopied).toEqual([{ id: 'd', reason: 'deleted' }]);
   });
 });
+
+describe('planBoardPodCopy with a restored pod reference (restore rule 1)', () => {
+  const ASSET = `${POD}restored#it`;
+  const one = (item: BoardItemRef, state?: ItemState) => planBoardPodCopy([item], () => state);
+
+  it('keeps an item with no hosted token and a pod asset as a member, counted as saved', () => {
+    const plan = one({ id: 'p', kind: 'image', mediaId: null, podRef: { asset: ASSET } });
+    expect(plan.members).toEqual([ASSET]);
+    expect(plan.mediaSaved).toBe(plan.mediaTotal);
+    expect(plan.fromPod).toEqual(['p']);
+    expect(plan.notCopied).toEqual([]);
+  });
+
+  it.each<[string, ItemState | undefined]>([
+    ['unknown', undefined],
+    ['pending', { kind: 'pending', attempts: 0 }],
+    ['failed', { kind: 'failed', reason: 'store', attempts: 3 }],
+    ['skipped', { kind: 'skipped', reason: 'too-large' }],
+    ['deleted', { kind: 'skipped', reason: 'hosted-deleted' }],
+    ['removing', { kind: 'removing', attempts: 0 }],
+    ['saved with an unusable address', { kind: 'saved', descriptionUrl: 'not a url', thumbnail: 'none' }],
+  ])('never downgrades a pod asset because the mirror says %s', (_, state) => {
+    const plan = one({ id: 'p', kind: 'video', mediaId: 'mf_x', podRef: { asset: ASSET } }, state);
+    expect(plan.members).toEqual([ASSET]);
+    expect(plan.mediaSaved).toBe(1);
+  });
+
+  it('lets the mirror’s own saved copy win over the pod reference', () => {
+    const plan = one({ id: 'p', kind: 'image', mediaId: 'mf_x', podRef: { asset: ASSET } }, saved('mirror'));
+    expect(plan.members).toEqual([`${POD}mirror#it`]);
+    expect(plan.fromPod).toEqual([]);
+  });
+
+  it('carries a status reference of a tokenless item verbatim, in its own list', () => {
+    const ref = { status: 'not-copied', reason: 'deleted' } as const;
+    const plan = one({ id: 'p', kind: 'image', mediaId: null, podRef: ref });
+    expect(plan.carried).toEqual([{ id: 'p', ref }]);
+    expect([...plan.pending, ...plan.failed, ...plan.notQueued, ...plan.notCopied.map((n) => n.id)]).toEqual([]);
+  });
+
+  it('ignores a malformed pod reference', () => {
+    const plan = one({ id: 'p', kind: 'image', mediaId: null, podRef: { asset: `${POD}x`, extra: true } });
+    expect(plan.notCopied).toEqual([{ id: 'p', reason: 'not-uploaded' }]);
+    expect(plan.members).toEqual([]);
+  });
+});

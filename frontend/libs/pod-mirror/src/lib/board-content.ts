@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
-import { type BoardItemNotCopied, type BoardItemRef, planBoardPodCopy } from './boards.js';
+import { canonicalJson, readPodMediaRef } from './board-pod-ref.js';
+import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from './boards.js';
 import type { ItemState } from './types.js';
 
 /**
@@ -25,7 +26,17 @@ export interface BoardSnapshot {
   itemOrder: readonly string[];
   items: Readonly<Record<string, BoardItemLike>>;
   sections: readonly { id: string; name: string; collapsed?: boolean }[];
+  /**
+   * The copy id of this board's pod copy, recorded on the board when it was first copied or brought
+   * back (`BoardSource.recordCopyId`). Never written to the pod or the hosted side. It lets the copier
+   * pair with the existing pod copy when this computer's board journal is lost, instead of making a
+   * second document (webview round 10, R10-4).
+   */
+  podCopyId?: string | null;
 }
+
+/** The pattern of a copy id (the store's `localId`) as ArtCraft mints it: a UUID, or the tests' ids. */
+export const COPY_ID_PATTERN = /^[A-Za-z0-9-]{8,128}$/;
 
 /** A board item as the moodboard stores it; only known fields of known kinds are copied. */
 export type BoardItemLike = BoardItemRef & Record<string, unknown>;
@@ -86,7 +97,9 @@ function hostedCandidate(candidate: string): boolean {
     const site = SITE_DOMAINS.find((domain) => host === domain || host.endsWith(`.${domain}`));
     if (site) {
       if (host !== 'studio.fakeyou.com' && !WEBSITE_PREFIXES.has(host.slice(0, -site.length))) return true;
-      return /^\/(?:media|v1\/media_files)\//i.test(url.pathname.replace(/\/{2,}/g, '/'));
+      // Website pages pass; the media path, API-shaped paths (`/v1/`, `/v2/`, ...) and the media bucket do not.
+      const path = url.pathname.replace(/\/{2,}/g, '/');
+      return /^\/(?:media|v\d+)\//i.test(path) || path.toLowerCase().split('/').includes(MEDIA_BUCKET);
     }
     return (host.endsWith('.googleapis.com') || host === 'storage.cloud.google.com')
       && url.pathname.split('/').includes(MEDIA_BUCKET);
@@ -97,6 +110,13 @@ function hostedCandidate(candidate: string): boolean {
 
 /** Recognise addresses in prose, including pasted JSON and nested percent encoding. */
 export function containsHostedMediaUrl(text: string): boolean {
+  // A URL parser drops tabs and line breaks anywhere in an address, so an address that wrapped is
+  // examined joined up as well (a match only refuses the board).
+  const joined = text.replace(/[\t\n\r]/g, '');
+  return (joined !== text && hostedIn(joined)) || hostedIn(text);
+}
+
+function hostedIn(text: string): boolean {
   let variant = text;
   for (let round = 0; round <= 3; round++) {
     variant = variant.normalize('NFKC').replace(/[。．｡]/g, '.').replace(/\\\//g, '/').replace(/\\/g, '/');
@@ -155,22 +175,104 @@ function pick(source: Record<string, unknown>, fields: readonly string[]): Recor
   return out;
 }
 
-/** The pod reference of every media entry, by entry id, from one plan. */
-function refsOf(plan: ReturnType<typeof planBoardPodCopy>, entries: readonly BoardItemRef[], stateOf: (token: string) => ItemState | undefined, storageRoot: string): Map<string, PodMediaRef> {
-  const refs = new Map<string, PodMediaRef>();
-  for (const id of plan.pending) refs.set(id, { status: 'pending' });
-  for (const id of plan.failed) refs.set(id, { status: 'failed' });
-  for (const id of plan.notQueued) refs.set(id, { status: 'not-queued' });
-  for (const { id, reason } of plan.notCopied) if (reason !== 'not-media') refs.set(id, { status: 'not-copied', reason });
-  // Saved entries: the plan gives members, not ids, so plan each saved entry on its own.
-  for (const entry of entries) {
-    if (!MEDIA.has(entry.kind) || refs.has(entry.id)) continue;
-    const one = planBoardPodCopy([entry], stateOf);
-    const iri = one.members[0];
-    if (iri !== undefined && isUnderStorageRoot(iri, storageRoot)) refs.set(entry.id, { asset: iri });
-    else refs.set(entry.id, { status: 'not-copied', reason: 'unusable-record' });
+/** A board's entries from both sources, as the copier reads them (D4). */
+export interface BoardEntries {
+  /** Grid items, in board order. */
+  grid: readonly BoardItemRef[];
+  /** Canvas nodes (every node, including ones inside groups and cards). */
+  nodes: readonly BoardItemRef[];
+}
+
+/** The grid items of a board, in board order; ids with no item, and items without a kind, are left out. */
+export function boardGridEntries<T extends BoardItemRef>(board: { itemOrder: readonly string[]; items: Readonly<Record<string, T>> }): T[] {
+  return board.itemOrder.map((id) => board.items[id]).filter((item): item is T => Boolean(item) && typeof item.kind === 'string');
+}
+
+/** The nodes of a board's canvas; nodes without a kind are left out. No canvas means no nodes. */
+export function canvasEntries<T extends BoardItemRef>(canvas: { nodes: Readonly<Record<string, T>> } | null | undefined): T[] {
+  return canvas ? Object.values(canvas.nodes).filter((node) => Boolean(node) && typeof node.kind === 'string') : [];
+}
+
+/** Where every picture and video of a board stands, by entry, and the board's counts over both sources. */
+export interface BoardMediaPartition {
+  /** The pod reference written for each grid image or video, by grid item id. */
+  grid: Map<string, PodMediaRef>;
+  /** The pod reference written for each canvas image or video node, by node id. */
+  nodes: Map<string, PodMediaRef>;
+  /**
+   * Counts over the board's distinct pictures and videos, grid first, then canvas: entries with the
+   * same hosted token are one picture (a picture on the grid and on the canvas counts once), and
+   * an entry with no token is its own. `members` is the pod copy's member list (`hasPart`). The id
+   * lists hold the first entry id of each picture (a grid item or a canvas node id).
+   */
+  plan: BoardPodPlan;
+}
+
+/** The pod reference of one entry: `planBoardPodCopy`'s rule, plus the storage-root check (review 12). */
+function mediaRefOf(entry: BoardItemRef, stateOf: (token: string) => ItemState | undefined, storageRoot: string | undefined): PodMediaRef {
+  const one = planBoardPodCopy([entry], stateOf);
+  const iri = one.members[0];
+  if (iri !== undefined) {
+    return storageRoot === undefined || isUnderStorageRoot(iri, storageRoot) ? { asset: iri } : { status: 'not-copied', reason: 'unusable-record' };
   }
-  return refs;
+  const carried = one.carried[0];
+  if (carried) return { ...carried.ref };
+  if (one.pending.length) return { status: 'pending' };
+  if (one.failed.length) return { status: 'failed' };
+  if (one.notQueued.length) return { status: 'not-queued' };
+  const reason = one.notCopied[0]?.reason;
+  return { status: 'not-copied', reason: reason && reason !== 'not-media' ? reason : 'unusable-record' };
+}
+
+/**
+ * Sorts the pictures and videos of a board's grid and canvas by what its pod copy says about them.
+ * The copier writes these references (`buildPodBoardContent`), and the board's pod line counts
+ * them, so the two cannot disagree. `storageRoot` is the pod the copy goes to; without it (the
+ * copier has not opened the pod yet) no saved address is set aside for lying outside it.
+ */
+export function partitionBoardMedia(
+  entries: BoardEntries,
+  stateOf: (token: string) => ItemState | undefined,
+  storageRoot?: string,
+): BoardMediaPartition {
+  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], carried: [], fromPod: [], mediaTotal: 0, mediaSaved: 0 };
+  const seen = new Set<string>();
+  const members = new Set<string>();
+  const sort = (source: readonly BoardItemRef[], prefix: string): Map<string, PodMediaRef> => {
+    const refs = new Map<string, PodMediaRef>();
+    for (const entry of source) {
+      if (!MEDIA.has(entry.kind)) continue;
+      const ref = mediaRefOf(entry, stateOf, storageRoot);
+      refs.set(entry.id, ref);
+      const token = typeof entry.mediaId === 'string' && entry.mediaId !== '' ? entry.mediaId : undefined;
+      // A restored placeholder has no token: its pod asset names the picture instead.
+      const podAsset = token === undefined ? readPodMediaRef(entry.podRef) : undefined;
+      const key = token !== undefined ? `t:${token}` : podAsset && 'asset' in podAsset ? `a:${podAsset.asset}` : `${prefix}:${entry.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      plan.mediaTotal++;
+      const one = planBoardPodCopy([entry], stateOf);
+      if (one.carried.length && !('asset' in ref)) {
+        plan.carried.push({ id: entry.id, ref });
+        continue;
+      }
+      if ('asset' in ref) {
+        if (one.fromPod.length) plan.fromPod.push(entry.id);
+        plan.mediaSaved++;
+        if (!members.has(ref.asset)) {
+          members.add(ref.asset);
+          plan.members.push(ref.asset);
+        }
+      } else if (ref.status === 'pending') plan.pending.push(entry.id);
+      else if (ref.status === 'failed') plan.failed.push(entry.id);
+      else if (ref.status === 'not-queued') plan.notQueued.push(entry.id);
+      else if (ref.status === 'not-copied') plan.notCopied.push({ id: entry.id, reason: ref.reason });
+    }
+    return refs;
+  };
+  const grid = sort(entries.grid, 'g');
+  const nodes = sort(entries.nodes, 'n');
+  return { grid, nodes, plan };
 }
 
 function strings(value: unknown, out: string[]): void {
@@ -210,8 +312,8 @@ export function matchesBoardDescription(content: Record<string, unknown>, descri
 }
 
 /**
- * Builds the pod-side board document. Grid items and canvas nodes are sorted by the same rule as
- * `planBoardPodCopy` (D4: both sources). A member is kept only when it lies under `storageRoot`
+ * Builds the pod-side board document. Grid items and canvas nodes are sorted by
+ * `partitionBoardMedia` (D4: both sources), the rule the board's pod line counts by. A member is kept only when it lies under `storageRoot`
  * (review finding 12); a saved item whose recorded address is elsewhere is written as
  * `unusable-record`. Every string of the candidate document is checked with
  * `containsHostedMediaUrl` (D5): one match refuses the whole board.
@@ -221,13 +323,11 @@ export async function buildPodBoardContent(
   canvas: CanvasSnapshot | null,
   stateOf: (token: string) => ItemState | undefined,
   storageRoot: string,
+  copyId?: string,
 ): Promise<BoardContentResult> {
-  const gridEntries = board.itemOrder.map((id) => board.items[id]).filter((item): item is BoardItemLike => Boolean(item) && typeof item.kind === 'string');
-  const nodeEntries = canvas ? Object.values(canvas.nodes).filter((node) => Boolean(node) && typeof node.kind === 'string') : [];
-  const gridPlan = planBoardPodCopy(gridEntries, stateOf);
-  const nodePlan = planBoardPodCopy(nodeEntries, stateOf);
-  const gridRefs = refsOf(gridPlan, gridEntries, stateOf, storageRoot);
-  const nodeRefs = refsOf(nodePlan, nodeEntries, stateOf, storageRoot);
+  const gridEntries = boardGridEntries(board);
+  const nodeEntries = canvasEntries(canvas);
+  const { grid: gridRefs, nodes: nodeRefs } = partitionBoardMedia({ grid: gridEntries, nodes: nodeEntries }, stateOf, storageRoot);
 
   const items: Record<string, unknown> = {};
   const itemOrder: string[] = [];
@@ -266,6 +366,9 @@ export async function buildPodBoardContent(
 
   const document = {
     schemaVersion: BOARD_POD_FORMAT,
+    // The store's `localId` of this copy: it names the document and grants nothing. A computer
+    // that brings the board back pairs with the same document through it (restore design 2.2).
+    ...(copyId !== undefined ? { copyId } : {}),
     board: {
       name: board.name,
       sections: board.sections.map((s) => pick(s as Record<string, unknown>, ['id', 'name', 'collapsed'])),
@@ -279,8 +382,47 @@ export async function buildPodBoardContent(
   if (all.some(containsHostedMediaUrl)) return { ok: false, reason: 'hosted-url' };
   const hasPart = boardMembers([...itemOrder.map((id) => items[id]), ...Object.values(nodes)]);
   const json = JSON.stringify(document);
-  const hash = await sha256Hex(JSON.stringify([json, board.name, [...hasPart].sort()]));
+  // The hash leaves out view-only state (`VIEW_ONLY_CANVAS_KEYS`): a change of it alone is no reason to write.
+  const hash = await sha256Hex(JSON.stringify([JSON.stringify(withoutViewOnly(document)), board.name, [...hasPart].sort()]));
   return { ok: true, json, name: board.name, hasPart, hash };
+}
+
+/**
+ * Canvas state that belongs to the window, not the board (webview round 10, R10-3): `canvasSize` is
+ * the stage's measured size. It is written with the board (the reader accepts it) but never applied
+ * when a board is opened (the stage measures itself), and it changes when the window is resized or
+ * the board is opened in Grid view, where the stage is not measured. Neither the copier's hash nor
+ * the restore's "exactly the pod copy" comparison counts it, so opening or resizing never rewrites
+ * the pod copy; the next real edit writes the size of the moment.
+ */
+export const VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize'];
+
+function withoutViewOnly(content: Record<string, unknown>): Record<string, unknown> {
+  const canvas = content['canvas'];
+  if (!isRecord(canvas)) return content;
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(canvas)) if (!VIEW_ONLY_CANVAS_KEYS.includes(key)) kept[key] = value;
+  return { ...content, canvas: kept };
+}
+
+/**
+ * True when a projection (`buildPodBoardContent`) is exactly what a pod copy holds: the same JSON
+ * (key order and view-only state aside), name and members. Then the copier has nothing to write. The pod content is only
+ * compared, never followed; content too deep to compare is not the same.
+ */
+export function sameAsPodCopy(
+  projected: { json: string; name: string; hasPart: readonly string[] },
+  pod: { content: Record<string, unknown>; description: { name?: string; hasPart?: string[] } },
+): boolean {
+  let same: boolean;
+  try {
+    same = canonicalJson(withoutViewOnly(JSON.parse(projected.json))) === canonicalJson(withoutViewOnly(pod.content));
+  } catch {
+    return false;
+  }
+  const described = new Set(pod.description.hasPart ?? []);
+  return same && projected.name === pod.description.name
+    && projected.hasPart.length === described.size && projected.hasPart.every((iri) => described.has(iri));
 }
 
 /** SHA-256 (hex) of a JSON text, to tell the board's own last write from a change made elsewhere. */

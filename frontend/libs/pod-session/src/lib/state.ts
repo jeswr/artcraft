@@ -34,6 +34,13 @@ export type PodSessionErrorKind =
   | 'sign-in-again-wait'
   /** ArtCraft has asked about signing in again as often as it does in one run. */
   | 'sign-in-again-limit'
+  /**
+   * The person declined pod mode for this address earlier in this run of ArtCraft, so the app does
+   * not ask again until it is restarted.
+   */
+  | 'connect-declined-earlier'
+  /** ArtCraft has shown as many "enter pod mode" dialogs as it does in one run. */
+  | 'connect-limit'
   /** The person declined (or the app already refused) an address pod-auth needed to read. */
   | 'origin-declined'
   /** This pod-mode session has used up the addresses it may ask about. */
@@ -46,8 +53,12 @@ export type PodSessionErrorKind =
   | 'wipe-failed';
 
 export type PodSessionState =
-  /** `outcome` says how the last attempt ended, so a reload does not hide the answer. */
-  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' }
+  /**
+   * `outcome` says how the last attempt ended, so a reload does not hide the answer. `cancelled`:
+   * the person pressed Cancel sign-in; the stores are then logged out and wiped behind it.
+   * `browserOpened`: the cancelled attempt had sent the person to the provider in the browser.
+   */
+  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' | 'cancelled'; browserOpened?: true }
   /** The app's own confirmation dialog is open and names the sign-in server. */
   | { kind: 'connecting'; issuer: string }
   /**
