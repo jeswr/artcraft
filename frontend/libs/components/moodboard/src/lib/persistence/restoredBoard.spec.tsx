@@ -147,6 +147,31 @@ describe("a board brought back from the pod", () => {
     );
     expect(document.body.querySelector('a[href="https://example.org/page"]')).not.toBeNull();
   });
+
+  // Final review at a881cf5, finding 4: the reader accepts any character the URL parser does, so a
+  // restored address can hold a right-to-left override that reverses what the inert views print.
+  it("prints a restored address with its invisible marks shown, not applied", () => {
+    const noop = () => undefined;
+    const url = "https://evil.example/\u202Egro.elpmaxe.www//:sptth\u200B";
+    const marked: BoardLinkItem = { ...link, url, title: "" };
+    const views = [
+      () => render(<BoardCard item={marked} pos={{ id: "l", x: 0, y: 0, width: 200, height: 200 }} selected={false} onSelect={noop} onOpen={noop} onDelete={noop} onUseReference={noop} />),
+      () => render(<PresentationView items={[marked]} onClose={noop} />),
+      () => render(
+        <ItemInspector item={marked} hasPrev={false} hasNext={false} onPrev={noop} onNext={noop} onClose={noop}
+          onAddTag={noop} onRemoveTag={noop} onSetRating={noop} onUseReference={noop} onAddPaletteToBoard={noop} onDelete={noop} />,
+      ),
+    ];
+    for (const view of views) {
+      view();
+      const text = document.body.textContent ?? "";
+      expect(text).not.toMatch(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/);
+      expect(text).toContain("https://evil.example/[U+202E]gro.elpmaxe.www//:sptth[U+200B]");
+      cleanup();
+    }
+    // The stored address is unchanged.
+    expect(marked.url).toBe(url);
+  });
 });
 
 // Compile-time guarantees: a pod reference is never a hosted token, URL or string.
