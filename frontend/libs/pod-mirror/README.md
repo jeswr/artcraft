@@ -364,10 +364,14 @@ created.
   | Notes, captions, descriptions | any characters, within the caps   | as typed                                                       |
   | `createdAt`, `rating`, `zIndex`, `padding`, `canvasSize`, grid step | as before | as before                     |
 
-  Accepting any finite geometry does not let a board stall the canvas: a text note is laid out
-  from at most its first 2,000 characters and 100 lines (`textLayout` in the moodboard's
-  `TextNode`), the note itself is kept whole, and the canvas says when part of a note is not
-  drawn.
+  Accepting any finite geometry does not let a board stall the canvas for long: a text note is
+  laid out from at most its first 2,000 characters and 100 lines, and the whole board's notes
+  share one layout budget (about two million characters times lines, `TEXT_LAYOUT_BOARD_BUDGET`
+  in the moodboard's `textLayout`). Ordinary notes are allotted first, so ordinary boards are
+  drawn in full; a note past the budget is drawn from its first 40 characters on one line. With a
+  counting stub in jsdom, the worst boards the reader accepts (950 notes of 2,000 characters, or
+  2,000 of 840) take about two seconds to lay out, against minutes before. The note itself is
+  always kept whole, and the canvas says when part of a note is not drawn.
 
   A one-line field is made plain when it enters this computer's library (`plainLine`: controls
   become spaces, bidirectional marks are removed), so a name read from the pod cannot reorder the

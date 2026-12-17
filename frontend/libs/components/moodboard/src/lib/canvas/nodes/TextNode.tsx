@@ -1,7 +1,13 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import Konva from "konva";
 import { Text as KonvaText } from "react-konva";
-import { layoutHidText, textLayout, TEXT_NODE_PADDING } from "./textLayout";
+import {
+  layoutHidText,
+  overBudgetTextIds,
+  textLayout,
+  TEXT_NODE_PADDING,
+  visibleChars,
+} from "./textLayout";
 import { TextNode as TextNodeData } from "../types";
 import { useMoodboardStore } from "../MoodboardStore";
 import { useNodeDrag } from "../interactions/useNodeDrag";
@@ -25,15 +31,30 @@ const TextNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
     (s) => s.transient.editingTextId === node.id,
   );
 
+  // Past the board's layout budget the note is drawn from its first
+  // characters only; decided once per node set, the same on every render.
+  const overBudget = useMoodboardStore((s) =>
+    overBudgetTextIds(s.nodes).has(node.id),
+  );
+
   // Konva lays out a bounded part of the note (textLayout.ts); the stored
   // text is unchanged and the edit overlay shows all of it.
   const shownText = isEditing ? "" : node.text || "Note";
-  const layout = textLayout(shownText, node.height, node.fontSize);
+  const layout = textLayout(shownText, node.height, node.fontSize, overBudget);
   const textRef = useRef<Konva.Text | null>(null);
   const [hidden, setHidden] = useState(false);
+  // A resize sets Konva's own height to the drawn height scaled; when the
+  // bounded height is unchanged react-konva does not set it again, so do it
+  // here on every render (closing review at 7b9389a, finding 2).
   useLayoutEffect(() => {
-    const laidOut = textRef.current?.textArr.length ?? 0;
-    setHidden(layoutHidText(layout, laidOut, node.fontSize));
+    const shape = textRef.current;
+    if (shape && shape.height() !== layout.height) shape.height(layout.height);
+  });
+  useLayoutEffect(() => {
+    const lines = textRef.current?.textArr ?? [];
+    let laidOutChars = 0;
+    for (const line of lines) laidOutChars += visibleChars(line.text);
+    setHidden(layoutHidText(layout, lines.length, node.fontSize, laidOutChars));
   }, [layout.text, layout.height, node.width, node.fontSize]);
 
   const handleSelect = (
