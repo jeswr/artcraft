@@ -145,6 +145,12 @@ export class BoardMirror {
   private exposureTimer: ReturnType<typeof setTimeout> | null = null;
   /** Automatic re-checks of an unconfirmed privacy check in a row, for the back-off. */
   private exposureChecks = 0;
+  /**
+   * An unconfirmed privacy pause was lifted to ask again (back-off, Retry, network back) and no write
+   * has answered yet. Until one does, the copier still reports the pause, and a write that cannot
+   * reach the pod returns to it (webview round 11, R11-1), rather than to "waiting to be saved".
+   */
+  private exposureRecheck = false;
   private lastGate: PauseReason | null = null;
 
   constructor(options: BoardMirrorOptions) {
@@ -208,8 +214,8 @@ export class BoardMirror {
   summary(): BoardMirrorSummary {
     const deleteConflicts = [...this.deletes.values()].filter((row) => row.lastError === 'conflict')
       .map((row) => ({ boardId: row.boardId, copyId: row.copyId, name: row.boardName }));
-    const paused = this.pauseReason();
-    const recheckable = paused !== null && paused === this.blocked;
+    const paused = this.pauseReason() ?? (this.exposureRecheck ? 'exposure-unknown' : null);
+    const recheckable = paused !== null && paused === (this.blocked ?? (this.exposureRecheck ? 'exposure-unknown' : null));
     return { version: this.version, paused, recheckable, pendingDeletes: this.deletes.size, deleteConflicts, ...(this.store ? { storageRoot: this.store.root } : {}) };
   }
 
@@ -422,7 +428,10 @@ export class BoardMirror {
       const store = this.store;
       if (!signal || !store) return;
       const task = this.nextTask();
-      if (!task) return;
+      if (!task) {
+        this.exposureRecheck = false;
+        return;
+      }
       if (task.kind === 'wait') {
         if (this.wakeTimer) clearTimeout(this.wakeTimer);
         this.wakeTimer = setTimeout(() => {
@@ -438,7 +447,10 @@ export class BoardMirror {
           this.dirty.delete(task.boardId);
           await this.writeBoard(task.boardId, store, signal);
           // The privacy check answered (or was not needed): the next unconfirmed one starts the back-off afresh.
-          if (this.blocked === null) this.exposureChecks = 0;
+          if (this.blocked === null) {
+            this.exposureChecks = 0;
+            this.exposureRecheck = false;
+          }
         }
       } catch {
         // The journal could not be read or written: nothing more is attempted until it can be.
@@ -884,6 +896,7 @@ export class BoardMirror {
     if (error.kind === 'offline' || error.reason === 'aborted' || signal.aborted) {
       this.dirty.add(boardId);
       this.states.set(boardId, { kind: 'waiting', attempts: 0 });
+      if (this.pauseAgainUnreached(signal)) return;
       if (!signal.aborted) this.scheduleAgain(boardId, 1);
       return;
     }
@@ -915,6 +928,7 @@ export class BoardMirror {
     if (error.kind === 'offline' || error.reason === 'aborted' || signal.aborted) {
       this.dirty.add(boardId);
       this.states.set(boardId, { kind: 'waiting', attempts: row.attempts });
+      if (this.pauseAgainUnreached(signal)) return;
       if (!signal.aborted) this.scheduleAgain(boardId, row.attempts + 1);
       return;
     }
@@ -1068,20 +1082,36 @@ export class BoardMirror {
    */
   private pauseForExposure(error: Pick<MediaStoreError, 'reason'>): void {
     this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
+    this.exposureRecheck = false;
     if (this.blocked !== 'exposure-unknown' || !this.running || this.exposureTimer) return;
     this.exposureChecks++;
     this.exposureTimer = setTimeout(() => {
       this.exposureTimer = null;
       if (!this.running || this.blocked !== 'exposure-unknown') return;
       this.blocked = null;
+      this.exposureRecheck = true;
       this.changed();
       if (this.store) this.pump();
       else void this.prepare();
     }, backoffDelay(this.exposureChecks, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random));
   }
 
+  /**
+   * A write during a re-check of an unconfirmed privacy check could not reach the pod: the check is
+   * still unanswered, so the pause returns, with its Retry and the next back-off step. Nothing was
+   * written. An abort of the copier's own (sign-out, stop, network gone) is not an answer either way.
+   */
+  private pauseAgainUnreached(signal: AbortSignal): boolean {
+    if (!this.exposureRecheck || signal.aborted) return false;
+    this.pauseForExposure({ reason: 'exposure-unknown' });
+    this.changed();
+    return true;
+  }
+
   /** Lifts the copier's own privacy pause, so the next write asks the store's check again. */
   private liftExposurePause(): void {
+    // An unconfirmed check is asked again; until a write answers, the pause is still reported.
+    if (this.blocked === 'exposure-unknown') this.exposureRecheck = true;
     this.blocked = null;
     this.exposureChecks = 0;
     if (this.exposureTimer) clearTimeout(this.exposureTimer);

@@ -125,9 +125,10 @@ export function BoardsOnPodHost() {
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
       // The session's own sentence when it is not connected for another reason than an ended
-      // session (C8: a provider that cannot be reached is not an ended session).
+      // session (C8: a provider that cannot be reached is not an ended session), and whether it
+      // really ended (R11-2: at launch with the provider unreachable it supplies no sentence).
       signedOut: signedOut
-        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null }
+        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null, ended: signedOut.ended === true }
         : null,
       blocked,
       storageUnknown: access?.storageUnknown ?? null,

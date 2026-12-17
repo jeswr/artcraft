@@ -35,7 +35,11 @@ export const RESTORE_LIMITS = {
   depth: 64,
 } as const;
 
-/** Any finite number: a value the views draw in bounded time whatever its size. */
+/**
+ * Any finite number. The one view found whose work grew with such a value is a canvas note's word
+ * wrap (a narrow, very tall note), and the canvas now bounds it (`TextNode`'s `textLayout`: at
+ * most 2,000 characters and 100 lines laid out per note).
+ */
 const FINITE = { min: -Number.MAX_VALUE, max: Number.MAX_VALUE };
 
 /**
@@ -49,7 +53,9 @@ const FINITE = { min: -Number.MAX_VALUE, max: Number.MAX_VALUE };
  *   (`mediaAspect`) so the masonry never computes an infinite height.
  * - canvas geometry (`position`, `size`, `rotation`, `fontSize`, `pan`): the canvas actions do not
  *   bound these (a resize past the opposite edge stores a negative size, scaling a group scales the
- *   text in it, ungrouping adds rotations), and the canvas draws any finite value in bounded time.
+ *   text in it, ungrouping adds rotations). The canvas bounds the work these cost where they reach
+ *   a loop: a text note's word wrap is limited to its first 2,000 characters and 100 lines, and the
+ *   rest is not drawn (the note is kept whole; final review at a881cf5, finding 1).
  * - `zoom` is the zoom control's range, `canvasSize` the stage's measured pixels, and the dotted-grid
  *   step is what the app writes (32); the background is bounded whatever these hold.
  */

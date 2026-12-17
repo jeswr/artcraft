@@ -71,6 +71,31 @@ const parentsOf = (nodes: Record<string, MoodboardNode>, id: string): number => 
 const fitsNesting = (nodes: Record<string, MoodboardNode>, childIds: readonly string[], parents = 0): boolean =>
   childIds.every((id) => parents + 1 + nestingBelow(nodes, id) <= MAX_CANVAS_NESTING);
 
+// Values a board from a pod copy holds can be any finite number, and the
+// canvas's own arithmetic over them can overflow. A computed value that is
+// not finite is never stored: the action keeps the previous value (final
+// review at a881cf5, finding 2).
+const allFinite = (...values: number[]): boolean => values.every(Number.isFinite);
+
+const finitePatch = (patch: Partial<MoodboardNode>): Partial<MoodboardNode> =>
+  Object.fromEntries(
+    Object.entries(patch).filter(
+      ([, value]) => typeof value !== "number" || Number.isFinite(value),
+    ),
+  ) as Partial<MoodboardNode>;
+
+// A group's box and each child's group-local position must be finite.
+const groupStaysFinite = (
+  nodes: Record<string, MoodboardNode>,
+  ids: readonly string[],
+  box: { x: number; y: number; width: number; height: number },
+): boolean =>
+  allFinite(box.x, box.y, box.width, box.height) &&
+  ids.every((id) => {
+    const n = nodes[id];
+    return !n || allFinite(n.x - box.x, n.y - box.y);
+  });
+
 // Hover state published during a node drag so overlay UI can highlight the card
 // (or to-be card) the dragged node would land in. `targetId` is null when the
 // pointer is over bare canvas.
@@ -214,7 +239,10 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
     const { nodes, rootOrder, canvasSize } = get();
     const bounds = computeContentBounds(nodes, rootOrder);
     if (!bounds) return;
-    set({ viewport: fitViewportToBounds(bounds, canvasSize, padding) });
+    const viewport = fitViewportToBounds(bounds, canvasSize, padding);
+    // Extreme finite positions can overflow; keep the current view then.
+    if (!allFinite(viewport.zoom, viewport.pan.x, viewport.pan.y)) return;
+    set({ viewport });
   },
   selectAll: () => {
     const { rootOrder } = get();
@@ -372,7 +400,9 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
       patches.forEach(({ id, patch }) => {
         const existing = nodes[id];
         if (!existing) return;
-        nodes[id] = { ...existing, ...patch } as MoodboardNode;
+        // A layout over extreme values can compute a non-finite number;
+        // that field keeps its previous value.
+        nodes[id] = { ...existing, ...finitePatch(patch) } as MoodboardNode;
       });
       return { nodes };
     });
@@ -410,6 +440,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
 
     const aabb = computeAABBById(nodes, topLevelIds);
     if (!aabb) return null;
+    if (!groupStaysFinite(nodes, topLevelIds, aabb)) return null;
 
     const groupNode: GroupNode = {
       id: groupId,
@@ -470,6 +501,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
         if (!fitsNesting(newNodes, topLevelIds)) continue;
         const aabb = computeAABBById(newNodes, topLevelIds);
         if (!aabb) continue;
+        if (!groupStaysFinite(newNodes, topLevelIds, aabb)) continue;
         const groupId = uuidv4();
         const groupNode: GroupNode = {
           id: groupId,

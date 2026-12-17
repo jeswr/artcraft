@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardItem } from "../boards/boardTypes";
+import { shownAddress } from "../boards/linkMeta";
 import { useResolvedKeybinds } from "@storyteller/keybinds";
 
 interface Props {
@@ -121,9 +122,11 @@ const Stage = ({ item }: { item: BoardItem }) => {
         return (
           <div className="flex max-w-2xl flex-col items-center gap-2 text-center">
             <span className="text-xl font-medium text-white">
-              {item.title || item.url}
+              {item.title || shownAddress(item.url)}
             </span>
-            <span className="break-all text-sm text-white/70">{item.url}</span>
+            <span className="break-all text-sm text-white/70">
+              {shownAddress(item.url)}
+            </span>
           </div>
         );
       }

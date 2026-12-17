@@ -5,7 +5,7 @@ import { DynamicIcon } from "@storyteller/icons";
 import { Modal } from "@storyteller/ui-modal";
 import { Button } from "@storyteller/ui-button";
 import { BoardItem } from "../boards/boardTypes";
-import { hostnameOf } from "../boards/linkMeta";
+import { hostnameOf, shownAddress } from "../boards/linkMeta";
 import { extractPalette } from "../boards/palette";
 import { Favicon } from "./Favicon";
 import {
@@ -296,9 +296,11 @@ const Media = ({ item }: { item: BoardItem }) => {
         return (
           <div className="flex max-w-lg flex-col gap-2 rounded-2xl bg-ui-panel p-5 shadow-2xl">
             <p className="text-base font-medium text-base-fg">
-              {item.title || hostnameOf(item.url)}
+              {item.title || shownAddress(hostnameOf(item.url))}
             </p>
-            <p className="break-all text-sm text-base-fg/55">{item.url}</p>
+            <p className="break-all text-sm text-base-fg/55">
+              {shownAddress(item.url)}
+            </p>
             <p className="text-xs text-base-fg/55">
               This link came back from your pod. ArtCraft shows it as text and does not open it.
             </p>

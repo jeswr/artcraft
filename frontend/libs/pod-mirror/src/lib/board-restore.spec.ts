@@ -128,6 +128,10 @@ describe('pairing (restore design 2.2)', () => {
     expect(result.ok).toBe(true);
     expect(pod.gets()).toContain('string');
     expect(b.journal.rows().map((r) => r.copyId)).toEqual([copyId]);
+    // Final review at a881cf5, finding 5: the board it adds records that copy id, so a later journal
+    // loss pairs it with the same document instead of minting a second one.
+    if (!result.ok) throw new Error('restore');
+    expect(b.boards.get(result.boardId!)?.podCopyId).toBe(copyId);
   });
 
   it('refuses a forged copy id (another document’s, or a random one) and one written before copy ids', async () => {

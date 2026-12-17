@@ -372,13 +372,23 @@ describe('Boards on my pod', () => {
 
   it('signed out: says so, reads nothing, and signs in again only on a click', async () => {
     const signInAgain = vi.fn();
-    const view = viewWith({ signedOut: { signInAgain } });
+    const view = viewWith({ signedOut: { signInAgain, ended: true } });
     await openDialog(view);
     expect(view.load).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.signedOut);
     expect(signInAgain).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.signInAgain }));
     expect(signInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  // Webview round 11, R11-2: at launch with the provider unreachable the session is only not
+  // connected and supplies no sentence; the dialog must not say it ended.
+  it('says only that ArtCraft is not connected when the session did not end and gives no reason', async () => {
+    await openDialog(viewWith({ signedOut: { signInAgain: vi.fn() } }));
+    const text = screen.getByRole('dialog').textContent ?? '';
+    expect(text).toContain(BOARDS_ON_POD_TEXT.notConnected);
+    expect(text).not.toContain(BOARDS_ON_POD_TEXT.signedOut);
+    expect(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.signInAgain })).toBeTruthy();
   });
 
   it('does not say the session has ended when the session says why it is not connected (C8)', async () => {
