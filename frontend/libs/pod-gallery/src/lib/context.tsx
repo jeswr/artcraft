@@ -33,6 +33,12 @@ export interface PodGallerySignedOut {
    * example). "My pod" then shows this step instead of "Sign in again".
    */
   readonly step?: PodGallerySignInStep | null;
+  /**
+   * True only when a connected session ended (it can no longer read the pod). Otherwise the window
+   * is just not connected: nothing was stored, or a stored sign-in could not be restored at launch
+   * (the provider could not be reached), which the session does not tell apart (webview round 11, R11-2).
+   */
+  readonly ended?: boolean;
 }
 
 /** One step of a sign-in in progress, as "My pod" shows it. */

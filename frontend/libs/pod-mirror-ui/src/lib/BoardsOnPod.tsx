@@ -24,9 +24,11 @@ export interface BoardRestoreView {
    * Set when the pod session has ended and can be signed in to again (the person's click only).
    * `problem`: the session's own sentence when it is not connected for another reason than an
    * ended session (a stored sign-in that could not be restored, as when the provider cannot be
-   * reached); the dialog then does not say the session has ended.
+   * reached); the dialog then does not say the session has ended. `ended`: the session did end;
+   * without it the dialog says only that ArtCraft is not connected, which is true whatever the
+   * cause (webview round 11, R11-2).
    */
-  signedOut: { signInAgain(): void; problem?: string | null } | null;
+  signedOut: { signInAgain(): void; problem?: string | null; ended?: boolean } | null;
   /** The gallery's sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The gallery's sentence for an account whose storage is not known. */
@@ -402,7 +404,13 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
         <p>{BOARDS_ON_POD_TEXT.intro}</p>
         {view.signedOut && (
           <div>
-            <p>{view.signedOut.problem ? `${BOARDS_ON_POD_TEXT.notConnected} ${view.signedOut.problem}` : BOARDS_ON_POD_TEXT.signedOut}</p>
+            <p>
+              {view.signedOut.problem
+                ? `${BOARDS_ON_POD_TEXT.notConnected} ${view.signedOut.problem}`
+                : view.signedOut.ended
+                  ? BOARDS_ON_POD_TEXT.signedOut
+                  : BOARDS_ON_POD_TEXT.notConnected}
+            </p>
             <button type="button" className="underline focus-visible:outline" onClick={() => view.signedOut?.signInAgain()}>
               {BOARDS_ON_POD_TEXT.signInAgain}
             </button>
