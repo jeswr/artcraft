@@ -289,6 +289,22 @@ const Media = ({ item }: { item: BoardItem }) => {
         </div>
       );
     case "link":
+      if (item.inert) {
+        // Brought back from the pod: text only, as on the card and in the
+        // presentation. No anchor (nothing can hand the address to the system
+        // browser), no preview picture and no favicon (nothing is loaded).
+        return (
+          <div className="flex max-w-lg flex-col gap-2 rounded-2xl bg-ui-panel p-5 shadow-2xl">
+            <p className="text-base font-medium text-base-fg">
+              {item.title || hostnameOf(item.url)}
+            </p>
+            <p className="break-all text-sm text-base-fg/55">{item.url}</p>
+            <p className="text-xs text-base-fg/55">
+              This link came back from your pod. ArtCraft shows it as text and does not open it.
+            </p>
+          </div>
+        );
+      }
       return (
         <a
           href={item.url}
