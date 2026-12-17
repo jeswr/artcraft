@@ -56,6 +56,31 @@ const NOT_COPIED_SENTENCE = 'The board itself is not copied to your pod yet.';
 const NO_READ_BACK =
   'If this computer loses the board, Boards on my pod can bring back its layout, text, links and colours. Deleting the board in ArtCraft also deletes this pod copy.';
 
+/**
+ * A waiting board while the copier is paused. When the pause is the copier's own privacy check of
+ * the pod library, the line offers Retry, which asks the check again (it still refuses to write
+ * unless the library is confirmed private); a check that could not be answered is also asked again
+ * by itself (webview round 10, R10-5). Other pauses end on their own or in Settings.
+ */
+function describeBoardPause(paused: PauseReason, recheckable: boolean) {
+  const base = { short: 'Board copy paused', problem: false, saved: false };
+  if (recheckable && paused === 'exposure-unknown') {
+    return {
+      ...base,
+      sentence: `Saving this board to your pod is paused: ${pauseReasonText(paused)}. Nothing is saved until it can. ArtCraft checks again by itself; Retry checks now.`,
+      action: 'retry' as const,
+    };
+  }
+  if (recheckable && paused === 'exposed') {
+    return {
+      ...base,
+      sentence: `Saving this board to your pod is paused: ${pauseReasonText(paused)}. Nothing is saved until it is private. Make it private, then choose Retry.`,
+      action: 'retry' as const,
+    };
+  }
+  return { ...base, sentence: `Saving this board to your pod is paused: ${pauseReasonText(paused)}.`, action: null };
+}
+
 /** The action the line offers for a board copy state, if any. */
 export type BoardCopyAction = 'retry' | 'replace' | 'assign' | null;
 
@@ -67,6 +92,7 @@ export type BoardCopyAction = 'retry' | 'replace' | 'assign' | null;
 export function describeBoardCopy(
   state: BoardCopyState,
   paused: PauseReason | null,
+  recheckable = false,
 ): { short: string; sentence: string; problem: boolean; saved: boolean; action: BoardCopyAction } {
   switch (state.kind) {
     case 'saved':
@@ -74,7 +100,7 @@ export function describeBoardCopy(
     case 'saving':
       return { short: 'Saving board to pod', sentence: 'This board is being saved to your pod.', problem: false, saved: false, action: null };
     case 'waiting':
-      if (paused) return { short: 'Board copy paused', sentence: `Saving this board to your pod is paused: ${pauseReasonText(paused)}`, problem: false, saved: false, action: null };
+      if (paused) return describeBoardPause(paused, recheckable);
       return {
         short: 'Board not saved yet',
         sentence: state.attempts > 0 ? 'This board could not be saved to your pod yet; ArtCraft tries again.' : 'This board is waiting to be saved to your pod.',
@@ -168,7 +194,11 @@ export function BoardPodState({ items, canvas, boardId }: {
   );
   const boardKey = useSyncExternalStore(
     boards ? boards.subscribe : none,
-    () => (boards && boardId ? JSON.stringify([boards.stateOf(boardId) ?? null, boards.summary().paused]) : ''),
+    () => {
+      if (!boards || !boardId) return '';
+      const summary = boards.summary();
+      return JSON.stringify([boards.stateOf(boardId) ?? null, summary.paused, summary.recheckable === true]);
+    },
     () => '',
   );
   // The pod the copier writes to, so a saved address outside it is counted as the copy writes it.
@@ -179,8 +209,8 @@ export function BoardPodState({ items, canvas, boardId }: {
   );
   const board = useMemo(() => {
     if (!boardKey) return null;
-    const [state, paused] = JSON.parse(boardKey) as [BoardCopyState | null, PauseReason | null];
-    return state ? describeBoardCopy(state, paused) : null;
+    const [state, paused, recheckable] = JSON.parse(boardKey) as [BoardCopyState | null, PauseReason | null, boolean];
+    return state ? describeBoardCopy(state, paused, recheckable) : null;
   }, [boardKey]);
   if (!view) return null;
   if (view.unavailable) {

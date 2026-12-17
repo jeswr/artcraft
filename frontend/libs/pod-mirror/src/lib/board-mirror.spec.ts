@@ -931,6 +931,12 @@ async function conflictingBoard() {
   return h;
 }
 
+async function podBoards(h: Awaited<ReturnType<typeof harness>>) {
+  const listed = await h.docs.list();
+  if (!listed.ok) throw new Error(listed.error.reason);
+  return listed.value;
+}
+
 async function foreignEdit(h: Awaited<ReturnType<typeof harness>>) {
   const row = h.journal.rows()[0]!;
   const result = await h.docs.put({ localId: row.copyId, name: 'Foreign edit', json: '{"foreign":true}', hasPart: [],
@@ -939,12 +945,6 @@ async function foreignEdit(h: Awaited<ReturnType<typeof harness>>) {
 }
 
 describe('BoardMirror: a lost board journal (webview round 10, R10-4)', () => {
-  async function podBoards(h: Awaited<ReturnType<typeof harness>>) {
-    const listed = await h.docs.list();
-    if (!listed.ok) throw new Error(listed.error.reason);
-    return listed.value;
-  }
-
   it('records the copy id on the board when it is first copied', async () => {
     const h = await harness();
     h.source.set(board('b1'));
@@ -1052,6 +1052,89 @@ describe('BoardMirror: a lost board journal (webview round 10, R10-4)', () => {
     h.source.set(board('b1'));
     await (await h.restart({ journalLost: true })).start();
     expect(await podBoards(h)).toHaveLength(2);
+  });
+});
+
+describe('BoardMirror: a privacy check that could not be answered (webview round 10, R10-5)', () => {
+  // The pod is unreachable, so the store cannot confirm that the library is private; then it is back.
+  function outage() {
+    const pod = { down: false };
+    const exposure: ExposureCheck = async () => (pod.down ? 'unknown' : 'private');
+    return { pod, exposure };
+  }
+
+  it('writes nothing while the check cannot be answered, then saves by itself once it can', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: true });
+    expect(await podBoards(h)).toHaveLength(0);
+    // Still down: asked again with back-off, and still nothing is written.
+    await h.settle(60_000);
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    expect(await podBoards(h)).toHaveLength(0);
+    // Back, with no session, network or asset-mirror change to tell the copier.
+    pod.down = false;
+    await h.settle(10 * 60_000);
+    expect(h.mirror.summary().paused).toBeNull();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await podBoards(h)).toHaveLength(1);
+  });
+
+  it('asks again at once when the person chooses Retry, and still refuses while unconfirmed', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    expect(await podBoards(h)).toHaveLength(0);
+    pod.down = false;
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('asks again when the network comes back', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    h.network.set(false);
+    pod.down = false;
+    h.network.set(true);
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('keeps an exposed library paused until the person acts, and offers it as theirs to retry', async () => {
+    const pod = { exposed: false };
+    const h = await harness(async () => (pod.exposed ? 'exposed' : 'private'));
+    h.source.set(board('b1'));
+    pod.exposed = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true });
+    pod.exposed = false;
+    await h.settle(60 * 60_000);
+    expect(h.mirror.summary().paused).toBe('exposed');
+    expect(await podBoards(h)).toHaveLength(0);
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('does not offer its own retry for the asset mirror\'s pause', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.gate.set('exposure-unknown');
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: false });
   });
 });
 

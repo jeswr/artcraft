@@ -545,6 +545,28 @@ describe('BoardPodState with the board copier', () => {
     expect(paused.sentence).toMatch(/paused: waiting for a connection/);
     expect(paused.saved).toBe(false);
   });
+
+  it('offers Retry for the copier\'s own privacy pause, not for a pause it only follows (webview round 10, R10-5)', async () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'waiting', attempts: 0 });
+    let summary = { version: 0, paused: 'exposure-unknown' as PauseReason, recheckable: true, pendingDeletes: 0, deleteConflicts: [] };
+    fake.view.boards = { ...boards.view, summary: () => summary };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const text = screen.getByRole('tooltip').textContent ?? '';
+    expect(text).toMatch(/could not confirm that your pod library is private\. Nothing is saved until it can\./);
+    expect(text).toMatch(/checks again by itself/);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(boards.retried).toEqual(['b1']);
+    // The asset mirror's pause: Settings has its Check again; the line has no action of its own.
+    summary = { ...summary, recheckable: false };
+    act(() => boards.set({ kind: 'waiting', attempts: 0 }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+    expect(screen.getByRole('tooltip').textContent).toMatch(/is private\./);
+  });
 });
 
 function fakeBoards(initial: BoardCopyState) {

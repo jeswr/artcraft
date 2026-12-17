@@ -95,6 +95,12 @@ export interface BoardMirrorSummary {
   pendingDeletes: number;
   deleteConflicts: { boardId: string; copyId: string; name?: string }[];
   /**
+   * True when the pause is the copier's own privacy check of the pod library (`exposed` or
+   * `exposure-unknown`), which a person's `retry` asks again. False for a pause the copier only
+   * follows (the session, the network, the asset mirror's own pause).
+   */
+  recheckable?: boolean;
+  /**
    * The storage root of the pod boards are written to, once the copier has opened it. The board
    * line passes it to `partitionBoardMedia`, so it counts what the copier writes (D4).
    */
@@ -136,6 +142,9 @@ export class BoardMirror {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private prepareTimer: ReturnType<typeof setTimeout> | null = null;
+  private exposureTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Automatic re-checks of an unconfirmed privacy check in a row, for the back-off. */
+  private exposureChecks = 0;
   private lastGate: PauseReason | null = null;
 
   constructor(options: BoardMirrorOptions) {
@@ -177,8 +186,8 @@ export class BoardMirror {
     this.running = false;
     this.lifecycle?.abort();
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
-    for (const timer of [this.debounceTimer, this.wakeTimer, this.prepareTimer]) if (timer) clearTimeout(timer);
-    this.debounceTimer = this.wakeTimer = this.prepareTimer = null;
+    for (const timer of [this.debounceTimer, this.wakeTimer, this.prepareTimer, this.exposureTimer]) if (timer) clearTimeout(timer);
+    this.debounceTimer = this.wakeTimer = this.prepareTimer = this.exposureTimer = null;
     await this.idle();
     this.debounceStartedAt = undefined;
     this.edited.clear();
@@ -199,7 +208,9 @@ export class BoardMirror {
   summary(): BoardMirrorSummary {
     const deleteConflicts = [...this.deletes.values()].filter((row) => row.lastError === 'conflict')
       .map((row) => ({ boardId: row.boardId, copyId: row.copyId, name: row.boardName }));
-    return { version: this.version, paused: this.pauseReason(), pendingDeletes: this.deletes.size, deleteConflicts, ...(this.store ? { storageRoot: this.store.root } : {}) };
+    const paused = this.pauseReason();
+    const recheckable = paused !== null && paused === this.blocked;
+    return { version: this.version, paused, recheckable, pendingDeletes: this.deletes.size, deleteConflicts, ...(this.store ? { storageRoot: this.store.root } : {}) };
   }
 
   subscribe(listener: () => void): () => void {
@@ -236,7 +247,7 @@ export class BoardMirror {
       });
     }
     this.due.delete(boardId);
-    this.blocked = null;
+    this.liftExposurePause();
     this.states.set(boardId, { kind: 'waiting', attempts: 0 });
     this.dirty.add(boardId);
     this.changed();
@@ -426,6 +437,8 @@ export class BoardMirror {
           if (this.states.get(task.boardId)?.kind === 'saved') this.states.set(task.boardId, { kind: 'waiting', attempts: 0 });
           this.dirty.delete(task.boardId);
           await this.writeBoard(task.boardId, store, signal);
+          // The privacy check answered (or was not needed): the next unconfirmed one starts the back-off afresh.
+          if (this.blocked === null) this.exposureChecks = 0;
         }
       } catch {
         // The journal could not be read or written: nothing more is attempted until it can be.
@@ -857,7 +870,7 @@ export class BoardMirror {
     const previous = this.states.get(boardId);
     const attempts = (previous?.kind === 'waiting' ? previous.attempts : 0) + 1;
     if (error.kind === 'exposed') {
-      this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
+      this.pauseForExposure(error);
       this.dirty.add(boardId);
       this.states.set(boardId, { kind: 'waiting', attempts: 0 });
       return;
@@ -894,7 +907,7 @@ export class BoardMirror {
     const boardId = row.boardId;
     const settle = (patch: BoardRecordPatch) => this.o.journal.patch(row.webId, row.storageRoot, boardId, { ...patch, updatedAt: this.o.now() });
     if (error.kind === 'exposed') {
-      this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
+      this.pauseForExposure(error);
       this.dirty.add(boardId);
       this.states.set(boardId, { kind: 'waiting', attempts: row.attempts });
       return;
@@ -1009,7 +1022,7 @@ export class BoardMirror {
     if (!this.running) return;
     if (this.o.session.isConnected()) {
       this.store = null;
-      this.blocked = null;
+      this.liftExposurePause();
       void this.prepare();
     } else {
       this.abortInflight();
@@ -1021,6 +1034,9 @@ export class BoardMirror {
   private onNetworkChange(): void {
     if (!this.running) return;
     if (this.o.network?.isOnline()) {
+      // Back online: a check that could not be answered (the pod or the network was down) is asked
+      // again. An `exposed` answer is the pod's own and waits for the person.
+      if (this.blocked === 'exposure-unknown') this.liftExposurePause();
       if (this.store) this.pump();
       else void this.prepare();
     } else this.abortInflight();
@@ -1034,11 +1050,42 @@ export class BoardMirror {
     if (gate === this.lastGate) return;
     // The asset mirror's pause changed (the person checked exposure again, or confirmed the library):
     // an exposure refusal of the board store is asked again too.
-    this.blocked = null;
+    this.liftExposurePause();
     this.lastGate = gate;
     if (this.store) this.pump();
     else void this.prepare();
     this.changed();
+  }
+
+  /**
+   * The store refused a write because the pod library is not confirmed private (`exposed`), or
+   * could not be checked (`exposure-unknown`). Nothing is written while paused. An unanswered check
+   * is often an outage (webview round 10, R10-5: the pod was unreachable, then came back with nothing
+   * to tell the copier), so it is asked again by itself, with back-off, as a failed write is: the
+   * pause is lifted and the next write runs the store's own check again, which refuses again unless
+   * the library is confirmed private. An `exposed` answer waits for the person (Retry, or the asset
+   * mirror's Check again).
+   */
+  private pauseForExposure(error: Pick<MediaStoreError, 'reason'>): void {
+    this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
+    if (this.blocked !== 'exposure-unknown' || !this.running || this.exposureTimer) return;
+    this.exposureChecks++;
+    this.exposureTimer = setTimeout(() => {
+      this.exposureTimer = null;
+      if (!this.running || this.blocked !== 'exposure-unknown') return;
+      this.blocked = null;
+      this.changed();
+      if (this.store) this.pump();
+      else void this.prepare();
+    }, backoffDelay(this.exposureChecks, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random));
+  }
+
+  /** Lifts the copier's own privacy pause, so the next write asks the store's check again. */
+  private liftExposurePause(): void {
+    this.blocked = null;
+    this.exposureChecks = 0;
+    if (this.exposureTimer) clearTimeout(this.exposureTimer);
+    this.exposureTimer = null;
   }
 
   /** Stops what is in flight; a new lifecycle signal serves what comes next. */
