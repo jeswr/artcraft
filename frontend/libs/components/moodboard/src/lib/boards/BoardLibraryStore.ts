@@ -139,10 +139,46 @@ export const MAX_ORDER_VALUE = 2 ** 42;
 const followable = (value: number): boolean =>
   Number.isFinite(value) && value <= MAX_ORDER_VALUE;
 
+// The bounds the pod copy's reader accepts ("Boards on my pod",
+// RESTORE_NUMBERS and RESTORE_LIMITS in @storyteller/pod-mirror), enforced
+// where the library stores the value so the two cannot drift: a board this
+// library stores can always be brought back from its pod copy. A test in the
+// app builds boards through these actions and reads them back with the pod
+// reader.
+export const MAX_MEDIA_ASPECT = 1e6;
+export const MAX_NATURAL_SIZE = 1e9;
+export const MAX_NAME_LENGTH = 200;
+export const MAX_TAG_LENGTH = 100;
+
 const mediaAspect = (naturalW: number, naturalH: number): number => {
-  if (naturalW > 0 && naturalH > 0) return naturalH / naturalW;
+  if (naturalW > 0 && naturalH > 0) {
+    return Math.min(MAX_MEDIA_ASPECT, Math.max(1 / MAX_MEDIA_ASPECT, naturalH / naturalW));
+  }
   return 1;
 };
+
+const naturalSize = (value: number): number =>
+  Number.isFinite(value) ? Math.min(MAX_NATURAL_SIZE, Math.max(0, value)) : 0;
+
+// A name or tag as the library keeps it: one line, with no control characters
+// (a pasted tab or line break becomes a space) and no bidirectional embedding,
+// override or isolate marks, which could reorder the app's own sentences that
+// quote it. Trimmed and capped at `max` characters.
+export const oneLine = (text: string, max: number): string =>
+  text
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, "")
+    .trim()
+    .slice(0, max);
+
+// A pasted address as the library keeps it: the tabs and line breaks a URL
+// parser ignores (an address that wrapped) are taken out.
+export const pastedAddress = (text: string): string => text.replace(/[\t\n\r]/g, "");
+
+const boardName = (name: string | undefined): string =>
+  oneLine(name ?? "", MAX_NAME_LENGTH) || DEFAULT_BOARD_NAME;
+const sectionName = (name: string | undefined): string =>
+  oneLine(name ?? "", MAX_NAME_LENGTH) || DEFAULT_SECTION_NAME;
 
 export const useBoardLibraryStore = create<BoardLibraryState>()(
   persist(
@@ -175,7 +211,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         const ownerId = currentBoardOwnerId();
         const board: Board = {
           id,
-          name: name?.trim() || DEFAULT_BOARD_NAME,
+          name: boardName(name),
           createdAt: order,
           updatedAt: order,
           itemOrder: [],
@@ -198,7 +234,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           return {
             boards: {
               ...s.boards,
-              [id]: { ...board, name: name.trim() || DEFAULT_BOARD_NAME },
+              [id]: { ...board, name: boardName(name) },
             },
           };
         });
@@ -362,8 +398,8 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           kind: "image",
           src: data.src,
           mediaId: data.mediaId,
-          naturalW: data.naturalW,
-          naturalH: data.naturalH,
+          naturalW: naturalSize(data.naturalW),
+          naturalH: naturalSize(data.naturalH),
           caption: data.caption ?? "",
           aspect: mediaAspect(data.naturalW, data.naturalH),
         })),
@@ -374,8 +410,8 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           kind: "video",
           src: data.src,
           mediaId: data.mediaId,
-          naturalW: data.naturalW,
-          naturalH: data.naturalH,
+          naturalW: naturalSize(data.naturalW),
+          naturalH: naturalSize(data.naturalH),
           aspect: mediaAspect(data.naturalW, data.naturalH),
         })),
 
@@ -391,7 +427,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         addItemToBoard(set, get, boardId, (base) => ({
           ...base,
           kind: "link",
-          url: data.url,
+          url: pastedAddress(data.url),
           title: data.title,
           description: data.description,
           image: data.image,
@@ -410,7 +446,14 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         set((s) => {
           const board = s.boards[boardId];
           if (!board || !board.items[id]) return s;
-          const merged = { ...board.items[id], ...patch } as BoardItem;
+          const tags = patch.tags
+            ?.map((tag) => oneLine(tag, MAX_TAG_LENGTH))
+            .filter((tag) => tag !== "");
+          const merged = {
+            ...board.items[id],
+            ...patch,
+            ...(tags ? { tags } : {}),
+          } as BoardItem;
           return {
             boards: {
               ...s.boards,
@@ -477,7 +520,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
         set((s) => {
           const board = s.boards[boardId];
           if (!board) return s;
-          const section = { id, name: name?.trim() || DEFAULT_SECTION_NAME };
+          const section = { id, name: sectionName(name) };
           return {
             boards: {
               ...s.boards,
@@ -503,7 +546,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
                 ...board,
                 sections: board.sections.map((sec) =>
                   sec.id === sectionId
-                    ? { ...sec, name: name.trim() || DEFAULT_SECTION_NAME }
+                    ? { ...sec, name: sectionName(name) }
                     : sec,
                 ),
               },

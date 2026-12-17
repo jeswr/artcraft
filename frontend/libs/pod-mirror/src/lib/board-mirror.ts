@@ -1,8 +1,9 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { BOARD_POD_FORMAT, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, COPY_ID_PATTERN, jsonHash, matchesBoardDescription, sameAsPodCopy } from './board-content.js';
+import { BOARD_POD_FORMAT, type BoardContentResult, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, COPY_ID_PATTERN, jsonHash, matchesBoardDescription, sameAsPodCopy } from './board-content.js';
 import type { BoardAccount, BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
+import { parsePodBoardContent } from './board-restore-content.js';
 import { backoffDelay } from './mirror.js';
 import type { ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
 
@@ -74,8 +75,12 @@ export type BoardRetryResult = void | 'conflict-changed' | 'rechecking';
 export type BoardCopyState =
   /** D1: not copied. `none`: no ArtCraft account recorded (assign it to copy it); `other`: another account's board. */
   | { kind: 'not-owned'; owner: 'none' | 'other' }
-  /** D5: the board holds an ArtCraft media URL in its text, links or canvas, so it is not copied. */
-  | { kind: 'refused'; reason: 'hosted-url' }
+  /**
+   * Not copied. `hosted-url` (D5): the board holds an ArtCraft media URL in its text, links or canvas.
+   * `unrestorable`: "Boards on my pod" would refuse the copy (`parsePodBoardContent`), so it is not
+   * written as if it could come back (delta review at 60244d0, finding 1).
+   */
+  | { kind: 'refused'; reason: 'hosted-url' | 'unrestorable' }
   | { kind: 'waiting'; attempts: number }
   | { kind: 'saving' }
   /** The pod copy matches the board as it is now. */
@@ -322,14 +327,21 @@ export class BoardMirror {
     if (changed.length) this.debounce(changed);
   }
 
-  private project(board: BoardSnapshot, root: string, copyId?: string) {
+  /**
+   * The board's pod JSON as it would be written. The copier reads it back with the restore's own
+   * check first: a copy "Boards on my pod" would refuse is never written as if it could come back.
+   */
+  private async project(board: BoardSnapshot, root: string, copyId?: string): Promise<BoardContentResult | { ok: false; reason: 'unrestorable' }> {
     const tokens = new Map<string, ItemState | undefined>();
     this.assetStates.set(board.id, tokens);
-    return buildPodBoardContent(board, this.o.boards.canvasFor(board.id), (token) => {
+    const content = await buildPodBoardContent(board, this.o.boards.canvasFor(board.id), (token) => {
       const state = this.o.assets.stateOf(token);
       tokens.set(token, state);
       return state;
     }, root, copyId);
+    if (!content.ok) return content;
+    const readBack = parsePodBoardContent(JSON.parse(content.json), { schemaVersion: BOARD_POD_FORMAT, name: content.name, hasPart: content.hasPart }, root);
+    return readBack.ok ? content : { ok: false, reason: 'unrestorable' };
   }
 
   private debounce(ids: readonly string[]): void {

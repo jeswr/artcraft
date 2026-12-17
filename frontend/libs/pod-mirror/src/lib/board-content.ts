@@ -110,6 +110,13 @@ function hostedCandidate(candidate: string): boolean {
 
 /** Recognise addresses in prose, including pasted JSON and nested percent encoding. */
 export function containsHostedMediaUrl(text: string): boolean {
+  // A URL parser drops tabs and line breaks anywhere in an address, so an address that wrapped is
+  // examined joined up as well (a match only refuses the board).
+  const joined = text.replace(/[\t\n\r]/g, '');
+  return (joined !== text && hostedIn(joined)) || hostedIn(text);
+}
+
+function hostedIn(text: string): boolean {
   let variant = text;
   for (let round = 0; round <= 3; round++) {
     variant = variant.normalize('NFKC').replace(/[。．｡]/g, '.').replace(/\\\//g, '/').replace(/\\/g, '/');

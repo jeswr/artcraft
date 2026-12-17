@@ -101,6 +101,15 @@ export function describeBoardCopy(
       }
       return { short: 'Board not saved to pod', sentence: `This board could not be saved to your pod (${FAILURES[state.reason]}).`, problem: true, saved: false, action: 'retry' };
     case 'refused':
+      if (state.reason === 'unrestorable') {
+        return {
+          short: 'Board not copied to pod',
+          sentence: 'This board holds something ArtCraft could not read back from a pod copy (a link with a user name or password in it, a note or name longer than ArtCraft copies, or groups nested more deeply than ArtCraft copies), so it is not copied to your pod. It stays on this computer as it is.',
+          problem: true,
+          saved: false,
+          action: null,
+        };
+      }
       return {
         short: 'Board not copied to pod',
         sentence: 'This board contains an ArtCraft media address or another hosted address ArtCraft excludes from pod copies. Remove the address to copy the board to your pod.',

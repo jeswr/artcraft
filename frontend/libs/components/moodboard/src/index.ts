@@ -9,8 +9,8 @@ export { PresentationView as MoodboardPresentation } from "./lib/grid/Presentati
 
 // Stores + selectors. useMoodboardStore is the Konva canvas runtime state
 // (separate from the durable board model in useBoardLibraryStore).
-export { useBoardLibraryStore } from "./lib/boards/BoardLibraryStore";
-export { useMoodboardStore } from "./lib/canvas/MoodboardStore";
+export { MAX_MEDIA_ASPECT, MAX_NAME_LENGTH, MAX_NATURAL_SIZE, MAX_TAG_LENGTH, useBoardLibraryStore } from "./lib/boards/BoardLibraryStore";
+export { MAX_CANVAS_NESTING, useMoodboardStore } from "./lib/canvas/MoodboardStore";
 export {
   useActiveBoard,
   filterItems,

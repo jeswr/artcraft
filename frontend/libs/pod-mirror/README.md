@@ -325,14 +325,38 @@ created.
 
 - **Checks, all or nothing.** `parsePodBoardContent` requires the exact keys ArtCraft writes, ids of
   1 to 128 letters, digits, `-` or `_`, colours as `#` hex (3, 4, 6 or 8 digits), http(s) addresses
-  without credentials of at most 2,048 characters, finite numbers in the range ArtCraft writes for
-  each field (`RESTORE_NUMBERS`: for example a grid spacing of 4 to 512 and the zoom control's 0.1 to
-  8, so a stored number cannot stall the canvas), no control character in text other than tab and
-  line breaks, no control or bidirectional override or isolate in a one-line field (names, tags, link
-  titles and addresses; addresses also without surrounding space), complete item and section
-  order, a canvas tree without cycles, every string free of hosted media addresses, and the caps in
+  without credentials and without surrounding space, of at most 2,048 characters, finite numbers
+  in the range every shipped writer can have stored for each field (`RESTORE_NUMBERS`), complete
+  item and section order, a canvas tree without cycles and at most 64 parents deep, every string
+  (and each address as the URL parser reads it) free of hosted media addresses, and the caps in
   `RESTORE_LIMITS`; then the description's name and members must agree with the JSON. Any failure
   refuses the whole board and nothing is added.
+- **The writer and the reader agree (delta review at 60244d0, finding 1).** The reader accepts what
+  ArtCraft's own actions store, and where a view needs a bound the moodboard's action enforces the
+  same one, so a board the library holds can come back:
+
+  | Value                         | Reader accepts                    | Writer                                                         |
+  | ----------------------------- | --------------------------------- | -------------------------------------------------------------- |
+  | Canvas `x`, `y`, `rotation`   | any finite number                 | unbounded (drags, group scaling, ungroup adds rotations)       |
+  | Canvas `width`, `height`      | any finite number, either sign    | a resize past the opposite edge stores a negative size         |
+  | Text `fontSize`               | finite, 0 or more                 | scales with its group; a non-finite result keeps the old size  |
+  | Viewport `pan`                | any finite number                 | unbounded (pan, fit to content)                                |
+  | Viewport `zoom`               | 0.1 to 8                          | the zoom control clamps to the same                            |
+  | Item `aspect`                 | 1e-6 to 1e6                       | `mediaAspect` clamps to the same (`MAX_MEDIA_ASPECT`)          |
+  | `naturalW`, `naturalH`        | 0 to 1e9                          | clamped to the same where stored (`MAX_NATURAL_SIZE`)          |
+  | Canvas nesting                | at most 64 parents                | group and card actions refuse deeper (`MAX_CANVAS_NESTING`)    |
+  | Names, section names, tags    | any characters, 200 / 200 / 100   | made one plain line and capped (`oneLine`)                     |
+  | Link address                  | inner tab and line breaks allowed | a pasted address loses them; one with credentials is no link   |
+  | Notes, captions, descriptions | any characters, within the caps   | as typed                                                       |
+  | `createdAt`, `rating`, `zIndex`, `padding`, `canvasSize`, grid step | as before | as before                     |
+
+  A one-line field is made plain when it enters this computer's library (`plainLine`: controls
+  become spaces, bidirectional marks are removed), so a name read from the pod cannot reorder the
+  app's sentences; a board whose names held such marks is then rewritten once, and the restore
+  says so. The copier reads its own projection back with the same reader before writing: a board
+  the reader would refuse (an older credentialed link, a note or name over a cap, too many items, an
+  older canvas nested deeper than 64) is not written, and its line says it is not copied and stays
+  on this computer (`refused`, `unrestorable`). Nothing is lost locally.
 - **Paired with the same document.** Under the copier's lock (`withCopyLock`), the document is read
   again at the same version and the journal row for its description is created or updated with that
   copy id and the validators read at restore, before the board enters the library. The restore never

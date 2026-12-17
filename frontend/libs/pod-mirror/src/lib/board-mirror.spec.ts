@@ -113,6 +113,26 @@ describe('BoardMirror', () => {
     expect(h.journal.rows()).toEqual([]);
   });
 
+  it('does not write a copy that Boards on my pod would refuse, and says so; the local board is kept', async () => {
+    const h = await harness();
+    const link = { id: 'l', kind: 'link', url: 'https://user:pw@example.org/', title: 'example.org', description: '', image: null, sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0 };
+    h.source.set(board('b1', { items: { l: link } }));
+    // Nested deeper than the restore accepts.
+    h.source.set(board('b2'));
+    const nodes: Record<string, { id: string; kind: string } & Record<string, unknown>> = {};
+    for (let i = 0; i <= 65; i++) nodes[`d${i}`] = { id: `d${i}`, kind: 'group', parentId: i === 0 ? null : `d${i - 1}`, childIds: i < 65 ? [`d${i + 1}`] : [], x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 };
+    h.canvases.set('b2', { nodes, rootOrder: ['d0'] });
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'refused', reason: 'unrestorable' });
+    expect(h.mirror.stateOf('b2')).toEqual({ kind: 'refused', reason: 'unrestorable' });
+    expect(h.puts()).toBe(0);
+    expect(h.source.get('b1')?.items['l']).toEqual(link);
+    // Once the board can come back, it is copied.
+    h.source.set(board('b1', { items: { l: { ...link, url: 'https://example.org/' } } }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
   it('never writes without a pod session, offline, or while the asset mirror is paused', async () => {
     const h = await harness();
     h.source.set(board('b1'));
@@ -559,7 +579,7 @@ describe('BoardMirror', () => {
     h.assets.set('m_3', { kind: 'pending', attempts: 0 });
     h.assets.set('m_far', { kind: 'saved', descriptionUrl: 'https://other.example/creative-assets/2026/12/f', thumbnail: 'none' });
     const b = board('b1', { items: { i1: image('i1', 'm_1'), i2: image('i2', 'm_3') } });
-    const node = (id: string, mediaId: string) => ({ id, kind: 'image', mediaId, src: '', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 });
+    const node = (id: string, mediaId: string) => ({ id, kind: 'image', mediaId, src: '', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0, naturalW: 1, naturalH: 1 });
     const c: CanvasSnapshot = { nodes: { n1: node('n1', 'm_1'), n2: node('n2', 'm_2'), n3: node('n3', 'm_far') }, rootOrder: ['n1', 'n2', 'n3'] };
     h.canvases.set('b1', c);
     h.source.set(b);
@@ -840,7 +860,8 @@ describe('BoardMirror', () => {
 
     it('immediately repairs a torn update larger than the SDK rollback backup', async () => {
       const h = await harness();
-      const items = { text: { id: 'text', kind: 'text', text: 'x'.repeat(260 * 1024) } };
+      // Over the SDK's rollback backup, in notes of a length a restore accepts.
+      const items = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`text${i}`, { id: `text${i}`, kind: 'text', text: 'x'.repeat(19_500), sectionId: null, createdAt: i, tags: [], aspect: 1, rating: 0 }]));
       h.source.set(board('large', { items }));
       await h.start();
       const [row] = h.journal.rows();

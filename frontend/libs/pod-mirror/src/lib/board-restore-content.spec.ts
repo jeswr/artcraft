@@ -157,33 +157,20 @@ describe('parsePodBoardContent rejects the whole board', () => {
     ['a fractional item order number', (c) => { c.board.items.t.createdAt = 1.5; }],
     ['a negative item order number', (c) => { c.board.items.t.createdAt = -1; }],
     ['a vanishing aspect', (c) => { c.board.items.t.aspect = 1e-300; }],
-    ['a huge aspect', (c) => { c.board.items.t.aspect = 1e6; }],
-    ['a huge font size', (c) => { c.canvas.nodes.tx.fontSize = 100_000; }],
-    ['a zero font size', (c) => { c.canvas.nodes.tx.fontSize = 0; }],
+    ['an aspect past the library clamp', (c) => { c.board.items.t.aspect = 1e7; }],
+    ['a negative font size', (c) => { c.canvas.nodes.tx.fontSize = -1; }],
+    ['an infinite node size', (c) => { c.canvas.nodes.g.width = 1e400; }],
+    ['a hosted media URL in a link that wrapped', (c) => { c.board.items.l.url = 'https://cdn.story\nteller.ai/media/x.png'; }],
     ['a huge card padding', (c) => { c.canvas.nodes.card.padding = 50_000; }],
-    ['a negative node size', (c) => { c.canvas.nodes.g.width = -1; }],
-    ['a huge rotation', (c) => { c.canvas.nodes.g.rotation = 1e9; }],
     ['a fractional zIndex', (c) => { c.canvas.nodes.g.zIndex = 0.5; }],
     ['a negative zIndex', (c) => { c.canvas.nodes.g.zIndex = -1; }],
     ['a fractional canvas size', (c) => { c.canvas.canvasSize.width = 0.5; }],
-    ['a huge natural size', (c) => { c.board.items.a.naturalW = 1e9; }],
+    ['a natural size past any picture', (c) => { c.board.items.a.naturalW = 1e10; }],
     ['a childIds cycle', (c) => { c.canvas.nodes.n1.kind = 'group'; delete c.canvas.nodes.n1.naturalW; delete c.canvas.nodes.n1.naturalH; delete c.canvas.nodes.n1.pod; c.canvas.nodes.n1.childIds = ['g']; }],
     ['a parent cycle', (c) => { c.canvas.nodes.g.parentId = 'n1'; }],
     ['a parent that does not exist', (c) => { c.canvas.nodes.tx.parentId = 'ghost'; }],
     ['a rootOrder id with no node', (c) => { c.canvas.rootOrder.push('ghost'); }],
-    // Characters ArtCraft never writes (review finding 11).
-    ['a NUL in a text note', (c) => { c.board.items.t.text = 'a\u0000b'; }],
-    ['an escape in a canvas text', (c) => { c.canvas.nodes.tx.text = '\u001b[31m'; }],
-    ['a control in a caption', (c) => { c.board.items.a.caption = 'x\u0007'; }],
-    ['a right-to-left override in a board name', (c) => { c.board.name = '\u202Egnp.tac'; }],
-    ['an isolate in a section name', (c) => { c.board.sections[0].name = 'a\u2066b\u2069'; }],
-    ['an override in a tag', (c) => { c.board.items.t.tags = ['\u202Ewarm']; }],
-    ['an override in a link title', (c) => { c.board.items.l.title = '\u202Egro.elpmaxe//:sptth'; }],
-    ['a newline in a board name', (c) => { c.board.name = 'two\nlines'; }],
-    ['a C1 control in a tag', (c) => { c.board.items.t.tags = ['a\u0085b']; }],
     ['a link address with surrounding space', (c) => { c.board.items.l.url = ' https://example.org/ '; }],
-    ['a link address with a tab', (c) => { c.board.items.l.url = 'https://exa\tmple.org/'; }],
-    ['a link address with a newline', (c) => { c.board.items.l.url = 'https://example.org/a\nb'; }],
     // Shapes ArtCraft never writes (review findings 2 and 6): the canvas must be one tree.
     ['a child that is also a root', (c) => { c.canvas.nodes.tx.parentId = null; c.canvas.rootOrder.push('tx'); }],
     ['a child listed by two containers', (c) => { c.canvas.nodes.card.childIds.push('tx'); }],
@@ -279,6 +266,41 @@ describe('parsePodBoardContent rejects the whole board', () => {
     c.board.items.t.tags = ['\u05E9\u05DC\u05D5\u05DD', 'caf\u00E9'];
     c.board.sections[0].name = 'Palette \u200E\u05D0';
     expect(parse(content, description).ok).toBe(true);
+  });
+
+  // Delta review at 60244d0, finding 1: what ArtCraft's own actions store must come back. Each board is
+  // built by the writer, so the description matches; the values are the ones the review found.
+  it.each<[string, (board: BoardSnapshot, canvas: CanvasSnapshot) => void]>([
+    ['a canvas node resized past its opposite edge (negative size)', (_, c) => { Object.assign(c.nodes['card']!, { width: -120, height: -80.5, rotation: -180 }); }],
+    ['text in a group scaled down twice, and one scaled up past 4000', (_, c) => { c.nodes['tx']!['fontSize'] = 24 * 0.05 * 0.05; c.nodes['card']!['padding'] = 12; c.nodes['vn']!['width'] = 1e7; }],
+    ['a zero font size and a rotation added up by ungrouping', (_, c) => { c.nodes['tx']!['fontSize'] = 0; c.nodes['g']!['rotation'] = 7200 + 15; }],
+    ['positions and a pan far out', (_, c) => { c.nodes['g']!['x'] = 3e9; c.viewport = { zoom: 0.1, pan: { x: -4e9, y: 2e9 } }; }],
+    ['a thin banner picture (1920 by 10) and a tall one (10 by 1920)', (b) => { Object.assign(b.items['a']!, { naturalW: 1920, naturalH: 10, aspect: 10 / 1920 }); Object.assign(b.items['a2']!, { naturalW: 10, naturalH: 1920, aspect: 192 }); }],
+    ['a name pasted with embedding marks, a tab and isolates', (b) => { b.name = '\u202Aboard\u202C\tname \u2068\u05D0\u2069'; }],
+    ['a section name with right-to-left embedding', (b) => { (b.sections as { name: string }[])[0]!.name = '\u202B\u05E9\u05DC\u05D5\u05DD\u202C'; }],
+    ['a tag with an isolate and a C1 control', (b) => { b.items['t']!['tags'] = ['\u2068warm\u2069', 'a\u0085b']; }],
+    ['a pasted link that wrapped a line, and one with a tab', (b) => { b.items['l']!['url'] = 'https://example.org/a\nb'; b.items['l2']!['url'] = 'https://exa\tmple.org/'; }],
+    ['control characters in a note, a caption and a canvas text', (b, c) => { b.items['t']!['text'] = 'a\u0000b\u001b[31m'; b.items['a']!['caption'] = 'x\u0007'; c.nodes['tx']!['text'] = '\u001b'; }],
+  ])('accepts what ArtCraft can store: %s', async (_, change) => {
+    const [board, canvas] = fixture();
+    change(board, canvas);
+    const { content, description } = await written(board, canvas);
+    expect(parse(content, description).ok).toBe(true);
+  });
+
+  it('makes one-line fields plain when the board enters this computer, and keeps notes as they are', async () => {
+    const [board] = fixture();
+    board.name = '\u202Egnp.tac\tboard';
+    (board.sections as { name: string }[])[0]!.name = 'a\u2066b\u2069';
+    board.items['t']!['tags'] = ['\u202Ewarm'];
+    board.items['t']!['text'] = 'keep \u202E this';
+    board.items['l']!['title'] = 'two\nlines';
+    const { content, description } = await written(board, null);
+    const local = toLocalBoard(valid(parse(content, description)), { boardId: 'local', ownerId: 'u1', placeholderSrc: PLACEHOLDER, hosted: nothing });
+    expect(local.board.name).toBe('gnp.tac board');
+    expect(local.board.sections[0]!.name).toBe('ab');
+    expect(local.board.items['t']).toMatchObject({ tags: ['warm'], text: 'keep \u202E this' });
+    expect(local.board.items['l']).toMatchObject({ title: 'two lines' });
   });
 
   it('accepts a board with no canvas and no copy id', async () => {
