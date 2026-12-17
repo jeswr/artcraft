@@ -42,6 +42,13 @@ const TextNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
   const layout = textLayout(shownText, node.height, node.fontSize, overBudget);
   const textRef = useRef<Konva.Text | null>(null);
   const [hidden, setHidden] = useState(false);
+  // A resize sets Konva's own height to the drawn height scaled; when the
+  // bounded height is unchanged react-konva does not set it again, so do it
+  // here on every render (closing review at 7b9389a, finding 2).
+  useLayoutEffect(() => {
+    const shape = textRef.current;
+    if (shape && shape.height() !== layout.height) shape.height(layout.height);
+  });
   useLayoutEffect(() => {
     const laidOut = textRef.current?.textArr.length ?? 0;
     setHidden(layoutHidText(layout, laidOut, node.fontSize));

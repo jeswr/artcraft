@@ -109,8 +109,8 @@ export const useTransformer = (stageRef: React.RefObject<Konva.Stage | null>) =>
         node.scaleX(1);
         node.scaleY(1);
         node.width(newWidth);
-        // Konva's own height scales as drawn; the next render hands it the
-        // bounded layout height for the new size.
+        // Konva's own height scales as drawn; on the next render TextNode
+        // sets it to the bounded layout height for the new size.
         node.height(finite(node.height() * scaleY, node.height()));
 
         patches.push({
