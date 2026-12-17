@@ -77,6 +77,12 @@ export function describeListError(kind: PodAssetsErrorKind): { title: string; de
 export const SIGNED_OUT_TITLE = "Sign in to your pod again";
 export const SIGNED_OUT_DETAIL =
   "Your pod session has ended, so ArtCraft stopped reading your pod. Nothing opened your browser. Sign in again to see your pod here; ArtCraft first asks you to confirm in a separate dialog and reloads this window.";
+/**
+ * The same while the window is just not connected (a stored sign-in that could not be restored,
+ * as when the provider cannot be reached at launch), which the session does not call ended.
+ */
+export const NOT_CONNECTED_DETAIL =
+  "ArtCraft is not connected to your pod, so it is not reading your pod. Nothing opened your browser. Sign in to see your pod here; ArtCraft first asks you to confirm in a separate dialog and reloads this window.";
 
 /** "My pod" while no pod request can carry the person's credentials; the reason comes from the app. */
 export const STORAGE_UNKNOWN_TITLE = "Your pod can't be read as you";

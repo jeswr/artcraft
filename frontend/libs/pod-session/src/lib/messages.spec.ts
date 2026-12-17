@@ -29,6 +29,14 @@ describe('noticeFor', () => {
     }
   });
 
+  it('does not tell the person to try again where the app will refuse until it restarts (webview R9-3)', () => {
+    for (const kind of ['connect-declined-earlier', 'connect-limit'] as const) {
+      expect(ERROR_TEXT[kind]).not.toMatch(/try again/i);
+      expect(ERROR_TEXT[kind]).toMatch(/quit and reopen ArtCraft/i);
+    }
+    expect(ERROR_TEXT['connect-declined-earlier']).toMatch(/You declined/);
+  });
+
   it('stays quiet for steps the person is already looking at', () => {
     expect(noticeFor(null, { kind: 'disconnected' })).toBeNull();
     expect(noticeFor(null, { kind: 'disconnected', outcome: 'declined' })).toBeNull();

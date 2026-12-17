@@ -140,6 +140,25 @@ describe('the durable board journal', () => {
     expect(await journal.patch(row.webId, row.storageRoot, row.boardId, { attempts: 0 })).toBeUndefined();
     journal.close();
   });
+  it('reads writtenModifiedAt only as a whole number of milliseconds, and keeps a row written before the field (review finding 5)', async () => {
+    const indexedDB = new IDBFactory();
+    await seed(indexedDB, [
+      { ...row, boardId: 'before-the-field' },
+      { ...row, boardId: 'whole', writtenModifiedAt: 1_765_324_800_123 },
+      { ...row, boardId: 'fraction', writtenModifiedAt: 1.5 },
+      { ...row, boardId: 'text', writtenModifiedAt: '2026-12-10T00:00:00Z' },
+      { ...row, boardId: 'not-a-number', writtenModifiedAt: Number.NaN },
+    ]);
+    const journal = await openBoardJournal({ indexedDB });
+    const valid = await journal.list(row.webId, undefined);
+    expect(valid.map((r) => r.boardId).sort()).toEqual(['before-the-field', 'whole']);
+    expect(valid.find((r) => r.boardId === 'before-the-field')?.writtenModifiedAt).toBeUndefined();
+    expect(valid.find((r) => r.boardId === 'whole')?.writtenModifiedAt).toBe(1_765_324_800_123);
+    // A damaged row is set aside at its key, never replaced by a new copy.
+    expect(await journal.get(row.webId, row.storageRoot, 'fraction')).toBeUndefined();
+    expect(await journal.create({ ...row, boardId: 'text' })).toEqual({ blocked: 'damaged' });
+    journal.close();
+  });
 });
 
 async function seed(factory: IDBFactory, records: unknown[], oldMarkers?: string[][]): Promise<void> {

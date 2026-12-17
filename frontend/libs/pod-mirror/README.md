@@ -165,6 +165,13 @@ progress counter `walked` is where the walk has been, by position, and survives 
 catch-up passes and restarts. An item the pod check queued to be copied again no longer belongs to
 the run.
 
+An item newer than the connect baseline that the walk meets before the live walk does is queued as
+live work (pause and cancel of the run never hold or drop it), but the run remembers it
+(`ImportRun.live`) and counts it: the status's saved / waiting / not saved / not copied cover the
+import items plus these, and the run is not `done` while any of them is still `pending`. `queued`
+says how many items this run queued at all; a finished run with `queued: 0` found every item
+already in the copy, and Settings says nothing needed copying rather than "Saved 0" (webview R9-2).
+
 If another window upgrades the journal's database, this window's connection is closed and the
 mirror pauses as `journal-closed` (reload needed): nothing is copied or removed without a record.
 
@@ -245,16 +252,46 @@ sibling, stable names, conditional updates). The local board library is the sour
   others carry a status (`pending`, `failed`, `not-queued`, `not-copied` with a reason). Every string
   is checked with `containsHostedMediaUrl`: one hosted media or service address refuses the whole board, and
   the board line says so. `hasPart` is the saved members.
+- **One partition for the copy and the line (D4).** `partitionBoardMedia` sorts the grid items and
+  canvas image and video nodes (`boardGridEntries`, `canvasEntries`); the copier writes its
+  references and the board line counts its plan, one picture once however often it is placed on
+  the grid and canvas. Its `members` are the written `hasPart`. The line passes the storage root
+  from `BoardMirror.summary()`, so a saved address outside the pod is counted as the copy writes it.
+- **View-only state (webview round 10, R10-3).** The canvas's `canvasSize` is the stage's measured
+  size, which the moodboard never applies when it opens a board and which differs between Grid view
+  (not measured) and Canvas view. It is written with the board but left out of the copier's hash and
+  of the restore's "exactly the pod copy" check (`VIEW_ONLY_CANVAS_KEYS`), and the app's board source
+  does not report a change of it, so opening or resizing never rewrites a pod copy; the next real edit
+  writes the size of the moment. The hash's change means each board with a canvas is written once more
+  after this build first runs (the content is the same).
 - **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
   retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
-  says the library is exposed. A conflicting update is not overwritten unless the pod holds the
-  board's confirmed or in-flight JSON and its description has the matching board name and members.
+  says the library is exposed or cannot confirm it is private. The copier's own privacy pause
+  (`summary().recheckable`) is lifted by the person's `retry`; one that could not be answered
+  (`exposure-unknown`, often a pod outage) is also asked again by itself with back-off, and when the
+  network comes back. Each re-check is the store's own check on the next write, so nothing is written
+  until the library is confirmed private; an `exposed` answer waits for the person. Until a re-check's
+  write gets an answer the pause is still reported, and a write that cannot reach the pod returns to
+  it with the next back-off step (webview round 11, R11-1), so the line keeps its Retry and never
+  falls back to "waiting to be saved" while the pod is down. A conflicting update is not overwritten unless the pod holds the
+  board's confirmed or in-flight JSON, its description has the matching board name and members, and
+  either the description's validator is the last confirmed one or the description holds every other
+  field ArtCraft writes as it wrote them (`dateCreated`, `dateModified`, `schemaVersion`). Recovery
+  adopts a pod copy by the same rule; anything else is a conflict. The store does not report
+  statements outside its model, so after a lost answer (the validator has changed anyway) a change
+  made only to such statements cannot be seen, and the store's next put drops them.
   "Replace pod copy" authorizes a write against the two validators seen in the conflict. If either
   changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
-  progress within ten debounce intervals is left to that writer.
+  progress within ten debounce intervals is left to that writer. One known case asks the person
+  once: a put that a build before this rule sent (it wrote `dateModified` at put time, later than
+  the journal's mark) and whose answer was lost when that build stopped. The new build does not
+  recognise that copy as its own (the validator changed, and `dateModified` is not the mark), so the
+  board shows "The pod copy may have changed" and waits for "Replace pod copy". Nothing is lost,
+  and it can happen at most once per board, for a put in flight at the upgrade; adopting it
+  silently would also adopt a foreign change made in the same window, so it is left this way.
 - **Deletes (D2).** Before a stamped board leaves the local library, ArtCraft records a durable
   marker for its owner and board ID when the board journal exists. It queues that owner's recorded
   copies across WebIDs and storage roots, even while signed out. The marker also blocks a racing first copy. Unstamped
@@ -267,5 +304,110 @@ sibling, stable names, conditional updates). The local board library is the sour
   deletion. The copier checks the last known validators when deleting. For a conflict, the person
   can delete the changed copy or keep it on that pod. Keeping it removes only that copy's pending
   delete. Confirmed deletes and replacements survive a temporary failure and a copier restart.
-- **No read-back (D3).** Nothing opens boards from the pod yet, and the UI does not suggest that the
-  pod copy restores a board.
+- **Copy id in the JSON.** `buildPodBoardContent` writes the board's copy id (`copyId`, right after
+  `schemaVersion`). A copy written before this carries none; the next write that has another reason
+  to happen adds it with one conditional put. A copy id read from the pod is trusted only when the
+  store, asked for that id, returns the same document (its key is derived from the id), so a forged
+  or copied id cannot pair a board with another document.
+- **A lost board journal (webview round 10, R10-4).** The copier records each board's copy id on
+  the local board (`BoardSnapshot.podCopyId`, through `BoardSource.recordCopyId`) when it first
+  copies it, on the next pass for a board copied before boards carried it, and the restore sets it
+  on the board it brings back. Recording it is not an edit: the board is not marked changed, for
+  the copier or the hosted sync, and the id never enters the pod JSON or the hosted document. A board
+  with no journal row on this pod that records a copy id is paired with that copy, under the copy
+  lock, only when the store proves it is this board's (`get(copyId)` answers a document whose JSON
+  carries that copy id, the restore's proof). Like a restore, the pairing never claims authorship
+  (no `writtenJsonHash`): if the board projects to exactly the pod's JSON it reads as saved with no
+  request; otherwise the board shows the conflict and "Replace pod copy" writes over the same
+  document, conditionally on the validators read. A copy id the store does not know is written
+  under the same id; one another row here holds, or a document whose JSON names another id, gets a
+  new copy. An unreadable or unreachable answer waits; a second document is never made on a guess.
+  "Boards on my pod" answers "already here" for a copy that a library board records, before the
+  copier has paired it again. Left as before: a board whose journal row was lost before this build first ran with
+  it (the start-up walk records the copy id of every board with a row) cannot be matched (nothing
+  local proves which copy is its own), so it gets a new document and its old copy stays on the pod, listed
+  under "Bring back". Bringing that one back adds a second local board.
+
+### Boards on my pod (restore)
+
+"Boards on my pod" on the mood board page lists the account's boards on the pod
+(`listPodBoards`, at most 200, newest first, with counts of items that are not boards, still being
+saved, or unreadable) and brings one back (`restorePodBoard`). The app opens the store read only:
+every request goes through the session's background fetch for the gallery (never the system
+browser), the store's exposure probe answers "unknown", and a pod without a library gets none
+created.
+
+- **Checks, all or nothing.** `parsePodBoardContent` requires the exact keys ArtCraft writes, ids of
+  1 to 128 letters, digits, `-` or `_`, colours as `#` hex (3, 4, 6 or 8 digits), http(s) addresses
+  without credentials and without surrounding space, of at most 2,048 characters, finite numbers
+  in the range every shipped writer can have stored for each field (`RESTORE_NUMBERS`), complete
+  item and section order, a canvas tree without cycles and at most 64 parents deep, every string
+  (and each address as the URL parser reads it) free of hosted media addresses, and the caps in
+  `RESTORE_LIMITS`; then the description's name and members must agree with the JSON. Any failure
+  refuses the whole board and nothing is added.
+- **The writer and the reader agree (delta review at 60244d0, finding 1).** The reader accepts what
+  ArtCraft's own actions store, and where a view needs a bound the moodboard's action enforces the
+  same one, so a board the library holds can come back:
+
+  | Value                         | Reader accepts                    | Writer                                                         |
+  | ----------------------------- | --------------------------------- | -------------------------------------------------------------- |
+  | Canvas `x`, `y`, `rotation`   | any finite number                 | unbounded (drags, group scaling, ungroup adds rotations)       |
+  | Canvas `width`, `height`      | any finite number, either sign    | a resize past the opposite edge stores a negative size         |
+  | Text `fontSize`               | finite, 0 or more                 | scales with its group; a non-finite result keeps the old size  |
+  | Viewport `pan`                | any finite number                 | unbounded (pan, fit to content)                                |
+  | Viewport `zoom`               | 0.1 to 8                          | the zoom control clamps to the same                            |
+  | Item `aspect`                 | 1e-6 to 1e6                       | `mediaAspect` clamps to the same (`MAX_MEDIA_ASPECT`)          |
+  | `naturalW`, `naturalH`        | 0 to 1e9                          | clamped to the same where stored (`MAX_NATURAL_SIZE`)          |
+  | Canvas nesting                | at most 64 parents                | group and card actions refuse deeper (`MAX_CANVAS_NESTING`)    |
+  | Names, section names, tags    | any characters, 200 / 200 / 100   | made one plain line and capped (`oneLine`)                     |
+  | Link address                  | inner tab and line breaks allowed | a pasted address loses them; one with credentials is no link   |
+  | Notes, captions, descriptions | any characters, within the caps   | as typed                                                       |
+  | `createdAt`, `rating`, `zIndex`, `padding`, `canvasSize`, grid step | as before | as before                     |
+
+  Accepting any finite geometry does not let a board stall the canvas for long: a text note is
+  laid out from at most its first 2,000 characters and 100 lines, and the whole board's notes
+  share one layout budget (about two million characters times lines, `TEXT_LAYOUT_BOARD_BUDGET`
+  in the moodboard's `textLayout`). Ordinary notes are allotted first, so ordinary boards are
+  drawn in full; a note past the budget is drawn from its first 40 characters on one line. With a
+  counting stub in jsdom, the worst boards the reader accepts (950 notes of 2,000 characters, or
+  2,000 of 840) take about two seconds to lay out, against minutes before. The note itself is
+  always kept whole, and the canvas says when part of a note is not drawn.
+
+  A one-line field is made plain when it enters this computer's library (`plainLine`: controls
+  become spaces, bidirectional marks are removed), so a name read from the pod cannot reorder the
+  app's sentences; a board whose names held such marks is then rewritten once, and the restore
+  says so. The copier reads its own projection back with the same reader before writing: a board
+  the reader would refuse (an older credentialed link, a note or name over a cap, too many items, an
+  older canvas nested deeper than 64) is not written, and its line says it is not copied and stays
+  on this computer (`refused`, `unrestorable`). Nothing is lost locally.
+- **Paired with the same document.** Under the copier's lock (`withCopyLock`), the document is read
+  again at the same version and the journal row for its description is created or updated with that
+  copy id and the validators read at restore, before the board enters the library. The restore never
+  claims authorship: the written hash is recorded only when the board projects to exactly the pod's
+  JSON, name and members, so a restore followed by a copier pass makes no request; otherwise the copier
+  rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
+  that already conflicted keeps its old validators, so the first later 412 asks the person. A board
+  already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
+  the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
+  component keeps the result and, when the dialog has closed, shows it beside the button with
+  "Open board" (or in the next view, when the page itself has gone).
+- **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
+  text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
+  Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when
+  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and as a
+  grey placeholder otherwise. Pod bytes are not fetched for a restored board.
+- **What does not come back.** Pictures and videos never saved to the pod (only their places), any
+  picture not in the hosted library on this computer (a placeholder that stays on the pod), the
+  hosted copy of the board, and anything outside what ArtCraft writes.
+- **Not uploaded to the hosted library.** A restored board is inserted marked `origin: "pod"` and
+  lives on this computer and the pod only: the moodboard's hosted sync never saves, creates, deletes
+  or hydrates it, and the hosted save control is not shown for it, so nothing read from the pod
+  reaches hosted code except through `HostedRelay.import`. This is a policy call (reversible): a
+  later "add to my ArtCraft account" would be an explicit action. The desktop app passes no hosted
+  persistence adapter today; the rule guards hosts that do.
+- **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
+  a member and a status reference as written, so the pod's members and media references do not change;
+  the hosted document serialiser strips `podRef`, reading a hosted document drops any `podRef` it
+  holds (one there was not written by ArtCraft), and a hosted hydration carries this computer's own
+  across from the local board.

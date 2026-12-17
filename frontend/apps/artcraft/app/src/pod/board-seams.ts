@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { BoardSource } from "@storyteller/pod-mirror";
+import type { BoardSource, LocalBoardParts } from "@storyteller/pod-mirror";
 import type { BoardDeleteGuardResult } from "@storyteller/ui-moodboard";
 
 /**
@@ -11,6 +11,15 @@ export interface MoodboardSeam {
   source: BoardSource;
   /** Assigns an unowned board to an account (D1). */
   assign(boardId: string, ownerId: string): void;
+  /** Adds a board brought back from the pod, with its canvas; false when it was not added. */
+  restore?(parts: LocalBoardParts): boolean;
+  /** Shows a board of the library. */
+  open?(boardId: string): void;
+}
+
+/** The moodboard's seam, once the mood board page has loaded in this session. */
+export function moodboardSeamNow(): MoodboardSeam | null {
+  return seam;
 }
 
 let seam: MoodboardSeam | null = null;
@@ -30,6 +39,7 @@ export const lateBoardSource: BoardSource = {
   list: () => seam?.source.list() ?? [],
   get: (boardId) => seam?.source.get(boardId),
   canvasFor: (boardId) => seam?.source.canvasFor(boardId) ?? null,
+  recordCopyId: (boardId, copyId) => seam?.source.recordCopyId?.(boardId, copyId),
   subscribe(listener) {
     let inner = seam?.source.subscribe(listener);
     const onRegister = () => {

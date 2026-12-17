@@ -14,6 +14,9 @@ import type { AuthOptions, PodAuthPort } from './pod-session.js';
  * which origins those reads may reach. `options.authorizeSignIn` is asked before the code driver
  * does anything: it throws unless the person's own sign-in is in progress, so a background read
  * whose token refresh failed can never open the browser. Without it nothing authorises the browser.
+ * `options.signal` is the attempt's cancellation: the driver gets a signal that aborts when either
+ * pod-auth's or the attempt's does, so Cancel stops the wait for the browser at once and the
+ * driver stops listening for the callback (a late callback then reaches nothing).
  */
 export function createDefaultAuth(
   config: PodSessionConfig,
@@ -33,9 +36,10 @@ export function createDefaultAuth(
     : host;
   const driver = createDesktopCodeDriver({ host: confirmed, redirectUri: config.redirectUri });
   const authorize = options.authorizeSignIn ?? refuseSignIn;
-  const getCode: typeof driver = async (...args) => {
+  const attempt = options.signal;
+  const getCode: typeof driver = async (url, signal) => {
     authorize();
-    return driver(...args);
+    return driver(url, attempt ? eitherAborts(signal, attempt) : signal);
   };
   return createPodAuth({
     ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -47,4 +51,24 @@ export function createDefaultAuth(
       getCode,
     },
   });
+}
+
+/**
+ * A signal that aborts when either input does, with that input's reason. Built by hand rather
+ * than with `AbortSignal.any` so it does not depend on the webview having it.
+ */
+function eitherAborts(first: AbortSignal, second: AbortSignal): AbortSignal {
+  if (first.aborted) return first;
+  if (second.aborted) return second;
+  const combined = new AbortController();
+  const onFirst = () => finish(first);
+  const onSecond = () => finish(second);
+  const finish = (source: AbortSignal) => {
+    first.removeEventListener('abort', onFirst);
+    second.removeEventListener('abort', onSecond);
+    combined.abort(source.reason);
+  };
+  first.addEventListener('abort', onFirst, { once: true });
+  second.addEventListener('abort', onSecond, { once: true });
+  return combined.signal;
 }

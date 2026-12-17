@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@storyteller/pod-mirror';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardDeleteConflicts, BoardPodState, describeBoardCopy, describeBoardPodState } from './BoardPodState.js';
-import { planBoardPodCopy } from '@storyteller/pod-mirror';
+import { partitionBoardMedia, planBoardPodCopy } from '@storyteller/pod-mirror';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
@@ -288,7 +288,22 @@ describe('BoardPodState with the board copier', () => {
     const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
     expect(text).toMatch(/This board is copied to your pod/);
     expect(text).not.toMatch(/not copied to your pod yet/);
-    expect(text).toMatch(/cannot open boards from your pod/);
+    expect(text).toMatch(/Boards on my pod can bring back its layout, text, links and colours/);
+    // Review finding 7: an ordinary delete also deletes the pod copy, so the promise names its case.
+    expect(text).toMatch(/If this computer loses the board/);
+    expect(text).toMatch(/Deleting the board in ArtCraft also deletes this pod copy/);
+  });
+
+  it('promises a bring-back only while the pod copy is saved', () => {
+    const states: BoardCopyState[] = [
+      { kind: 'saving' },
+      { kind: 'waiting', attempts: 0 },
+      { kind: 'failed', reason: 'conflict' },
+      { kind: 'refused', reason: 'hosted-url' },
+      { kind: 'refused', reason: 'unrestorable' },
+      { kind: 'not-owned', owner: 'none' },
+    ];
+    for (const state of states) expect(describeBoardCopy(state, null).sentence).not.toMatch(/bring back/);
   });
 
   it('shows the board line for a board without pictures, with the copier', () => {
@@ -334,6 +349,24 @@ describe('BoardPodState with the board copier', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it.each([
+    ['a conflict', { kind: 'failed', reason: 'conflict' }],
+    ['another failure', { kind: 'failed', reason: 'forbidden' }],
+    ['a new pass of the copier', { kind: 'saving' }],
+  ] as const)('drops a record error once the board moves on to %s, so a later Retry does not show it', async (_, next) => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'store' });
+    const retry = vi.fn().mockRejectedValueOnce(new Error('journal closed'));
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(screen.getByRole('alert').textContent).toBe('ArtCraft could not update the local record. Try again.');
+    act(() => boards.set(next));
+    act(() => boards.set({ kind: 'failed', reason: 'store' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('announces a stale Replace and clears the message on the next choice', async () => {
     const fake = fakeView({});
     const retry = vi.fn().mockResolvedValueOnce('conflict-changed').mockResolvedValue(undefined);
@@ -361,8 +394,101 @@ describe('BoardPodState with the board copier', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
     expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
     act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
-    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
+    // The finished check says what it found (review 4e7af3d finding 2).
+    expect(screen.getByRole('status').textContent).not.toContain('requested');
+    expect(screen.getByRole('status').textContent).toMatch(/differs.*Replace pod copy/);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['saved', { kind: 'saved' }, /saved this board to your pod/],
+    ['another failure', { kind: 'failed', reason: 'forbidden' }, /could not be saved to your pod \(your pod refused the write\)/],
+  ] as const)('announces a recheck that ends %s in a region mounted before it, and clears it when the board moves on', async (_, outcome, words) => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    const retry = vi.fn().mockImplementation(async () => {
+      boards.set({ kind: 'waiting', attempts: 0 });
+      return 'rechecking';
+    });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    const region = screen.getByRole('status');
+    expect(region.textContent).toBe('');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    act(() => boards.set({ kind: 'saving' }));
+    expect(screen.getByRole('status').textContent).toBe('ArtCraft requested another check of the pod copy.');
+    act(() => boards.set(outcome));
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region.textContent).toMatch(words);
+    act(() => boards.set({ kind: 'waiting', attempts: 0 }));
+    expect(region.textContent).toBe('');
+  });
+
+  it.each([['conflict', 'Replace pod copy'], ['store', 'Retry']] as const)(
+    'moves focus to the line when %s action goes away while it has focus (webview R9-4)',
+    async (reason, name) => {
+      const fake = fakeView({});
+      const boards = fakeBoards({ kind: 'failed', reason });
+      const retry = vi.fn().mockImplementation(async () => {
+        boards.set({ kind: 'waiting', attempts: 0 });
+        return 'rechecking';
+      });
+      fake.view.boards = { ...boards.view, retry };
+      render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+      const action = screen.getByRole('button', { name });
+      action.focus();
+      await act(async () => { fireEvent.click(action); });
+      expect(screen.queryByTestId('board-pod-action')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByTestId('board-pod-state'));
+    },
+  );
+
+  it('leaves focus where it is when the action goes away without having it', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = boards.view;
+    render(
+      <>
+        <input aria-label="elsewhere" />
+        <PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>
+      </>,
+    );
+    const elsewhere = screen.getByRole('textbox', { name: 'elsewhere' });
+    elsewhere.focus();
+    act(() => boards.set({ kind: 'saving' }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('keeps focus on the action when it only changes from Replace to Retry', () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = boards.view;
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    screen.getByRole('button', { name: 'Replace pod copy' }).focus();
+    act(() => boards.set({ kind: 'failed', reason: 'store' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' }));
+  });
+
+  it.each([
+    ['saved', { kind: 'saved' }],
+    ['a conflict', { kind: 'failed', reason: 'conflict' }],
+    ['refused', { kind: 'refused', reason: 'hosted-url' }],
+  ] as const)('does not say the pod was checked when a recheck settles %s, which the copier can reach without a pod request (review finding 3)', async (_, outcome) => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    // As in the two-window case: the copier settles at once from its record, reading nothing from the pod.
+    const retry = vi.fn().mockImplementation(async () => {
+      boards.set({ kind: 'waiting', attempts: 0 });
+      return 'rechecking';
+    });
+    fake.view.boards = { ...boards.view, retry };
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" /></PodMirrorViewProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' })); });
+    act(() => boards.set(outcome as BoardCopyState));
+    const text = screen.getByRole('status').textContent ?? '';
+    expect(text).not.toBe('');
+    expect(text).not.toMatch(/checked/i);
   });
 
   it('explains and offers deletion of the specific changed copy after the local board is gone', () => {
@@ -412,9 +538,34 @@ describe('BoardPodState with the board copier', () => {
   it('gives the reason for a refused board and a pause, never success (D5)', () => {
     expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null)).toMatchObject({ problem: true, saved: false });
     expect(describeBoardCopy({ kind: 'refused', reason: 'hosted-url' }, null).sentence).toMatch(/ArtCraft media address/);
+    // Delta review finding 1: a copy the restore would refuse is not written and the line says why.
+    expect(describeBoardCopy({ kind: 'refused', reason: 'unrestorable' }, null)).toMatchObject({ problem: true, saved: false, action: null });
+    expect(describeBoardCopy({ kind: 'refused', reason: 'unrestorable' }, null).sentence).toMatch(/not copied to your pod\. It stays on this computer/);
     const paused = describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'offline');
     expect(paused.sentence).toMatch(/paused: waiting for a connection/);
     expect(paused.saved).toBe(false);
+  });
+
+  it('offers Retry for the copier\'s own privacy pause, not for a pause it only follows (webview round 10, R10-5)', async () => {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'waiting', attempts: 0 });
+    let summary = { version: 0, paused: 'exposure-unknown' as PauseReason, recheckable: true, pendingDeletes: 0, deleteConflicts: [] };
+    fake.view.boards = { ...boards.view, summary: () => summary };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={ITEMS} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const text = screen.getByRole('tooltip').textContent ?? '';
+    expect(text).toMatch(/could not confirm that your pod library is private\. Nothing is saved until it can\./);
+    expect(text).toMatch(/checks again by itself/);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(boards.retried).toEqual(['b1']);
+    // The asset mirror's pause: Settings has its Check again; the line has no action of its own.
+    summary = { ...summary, recheckable: false };
+    act(() => boards.set({ kind: 'waiting', attempts: 0 }));
+    expect(screen.queryByTestId('board-pod-action')).toBeNull();
+    expect(screen.getByRole('tooltip').textContent).toMatch(/is private\./);
   });
 });
 
@@ -474,3 +625,116 @@ function fakeView(states: Record<string, ItemState>) {
     set: (token: string, state: ItemState) => { states[token] = state; for (const l of listeners) l(); },
   };
 }
+
+describe('BoardPodState over the grid and the canvas (D4)', () => {
+  const saved = (n: string, root = 'https://pod.example/'): ItemState => ({ kind: 'saved', descriptionUrl: `${root}lib/2026/12/${n}`, thumbnail: 'none' });
+  const node = (id: string, kind: string, mediaId?: string | null) => ({ id, kind, mediaId, x: 0, y: 0 });
+  const GRID = [{ id: 'a', kind: 'image', mediaId: 'm_1' }, { id: 't', kind: 'text' }];
+
+  it('counts canvas pictures and videos too, a picture on both the grid and the canvas once', () => {
+    const fake = fakeView({ m_1: saved('a'), m_3: { kind: 'pending', attempts: 0 } });
+    const canvas = { nodes: { n1: node('n1', 'image', 'm_1'), n2: node('n2', 'video', 'm_3'), n3: node('n3', 'text') } };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'Pictures and videos on pod: 1/2' });
+    expect(button.textContent).toBe('Pictures and videos on pod: 1/2');
+    const text = screen.getByTestId('board-pod-state-explanation').textContent ?? '';
+    expect(text).toMatch(/1 of 2 pictures and videos on this board's grid and canvas is saved to your pod/);
+    expect(text).toMatch(/placed more than once counts once/);
+    expect(text).toMatch(/1 waiting to be saved/);
+    // The explanation no longer says it counts the grid only.
+    expect(text).not.toMatch(/board's grid (is|are)|in this board's grid/);
+  });
+
+  it('shows the line for a board whose only pictures are on the canvas, also when copying is not running', () => {
+    const fake = fakeView({ m_9: saved('z') });
+    const canvas = { nodes: { n1: node('n1', 'image', 'm_9') } };
+    const { unmount } = render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 't', kind: 'text' }]} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('button').textContent).toBe('Pictures and videos on pod: 1/1');
+    unmount();
+    fake.view.unavailable = true;
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={[{ id: 't', kind: 'text' }]} canvas={canvas} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.getByRole('button').textContent).toBe('Pod copying not running');
+  });
+
+  it('follows canvas nodes being added, removed or uploaded, and their mirror state', () => {
+    const fake = fakeView({ m_1: saved('a') });
+    const tree = (canvas: { nodes: Record<string, ReturnType<typeof node>> } | null) => (
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={canvas} />
+      </PodMirrorViewProvider>
+    );
+    const shown = () => screen.getByTestId('board-pod-state').textContent;
+    const { rerender } = render(tree(null));
+    expect(shown()).toBe('Pictures and videos on pod: 1/1');
+    rerender(tree({ nodes: { n1: node('n1', 'image', null) } }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/2');
+    expect(screen.getByTestId('board-pod-state-explanation').textContent).toMatch(/1 not uploaded to ArtCraft yet/);
+    rerender(tree({ nodes: { n1: node('n1', 'image', 'm_2') } }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/2');
+    act(() => fake.set('m_2', saved('b')));
+    expect(shown()).toBe('Pictures and videos on pod: 2/2');
+    rerender(tree({ nodes: {} }));
+    expect(shown()).toBe('Pictures and videos on pod: 1/1');
+  });
+
+  it("counts a saved address outside the copier's pod as the copy writes it, not as saved", () => {
+    const fake = fakeView({ m_1: saved('a'), m_far: saved('f', 'https://other.example/') });
+    const boards = fakeBoards({ kind: 'saved' });
+    fake.view.boards = { ...boards.view, summary: () => ({ version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [], storageRoot: 'https://pod.example/' }) };
+    render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n1: node('n1', 'image', 'm_far') } }} boardId="b1" />
+      </PodMirrorViewProvider>,
+    );
+    const button = screen.getByTestId('board-pod-state');
+    expect(button.textContent).toMatch(/pictures and videos 1\/2$/);
+    expect(button.querySelector('.lucide-cloud-check')).toBeNull();
+    expect(screen.getByTestId('board-pod-state-explanation').textContent).toMatch(/1 with a damaged record on this computer/);
+  });
+
+  it('stays out of live regions when canvas counts change', () => {
+    const fake = fakeView({ m_1: { kind: 'pending', attempts: 0 } });
+    const { rerender } = render(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n1: node('n1', 'image', 'm_1') } }} />
+      </PodMirrorViewProvider>,
+    );
+    rerender(
+      <PodMirrorViewProvider view={fake.view}>
+        <BoardPodState items={GRID} canvas={{ nodes: { n2: node('n2', 'video', 'm_2') } }} />
+      </PodMirrorViewProvider>,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[aria-live]')).toBeNull();
+  });
+});
+
+describe('a board brought back from the pod', () => {
+  it('says how many of its pictures came from the pod copy without a picture on this computer', () => {
+    const asset = 'https://pod.example/alice/creative-assets/2026/12/a#it';
+    const { plan } = partitionBoardMedia({
+      grid: [
+        { id: 'p', kind: 'image', mediaId: null, podRef: { asset } },
+        { id: 's', kind: 'image', mediaId: null, podRef: { status: 'pending' } },
+        { id: 'm', kind: 'image', mediaId: null },
+      ],
+      nodes: [],
+    }, () => undefined, 'https://pod.example/alice/');
+    const { label } = describeBoardPodState(plan);
+    expect(label).toMatch(/^1 of 3 /);
+    expect(label).toMatch(/2 came from the pod copy without a picture on this computer/);
+    expect(label).toMatch(/1 not uploaded to ArtCraft yet/);
+  });
+});

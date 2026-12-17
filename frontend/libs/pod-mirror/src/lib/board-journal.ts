@@ -35,10 +35,15 @@ export interface BoardRecord {
   writtenJsonHash?: string;
   /** JSON sent by an in-flight put whose answer may never arrive. */
   writingJsonHash?: string;
+  /** The `dateModified` (ms) of the last confirmed write, to recognise its description on the pod. */
+  writtenModifiedAt?: number;
   boardName?: string;
   /** When the board was first copied (ms): the pod copy's `dateCreated`. */
   firstCopiedAt: number;
-  /** Set (ms) before a write or delete starts and cleared when it ends: a set mark means recover first. */
+  /**
+   * Set (ms) before a write or delete starts and cleared when it ends: a set mark means recover first.
+   * A write sends it as the copy's `dateModified`.
+   */
   writing?: number;
   attempts: number;
   lastError?: string;
@@ -161,7 +166,7 @@ function readRecord(value: unknown): BoardRecord | undefined {
   if (typeof r.attempts !== 'number' || !Number.isFinite(r.attempts)) return undefined;
 
   if (r.confirmed !== undefined && r.confirmed !== (r.state === 'active' ? 'replace' : 'delete')) return undefined;
-  const times = [r.writing, r.deleteRequestedAt, r.nextAttemptAt];
+  const times = [r.writing, r.writtenModifiedAt, r.deleteRequestedAt, r.nextAttemptAt];
   if (!times.every((n) => n === undefined || Number.isSafeInteger(n))) return undefined;
   const strings = [r.boardName, r.descriptionUrl, r.contentUrl, r.lastError];
   if (!strings.every((s) => s === undefined || typeof s === 'string')) return undefined;

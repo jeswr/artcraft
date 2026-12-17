@@ -98,6 +98,23 @@ describe("the host that offers the pod library to the gallery", () => {
     expect(pod.signInAgain).toHaveBeenCalledTimes(1);
   });
 
+  // Webview round 11, R11-2: at launch with the provider unreachable the session reports only
+  // "disconnected" (as when nothing was stored); that must not be called an ended session.
+  it("calls the session ended only when it ended, not when the window is just not connected", async () => {
+    let signedOut = null as ReturnType<typeof usePodGallerySignedOut>;
+    function SignedOutProbe() {
+      signedOut = usePodGallerySignedOut();
+      return null;
+    }
+    const pod = fakePodSession({ kind: "disconnected" }, { canSignInAgain: () => true });
+    render(<PodGalleryHost session={pod.session}><SignedOutProbe /></PodGalleryHost>);
+    expect(signedOut).not.toBeNull();
+    expect(signedOut!.ended).toBe(false);
+    expect(signedOut!.problem).toBeNull();
+    pod.set({ kind: "error", error: "session-ended" });
+    expect(signedOut!.ended).toBe(true);
+  });
+
   it("keeps My pod while the app asks and after its answer, and says what the answer was", async () => {
     let signedOut: ReturnType<typeof usePodGallerySignedOut> = null;
     function SignedOutProbe() {

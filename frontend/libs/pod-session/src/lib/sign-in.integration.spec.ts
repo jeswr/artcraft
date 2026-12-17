@@ -294,6 +294,90 @@ describe('approve, rebuild, resume, with a profile on another origin than the pr
   });
 });
 
+// Webview round 11, R11-3: pod-auth authorises the browser before the provider confirmation is
+// shown, so the cancelled answer must follow the opener itself, not that authorisation.
+describe('cancel at the provider confirmation, with real pod-auth and desktop-auth', () => {
+  it('does not say a browser was opened when the person cancelled before it was', async () => {
+    const { op } = world();
+    const opened: string[] = [];
+    const host = {
+      async onOpenUrl() {
+        return () => undefined;
+      },
+      async openUrl(url: string) {
+        opened.push(url);
+      },
+    };
+    const session = createPodSession({
+      config,
+      createAuth: (options) => createDefaultAuth(config, host, options),
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin }),
+      marker: memoryMarker(),
+      pending: memoryPending({ hint: { kind: 'issuer', issuer: op.issuer } }),
+      selfTest: async () => ({ ok: true }),
+    });
+    await session.start();
+    const started = session.beginSignIn();
+    await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
+    session.cancel();
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    await started;
+    expect(opened).toEqual([]);
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+  });
+});
+
+describe('cancel while the browser is open, with real pod-auth and desktop-auth', () => {
+  it('stops waiting at once, stops listening for the callback, and a late callback connects nothing', async () => {
+    const { op } = world();
+    let listener: ((urls: string[]) => void) | null = null;
+    let stale: ((urls: string[]) => void) | null = null;
+    let held: string | null = null;
+    // The provider answers, but the "operating system" holds the callback until after the cancel.
+    const host = {
+      async onOpenUrl(handler: (urls: string[]) => void) {
+        listener = handler;
+        stale = handler;
+        return () => {
+          listener = null;
+        };
+      },
+      async openUrl(url: string) {
+        held = await op.getCode(new URL(url), new AbortController().signal);
+      },
+    };
+    const session = createPodSession({
+      config,
+      createAuth: (options) => createDefaultAuth(config, host, options),
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin }),
+      marker: memoryMarker(),
+      pending: memoryPending({ hint: { kind: 'issuer', issuer: op.issuer } }),
+      selfTest: async () => ({ ok: true }),
+    });
+    await session.start();
+    const started = session.beginSignIn();
+    await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
+    session.openBrowser();
+    await vi.waitFor(() => expect(held).not.toBeNull());
+    expect(listener).not.toBeNull();
+    expect(session.getState().kind).toBe('signing-in');
+
+    session.cancel();
+    // The browser was opened at the provider, so the cancelled answer says so (delta review 7).
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled', browserOpened: true });
+    await started;
+    // desktop-auth stopped listening: the operating system's callback now reaches nothing.
+    expect(listener).toBeNull();
+    // Even delivered to the listener the session had, it is dropped.
+    (stale as ((urls: string[]) => void) | null)?.([held!]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled', browserOpened: true });
+    expect(session.getFetch()).toBeNull();
+  });
+});
+
 // Last: this block leaves pod-auth's IndexedDB connections open on purpose.
 describe('the wipe against the databases pod-auth really creates', () => {
   it('finds them by their real names, and reports a delete behind an open connection as deferred', async () => {

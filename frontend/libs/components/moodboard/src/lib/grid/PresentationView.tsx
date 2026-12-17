@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardItem } from "../boards/boardTypes";
+import { shownAddress } from "../boards/linkMeta";
 import { useResolvedKeybinds } from "@storyteller/keybinds";
 
 interface Props {
@@ -116,6 +117,19 @@ const Stage = ({ item }: { item: BoardItem }) => {
         </p>
       );
     case "link":
+      if (item.inert) {
+        // Brought back from the pod: text only. Nothing is opened or loaded.
+        return (
+          <div className="flex max-w-2xl flex-col items-center gap-2 text-center">
+            <span className="text-xl font-medium text-white">
+              {item.title || shownAddress(item.url)}
+            </span>
+            <span className="break-all text-sm text-white/70">
+              {shownAddress(item.url)}
+            </span>
+          </div>
+        );
+      }
       return (
         <a
           href={item.url}

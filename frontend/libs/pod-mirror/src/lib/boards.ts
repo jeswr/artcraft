@@ -1,5 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import { documentUrl, FRAGMENTS } from '@jeswr/solid-creative-assets';
+import type { PodMediaRef } from './board-content.js';
+import { readPodMediaRef } from './board-pod-ref.js';
 import type { ItemState } from './types.js';
 
 /**
@@ -18,6 +20,11 @@ export interface BoardItemRef {
   kind: string;
   /** The hosted media token of an image or video item; absent or null for a local-only item. */
   mediaId?: string | null;
+  /**
+   * The pod reference a board restored from the pod keeps for this picture or video (design
+   * phase 3, restore). Read with `readPodMediaRef`; anything else is ignored.
+   */
+  podRef?: unknown;
 }
 
 /** Why a board item is not (and, as things stand, will not be) referenced by the pod copy. */
@@ -58,9 +65,24 @@ export interface BoardPodPlan {
    */
   notQueued: string[];
   notCopied: { id: string; reason: BoardItemNotCopied }[];
-  /** How many image and video items the board holds. */
+  /**
+   * Restored items that were never on the pod (`podRef` is a status) and have no hosted token: their
+   * status is written back verbatim, so a restore followed by a copy changes nothing on the pod.
+   */
+  carried: { id: string; ref: Exclude<PodMediaRef, { asset: string }> }[];
+  /**
+   * Restored placeholders: item ids with no hosted token whose `podRef` names a pod asset. Also in
+   * `members` and `mediaSaved` (rule 1 of the restore design: a reference read from the pod is
+   * never downgraded, whatever the mirror says, with or without a token).
+   */
+  fromPod: string[];
+  /**
+   * How many image and video items the board holds. `planBoardPodCopy` counts every item it is
+   * given (an item placed twice counts twice); `partitionBoardMedia`, which the board line and the
+   * copier use, counts each distinct picture or video once over the grid and the canvas.
+   */
   mediaTotal: number;
-  /** How many of those are saved to the pod (an item placed twice counts twice). */
+  /** How many of those are saved to the pod, counted the same way as `mediaTotal`. */
   mediaSaved: number;
 }
 
@@ -87,8 +109,15 @@ export function planBoardPodCopy(
   items: Iterable<BoardItemRef>,
   stateOf: (token: string) => ItemState | undefined,
 ): BoardPodPlan {
-  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], mediaTotal: 0, mediaSaved: 0 };
+  const plan: BoardPodPlan = { members: [], pending: [], failed: [], notQueued: [], notCopied: [], carried: [], fromPod: [], mediaTotal: 0, mediaSaved: 0 };
   const seen = new Set<string>();
+  const member = (iri: string) => {
+    plan.mediaSaved++;
+    if (!seen.has(iri)) {
+      seen.add(iri);
+      plan.members.push(iri);
+    }
+  };
   for (const item of items) {
     if (!MEDIA_KINDS.has(item.kind)) {
       plan.notCopied.push({ id: item.id, reason: 'not-media' });
@@ -96,28 +125,32 @@ export function planBoardPodCopy(
     }
     plan.mediaTotal++;
     const token = typeof item.mediaId === 'string' && item.mediaId !== '' ? item.mediaId : undefined;
-    if (token === undefined) {
-      plan.notCopied.push({ id: item.id, reason: 'not-uploaded' });
+    const state = token === undefined ? undefined : stateOf(token);
+    // The mirror's own saved copy wins.
+    const savedIri = state?.kind === 'saved' ? savedAssetIri(state.descriptionUrl) : undefined;
+    if (savedIri !== undefined) {
+      member(savedIri);
       continue;
     }
-    const state = stateOf(token);
+    // Rule 1 (restore): a pod asset read back from the pod stays a member whatever the mirror says.
+    const podRef = readPodMediaRef(item.podRef);
+    if (podRef && 'asset' in podRef) {
+      member(podRef.asset);
+      if (token === undefined) plan.fromPod.push(item.id);
+      continue;
+    }
+    if (token === undefined) {
+      if (podRef) plan.carried.push({ id: item.id, ref: podRef });
+      else plan.notCopied.push({ id: item.id, reason: 'not-uploaded' });
+      continue;
+    }
     switch (state?.kind) {
       case undefined:
         plan.notQueued.push(item.id);
         break;
-      case 'saved': {
-        const iri = savedAssetIri(state.descriptionUrl);
-        if (iri === undefined) {
-          plan.notCopied.push({ id: item.id, reason: 'unusable-record' });
-          break;
-        }
-        plan.mediaSaved++;
-        if (!seen.has(iri)) {
-          seen.add(iri);
-          plan.members.push(iri);
-        }
+      case 'saved':
+        plan.notCopied.push({ id: item.id, reason: 'unusable-record' });
         break;
-      }
       case 'pending':
         plan.pending.push(item.id);
         break;

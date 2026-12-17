@@ -186,6 +186,15 @@ export interface ImportStatus {
   walked: number;
   /** The library's size when it was known cheaply at the start, else null. */
   total: number | null;
+  /**
+   * How many items this run queued for copying, its own and newer ones it handed to the live
+   * queue. 0 when every item it looked at was already in the copy to the pod (nothing needed copying).
+   */
+  queued: number;
+  /**
+   * The items import runs brought in (as before, over every run), plus the newer items this run
+   * queued as live work. The run is not `done` while any of them is `pending`.
+   */
   saved: number;
   skipped: number;
   failed: number;

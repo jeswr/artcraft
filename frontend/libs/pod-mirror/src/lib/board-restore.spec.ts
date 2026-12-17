@@ -1,0 +1,714 @@
+// AUTHORED-BY Claude Opus 5.5
+import type { ExposureCheck } from '@jeswr/pod-media-store';
+import { openProjectDocumentStore, type ProjectDocumentStore, type ProjectListItem } from '@jeswr/pod-media-store/documents';
+import { createTypeIndex } from '@jeswr/pod-type-index';
+import { createMemoryStorage } from '@jeswr/storage-client/memory';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openCreativeAssetStore } from './assets-store.js';
+import type { BoardSnapshot, CanvasSnapshot } from './board-content.js';
+import { type BoardJournal, createMemoryBoardJournal } from './board-journal.js';
+import { BoardMirror, type BoardSource } from './board-mirror.js';
+import type { LocalBoardParts } from './board-restore-content.js';
+import { type BoardRestoreDeps, listPodBoards, lookupHostedTwins, type PodBoardHandle, type PodBoardRow, restorePodBoard } from './board-restore.js';
+import type { JournalRecord } from './journal.js';
+import { createMemoryMirrorJournal } from './journal.js';
+import { fakeNetwork, fakeSession } from './testing.js';
+import type { HostedMediaFile, ItemState } from './types.js';
+
+const ROOT = 'https://pod.example/alice/';
+const WEB_ID = `${ROOT}profile/card#me`;
+const OWNER = 'user_alice';
+const DEBOUNCE = 2000;
+const PLACEHOLDER = 'data:image/svg+xml,placeholder';
+const DOC = (name: string) => `${ROOT}creative-assets/2026/12/${name}`;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-16T00:00:00Z'));
+});
+afterEach(() => vi.useRealTimers());
+
+describe('restore followed by a copier pass (the write-back hazard)', () => {
+  it('makes no pod request and leaves members, references and validators as they were', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a'), m_2: saved('b'), m_3: { kind: 'pending', attempts: 0 }, m_4: saved('c') });
+    a.boards.set('b1', boardWith());
+    a.canvases.set('b1', canvasWith());
+    await a.run();
+    const before = await onlyDocument(pod.docs);
+    expect(before.description.hasPart).toHaveLength(3);
+
+    const b = computer(pod, {});
+    const [row] = await listed(b);
+    const result = await restorePodBoard(b.deps(), row!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: false });
+    const puts = pod.puts();
+    await b.run();
+    expect(pod.puts()).toBe(puts);
+    const after = await onlyDocument(pod.docs);
+    expect(after.version).toEqual(before.version);
+    expect(after.description.hasPart).toEqual(before.description.hasPart);
+    expect(podRefs(after.content)).toEqual(podRefs(before.content));
+    expect(b.mirror!.stateOf(b.journal.rows()[0]!.boardId)).toEqual({ kind: 'saved' });
+
+    // A rename is one conditional put on the version read at restore, keeping every member.
+    const boardId = b.journal.rows()[0]!.boardId;
+    b.boards.set(boardId, { ...b.boards.get(boardId)!, name: 'Evening colours' });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts + 1);
+    expect(pod.lastPut()?.ifMatch).toEqual(before.version);
+    const renamed = await onlyDocument(pod.docs);
+    expect(renamed.description.name).toBe('Evening colours');
+    expect(renamed.description.hasPart).toEqual(before.description.hasPart);
+    expect(podRefs(renamed.content)).toEqual(podRefs(before.content));
+  });
+});
+
+describe('opening a restored board (webview round 10, R10-3)', () => {
+  it('makes no pod request when the board is opened in Grid view or Canvas view, until a real edit', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    a.canvases.set('b1', { ...canvasWith(), canvasSize: { width: 1440, height: 844 } });
+    await a.run();
+    const before = await onlyDocument(pod.docs);
+
+    const b = computer(pod, {});
+    const [row] = await listed(b);
+    const result = await restorePodBoard(b.deps(), row!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: false });
+    const boardId = b.journal.rows()[0]!.boardId;
+    await b.run();
+    const puts = pod.puts();
+    const restored = b.canvases.get(boardId)!;
+    // Grid view: the live canvas has the stage's default size, never measured.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 800, height: 600 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    // Canvas view: the stage measures this window.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 1280, height: 720 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts);
+    expect((await onlyDocument(pod.docs)).version).toEqual(before.version);
+    expect(b.mirror!.stateOf(boardId)).toEqual({ kind: 'saved' });
+    // A real edit writes, with the size of the moment.
+    b.boards.set(boardId, { ...b.boards.get(boardId)!, name: 'Evening colours' });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts + 1);
+    expect((await onlyDocument(pod.docs)).content).toMatchObject({ canvas: { canvasSize: { width: 1280, height: 720 } } });
+  });
+});
+
+describe('pairing (restore design 2.2)', () => {
+  it('on the same computer reuses the row’s board id and copy id', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    a.boards.delete('b1');
+    const [row] = await listed(a);
+    expect(row!.state).toBe('can-restore');
+    const result = await restorePodBoard(a.deps(), row!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', boardId: 'b1' });
+    expect(a.journal.rows()).toHaveLength(1);
+    expect(pod.gets()).not.toContain('string');
+  });
+
+  it('on a fresh journal uses the JSON’s copy id only after the store proves it', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith());
+    await a.run();
+    const copyId = a.journal.rows()[0]!.copyId;
+    const b = computer(pod, {});
+    const [row] = await listed(b);
+    const result = await restorePodBoard(b.deps(), row!.handle);
+    expect(result.ok).toBe(true);
+    expect(pod.gets()).toContain('string');
+    expect(b.journal.rows().map((r) => r.copyId)).toEqual([copyId]);
+    // Final review at a881cf5, finding 5: the board it adds records that copy id, so a later journal
+    // loss pairs it with the same document instead of minting a second one.
+    if (!result.ok) throw new Error('restore');
+    expect(b.boards.get(result.boardId!)?.podCopyId).toBe(copyId);
+  });
+
+  it('refuses a forged copy id (another document’s, or a random one) and one written before copy ids', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith({ name: 'First' }));
+    a.boards.set('b2', boardWith({ id: 'b2', name: 'Second' }));
+    await a.run();
+    const [first, second] = ['b1', 'b2'].map((id) => a.journal.rows().find((r) => r.boardId === id)!);
+    // The first document's JSON claims the second document's copy id.
+    await rewriteJson(pod.docs, first!.copyId, (json) => ({ ...json, copyId: second!.copyId }));
+    const b = computer(pod, {});
+    const target = (await listed(b)).find((r) => r.name === 'First')!;
+    expect(await restorePodBoard(b.deps(), target.handle)).toEqual({ ok: false, reason: 'invalid' });
+    await rewriteJson(pod.docs, first!.copyId, (json) => ({ ...json, copyId: 'random-copy-id-123' }));
+    expect(await restorePodBoard(b.deps(), (await listed(b)).find((r) => r.name === 'First')!.handle)).toEqual({ ok: false, reason: 'invalid' });
+    await rewriteJson(pod.docs, first!.copyId, ({ copyId: _, ...json }) => json);
+    expect(await restorePodBoard(b.deps(), (await listed(b)).find((r) => r.name === 'First')!.handle)).toEqual({ ok: false, reason: 'no-copy-id' });
+    expect(b.journal.rows()).toEqual([]);
+    expect(b.boards.size).toBe(0);
+    expect((await pod.docs.list()).ok && (await pod.docs.list())).toMatchObject({ value: { length: 2 } });
+  });
+});
+
+describe('a lost board journal with a board still here (webview round 10, R10-4)', () => {
+  it('the round-10 scenario: no second document, the old copy reads as already here, restoring it adds nothing', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('kept', boardWith({ id: 'kept', name: 'Untitled board', itemOrder: [], items: {} }));
+    a.boards.set('lost', boardWith({ id: 'lost', name: 'Lost board' }));
+    await a.run();
+    await a.mirror!.stop();
+    const keptCopy = a.journal.rows().find((r) => r.boardId === 'kept')!.copyId;
+    // The journal is lost, and so is one board; the other is still in the library.
+    a.journal = createMemoryBoardJournal();
+    a.boards.delete('lost');
+    const before = await listed(a);
+    const kept = before.find((r) => r.name === 'Untitled board')!;
+    // Before the copier has paired it again, bringing it back answers "already here".
+    expect(await restorePodBoard(a.deps(), kept.handle)).toMatchObject({ ok: true, outcome: 'here', boardId: 'kept' });
+    const lost = before.find((r) => r.name === 'Lost board')!;
+    expect(await restorePodBoard(a.deps(), lost.handle)).toMatchObject({ ok: true, outcome: 'restored' });
+    await a.run();
+    const docs = await pod.docs.list();
+    expect(docs.ok && docs.value.length).toBe(2);
+    expect(a.journal.rows().find((r) => r.boardId === 'kept')?.copyId).toBe(keptCopy);
+    // Once paired, the list says so.
+    const after = await listed(a);
+    expect(after.find((r) => r.name === 'Untitled board')).toMatchObject({ state: 'here', boardId: 'kept' });
+    // The restored board records the copy it is paired with.
+    const restoredId = a.journal.rows().find((r) => r.boardId !== 'kept')!.boardId;
+    expect(a.boards.get(restoredId)?.podCopyId).toBe(a.journal.rows().find((r) => r.boardId === restoredId)!.copyId);
+  });
+});
+
+describe('restore cases', () => {
+  it('answers "already here" for a board in the library, and restoring twice adds it once', async () => {
+    const { b, row } = await restoredSetup();
+    const first = await restorePodBoard(b.deps(), row.handle);
+    const second = await restorePodBoard(b.deps(), row.handle);
+    expect(first).toMatchObject({ ok: true, outcome: 'restored' });
+    expect(second).toMatchObject({ ok: true, outcome: 'here', boardId: first.ok ? first.boardId : '' });
+    expect(b.boards.size).toBe(1);
+    expect((await listed(b))[0]!.state).toBe('here');
+  });
+
+  it('runs two restores of one board one after the other: one board, one row', async () => {
+    const { b, row } = await restoredSetup();
+    const results = await Promise.all([restorePodBoard(b.deps(), row.handle), restorePodBoard(b.deps(), row.handle)]);
+    expect(results.map((r) => r.ok && r.outcome).sort()).toEqual(['here', 'restored']);
+    expect(b.boards.size).toBe(1);
+    expect(b.journal.rows()).toHaveLength(1);
+  });
+
+  it('after a crash between journal and insert, the next restore reuses the row and id', async () => {
+    const { b, row } = await restoredSetup();
+    b.failInsert = true;
+    expect(await restorePodBoard(b.deps(), row.handle)).toEqual({ ok: false, reason: 'local' });
+    const recorded = b.journal.rows();
+    expect(recorded).toHaveLength(1);
+    expect(b.boards.size).toBe(0);
+    b.failInsert = false;
+    const again = await restorePodBoard(b.deps(), row.handle);
+    expect(again).toMatchObject({ ok: true, outcome: 'restored', boardId: recorded[0]!.boardId });
+    expect(b.journal.rows().map((r) => r.copyId)).toEqual([recorded[0]!.copyId]);
+  });
+
+  it('refuses a board deleted in ArtCraft, one of another account, and a blocked journal', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    await a.journal.markDeleting('b1', OWNER, Date.now(), 'Colour studies');
+    a.boards.delete('b1');
+    const [deleting] = await listed(a);
+    expect(deleting!.state).toBe('deleting');
+    expect(await restorePodBoard(a.deps(), deleting!.handle)).toEqual({ ok: false, reason: 'deleting' });
+
+    const other = computer(pod, {});
+    await other.journal.create({ ...a.journal.rows()[0]!, state: 'active', ownerId: 'user_bob' });
+    const [theirs] = await listed(other);
+    expect(theirs!.state).toBe('other-account');
+    expect(await restorePodBoard(other.deps(), theirs!.handle)).toEqual({ ok: false, reason: 'other-account' });
+
+    const blocked = computer(pod, {});
+    blocked.journal.create = async () => ({ blocked: 'damaged' });
+    expect(await restorePodBoard(blocked.deps(), (await listed(blocked))[0]!.handle)).toEqual({ ok: false, reason: 'journal' });
+    expect(blocked.boards.size).toBe(0);
+  });
+
+  it('records the first copy time from the pod only when it is a plausible date', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const doc = await onlyDocument(pod.docs);
+    const put = await pod.docs.put({
+      localId: (doc.content as { copyId: string }).copyId, name: doc.description.name ?? '', hasPart: doc.description.hasPart ?? [],
+      schemaVersion: doc.description.schemaVersion, dateCreated: new Date(8.64e15), dateModified: new Date(), json: JSON.stringify(doc.content), ifMatch: doc.version,
+    });
+    expect(put.ok).toBe(true);
+    expect(await restorePodBoard(b.deps(), row.handle)).toMatchObject({ ok: true });
+    expect(b.journal.rows()[0]!.firstCopiedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('refuses a board whose JSON holds a node keyed __proto__, and leaves that node on the pod', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const record = (await onlyDocument(pod.docs)).content as { copyId: string };
+    // Another writer adds a text node under the key __proto__ (an own key, as JSON.parse makes it),
+    // named by nothing else: a validator that dropped it would see a consistent board.
+    await rewriteJson(pod.docs, record.copyId, (json) => {
+      const canvas = (json['canvas'] ?? { nodes: {}, rootOrder: [] }) as { nodes: Record<string, unknown>; rootOrder: string[] };
+      const nodes = JSON.parse(`{"__proto__":${JSON.stringify({ id: '__proto__', kind: 'text', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, text: 'kept', fontSize: 24, color: '#FFFFFF' })}}`) as Record<string, unknown>;
+      return { ...json, canvas: { ...canvas, nodes: Object.assign(nodes, canvas.nodes), rootOrder: canvas.rootOrder } };
+    });
+    const puts = pod.puts();
+    expect(await restorePodBoard(b.deps(), row.handle)).toEqual({ ok: false, reason: 'invalid' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    expect(pod.puts()).toBe(puts);
+    expect(JSON.stringify((await onlyDocument(pod.docs)).content)).toContain('"kept"');
+  });
+
+  it('needs a signed-in ArtCraft account', async () => {
+    const { b, row } = await restoredSetup();
+    expect(await restorePodBoard({ ...b.deps(), account: { webId: WEB_ID, ownerId: null } }, row.handle)).toEqual({ ok: false, reason: 'no-account' });
+  });
+});
+
+describe('a restore that is stopped (review finding 4)', () => {
+  it('before the journal write: stops with "cancelled" and changes nothing', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    // The dialog closes while the hosted twins are looked up, the last step before the journal write.
+    b.hosted = async () => {
+      controller.abort();
+      return new Map();
+    };
+    expect(await restorePodBoard(b.deps(), row.handle, controller.signal)).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+    // Aborted before it starts: no request at all.
+    expect(await restorePodBoard(b.deps(), row.handle, AbortSignal.abort())).toEqual({ ok: false, reason: 'cancelled' });
+    expect(b.boards.size).toBe(0);
+  });
+
+  it('after the journal write: completes and reports the board, so the caller can tell the person', async () => {
+    const { b, row } = await restoredSetup();
+    const controller = new AbortController();
+    const create = b.journal.create.bind(b.journal);
+    b.journal.create = async (record) => {
+      const made = await create(record);
+      controller.abort();
+      return made;
+    };
+    const result = await restorePodBoard(b.deps(), row.handle, controller.signal);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored' });
+    expect(b.boards.size).toBe(1);
+    expect(b.journal.rows()).toHaveLength(1);
+  });
+});
+
+describe('checks that guard the pairing (review finding 9)', () => {
+  it('a restored board that does not project to the pod copy is rewritten once, conditionally, with its members', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    const before = await onlyDocument(pod.docs);
+    // A copy written before copy ids: the restored board projects to a JSON with one, so not exactly.
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, ({ copyId: _, ...json }) => json);
+    const read = await onlyDocument(pod.docs);
+    a.boards.delete('b1');
+    const result = await restorePodBoard(a.deps(), (await listed(a))[0]!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: true });
+    expect(a.journal.rows()[0]!.writtenHash).toBeUndefined();
+    const puts = pod.puts();
+    await a.run();
+    expect(pod.puts()).toBe(puts + 1);
+    expect(pod.lastPut()?.ifMatch).toEqual(read.version);
+    const after = await onlyDocument(pod.docs);
+    expect(after.description.hasPart).toEqual(before.description.hasPart);
+    expect(podRefs(after.content)).toEqual(podRefs(before.content));
+    expect(after.content['copyId']).toBe(a.journal.rows()[0]!.copyId);
+  });
+
+  it('refuses when the copy id proof reads another version than the first read', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        const got = await pod.store.get(id, signal);
+        // The proof (a get by copy id) answers a newer version than the listing's get by key.
+        return typeof id === 'string' && got.ok ? { ...got, value: { ...got.value, version: { ...got.value.version, contentEtag: '"newer"' } } } : got;
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+  });
+
+  it('refuses when the board changes on the pod between the first read and the read under the lock', async () => {
+    const { b, row, pod } = await restoredSetup();
+    const copyId = ((await onlyDocument(pod.docs)).content as { copyId: string }).copyId;
+    let byKey = 0;
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      list: pod.store.list,
+      async get(id, signal) {
+        if (typeof id !== 'string' && ++byKey === 2) {
+          // Another computer renames a section just before the read under the lock.
+          await rewriteJson(pod.docs, copyId, (json) => ({ ...json, board: { ...(json.board as object), sections: [{ id: 'z', name: 'Added elsewhere' }] } }));
+        }
+        return pod.store.get(id, signal);
+      },
+    };
+    expect(await restorePodBoard({ ...b.deps(), store }, row.handle)).toEqual({ ok: false, reason: 'changed' });
+    expect(byKey).toBe(2);
+    expect(b.boards.size).toBe(0);
+    expect(b.journal.rows()).toEqual([]);
+  });
+});
+
+describe('authorship (rule 3)', () => {
+  it('after a restore on a fresh journal, a pod change and a local edit end in a conflict, not an overwrite', async () => {
+    const { b, row, pod } = await restoredSetup();
+    await restorePodBoard(b.deps(), row.handle);
+    expect(b.journal.rows()[0]!.writtenJsonHash).toBeUndefined();
+    await b.run();
+    const record = b.journal.rows()[0]!;
+    await rewriteJson(pod.docs, record.copyId, (json) => ({ ...json, board: { ...(json.board as object), sections: [{ id: 'z', name: 'Added elsewhere' }] } }));
+    b.boards.set(record.boardId, { ...b.boards.get(record.boardId)!, name: 'Local edit' });
+    await b.settle(DEBOUNCE);
+    expect(b.mirror!.stateOf(record.boardId)).toEqual({ kind: 'failed', reason: 'conflict' });
+    const doc = await onlyDocument(pod.docs);
+    expect(doc.description.name).toBe('Colour studies');
+  });
+
+  it('keeps the written JSON hash when this computer’s row already held the pod’s JSON', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await a.mirror!.stop();
+    const held = a.journal.rows()[0]!.writtenJsonHash;
+    a.boards.delete('b1');
+    await restorePodBoard(a.deps(), (await listed(a))[0]!.handle);
+    expect(a.journal.rows()[0]!.writtenJsonHash).toBe(held);
+  });
+});
+
+describe('listing', () => {
+  it('offers only ArtCraft boards; counts other documents, pending and damaged ones', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await pod.docs.put({ localId: 'other-app', name: 'Scene', hasPart: [], json: '{}', schemaVersion: 'other/1', dateCreated: new Date(), dateModified: new Date() });
+    const store: Pick<ProjectDocumentStore, 'list' | 'get'> = {
+      get: pod.docs.get,
+      async list(signal) {
+        const real = await pod.docs.list(signal);
+        if (!real.ok) return real;
+        return { ok: true, value: [...real.value, { state: 'pending', key: 'p' }, { state: 'damaged', key: 'd' }] as ProjectListItem[] };
+      },
+    };
+    const result = await listPodBoards({ ...a.deps(), store });
+    expect(result).toMatchObject({ ok: true, notBoards: 1, pending: 1, unreadable: 1, more: 0 });
+    expect(result.ok && result.rows.map((r) => [r.name, r.state])).toEqual([['Colour studies', 'here']]);
+  });
+
+  it('lists at most 200 boards, newest first, and counts the rest', async () => {
+    const items = Array.from({ length: 205 }, (_, i): ProjectListItem => ({
+      state: 'ok', key: `k${i}`, descriptionUrl: `${ROOT}d${i}`, contentUrl: `${ROOT}d${i}.json`, version: { descriptionEtag: 'a', contentEtag: 'b' },
+      description: { schemaVersion: 'artcraft-mood-board/1', name: `Board ${i}`, dateModified: new Date(Date.UTC(2026, 0, 1) + i * 1000), hasPart: [] },
+    }));
+    const deps = computer(await memoryPod(), {}).deps();
+    const result = await listPodBoards({ ...deps, store: { list: async () => ({ ok: true, value: items }), get: deps.store.get } });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.rows).toHaveLength(200);
+    expect(result.more).toBe(5);
+    expect(result.rows[0]!.name).toBe('Board 204');
+  });
+
+  it('shows no saved date from the far future, before 2020 or that is not a date', async () => {
+    const at = (key: string, dateModified: unknown): ProjectListItem => ({
+      state: 'ok', key, descriptionUrl: `${ROOT}${key}`, contentUrl: `${ROOT}${key}.json`, version: { descriptionEtag: 'a', contentEtag: 'b' },
+      description: { schemaVersion: 'artcraft-mood-board/1', name: key, dateModified: dateModified as Date, hasPart: [] },
+    });
+    const deps = computer(await memoryPod(), {}).deps();
+    const items = [at('future', new Date(8.64e15)), at('old', new Date(Date.UTC(1999, 0, 1))), at('nan', new Date(Number.NaN)), at('ok', new Date())];
+    const result = await listPodBoards({ ...deps, store: { list: async () => ({ ok: true, value: items }), get: deps.store.get } });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.rows.filter((r) => r.savedAt).map((r) => r.name)).toEqual(['ok']);
+  });
+
+  it('says why a listing failed', async () => {
+    const deps = computer(await memoryPod(), {}).deps();
+    const list = async () => ({ ok: false as const, error: { kind: 'offline' as const, reason: 'aborted' as const } });
+    expect(await listPodBoards({ ...deps, store: { list, get: deps.store.get } })).toEqual({ ok: false, reason: 'offline' });
+  });
+
+  it('keeps names as text and never shows an address or key', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('b1', boardWith({ name: '<img src=x onerror=alert(1)>' }));
+    await a.run();
+    const [row] = await listed(a);
+    expect(row!.name).toBe('<img src=x onerror=alert(1)>');
+    expect(JSON.stringify(row)).not.toContain(ROOT);
+  });
+});
+
+describe('hosted twins (design 2.5a)', () => {
+  const account = { webId: WEB_ID, username: 'alice' };
+  const records: JournalRecord[] = [
+    { ...account, token: 'm_img', state: 'saved', attempts: 0, createdAt: 0, updatedAt: 0, descriptionUrl: DOC('a') },
+    { ...account, token: 'm_vid', state: 'saved', attempts: 0, createdAt: 0, updatedAt: 0, descriptionUrl: DOC('b') },
+    { ...account, token: 'm_pending', state: 'pending', attempts: 0, createdAt: 0, updatedAt: 0, descriptionUrl: DOC('c') },
+    { webId: WEB_ID, username: 'bob', token: 'm_bob', state: 'saved', attempts: 0, createdAt: 0, updatedAt: 0, descriptionUrl: DOC('d') },
+  ];
+  const file = (token: string, mediaClass: string): HostedMediaFile =>
+    ({ token, media_type: mediaClass === 'image' ? 'png' : 'mp4', media_class: mediaClass, media_links: { cdn_url: `https://cdn.example/${token}` } }) as HostedMediaFile;
+
+  it('asks only for this account’s saved pairings and keeps a twin of the right kind', async () => {
+    const asked: string[][] = [];
+    const client = { getMediaFiles: async (tokens: readonly string[]) => { asked.push([...tokens]); return { ok: true as const, value: [file('m_img', 'image'), file('m_vid', 'image')] }; } };
+    const twins = await lookupHostedTwins({ records, account, client }, ['a', 'b', 'c', 'd'].map((n) => ({ asset: `${DOC(n)}#it`, kind: n === 'b' ? 'video' as const : 'image' as const })));
+    expect(asked.flat().sort()).toEqual(['m_img', 'm_vid']);
+    expect([...twins.keys()]).toEqual([`${DOC('a')}#it`]);
+  });
+
+  it('gives placeholders and still restores when the hosted side is offline', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    const b = computer(pod, {});
+    b.hosted = () => lookupHostedTwins({ records, account, client: { getMediaFiles: async () => ({ ok: false, kind: 'unavailable' }) } }, [{ asset: `${DOC('a')}#it`, kind: 'image' }]);
+    const result = await restorePodBoard(b.deps(), (await listed(b))[0]!.handle);
+    expect(result).toMatchObject({ ok: true, report: { fromLibrary: 0, placeholders: 1 } });
+    const board = [...b.boards.values()][0]!;
+    expect(board.items['i1']).toMatchObject({ mediaId: null, src: PLACEHOLDER });
+  });
+});
+
+// Compile-time guarantees.
+export function compileTimeChecks(row: PodBoardRow, deps: BoardRestoreDeps) {
+  // @ts-expect-error a string is not a PodBoardHandle
+  void restorePodBoard(deps, 'https://pod.example/x');
+  // @ts-expect-error a key is not a PodBoardHandle
+  void restorePodBoard(deps, { key: 'abc' });
+  // @ts-expect-error a row has no URL
+  void row.descriptionUrl;
+  // @ts-expect-error a row has no key
+  void row.key;
+  const handle: PodBoardHandle = row.handle;
+  return handle;
+}
+
+// ---- helpers ---------------------------------------------------------------------------
+
+function saved(name: string): ItemState {
+  return { kind: 'saved', descriptionUrl: DOC(name), thumbnail: 'none' };
+}
+
+const item = (id: string, mediaId: string | null) => ({ id, kind: 'image', mediaId, src: 'https://cdn-2.fakeyou.com/x.png', sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' });
+
+function boardWith(overrides: Partial<BoardSnapshot> = {}): BoardSnapshot {
+  const items = {
+    i1: item('i1', 'm_1'),
+    i2: item('i2', 'm_2'),
+    i3: item('i3', 'm_3'),
+    t: { id: 't', kind: 'text', text: 'warm light', sectionId: null, createdAt: 2, tags: [], aspect: 1, rating: 0 },
+    l: { id: 'l', kind: 'link', url: 'https://example.org/', title: 'Ref', description: '', image: null, sectionId: null, createdAt: 3, tags: [], aspect: 1, rating: 0 },
+  };
+  return { id: 'b1', name: 'Colour studies', ownerId: OWNER, itemOrder: Object.keys(items), items, sections: [], ...overrides };
+}
+
+function canvasWith(): CanvasSnapshot {
+  return {
+    nodes: { n1: { id: 'n1', kind: 'image', mediaId: 'm_4', src: '', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, naturalW: 1, naturalH: 1 } },
+    rootOrder: ['n1'],
+    viewport: { zoom: 1, pan: { x: 0, y: 0 } },
+    canvasSize: { width: 800, height: 600 },
+    gridSpacing: 32,
+    snapEnabled: true,
+  };
+}
+
+function podRefs(content: Record<string, unknown>): unknown {
+  const board = content['board'] as { items: Record<string, { pod?: unknown }> };
+  const canvas = content['canvas'] as { nodes: Record<string, { pod?: unknown }> } | null;
+  return {
+    grid: Object.fromEntries(Object.entries(board.items).map(([id, e]) => [id, e.pod])),
+    nodes: Object.fromEntries(Object.entries(canvas?.nodes ?? {}).map(([id, e]) => [id, e.pod])),
+  };
+}
+
+async function onlyDocument(docs: ProjectDocumentStore) {
+  const list = await docs.list();
+  if (!list.ok) throw new Error('list');
+  const boards = list.value.filter((d) => d.state === 'ok' && d.description.schemaVersion === 'artcraft-mood-board/1');
+  expect(boards).toHaveLength(1);
+  const got = await docs.get({ key: boards[0]!.key });
+  if (!got.ok) throw new Error(got.error.reason);
+  return got.value;
+}
+
+async function rewriteJson(docs: ProjectDocumentStore, copyId: string, change: (json: Record<string, unknown>) => Record<string, unknown>) {
+  const got = await docs.get(copyId);
+  if (!got.ok) throw new Error(got.error.reason);
+  const { description } = got.value;
+  const put = await docs.put({
+    localId: copyId, name: description.name ?? '', hasPart: description.hasPart ?? [], schemaVersion: description.schemaVersion,
+    dateCreated: description.dateCreated ?? new Date(), dateModified: new Date(), json: JSON.stringify(change(got.value.content)), ifMatch: got.value.version,
+  });
+  if (!put.ok) throw new Error(put.error.reason);
+}
+
+async function listed(c: ReturnType<typeof computer>): Promise<PodBoardRow[]> {
+  const result = await listPodBoards(c.deps());
+  if (!result.ok) throw new Error(result.reason);
+  return result.rows;
+}
+
+async function restoredSetup() {
+  const pod = await memoryPod();
+  const a = computer(pod, { m_1: saved('a') });
+  a.boards.set('b1', boardWith());
+  await a.run();
+  const b = computer(pod, {});
+  const [row] = await listed(b);
+  return { pod, a, b, row: row! };
+}
+
+async function memoryPod(exposure: ExposureCheck = async () => 'private') {
+  const storage = createMemoryStorage({ protocol: 'solid', root: ROOT });
+  await storage.write(`${ROOT}profile/card`, `<${WEB_ID}> a <http://xmlns.com/foaf/0.1/Person>.`, { contentType: 'text/turtle', ifMatch: '*' });
+  const typeIndex = createTypeIndex({ storage, features: storage.features, profile: WEB_ID });
+  const media = await openCreativeAssetStore({ storage, features: storage.features, typeIndex, exposure, journal: createMemoryMirrorJournal().deletesFor(WEB_ID, ROOT) });
+  if (!media.ok) throw new Error('media store');
+  const library = await media.value.ensureLibrary({});
+  if (!library.ok || !library.value.url) throw new Error('library');
+  const opened = openProjectDocumentStore({ storage, typeIndex, exposure, libraryUrl: library.value.url });
+  if (!opened.ok) throw new Error('documents');
+  const docs = opened.value;
+  let puts = 0;
+  let last: Parameters<ProjectDocumentStore['put']>[0] | undefined;
+  const gets: string[] = [];
+  const counted: ProjectDocumentStore = {
+    ...docs,
+    async put(input) {
+      puts++;
+      last = input;
+      return docs.put(input);
+    },
+    async get(id, signal) {
+      gets.push(typeof id === 'string' ? 'string' : 'key');
+      return docs.get(id, signal);
+    },
+  };
+  return { docs, store: counted, puts: () => puts, lastPut: () => last, gets: () => [...gets] };
+}
+
+type Pod = Awaited<ReturnType<typeof memoryPod>>;
+
+/** One computer: its own board library, board journal and asset mirror states, over the shared pod. */
+function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OWNER) {
+  const boards = new Map<string, BoardSnapshot>();
+  const canvases = new Map<string, CanvasSnapshot>();
+  const listeners = new Set<(ids?: readonly string[]) => void>();
+  const emit = (ids?: readonly string[]) => listeners.forEach((l) => l(ids));
+  const library = {
+    get: (id: string) => boards.get(id),
+    set(id: string, board: BoardSnapshot) {
+      boards.set(id, board);
+      emit([id]);
+    },
+    delete(id: string) {
+      boards.delete(id);
+      emit([id]);
+    },
+    values: () => boards.values(),
+    get size() {
+      return boards.size;
+    },
+  };
+  const source: BoardSource = {
+    list: () => [...boards.values()],
+    get: (id) => boards.get(id),
+    canvasFor: (id) => canvases.get(id) ?? null,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    recordCopyId(id, copyId) {
+      const current = boards.get(id);
+      if (current) boards.set(id, { ...current, podCopyId: copyId });
+    },
+  };
+  let ids = 0;
+  const c = {
+    boards: library,
+    canvases,
+    journal: createMemoryBoardJournal() as BoardJournal & { rows(): ReturnType<ReturnType<typeof createMemoryBoardJournal>['rows']> },
+    mirror: null as BoardMirror | null,
+    failInsert: false,
+    hosted: (async () => new Map()) as BoardRestoreDeps['hosted'],
+    deps(): BoardRestoreDeps {
+      return {
+        account: { webId: WEB_ID, ownerId },
+        journal: c.journal,
+        store: pod.store,
+        storageRoot: ROOT,
+        boards: {
+          get: (id) => boards.get(id),
+          withCopyId: (copyId) => {
+            const found = [...boards.values()].find((b) => b.podCopyId === copyId);
+            return found && { boardId: found.id, ownerId: found.ownerId };
+          },
+        },
+        insert(parts: LocalBoardParts) {
+          if (c.failInsert) throw new Error('quota');
+          if (boards.has(parts.board.id)) return false;
+          if (parts.canvas) canvases.set(parts.board.id, parts.canvas as unknown as CanvasSnapshot);
+          library.set(parts.board.id, parts.board as unknown as BoardSnapshot);
+          return true;
+        },
+        stateOf: (token) => assetStates[token],
+        hosted: (assets, signal) => c.hosted(assets, signal),
+        placeholderSrc: PLACEHOLDER,
+        randomId: () => `restored-${++ids}`,
+      };
+    },
+    async settle(ms: number) {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (let i = 0; i < 5; i++) {
+        await c.mirror?.idle();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+    /** Starts this computer's copier and lets it run to idle. */
+    async run() {
+      c.mirror = new BoardMirror({
+        account: { webId: WEB_ID, ownerId },
+        journal: c.journal,
+        openDocuments: async () => ({ ok: true, store: pod.store, storageRoot: ROOT }),
+        boards: source,
+        assets: { stateOf: (token) => assetStates[token], subscribe: () => () => undefined },
+        session: fakeSession(),
+        network: fakeNetwork(),
+        debounceMs: DEBOUNCE,
+        random: () => 0.5,
+        randomId: () => `copy-${Math.random().toString(36).slice(2, 12)}`,
+      });
+      await c.mirror.start();
+      await c.settle(0);
+    },
+  };
+  return c;
+}

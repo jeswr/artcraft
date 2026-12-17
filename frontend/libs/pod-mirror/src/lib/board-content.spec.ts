@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from 'vitest';
-import { type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, containsHostedMediaUrl } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, partitionBoardMedia } from './board-content.js';
 import type { ItemState } from './types.js';
 
 const ROOT = 'https://pod.example/alice/';
@@ -81,6 +81,122 @@ describe('the pod-side board document', () => {
   });
 });
 
+describe('partitionBoardMedia (D4: the board line counts what the copier writes)', () => {
+  // Grid: i1 (saved m_secret1), i2 (pending m_secret2), a duplicate placement of m_secret1, an
+  // image not uploaded yet. Canvas: n1 (m_secret1 again), n2 (saved outside the root), a video not
+  // uploaded yet, a failed one and a text node.
+  const mixed = (): [BoardSnapshot, CanvasSnapshot] => {
+    const b = board();
+    const grid = board({
+      itemOrder: [...b.itemOrder, 'i5', 'i6', 'gone'],
+      items: {
+        ...b.items,
+        i5: { ...b.items['i1']!, id: 'i5' },
+        i6: { id: 'i6', kind: 'image', mediaId: null, sectionId: null, createdAt: 6, tags: [], aspect: 1, rating: 0 },
+      },
+    });
+    const c = canvas('');
+    return [grid, {
+      ...c,
+      nodes: {
+        ...c.nodes,
+        n3: { id: 'n3', kind: 'video', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 2 },
+        n4: { id: 'n4', kind: 'image', mediaId: 'm_failed', parentId: 'g', x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 3 },
+        n5: { id: 'n5', kind: 'text', text: 'note', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 4 },
+      },
+    }];
+  };
+  const states = (t: string): ItemState | undefined => (t === 'm_failed' ? { kind: 'failed', reason: 'forbidden', attempts: 3 } : stateOf(t));
+
+  it('counts grid items and canvas nodes, a picture on both (or placed twice) once', () => {
+    const [b, c] = mixed();
+    const { plan } = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, states, ROOT);
+    // m_secret1, m_secret2, i6, m_elsewhere, n3, m_failed.
+    expect(plan.mediaTotal).toBe(6);
+    expect(plan.mediaSaved).toBe(1);
+    expect(plan.members).toEqual([`${ROOT}creative-assets/2026/12/a#it`]);
+    expect(plan.pending).toEqual(['i2']);
+    expect(plan.failed).toEqual(['n4']);
+    expect(plan.notCopied).toEqual([
+      { id: 'i6', reason: 'not-uploaded' },
+      { id: 'n2', reason: 'unusable-record' },
+      { id: 'n3', reason: 'not-uploaded' },
+    ]);
+  });
+
+  it('gives the members and references the copier writes, for the same board and canvas', async () => {
+    const [b, c] = mixed();
+    const built = await buildPodBoardContent(b, c, states, ROOT);
+    if (!built.ok) throw new Error('refused');
+    const part = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, states, ROOT);
+    expect(part.plan.members).toEqual(built.hasPart);
+    const doc = JSON.parse(built.json);
+    for (const [id, ref] of part.grid) expect(doc.board.items[id].pod).toEqual(ref);
+    for (const [id, ref] of part.nodes) expect(doc.canvas.nodes[id].pod).toEqual(ref);
+    // Every written media entry has a reference from the partition.
+    const writtenMedia = [...Object.values(doc.board.items), ...Object.values(doc.canvas.nodes)].filter((e) => (e as { pod?: unknown }).pod).length;
+    expect(writtenMedia).toBe(part.grid.size + part.nodes.size);
+  });
+
+  it('counts canvas pictures when the grid has none', () => {
+    const { plan } = partitionBoardMedia({ grid: [], nodes: canvasEntries(canvas('')) }, stateOf, ROOT);
+    expect([plan.mediaSaved, plan.mediaTotal]).toEqual([1, 2]);
+  });
+
+  it('sets no saved picture aside for its address until the storage root is known', () => {
+    const { plan } = partitionBoardMedia({ grid: [], nodes: canvasEntries(canvas('')) }, stateOf);
+    expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 2]);
+  });
+});
+
+describe('restored pod references in the shared partition (restore rule 1)', () => {
+  const ASSET = `${ROOT}creative-assets/2026/12/r#it`;
+  const restored = (): [BoardSnapshot, CanvasSnapshot] => [
+    board({
+      itemOrder: ['p1', 'p2', 'p3', 't'],
+      items: {
+        p1: { id: 'p1', kind: 'image', mediaId: null, src: 'data:image/svg+xml,x', podRef: { asset: ASSET }, sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' },
+        p2: { id: 'p2', kind: 'video', mediaId: null, podRef: { status: 'pending' }, sectionId: null, createdAt: 2, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1 },
+        p3: { id: 'p3', kind: 'image', mediaId: null, podRef: { asset: 'https://elsewhere.example/x/a#it' }, sectionId: null, createdAt: 3, tags: [], aspect: 1, rating: 0, naturalW: 1, naturalH: 1, caption: '' },
+        t: { id: 't', kind: 'text', text: 'note', sectionId: null, createdAt: 4, tags: [], aspect: 1, rating: 0 },
+      },
+    }),
+    {
+      nodes: { n1: { id: 'n1', kind: 'image', mediaId: null, podRef: { asset: ASSET }, parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0, naturalW: 1, naturalH: 1 } },
+      rootOrder: ['n1'],
+    },
+  ];
+
+  it('writes what the board line counts: the asset as a member, the status verbatim, an outside address as unusable', async () => {
+    const [b, c] = restored();
+    const nothing = () => undefined;
+    const built = await buildPodBoardContent(b, c, nothing, ROOT);
+    if (!built.ok) throw new Error('refused');
+    const part = partitionBoardMedia({ grid: boardGridEntries(b), nodes: canvasEntries(c) }, nothing, ROOT);
+    expect(built.hasPart).toEqual([ASSET]);
+    expect(part.plan.members).toEqual(built.hasPart);
+    const doc = JSON.parse(built.json);
+    for (const [id, ref] of part.grid) expect(doc.board.items[id].pod).toEqual(ref);
+    for (const [id, ref] of part.nodes) expect(doc.canvas.nodes[id].pod).toEqual(ref);
+    expect(doc.board.items.p2.pod).toEqual({ status: 'pending' });
+    expect(doc.board.items.p3.pod).toEqual({ status: 'not-copied', reason: 'unusable-record' });
+    expect(JSON.stringify(doc)).not.toContain('podRef');
+    // The same asset on the grid and the canvas is one picture.
+    expect(part.plan.mediaTotal).toBe(3);
+    expect(part.plan.carried.map((c) => c.id)).toEqual(['p2']);
+  });
+
+  it('writes the copy id only when it is given, and it changes the hash', async () => {
+    const [b] = restored();
+    const without = await buildPodBoardContent(b, null, () => undefined, ROOT);
+    const withId = await buildPodBoardContent(b, null, () => undefined, ROOT, 'copy-1234');
+    if (!without.ok || !withId.ok) throw new Error('refused');
+    expect('copyId' in JSON.parse(without.json)).toBe(false);
+    expect(Object.keys(JSON.parse(withId.json)).slice(0, 2)).toEqual(['schemaVersion', 'copyId']);
+    expect(withId.hash).not.toBe(without.hash);
+  });
+});
+
 describe('containsHostedMediaUrl', () => {
   it('finds hosted addresses with or without a scheme, encoded, and on subdomains', () => {
     for (const text of ['https://cdn-2.fakeyou.com/a.png', 'look: cdn.storyteller.ai/m/1', 'https%3A%2F%2Fcdn.storyteller.ai%2Fx', 'storage.googleapis.com/vocodes-public/x', 'HTTPS://API.STORYTELLER.AI/v1/media']) {
@@ -136,6 +252,13 @@ describe('containsHostedMediaUrl', () => {
     'https://upload.storyteller.ai./media/x',
     'https://desktop.getartcraft.com/media/x',
     'https://storage.googleapis.com./vocodes-public/x',
+    'https://www.storyteller.ai/v1/media_file/rename/x',
+    'https://www.storyteller.ai/v1/media/x',
+    'https://www.storyteller.ai/v2/media_files/x',
+    'https://app.fakeyou.com/V3/anything',
+    'https://www.storyteller.ai/vocodes-public/x',
+    'https://getartcraft.com/assets/Vocodes-Public/x.png',
+    'https://studio.fakeyou.com/media/x.png',
   ])('refuses hosted media in %s', (text) => {
     expect(containsHostedMediaUrl(text)).toBe(true);
   });
@@ -163,6 +286,9 @@ describe('containsHostedMediaUrl', () => {
     'see getartcraft.com/download for the app',
     'https://desktop.getartcraft.com/help',
     'https:/getartcraft.com/media-kit',
+    'https://www.storyteller.ai/videos/intro',
+    'https://www.storyteller.ai/v2-launch',
+    'https://storyteller.ai/blog/v1/notes',
   ])('preserves an ordinary website link in the board: %s', async (url) => {
     const built = await buildPodBoardContent(board({
       itemOrder: ['link'], items: { link: { id: 'link', kind: 'link', url } },

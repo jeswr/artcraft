@@ -470,6 +470,118 @@ describe('copy my existing library', () => {
     expect(t.mirror.stateOf(old.token)).toBeUndefined();
   });
 
+  it('counts the newer items it queued as live work, and is not finished until they have settled (webview R9-2)', async () => {
+    // The library was empty when the pod was connected, so every item listed later is newer than
+    // the connect baseline: the run queues them as live work, not as its own import items.
+    const t = setup(library(7));
+    const listing = [...t.hosted.listing];
+    t.hosted.listing = [];
+    await t.mirror.start();
+    await drain(t.mirror);
+    t.hosted.listing = listing;
+    const release = holdPuts(t.store);
+    await t.mirror.startImport(7);
+    await tick();
+    const running = t.mirror.summary().import;
+    expect(running.state).toBe('running');
+    expect(running.walked).toBe(7);
+    expect(running.saved + running.pending).toBe(7);
+    expect(running.pending).toBeGreaterThan(0);
+    expect(running.finishedAt).toBeNull();
+    release();
+    await drain(t.mirror);
+    expect(t.mirror.summary().import).toMatchObject({ state: 'done', queued: 7, saved: 7, pending: 0, failed: 0, skipped: 0 });
+    // Still the live queue's: none of them became an import item.
+    for (const file of listing) expect(t.mirror.stateOf(file.token)?.kind).toBe('saved');
+    expect(t.mirror.summary().counts.saved).toBe(7);
+  });
+
+  it('keeps counting the live work it queued across a restart', async () => {
+    const journal = createMemoryMirrorJournal();
+    const first = setup(library(5), {}, journal);
+    const listing = [...first.hosted.listing];
+    first.hosted.listing = [];
+    await first.mirror.start();
+    await drain(first.mirror);
+    first.hosted.listing = listing;
+    const release = holdPuts(first.store);
+    await first.mirror.startImport(5);
+    await tick();
+    expect(first.mirror.summary().import.pending).toBeGreaterThan(0);
+    const stop = first.mirror.stop();
+    release();
+    await stop;
+
+    const second = setup(library(5), {}, journal);
+    const heldAgain = holdPuts(second.store);
+    await second.mirror.start();
+    await tick();
+    const status = second.mirror.summary().import;
+    expect(status.state).toBe('running');
+    expect(status.saved + status.pending).toBe(5);
+    heldAgain();
+    await drain(second.mirror);
+    expect(second.mirror.summary().import).toMatchObject({ state: 'done', saved: 5, pending: 0 });
+  });
+
+  it('keeps what a page queued when ArtCraft quits in the middle of it (delta review 5)', async () => {
+    const journal = createMemoryMirrorJournal();
+    // The first window stops for good at its fifth admission, as a quit would leave it.
+    let creates = 0;
+    const quitting: MirrorJournal = {
+      ...journal,
+      create: (record) => (++creates === 5 ? new Promise(() => undefined) : journal.create(record)),
+    };
+    const first = setup(library(7), {}, quitting);
+    const listing = [...first.hosted.listing];
+    first.hosted.listing = [];
+    await first.mirror.start();
+    await drain(first.mirror);
+    first.hosted.listing = listing;
+    holdPuts(first.store);
+    await first.mirror.startImport(7);
+    await tick();
+    expect(creates).toBe(5);
+
+    const second = setup(library(7), {}, journal);
+    await second.mirror.start();
+    await drain(second.mirror);
+    // The four the first window queued are still the run's, on top of what this window's run
+    // queued itself (the live copy may take some of the other three first: those are its own).
+    const status = second.mirror.summary().import;
+    expect(status).toMatchObject({ state: 'done', pending: 0, failed: 0 });
+    expect(status.queued).toBeGreaterThan(4);
+    expect(status.saved).toBe(status.queued);
+  });
+
+  it('ignores a stored list of live items that is not a list of tokens (delta review 8)', async () => {
+    for (const live of ['m_1', [1, null, { token: 'm_2' }], { 0: 'm_3' }]) {
+      const journal = createMemoryMirrorJournal();
+      await journal.updateAccountState(JOURNAL_ACCOUNT, { import: { state: 'done', walked: 3, queued: 3, live: live as never, startedAt: 1, finishedAt: 2 } });
+      const t = setup(library(3), {}, journal);
+      await t.mirror.start();
+      await drain(t.mirror);
+      // Nothing it named is counted as the run's: the live items are only the live copy's.
+      expect(t.mirror.summary().import).toMatchObject({ state: 'done', saved: 0, pending: 0 });
+      await t.mirror.stop();
+    }
+  });
+
+  it('queues nothing when everything is already copied, and says so', async () => {
+    const t = setup(library(12));
+    await t.mirror.start();
+    await drain(t.mirror);
+    await t.mirror.startImport();
+    await drain(t.mirror);
+    expect(t.mirror.summary().import).toMatchObject({ state: 'done', queued: 12, saved: 12 });
+    const puts = t.store.puts.length;
+    await t.mirror.startImport();
+    await drain(t.mirror);
+    // A second run looks at every item and queues none of them.
+    expect(t.mirror.summary().import).toMatchObject({ state: 'done', walked: 12, queued: 0, pending: 0, failed: 0 });
+    expect(t.store.puts).toHaveLength(puts);
+  });
+
   it('stops going over the listing once a catch-up pass finds nothing new', async () => {
     const t = setup(library(30));
     await t.mirror.start();
