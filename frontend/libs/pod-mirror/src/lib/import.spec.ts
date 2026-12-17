@@ -524,6 +524,49 @@ describe('copy my existing library', () => {
     expect(second.mirror.summary().import).toMatchObject({ state: 'done', saved: 5, pending: 0 });
   });
 
+  it('keeps what a page queued when ArtCraft quits in the middle of it (delta review 5)', async () => {
+    const journal = createMemoryMirrorJournal();
+    // The first window stops for good at its fifth admission, as a quit would leave it.
+    let creates = 0;
+    const quitting: MirrorJournal = {
+      ...journal,
+      create: (record) => (++creates === 5 ? new Promise(() => undefined) : journal.create(record)),
+    };
+    const first = setup(library(7), {}, quitting);
+    const listing = [...first.hosted.listing];
+    first.hosted.listing = [];
+    await first.mirror.start();
+    await drain(first.mirror);
+    first.hosted.listing = listing;
+    holdPuts(first.store);
+    await first.mirror.startImport(7);
+    await tick();
+    expect(creates).toBe(5);
+
+    const second = setup(library(7), {}, journal);
+    await second.mirror.start();
+    await drain(second.mirror);
+    // The four the first window queued are still the run's, on top of what this window's run
+    // queued itself (the live copy may take some of the other three first: those are its own).
+    const status = second.mirror.summary().import;
+    expect(status).toMatchObject({ state: 'done', pending: 0, failed: 0 });
+    expect(status.queued).toBeGreaterThan(4);
+    expect(status.saved).toBe(status.queued);
+  });
+
+  it('ignores a stored list of live items that is not a list of tokens (delta review 8)', async () => {
+    for (const live of ['m_1', [1, null, { token: 'm_2' }], { 0: 'm_3' }]) {
+      const journal = createMemoryMirrorJournal();
+      await journal.updateAccountState(JOURNAL_ACCOUNT, { import: { state: 'done', walked: 3, queued: 3, live: live as never, startedAt: 1, finishedAt: 2 } });
+      const t = setup(library(3), {}, journal);
+      await t.mirror.start();
+      await drain(t.mirror);
+      // Nothing it named is counted as the run's: the live items are only the live copy's.
+      expect(t.mirror.summary().import).toMatchObject({ state: 'done', saved: 0, pending: 0 });
+      await t.mirror.stop();
+    }
+  });
+
   it('queues nothing when everything is already copied, and says so', async () => {
     const t = setup(library(12));
     await t.mirror.start();

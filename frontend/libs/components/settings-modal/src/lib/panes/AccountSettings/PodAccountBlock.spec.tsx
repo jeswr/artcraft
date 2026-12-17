@@ -170,6 +170,16 @@ it("says the sign-in was cancelled as soon as the session leaves the wait, and o
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("speaks of the browser page only when the cancelled attempt had opened one (delta review 7)", () => {
+  const fake = renderBlock({ kind: "confirm-provider", provider: "https://login.example" }, { podWindow: true });
+  fake.set({ kind: "disconnected", outcome: "cancelled" });
+  const before = screen.getByRole("status").textContent ?? "";
+  expect(before).toMatch(/Sign-in cancelled\. ArtCraft is not connected\./);
+  expect(before).not.toMatch(/browser|sign-in page/);
+  fake.set({ kind: "disconnected", outcome: "cancelled", browserOpened: true });
+  expect(screen.getByRole("status").textContent).toMatch(/stopped waiting for your browser.*close the sign-in page/);
+});
+
 it("shows the WebID once connected and leaves", async () => {
   const user = userEvent.setup();
   const fake = renderBlock({ kind: "connected", webId: WEBID }, { podWindow: true });
@@ -443,10 +453,12 @@ it("says a finished run counts what it copied, and only once nothing it queued i
   expect(screen.getByTestId("pod-import-state").textContent).toMatch(/^Finished\. Saved 6, not copied 0, not saved 1\./);
 });
 
-it("says nothing needed copying when a finished run queued nothing, instead of reporting it saved nothing (webview R9-2, I7)", () => {
+it("says ArtCraft was already copying or had copied everything when a finished run queued nothing, instead of reporting it saved nothing (webview R9-2, I7)", () => {
   renderWithMirror({ ...SUMMARY, import: { ...SUMMARY.import, state: "done", walked: 7, total: 7, queued: 0 } });
   const text = screen.getByTestId("pod-import-state").textContent ?? "";
-  expect(text).toMatch(/Nothing needed copying/);
+  // Delta review 9: the live copy's own items may still wait, so it no longer says nothing needed copying.
+  expect(text).toMatch(/ArtCraft was already copying or had copied every item in your library\./);
+  expect(text).not.toMatch(/Nothing needed copying/);
   expect(text).not.toMatch(/Saved 0/);
   expect(screen.queryByTestId("pod-import-counts")).toBeNull();
   expect(screen.getByRole("button", { name: "Copy my existing library again" })).toBeTruthy();

@@ -56,8 +56,9 @@ export type PodSessionState =
   /**
    * `outcome` says how the last attempt ended, so a reload does not hide the answer. `cancelled`:
    * the person pressed Cancel sign-in; the stores are then logged out and wiped behind it.
+   * `browserOpened`: the cancelled attempt had sent the person to the provider in the browser.
    */
-  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' | 'cancelled' }
+  | { kind: 'disconnected'; outcome?: 'disconnected' | 'declined' | 'cancelled'; browserOpened?: true }
   /** The app's own confirmation dialog is open and names the sign-in server. */
   | { kind: 'connecting'; issuer: string }
   /**

@@ -276,10 +276,13 @@ const StatusText = ({
       }
       if (state.outcome === "declined") return <>Not connected. You declined the confirmation.</>;
       if (state.outcome === "cancelled") {
+        // The browser clause only when the attempt had opened the provider's page (delta review 7).
         return (
           <>
-            Sign-in cancelled. ArtCraft stopped waiting for your browser and is not connected; you can close
-            the sign-in page there.{podWindow ? " This window is in pod mode." : ""}
+            {state.browserOpened
+              ? "Sign-in cancelled. ArtCraft stopped waiting for your browser and is not connected; you can close the sign-in page there."
+              : "Sign-in cancelled. ArtCraft is not connected."}
+            {podWindow ? " This window is in pod mode." : ""}
           </>
         );
       }

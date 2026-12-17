@@ -258,7 +258,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * open the system browser, and it may do so once. An attempt that finished, failed or was
    * aborted is gone from here, so what it built can no longer authorise anything.
    */
-  type Attempt = { controller: AbortController; browserOpened: boolean };
+  /** `cancelled`: the person's `cancel()` ended it (which already cleared the hint and owes the wipe). */
+  type Attempt = { controller: AbortController; browserOpened: boolean; cancelled?: boolean };
   let attempt: Attempt | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
@@ -413,7 +414,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * that is only queued, or one that failed, is remembered, so the next window deletes before
    * anything opens the stores. `boundMs`: see `revoke`.
    */
-  async function scrub(boundMs?: number): Promise<void> {
+  async function scrub(boundMs?: number, owner?: Attempt): Promise<void> {
     const revoked = await revoke(boundMs);
     let wiped = false;
     try {
@@ -422,6 +423,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       wiped = false;
     }
     if (!wiped) marker.set(revoked ? 'wipe' : 'leave-revocation-failed');
+    // The wipe `cancel()` marked as owed is done: nothing is left for the next window to delete.
+    else if (owner?.cancelled && marker.get() === 'wipe') marker.set(null);
   }
 
   /** The pod-auth login hint for what the person typed. */
@@ -440,7 +443,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       // A fresh sign-in starts from empty stores: anything already there was not written by
       // this window's own sign-in. A delete that is only queued is not empty.
       if ((await deps.wipeStores()) !== 'wiped') return fail('wipe-failed');
-      if (controller.signal.aborted) return settleCancelled();
+      if (controller.signal.aborted) {
+        // Cancelled during the wipe before the login: nothing was stored since, so none is owed.
+        if (mine.cancelled && marker.get() === 'wipe') marker.set(null);
+        return settleCancelled(mine);
+      }
       const created = buildAuth(mine);
       auth = created;
       const login = created.login(loginHint(hint), { signal: controller.signal });
@@ -451,8 +458,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       login.catch(() => undefined);
       const identity = await Promise.race([login, untilAborted(controller.signal)]);
       if (controller.signal.aborted) {
-        await scrub(CANCEL_REVOKE_BOUND_MS);
-        return settleCancelled();
+        await scrub(CANCEL_REVOKE_BOUND_MS, mine);
+        return settleCancelled(mine);
       }
       if (identity.webId === null) {
         await scrub();
@@ -467,14 +474,17 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       // attempt's own pod-auth may still be waiting on the browser, so its logout is not waited
       // for beyond a bound: the wipe must not depend on it.
       const cancelled = controller.signal.aborted;
-      await scrub(cancelled ? CANCEL_REVOKE_BOUND_MS : undefined);
-      if (cancelled || controller.signal.aborted) return settleCancelled();
+      await scrub(cancelled ? CANCEL_REVOKE_BOUND_MS : undefined, mine);
+      if (cancelled || controller.signal.aborted) return settleCancelled(mine);
       settleFailure(error, 'sign-in', hint);
     } finally {
       if (abort === controller) abort = null;
-      if (attempt === mine) attempt = null;
-      confirming = null;
-      signingFor = null;
+      // Only this attempt's own: a later attempt's confirmation and provider are left to it.
+      if (attempt === mine) {
+        attempt = null;
+        confirming = null;
+        signingFor = null;
+      }
     }
   }
 
@@ -593,10 +603,13 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * The end of an aborted attempt. `cancel()` already showed the answer; an abort by `leave()`
    * shows its own steps, so the state is set only when nothing else has taken over since.
    */
-  function settleCancelled(): void {
-    pending.set(null);
+  function settleCancelled(owner: Attempt): void {
+    // `cancel()` cleared the hint already, and "Sign in again" may have stored a new one since:
+    // that one is not this attempt's to clear. An abort by `leave()` cleared it too; anything else
+    // that aborts clears it here.
+    if (!owner.cancelled) pending.set(null);
     releaseAuth();
-    if (state.kind === 'signing-in' || state.kind === 'confirm-provider') set({ kind: 'disconnected', outcome: 'cancelled' });
+    if (state.kind === 'signing-in' || state.kind === 'confirm-provider') set({ kind: 'disconnected', outcome: 'cancelled', ...(owner.browserOpened ? { browserOpened: true as const } : {}) });
   }
 
   /** The final step of a disconnect, after the stored data is gone. */
@@ -887,9 +900,17 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
     cancel() {
       if (state.kind === 'signing-in' || state.kind === 'confirm-provider') {
-        // The answer shows at once; the attempt then logs out and wipes the stores behind it.
+        // The answer shows at once; the attempt then logs out and wipes the stores behind it. The
+        // wipe is marked as owed first, so a quit or a rebuilt window before it finishes deletes the
+        // stores before anything opens them; the attempt clears the mark once its wipe is done.
+        const current = attempt;
+        const browserOpened = current?.browserOpened === true || (state.kind === 'signing-in' && state.provider !== undefined);
+        if (current) {
+          current.cancelled = true;
+          if (marker.get() === null) marker.set('wipe');
+        }
         pending.set(null);
-        set({ kind: 'disconnected', outcome: 'cancelled' });
+        set({ kind: 'disconnected', outcome: 'cancelled', ...(browserOpened ? { browserOpened: true as const } : {}) });
         abort?.abort();
       } else if (state.kind === 'ready-to-sign-in') {
         pending.set(null);

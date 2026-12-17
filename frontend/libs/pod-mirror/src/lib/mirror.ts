@@ -912,6 +912,11 @@ export class PodMirror {
     }
   }
 
+  /** A run that is still the person's (running or paused) counts what it queued. */
+  private importCounts(): boolean {
+    return this.importRun.state === 'running' || this.importRun.state === 'paused';
+  }
+
   private async saveImport(): Promise<void> {
     await this.o.journal.updateAccountState(this.o.account, { import: { ...this.importRun } }).catch(() => undefined);
     this.changed();
@@ -1012,12 +1017,21 @@ export class PodMirror {
         const created = parseDate(file.created_at)?.getTime();
         const old = created === undefined || (baseline.kind === 'item' && created <= baseline.createdAt);
         let queued: boolean;
-        if (!old) {
-          queued = await this.admit(file.token, file);
-          if (queued && running()) this.importRun = { ...this.importRun, live: [...(this.importRun.live ?? []), file.token] };
-        } else if (created === undefined) queued = await this.admit(file.token, undefined, 'bad-date', 'import');
+        if (!old) queued = await this.admit(file.token, file);
+        else if (created === undefined) queued = await this.admit(file.token, undefined, 'bad-date', 'import');
         else queued = await this.admit(file.token, file, undefined, 'import');
-        if (queued && running()) this.importRun = { ...this.importRun, queued: (this.importRun.queued ?? 0) + 1 };
+        // The record is journalled already, so the next start skips it as known: the run counts it
+        // and is saved now, not at the end of the page, so a quit or a pause landing during the
+        // admission does not lose it from the run's totals (delta review 5). A cancelled run counts
+        // nothing more.
+        if (queued && this.importCounts()) {
+          this.importRun = {
+            ...this.importRun,
+            ...(old ? {} : { live: [...(this.importRun.live ?? []), file.token] }),
+            queued: (this.importRun.queued ?? 0) + 1,
+          };
+          await this.saveImport();
+        }
         // A cancel that came in during the admission leaves nothing of this run behind.
         if (!running() && this.records.get(file.token)?.source === 'import' && !this.inflight.has(file.token)) await this.dropRecord(file.token);
       }

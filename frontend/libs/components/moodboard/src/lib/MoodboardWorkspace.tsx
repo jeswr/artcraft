@@ -11,7 +11,7 @@ import type { Board, ViewMode } from "./boards/boardTypes";
 import type { MoodboardAdapter } from "./adapter";
 import { Moodboard } from "./canvas/Moodboard";
 import { BoardPicker } from "./BoardPicker";
-import { boardStatusFor } from "./boardStatus";
+import { boardStatusFor, offersHostedSave } from "./boardStatus";
 import {
   useMoodboardSync,
   type MoodboardSaveStatus,
@@ -75,8 +75,8 @@ export const MoodboardWorkspace = ({
         onPresent={() => setPresenting(true)}
         // A board from the pod is not saved to the hosted library, so the
         // hosted save control is not offered for it (see Board.origin).
-        saveStatus={syncEnabled && board?.origin !== "pod" ? status : null}
-        onSave={syncEnabled && board?.origin !== "pod" ? saveNow : undefined}
+        saveStatus={offersHostedSave(syncEnabled, board) ? status : null}
+        onSave={offersHostedSave(syncEnabled, board) ? saveNow : undefined}
         endSlot={topBarEndSlot}
         status={boardStatusFor(viewMode, board, boardStatusSlot)}
       />

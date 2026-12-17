@@ -151,6 +151,23 @@ describe("a board brought back from the pod stays out of hosted sync (review fin
   });
 });
 
+describe("a pod board that carries a hosted token (delta review 8)", () => {
+  it("is deleted here without a hosted delete", async () => {
+    const m = await load();
+    expect(m.importBoard(fromPod(m))).toBe(true);
+    // As if an earlier build had uploaded it: the board now carries a hosted token.
+    m.useBoardLibraryStore.getState().setBoardRemoteToken("restored", "tok_old");
+    const { persistence, adapter } = fakeHost();
+    await start(m, adapter);
+    await act(async () => {
+      await m.deleteBoardEverywhere("restored");
+    });
+    await settle();
+    expect(m.useBoardLibraryStore.getState().boards.restored).toBeUndefined();
+    expect(persistence.deleteBoard).not.toHaveBeenCalled();
+  });
+});
+
 describe("hosted hydration over a board with pod references (review finding 9)", () => {
   it("keeps this computer's pod references when the hosted copy is applied", async () => {
     const m = await load();
