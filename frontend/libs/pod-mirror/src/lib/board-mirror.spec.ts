@@ -1033,6 +1033,27 @@ describe('BoardMirror: a lost board journal (webview round 10, R10-4)', () => {
     expect(await podBoards(h)).toHaveLength(2);
   });
 
+  // Final review at a881cf5, finding 5: the pairing's proof. A document under the recorded id that
+  // does not itself name that copy id is not this board's copy, so it is neither paired nor asked about.
+  it('journal lost and the document under the copy id names another copy: not paired, the board gets its own', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    await h.mirror.stop();
+    const before = await h.docs.get(copyId);
+    if (!before.ok) throw new Error('no pod copy');
+    const json = JSON.stringify({ ...before.value.content, copyId: 'another-copy' });
+    const rewritten = await h.docs.put({ localId: copyId, name: 'Colour studies', json, hasPart: [],
+      dateCreated: new Date(), dateModified: new Date(), ifMatch: before.value.version });
+    expect(rewritten.ok).toBe(true);
+    await (await h.restart({ journalLost: true })).start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await podBoards(h)).toHaveLength(2);
+    expect(h.journal.rows().map((r) => r.copyId)).not.toContain(copyId);
+    expect(await h.docs.get(copyId)).toMatchObject({ ok: true, value: { content: { copyId: 'another-copy' } } });
+  });
+
   it('legacy: a board copied before boards carried their copy id gets it recorded while its journal row is there', async () => {
     const h = await harness();
     h.source.set(board('b1'));
@@ -1175,6 +1196,24 @@ describe('BoardMirror: a privacy check that could not be answered (webview round
     expect(h.mirror.summary().paused).toBeNull();
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
     expect(await podBoards(h)).toHaveLength(1);
+  });
+
+  // Final review at a881cf5, finding 5: only an unanswered check is asked again when the network
+  // returns; an `exposed` answer is the pod's own and waits for the person.
+  it('keeps an exposed pause when the network comes back', async () => {
+    const pod = { exposed: false };
+    const h = await harness(async () => (pod.exposed ? 'exposed' : 'private'));
+    h.source.set(board('b1'));
+    pod.exposed = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true });
+    h.network.set(false);
+    // Private by now, but nobody has told ArtCraft: the network coming back is not that.
+    pod.exposed = false;
+    h.network.set(true);
+    await h.settle(60 * 60_000);
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true });
+    expect(await podBoards(h)).toHaveLength(0);
   });
 
   it('does not offer its own retry for the asset mirror\'s pause', async () => {
