@@ -142,17 +142,36 @@ export const overBudgetTextIds = (
  * Whether the bound hid part of the note that Konva would otherwise have
  * drawn, given the lines Konva laid out. When the layout ended because no
  * further line fits the node's own height, the rest would not have been drawn
- * either, so nothing is said.
+ * either, so nothing is said. `laidOutChars`, the characters other than white
+ * space in Konva's lines, tells a clamped layout that drew every line of the
+ * text from one that cut it (closing review at 7b9389a, finding 3).
  */
 export const layoutHidText = (
   layout: TextLayout,
   linesLaidOut: number,
   fontSize: number,
+  laidOutChars?: number,
 ): boolean => {
   if (!layout.charsCut && !layout.heightClamped) return false;
   const lineHeight = fontSize;
   const room = layout.height - 2 * TEXT_NODE_PADDING;
   const full = linesLaidOut * lineHeight + lineHeight > room;
-  if (layout.heightClamped && full) return true;
+  if (layout.heightClamped && full) {
+    return (
+      layout.charsCut ||
+      laidOutChars === undefined ||
+      laidOutChars < visibleChars(layout.text)
+    );
+  }
   return layout.charsCut && !full;
+};
+
+/**
+ * The characters of a text other than white space: Konva drops white space
+ * where it wraps a line, and keeps every other character it lays out.
+ */
+export const visibleChars = (text: string): number => {
+  let count = 0;
+  for (const part of text.split(/\s+/)) count += part.length;
+  return count;
 };

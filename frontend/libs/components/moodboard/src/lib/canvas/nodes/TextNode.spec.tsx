@@ -56,6 +56,31 @@ describe("TextNode on the canvas", () => {
     expect(shape.height()).toBe(cap);
     expect(shape.textArr.length).toBe(TEXT_LAYOUT_MAX_LINES);
   });
+
+  it("says part of a note is not drawn only when some of it was cut", () => {
+    const lines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
+    // Exactly the line cap, in a box with room for more: all drawn.
+    const exact = mount(
+      textNode({ text: lines(100), fontSize: 24, width: 300, height: 5000 }),
+    );
+    expect(exact.shape().textArr.length).toBe(100);
+    expect(exact.hiddenLine()).toBe(false);
+    exact.unmount();
+    // One line fewer at a fractional size (a scaled group stores one): all drawn.
+    const scaled = mount(
+      textNode({ text: lines(99), fontSize: 24.3, width: 300, height: 5000 }),
+    );
+    expect(scaled.shape().textArr.length).toBe(99);
+    expect(scaled.hiddenLine()).toBe(false);
+    scaled.unmount();
+    // More lines than the cap: cut, and said.
+    const cut = mount(
+      textNode({ text: lines(150), fontSize: 24, width: 300, height: 5000 }),
+    );
+    expect(cut.shape().textArr.length).toBe(100);
+    expect(cut.hiddenLine()).toBe(true);
+  });
 });
 
 const textNode = (
@@ -87,6 +112,7 @@ const mount = (node: TextNodeData) => {
     shape: () => stage.current?.findOne(`#${node.id}`) as Konva.Text,
     hiddenLine: () =>
       stage.current?.find("Text").some((t) => (t as Konva.Text).text() === HIDDEN_LINE) ?? false,
+    unmount: () => result.unmount(),
     update: (next: TextNodeData) => {
       act(() => {
         useMoodboardStore.setState({ nodes: { [next.id]: next } });

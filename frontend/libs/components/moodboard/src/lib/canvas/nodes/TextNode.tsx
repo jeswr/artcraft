@@ -6,6 +6,7 @@ import {
   overBudgetTextIds,
   textLayout,
   TEXT_NODE_PADDING,
+  visibleChars,
 } from "./textLayout";
 import { TextNode as TextNodeData } from "../types";
 import { useMoodboardStore } from "../MoodboardStore";
@@ -50,8 +51,10 @@ const TextNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
     if (shape && shape.height() !== layout.height) shape.height(layout.height);
   });
   useLayoutEffect(() => {
-    const laidOut = textRef.current?.textArr.length ?? 0;
-    setHidden(layoutHidText(layout, laidOut, node.fontSize));
+    const lines = textRef.current?.textArr ?? [];
+    let laidOutChars = 0;
+    for (const line of lines) laidOutChars += visibleChars(line.text);
+    setHidden(layoutHidText(layout, lines.length, node.fontSize, laidOutChars));
   }, [layout.text, layout.height, node.width, node.fontSize]);
 
   const handleSelect = (

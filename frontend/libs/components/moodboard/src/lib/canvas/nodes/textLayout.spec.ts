@@ -13,6 +13,7 @@ import {
   TEXT_LAYOUT_MAX_LINES,
   TEXT_LAYOUT_OVER_BUDGET_CHARS,
   TEXT_NODE_PADDING,
+  visibleChars,
 } from "./textLayout";
 import type { MoodboardNode, TextNode } from "../types";
 
@@ -78,6 +79,16 @@ describe("text node layout bound", () => {
     expect(layoutHidText(tall, TEXT_LAYOUT_MAX_LINES, 10)).toBe(true);
     // A clamped height with room left: nothing hidden.
     expect(layoutHidText(tall, 5, 10)).toBe(false);
+  });
+
+  it("does not say text was hidden when a clamped layout drew all of it", () => {
+    const text = Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n");
+    const layout = textLayout(text, 5000, 24);
+    expect(layout.heightClamped).toBe(true);
+    const all = visibleChars(text);
+    expect(layoutHidText(layout, 100, 24, all)).toBe(false);
+    // One character fewer laid out: something was cut.
+    expect(layoutHidText(layout, 100, 24, all - 1)).toBe(true);
   });
 
   it("never changes the note it is given", () => {
