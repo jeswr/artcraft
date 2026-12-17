@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { readPodMediaRef } from './board-pod-ref.js';
+import { canonicalJson, readPodMediaRef } from './board-pod-ref.js';
 import { type BoardItemNotCopied, type BoardItemRef, type BoardPodPlan, planBoardPodCopy } from './boards.js';
 import type { ItemState } from './types.js';
 
@@ -26,7 +26,17 @@ export interface BoardSnapshot {
   itemOrder: readonly string[];
   items: Readonly<Record<string, BoardItemLike>>;
   sections: readonly { id: string; name: string; collapsed?: boolean }[];
+  /**
+   * The copy id of this board's pod copy, recorded on the board when it was first copied or brought
+   * back (`BoardSource.recordCopyId`). Never written to the pod or the hosted side. It lets the copier
+   * pair with the existing pod copy when this computer's board journal is lost, instead of making a
+   * second document (webview round 10, R10-4).
+   */
+  podCopyId?: string | null;
 }
+
+/** The pattern of a copy id (the store's `localId`) as ArtCraft mints it: a UUID, or the tests' ids. */
+export const COPY_ID_PATTERN = /^[A-Za-z0-9-]{8,128}$/;
 
 /** A board item as the moodboard stores it; only known fields of known kinds are copied. */
 export type BoardItemLike = BoardItemRef & Record<string, unknown>;
@@ -100,6 +110,13 @@ function hostedCandidate(candidate: string): boolean {
 
 /** Recognise addresses in prose, including pasted JSON and nested percent encoding. */
 export function containsHostedMediaUrl(text: string): boolean {
+  // A URL parser drops tabs and line breaks anywhere in an address, so an address that wrapped is
+  // examined joined up as well (a match only refuses the board).
+  const joined = text.replace(/[\t\n\r]/g, '');
+  return (joined !== text && hostedIn(joined)) || hostedIn(text);
+}
+
+function hostedIn(text: string): boolean {
   let variant = text;
   for (let round = 0; round <= 3; round++) {
     variant = variant.normalize('NFKC').replace(/[。．｡]/g, '.').replace(/\\\//g, '/').replace(/\\/g, '/');
@@ -365,8 +382,47 @@ export async function buildPodBoardContent(
   if (all.some(containsHostedMediaUrl)) return { ok: false, reason: 'hosted-url' };
   const hasPart = boardMembers([...itemOrder.map((id) => items[id]), ...Object.values(nodes)]);
   const json = JSON.stringify(document);
-  const hash = await sha256Hex(JSON.stringify([json, board.name, [...hasPart].sort()]));
+  // The hash leaves out view-only state (`VIEW_ONLY_CANVAS_KEYS`): a change of it alone is no reason to write.
+  const hash = await sha256Hex(JSON.stringify([JSON.stringify(withoutViewOnly(document)), board.name, [...hasPart].sort()]));
   return { ok: true, json, name: board.name, hasPart, hash };
+}
+
+/**
+ * Canvas state that belongs to the window, not the board (webview round 10, R10-3): `canvasSize` is
+ * the stage's measured size. It is written with the board (the reader accepts it) but never applied
+ * when a board is opened (the stage measures itself), and it changes when the window is resized or
+ * the board is opened in Grid view, where the stage is not measured. Neither the copier's hash nor
+ * the restore's "exactly the pod copy" comparison counts it, so opening or resizing never rewrites
+ * the pod copy; the next real edit writes the size of the moment.
+ */
+export const VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize'];
+
+function withoutViewOnly(content: Record<string, unknown>): Record<string, unknown> {
+  const canvas = content['canvas'];
+  if (!isRecord(canvas)) return content;
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(canvas)) if (!VIEW_ONLY_CANVAS_KEYS.includes(key)) kept[key] = value;
+  return { ...content, canvas: kept };
+}
+
+/**
+ * True when a projection (`buildPodBoardContent`) is exactly what a pod copy holds: the same JSON
+ * (key order and view-only state aside), name and members. Then the copier has nothing to write. The pod content is only
+ * compared, never followed; content too deep to compare is not the same.
+ */
+export function sameAsPodCopy(
+  projected: { json: string; name: string; hasPart: readonly string[] },
+  pod: { content: Record<string, unknown>; description: { name?: string; hasPart?: string[] } },
+): boolean {
+  let same: boolean;
+  try {
+    same = canonicalJson(withoutViewOnly(JSON.parse(projected.json))) === canonicalJson(withoutViewOnly(pod.content));
+  } catch {
+    return false;
+  }
+  const described = new Set(pod.description.hasPart ?? []);
+  return same && projected.name === pod.description.name
+    && projected.hasPart.length === described.size && projected.hasPart.every((iri) => described.has(iri));
 }
 
 /** SHA-256 (hex) of a JSON text, to tell the board's own last write from a change made elsewhere. */

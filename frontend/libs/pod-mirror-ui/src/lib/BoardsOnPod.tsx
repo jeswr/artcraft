@@ -20,12 +20,22 @@ export interface BoardRestoreView {
   open(boardId: string): void;
   /** False without a signed-in ArtCraft account: the list shows, nothing can be brought back. */
   canRestore: boolean;
-  /** Set when the pod session has ended and can be signed in to again (the person's click only). */
-  signedOut: { signInAgain(): void } | null;
+  /**
+   * Set when the pod session has ended and can be signed in to again (the person's click only).
+   * `problem`: the session's own sentence when it is not connected for another reason than an
+   * ended session (a stored sign-in that could not be restored, as when the provider cannot be
+   * reached); the dialog then does not say the session has ended.
+   */
+  signedOut: { signInAgain(): void; problem?: string | null } | null;
   /** The gallery's sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The gallery's sentence for an account whose storage is not known. */
   storageUnknown: string | null;
+  /**
+   * Who the view reads and restores for (the WebID and the ArtCraft user). A restore that completed
+   * after its view had gone is shown only to a view for the same account.
+   */
+  account?: string;
 }
 
 export const BOARDS_ON_POD_TEXT = {
@@ -42,6 +52,7 @@ export const BOARDS_ON_POD_TEXT = {
   otherAccount: 'Saved from a different ArtCraft account on this computer. Sign in to that account to bring it back.',
   noAccount: 'Sign in to your ArtCraft account to bring a board back. ArtCraft keeps a board in step with its pod copy only for a signed-in account.',
   signedOut: 'Your pod session has ended, so ArtCraft cannot read your boards.',
+  notConnected: 'ArtCraft is not connected to your pod, so it cannot read your boards.',
   signInAgain: 'Sign in again',
   tryAgain: 'Try again',
   refresh: 'Refresh',
@@ -59,7 +70,7 @@ export const BOARDS_ON_POD_TEXT = {
   },
   restore: {
     gone: 'This board is no longer on your pod.',
-    pending: 'This board is still being saved from another window or computer. Try again in a minute.',
+    pending: 'This board is still being saved to your pod. Try again in a minute.',
     changed: 'This board changed on your pod while ArtCraft was reading it, so it was not brought back. Try again.',
     format: 'This board was saved in a format this version of ArtCraft does not open.',
     invalid: "This board's pod copy did not pass ArtCraft's checks, so it was not opened.",
@@ -160,7 +171,7 @@ type Done = Extract<Outcome, { kind: 'done' }>;
  * `BoardsOnPod` to mount shows it. Past the point of no return a restore always completes, so its
  * outcome must reach the person.
  */
-let unannounced: Done | null = null;
+let unannounced: { account: string | undefined; done: Done } | null = null;
 
 /**
  * The button and the dialog. Render it only while a pod is connected or can be signed in to again.
@@ -181,11 +192,13 @@ export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
 
   useEffect(() => {
     mounted.current = true;
-    if (unannounced) {
-      setOutcome(unannounced);
+    // Kept for the account it was made for only: another account's view drops it unseen
+    // (delta review 4). The board itself is in this computer's library either way.
+    if (unannounced && unannounced.account === view.account) {
+      setOutcome(unannounced.done);
       setNotice(true);
-      unannounced = null;
     }
+    unannounced = null;
     return () => {
       mounted.current = false;
       restoring.current?.abort();
@@ -220,7 +233,7 @@ export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
         ? { kind: 'done', lines: restoredText(result), boardId: result.boardId }
         : { kind: 'done', lines: [`“${plainName(result.name)}” is already on this computer.`], boardId: result.boardId };
     if (!mounted.current) {
-      if (result.outcome === 'restored') unannounced = done;
+      if (result.outcome === 'restored') unannounced = { account: view.account, done };
       return;
     }
     setHere((previous) => new Map(previous).set(row.handle, result.boardId));
@@ -233,6 +246,12 @@ export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
     setNotice(false);
     setOutcome(null);
   }, [view]);
+
+  const dismiss = useCallback(() => {
+    setNotice(false);
+    // The pressed button goes with the notice: focus moves to the control the notice belongs to.
+    queueMicrotask(() => button.current?.focus());
+  }, []);
 
   const shown = notice && !open && outcome?.kind === 'done' ? outcome : null;
   return (
@@ -262,20 +281,21 @@ export function BoardsOnPod({ view }: { view: BoardRestoreView }) {
           }}
         />
       )}
-      {/* Mounted empty, so screen readers announce a restore that completed after the dialog closed. */}
-      <div aria-live="polite" className={shown ? 'fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2 rounded-xl border border-ui-divider bg-ui-panel p-3 text-sm text-base-fg shadow-lg' : undefined}>
+      <div className={shown ? 'fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2 rounded-xl border border-ui-divider bg-ui-panel p-3 text-sm text-base-fg shadow-lg' : undefined}>
+        {/* Mounted empty, so screen readers announce a restore that completed after the dialog closed.
+            Only the sentences are in the status region; the buttons sit beside it. */}
+        <div role="status" aria-live="polite" className="flex flex-col gap-2">
+          {shown?.lines.map((line) => <p key={line}>{line}</p>)}
+        </div>
         {shown && (
-          <>
-            {shown.lines.map((line) => <p key={line}>{line}</p>)}
-            <div className="flex justify-end gap-2">
-              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(shown.boardId)}>
-                {BOARDS_ON_POD_TEXT.openBoard}
-              </button>
-              <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => setNotice(false)}>
-                {BOARDS_ON_POD_TEXT.dismiss}
-              </button>
-            </div>
-          </>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={() => openBoard(shown.boardId)}>
+              {BOARDS_ON_POD_TEXT.openBoard}
+            </button>
+            <button type="button" className="rounded px-2 py-1 underline focus-visible:outline" onClick={dismiss}>
+              {BOARDS_ON_POD_TEXT.dismiss}
+            </button>
+          </div>
         )}
       </div>
     </>
@@ -382,7 +402,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, here, onBringBack, onOpenBo
         <p>{BOARDS_ON_POD_TEXT.intro}</p>
         {view.signedOut && (
           <div>
-            <p>{BOARDS_ON_POD_TEXT.signedOut}</p>
+            <p>{view.signedOut.problem ? `${BOARDS_ON_POD_TEXT.notConnected} ${view.signedOut.problem}` : BOARDS_ON_POD_TEXT.signedOut}</p>
             <button type="button" className="underline focus-visible:outline" onClick={() => view.signedOut?.signInAgain()}>
               {BOARDS_ON_POD_TEXT.signInAgain}
             </button>
@@ -500,7 +520,7 @@ function Counts({ list }: { list: Extract<PodBoardList, { ok: true }> }) {
       : `${list.notBoards} other documents in the same folder are not ArtCraft mood boards and are not shown.`);
   }
   if (list.pending > 0) {
-    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved from another window or computer. Refresh in a minute.`);
+    lines.push(`${count(list.pending, 'board is', 'boards are')} still being saved to your pod. Refresh in a minute.`);
   }
   if (list.unreadable > 0) lines.push(`${count(list.unreadable, 'board', 'boards')} on your pod could not be read.`);
   if (list.more > 0) lines.push(`Showing the 200 most recently saved boards; ${list.more} more ${list.more === 1 ? 'is' : 'are'} not shown.`);

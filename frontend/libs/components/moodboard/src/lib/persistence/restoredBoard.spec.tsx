@@ -5,6 +5,7 @@ import type { MoodboardReference } from "../adapter";
 import { useBoardLibraryStore } from "../boards/BoardLibraryStore";
 import { type Board, type BoardImageItem, type BoardLinkItem, type BoardPodRef, toBoardPodRef } from "../boards/boardTypes";
 import { BoardCard } from "../grid/BoardCard";
+import { ItemInspector } from "../grid/ItemInspector";
 import { PresentationView } from "../grid/PresentationView";
 import { importBoard } from "./canvasBridge";
 import { carryPodRefs, EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC, type MoodboardCanvasDocument, serializeMoodboardDocument } from "./documents";
@@ -124,6 +125,27 @@ describe("a board brought back from the pod", () => {
     const deck = render(<PresentationView items={[link]} onClose={() => undefined} />);
     expect(deck.container.querySelector("a")).toBeNull();
     expect(deck.container.querySelector("img")).toBeNull();
+  });
+
+  // Webview round 10, R10-1: "Item details" (a double-click on the card) rendered a real
+  // `<a target=_blank>`, which handed the address to the system browser.
+  it("shows an inert link as text in Item details too: no anchor, no preview, no favicon", () => {
+    const noop = () => undefined;
+    render(
+      <ItemInspector item={link} hasPrev={false} hasNext={false} onPrev={noop} onNext={noop} onClose={noop}
+        onAddTag={noop} onRemoveTag={noop} onSetRating={noop} onUseReference={noop} onAddPaletteToBoard={noop} onDelete={noop} />,
+    );
+    const dialog = document.body;
+    expect(dialog.textContent).toContain("https://example.org/page");
+    expect(dialog.querySelector("a")).toBeNull();
+    expect(dialog.querySelector("img")).toBeNull();
+    // The same link, not brought back from the pod, still opens as before.
+    cleanup();
+    render(
+      <ItemInspector item={{ ...link, inert: undefined }} hasPrev={false} hasNext={false} onPrev={noop} onNext={noop} onClose={noop}
+        onAddTag={noop} onRemoveTag={noop} onSetRating={noop} onUseReference={noop} onAddPaletteToBoard={noop} onDelete={noop} />,
+    );
+    expect(document.body.querySelector('a[href="https://example.org/page"]')).not.toBeNull();
   });
 });
 

@@ -35,6 +35,8 @@ export function BoardsOnPodHost() {
   const ownerId = authentication.userInfo.value?.user_token ?? null;
   const username = authentication.userInfo.value?.username ?? null;
   const webId = access?.sessionKey ?? null;
+  // Who the dialog reads and restores for: the WebID and the ArtCraft user.
+  const accountKey = JSON.stringify([webId, ownerId]);
 
   // The asset mirror's states, read when a board is projected: the same the copier uses.
   const mirrorRef = useRef(mirror);
@@ -72,7 +74,13 @@ export function BoardsOnPodHost() {
                 ? current.stateOf(token)
                 : undefined;
             },
-            boards: { get: (boardId) => lateBoardSource.get(boardId) },
+            boards: {
+              get: (boardId) => lateBoardSource.get(boardId),
+              withCopyId: (copyId) => {
+                const board = lateBoardSource.list().find((b) => b.podCopyId === copyId);
+                return board ? { boardId: board.id, ownerId: board.ownerId } : undefined;
+              },
+            },
             insert: (parts) => moodboardSeamNow()?.restore?.(parts) ?? false,
             placeholderSrc: EXTERNAL_MEDIA_SRC,
           }),
@@ -116,16 +124,21 @@ export function BoardsOnPodHost() {
       },
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
+      // The session's own sentence when it is not connected for another reason than an ended
+      // session (C8: a provider that cannot be reached is not an ended session).
       signedOut: signedOut
-        ? { signInAgain: () => signedOut.signInAgain() }
+        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null }
         : null,
       blocked,
       storageUnknown: access?.storageUnknown ?? null,
+      account: accountKey,
     };
-  }, [webId, ownerId, username, signedOut, blocked, access?.storageUnknown]);
+  }, [webId, ownerId, username, signedOut, blocked, access?.storageUnknown, accountKey]);
 
   if (!access && !signedOut) return null;
-  return <BoardsOnPod view={view} />;
+  // Keyed by account: a switch of WebID or ArtCraft user starts the button, its dialog and any
+  // result it holds afresh (delta review 4).
+  return <BoardsOnPod key={accountKey} view={view} />;
 }
 
 /** A dynamic import that failed (the chunk did not load), told apart from a journal that would not open. */

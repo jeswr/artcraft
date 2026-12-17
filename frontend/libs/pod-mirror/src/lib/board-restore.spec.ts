@@ -64,6 +64,42 @@ describe('restore followed by a copier pass (the write-back hazard)', () => {
   });
 });
 
+describe('opening a restored board (webview round 10, R10-3)', () => {
+  it('makes no pod request when the board is opened in Grid view or Canvas view, until a real edit', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    a.canvases.set('b1', { ...canvasWith(), canvasSize: { width: 1440, height: 844 } });
+    await a.run();
+    const before = await onlyDocument(pod.docs);
+
+    const b = computer(pod, {});
+    const [row] = await listed(b);
+    const result = await restorePodBoard(b.deps(), row!.handle);
+    expect(result).toMatchObject({ ok: true, outcome: 'restored', rewrite: false });
+    const boardId = b.journal.rows()[0]!.boardId;
+    await b.run();
+    const puts = pod.puts();
+    const restored = b.canvases.get(boardId)!;
+    // Grid view: the live canvas has the stage's default size, never measured.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 800, height: 600 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    // Canvas view: the stage measures this window.
+    b.canvases.set(boardId, { ...restored, canvasSize: { width: 1280, height: 720 } });
+    b.boards.set(boardId, { ...b.boards.get(boardId)! });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts);
+    expect((await onlyDocument(pod.docs)).version).toEqual(before.version);
+    expect(b.mirror!.stateOf(boardId)).toEqual({ kind: 'saved' });
+    // A real edit writes, with the size of the moment.
+    b.boards.set(boardId, { ...b.boards.get(boardId)!, name: 'Evening colours' });
+    await b.settle(DEBOUNCE);
+    expect(pod.puts()).toBe(puts + 1);
+    expect((await onlyDocument(pod.docs)).content).toMatchObject({ canvas: { canvasSize: { width: 1280, height: 720 } } });
+  });
+});
+
 describe('pairing (restore design 2.2)', () => {
   it('on the same computer reuses the row’s board id and copy id', async () => {
     const pod = await memoryPod();
@@ -113,6 +149,37 @@ describe('pairing (restore design 2.2)', () => {
     expect(b.journal.rows()).toEqual([]);
     expect(b.boards.size).toBe(0);
     expect((await pod.docs.list()).ok && (await pod.docs.list())).toMatchObject({ value: { length: 2 } });
+  });
+});
+
+describe('a lost board journal with a board still here (webview round 10, R10-4)', () => {
+  it('the round-10 scenario: no second document, the old copy reads as already here, restoring it adds nothing', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, {});
+    a.boards.set('kept', boardWith({ id: 'kept', name: 'Untitled board', itemOrder: [], items: {} }));
+    a.boards.set('lost', boardWith({ id: 'lost', name: 'Lost board' }));
+    await a.run();
+    await a.mirror!.stop();
+    const keptCopy = a.journal.rows().find((r) => r.boardId === 'kept')!.copyId;
+    // The journal is lost, and so is one board; the other is still in the library.
+    a.journal = createMemoryBoardJournal();
+    a.boards.delete('lost');
+    const before = await listed(a);
+    const kept = before.find((r) => r.name === 'Untitled board')!;
+    // Before the copier has paired it again, bringing it back answers "already here".
+    expect(await restorePodBoard(a.deps(), kept.handle)).toMatchObject({ ok: true, outcome: 'here', boardId: 'kept' });
+    const lost = before.find((r) => r.name === 'Lost board')!;
+    expect(await restorePodBoard(a.deps(), lost.handle)).toMatchObject({ ok: true, outcome: 'restored' });
+    await a.run();
+    const docs = await pod.docs.list();
+    expect(docs.ok && docs.value.length).toBe(2);
+    expect(a.journal.rows().find((r) => r.boardId === 'kept')?.copyId).toBe(keptCopy);
+    // Once paired, the list says so.
+    const after = await listed(a);
+    expect(after.find((r) => r.name === 'Untitled board')).toMatchObject({ state: 'here', boardId: 'kept' });
+    // The restored board records the copy it is paired with.
+    const restoredId = a.journal.rows().find((r) => r.boardId !== 'kept')!.boardId;
+    expect(a.boards.get(restoredId)?.podCopyId).toBe(a.journal.rows().find((r) => r.boardId === restoredId)!.copyId);
   });
 });
 
@@ -575,6 +642,10 @@ function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OW
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    recordCopyId(id, copyId) {
+      const current = boards.get(id);
+      if (current) boards.set(id, { ...current, podCopyId: copyId });
+    },
   };
   let ids = 0;
   const c = {
@@ -590,7 +661,13 @@ function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OW
         journal: c.journal,
         store: pod.store,
         storageRoot: ROOT,
-        boards: { get: (id) => boards.get(id) },
+        boards: {
+          get: (id) => boards.get(id),
+          withCopyId: (copyId) => {
+            const found = [...boards.values()].find((b) => b.podCopyId === copyId);
+            return found && { boardId: found.id, ownerId: found.ownerId };
+          },
+        },
         insert(parts: LocalBoardParts) {
           if (c.failInsert) throw new Error('quota');
           if (boards.has(parts.board.id)) return false;

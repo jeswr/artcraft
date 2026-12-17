@@ -7,6 +7,7 @@ import {
   EMPTY_CANVAS_DOCUMENT,
   getCanvasSnapshotForBoard,
   importBoard,
+  recordBoardPodCopyId,
   switchActiveBoard,
   toBoardPodRef,
   useBoardLibraryStore,
@@ -25,7 +26,7 @@ export function moodboardSource(): BoardSource {
         const changed = new Set<string>();
         if (next.boards !== previous.boards) {
           for (const id of [...Object.keys(next.boards), ...Object.keys(previous.boards)]) {
-            if (next.boards[id] !== previous.boards[id]) changed.add(id);
+            if (next.boards[id] !== previous.boards[id] && !onlyCopyIdChanged(next.boards[id], previous.boards[id])) changed.add(id);
           }
         }
         if (next.activeBoardId !== previous.activeBoardId) {
@@ -36,8 +37,9 @@ export function moodboardSource(): BoardSource {
       });
       // The live canvas is the active board's canvas (D4).
       const offCanvas = useMoodboardStore.subscribe((next, previous) => {
+        // The stage's measured size is view-only state (VIEW_ONLY_CANVAS_KEYS): measuring it is no edit.
         if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder || next.viewport !== previous.viewport
-          || next.canvasSize !== previous.canvasSize || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
+          || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
           const id = useBoardLibraryStore.getState().activeBoardId;
           if (id) listener([id]);
         }
@@ -47,7 +49,17 @@ export function moodboardSource(): BoardSource {
         offCanvas();
       };
     },
+    recordCopyId: (boardId, copyId) => recordBoardPodCopyId(boardId, copyId),
   };
+}
+
+/** True when a board changed only by the copier recording its copy id: not an edit, nothing to copy. */
+function onlyCopyIdChanged(next: Board | undefined, previous: Board | undefined): boolean {
+  if (!next || !previous || next.podCopyId === previous.podCopyId) return false;
+  const keys = new Set([...Object.keys(next), ...Object.keys(previous)]);
+  keys.delete("podCopyId");
+  for (const key of keys) if ((next as unknown as Record<string, unknown>)[key] !== (previous as unknown as Record<string, unknown>)[key]) return false;
+  return true;
 }
 
 export function moodboardSeam(): MoodboardSeam {
@@ -82,6 +94,7 @@ export function toMoodboard(parts: LocalBoardParts): { board: Board; canvas: Moo
     itemOrder: [...parts.board.itemOrder],
     items,
     sections: parts.board.sections.map((s) => ({ ...s })),
+    ...(parts.board.podCopyId ? { podCopyId: parts.board.podCopyId } : {}),
   };
   if (!parts.canvas) return { board, canvas: null };
   const nodes: MoodboardCanvasDocument["nodes"] = {};

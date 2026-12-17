@@ -696,6 +696,89 @@ describe('cancel while waiting for the browser', () => {
     expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
   });
 
+  function hangingLogout(t: Awaited<ReturnType<typeof waiting>>['t']) {
+    t.auth.logout = () => {
+      t.auth.calls.push('logout');
+      return new Promise<void>(() => undefined);
+    };
+  }
+
+  it('keeps the hint of a Sign in again pressed while the cancelled attempt is still finishing (delta review 2)', async () => {
+    const { t, started } = await waiting();
+    hangingLogout(t);
+    vi.useFakeTimers();
+    try {
+      t.session.cancel();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(t.session.canSignInAgain()).toBe(true);
+      await t.session.signInAgain();
+      expect(t.pending.value).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await started;
+    } finally {
+      vi.useRealTimers();
+    }
+    // The old attempt's end did not take the new hint with it: the rebuilt window offers the sign-in.
+    expect(t.pending.value).not.toBeNull();
+    const next = createPodSession({
+      config: CONFIG,
+      createAuth: () => fakeAuth(),
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: ISSUER, fresh: ISSUER }),
+      marker: t.marker,
+      pending: t.pending,
+      signedIn: t.signedIn,
+      selfTest: async () => ({ ok: true }),
+    });
+    await next.start();
+    expect(next.getState().kind).toBe('ready-to-sign-in');
+  });
+
+  it('marks the wipe as owed from the cancel until the attempt has wiped (delta review 3)', async () => {
+    const { t, started } = await waiting();
+    hangingLogout(t);
+    vi.useFakeTimers();
+    try {
+      t.session.cancel();
+      // Before the stores are wiped the answer already shows; the mark makes a quit now safe.
+      expect(t.session.getState()).toMatchObject({ kind: 'disconnected', outcome: 'cancelled' });
+      expect(t.marker.value).toBe('wipe');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(t.wipeStores).toHaveBeenCalledTimes(1);
+      // A window that starts now deletes the stores before anything opens them.
+      const wipes: string[] = [];
+      const createAuth = vi.fn(() => fakeAuth());
+      const next = createPodSession({
+        config: CONFIG,
+        createAuth,
+        wipeStores: async () => {
+          wipes.push(createAuth.mock.calls.length === 0 ? 'before-auth' : 'after-auth');
+          return 'wiped';
+        },
+        podMode: fakePodMode({ podWindow: true, issuer: ISSUER }),
+        marker: memoryMarker('wipe'),
+        pending: memoryPending(),
+        signedIn: memoryHint(),
+        selfTest: async () => ({ ok: true }),
+      });
+      await next.start();
+      expect(wipes[0]).toBe('before-auth');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await started;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.wipeStores).toHaveBeenCalledTimes(2);
+    expect(t.marker.value).toBeNull();
+  });
+
+  it('says the browser was opened only when the cancelled attempt had opened it (delta review 7)', async () => {
+    const { t, started } = await waiting();
+    t.session.cancel();
+    await started;
+    expect(t.session.getState()).not.toHaveProperty('browserOpened');
+  });
+
   it("hands the sign-in's pod-auth the attempt's cancellation, and a restore's none", async () => {
     const { t, started } = await waiting();
     const options = t.createAuth.mock.calls[0]?.[0] as { signal?: AbortSignal } | undefined;

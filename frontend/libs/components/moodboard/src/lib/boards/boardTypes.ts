@@ -138,6 +138,12 @@ export interface Board {
   // persisted with it; it does not depend on the board still holding a pod
   // picture.
   origin?: "pod";
+  // The copy id of this board's copy on the person's pod (an opaque name the
+  // pod copier mints; it grants nothing). Recorded by the copier when it first
+  // copies the board, and on a board brought back from the pod, so the copier
+  // can pair the board with its existing pod copy if its own records are lost.
+  // Never part of the hosted document.
+  podCopyId?: string;
 }
 
 // Nominal aspect ratios for non-media items, so masonry stays deterministic.

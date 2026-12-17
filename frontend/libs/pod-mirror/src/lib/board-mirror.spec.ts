@@ -113,6 +113,26 @@ describe('BoardMirror', () => {
     expect(h.journal.rows()).toEqual([]);
   });
 
+  it('does not write a copy that Boards on my pod would refuse, and says so; the local board is kept', async () => {
+    const h = await harness();
+    const link = { id: 'l', kind: 'link', url: 'https://user:pw@example.org/', title: 'example.org', description: '', image: null, sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0 };
+    h.source.set(board('b1', { items: { l: link } }));
+    // Nested deeper than the restore accepts.
+    h.source.set(board('b2'));
+    const nodes: Record<string, { id: string; kind: string } & Record<string, unknown>> = {};
+    for (let i = 0; i <= 65; i++) nodes[`d${i}`] = { id: `d${i}`, kind: 'group', parentId: i === 0 ? null : `d${i - 1}`, childIds: i < 65 ? [`d${i + 1}`] : [], x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 };
+    h.canvases.set('b2', { nodes, rootOrder: ['d0'] });
+    await h.start();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'refused', reason: 'unrestorable' });
+    expect(h.mirror.stateOf('b2')).toEqual({ kind: 'refused', reason: 'unrestorable' });
+    expect(h.puts()).toBe(0);
+    expect(h.source.get('b1')?.items['l']).toEqual(link);
+    // Once the board can come back, it is copied.
+    h.source.set(board('b1', { items: { l: { ...link, url: 'https://example.org/' } } }));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
   it('never writes without a pod session, offline, or while the asset mirror is paused', async () => {
     const h = await harness();
     h.source.set(board('b1'));
@@ -559,7 +579,7 @@ describe('BoardMirror', () => {
     h.assets.set('m_3', { kind: 'pending', attempts: 0 });
     h.assets.set('m_far', { kind: 'saved', descriptionUrl: 'https://other.example/creative-assets/2026/12/f', thumbnail: 'none' });
     const b = board('b1', { items: { i1: image('i1', 'm_1'), i2: image('i2', 'm_3') } });
-    const node = (id: string, mediaId: string) => ({ id, kind: 'image', mediaId, src: '', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0 });
+    const node = (id: string, mediaId: string) => ({ id, kind: 'image', mediaId, src: '', parentId: null, x: 0, y: 0, width: 1, height: 1, rotation: 0, zIndex: 0, naturalW: 1, naturalH: 1 });
     const c: CanvasSnapshot = { nodes: { n1: node('n1', 'm_1'), n2: node('n2', 'm_2'), n3: node('n3', 'm_far') }, rootOrder: ['n1', 'n2', 'n3'] };
     h.canvases.set('b1', c);
     h.source.set(b);
@@ -840,7 +860,8 @@ describe('BoardMirror', () => {
 
     it('immediately repairs a torn update larger than the SDK rollback backup', async () => {
       const h = await harness();
-      const items = { text: { id: 'text', kind: 'text', text: 'x'.repeat(260 * 1024) } };
+      // Over the SDK's rollback backup, in notes of a length a restore accepts.
+      const items = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`text${i}`, { id: `text${i}`, kind: 'text', text: 'x'.repeat(19_500), sectionId: null, createdAt: i, tags: [], aspect: 1, rating: 0 }]));
       h.source.set(board('large', { items }));
       await h.start();
       const [row] = h.journal.rows();
@@ -910,12 +931,212 @@ async function conflictingBoard() {
   return h;
 }
 
+async function podBoards(h: Awaited<ReturnType<typeof harness>>) {
+  const listed = await h.docs.list();
+  if (!listed.ok) throw new Error(listed.error.reason);
+  return listed.value;
+}
+
 async function foreignEdit(h: Awaited<ReturnType<typeof harness>>) {
   const row = h.journal.rows()[0]!;
   const result = await h.docs.put({ localId: row.copyId, name: 'Foreign edit', json: '{"foreign":true}', hasPart: [],
     dateCreated: new Date(), dateModified: new Date(), ifMatch: row.version });
   expect(result.ok).toBe(true);
 }
+
+describe('BoardMirror: a lost board journal (webview round 10, R10-4)', () => {
+  it('records the copy id on the board when it is first copied', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    expect(h.source.get('b1')?.podCopyId).toBe(copyId);
+  });
+
+  it('journal lost, board still local and unchanged: pairs with its pod copy, no second document and no write', async () => {
+    const h = await harness();
+    h.source.set(board('b1', { items: { t: { id: 't', kind: 'text', text: 'warm', sectionId: null, createdAt: 1, tags: [], aspect: 1, rating: 0 } } }));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    const puts = h.puts();
+    await h.mirror.stop();
+    await (await h.restart({ journalLost: true })).start();
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(h.puts()).toBe(puts);
+    expect(h.journal.rows().map((r) => [r.boardId, r.copyId])).toEqual([['b1', copyId]]);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    // The pairing never claims authorship of what is on the pod.
+    expect(h.journal.rows()[0]!.writtenJsonHash).toBeUndefined();
+    // A later edit updates the same document.
+    h.source.set({ ...h.source.get('b1')!, name: 'Evening colours' });
+    await h.settle(DEBOUNCE);
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(await h.docs.get(copyId)).toMatchObject({ ok: true, value: { description: { name: 'Evening colours' } } });
+  });
+
+  it('journal lost and the board changed meanwhile: asks before replacing the pod copy, never a second document', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    await h.mirror.stop();
+    h.source.set({ ...h.source.get('b1')!, name: 'Changed while the journal was gone' });
+    await (await h.restart({ journalLost: true })).start();
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect(await h.docs.get(copyId)).toMatchObject({ ok: true, value: { description: { name: 'Colour studies' } } });
+    // Replace pod copy writes the board over the same document, conditionally on what was read.
+    await h.mirror.retry('b1', 'replace');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(await h.docs.get(copyId)).toMatchObject({ ok: true, value: { description: { name: 'Changed while the journal was gone' } } });
+  });
+
+  it('journal lost and the pod copy gone: writes it again under the same copy id', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    await h.mirror.stop();
+    expect((await h.docs.delete(copyId)).ok).toBe(true);
+    await (await h.restart({ journalLost: true })).start();
+    expect((await podBoards(h)).length).toBe(1);
+    expect(h.journal.rows().map((r) => r.copyId)).toEqual([copyId]);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('a pod that cannot be read waits: no new document is minted on a guess', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    await h.mirror.stop();
+    const get = vi.spyOn(h.store, 'get').mockResolvedValue({ ok: false, error: { kind: 'offline', reason: 'network' } } as never);
+    await (await h.restart({ journalLost: true })).start();
+    expect(h.journal.rows()).toEqual([]);
+    expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting' });
+    get.mockRestore();
+    await h.settle(60_000);
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('a copy id held by another board here is not taken over: the board gets its own copy', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    h.source.set(board('b2', { podCopyId: copyId }));
+    await h.settle(DEBOUNCE);
+    const rows = h.journal.rows();
+    expect(rows.find((r) => r.boardId === 'b2')?.copyId).not.toBe(copyId);
+    expect(await podBoards(h)).toHaveLength(2);
+  });
+
+  it('legacy: a board copied before boards carried their copy id gets it recorded while its journal row is there', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    const copyId = h.journal.rows()[0]!.copyId;
+    // As stored by the previous version: no copy id on the board.
+    h.source.set(board('b1'));
+    await h.settle(DEBOUNCE);
+    expect(h.source.get('b1')?.podCopyId).toBe(copyId);
+  });
+
+  it('legacy: a board with no recorded copy id whose journal was lost gets a new document (nothing proves the old one is its)', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    await h.start();
+    await h.mirror.stop();
+    h.source.set(board('b1'));
+    await (await h.restart({ journalLost: true })).start();
+    expect(await podBoards(h)).toHaveLength(2);
+  });
+});
+
+describe('BoardMirror: a privacy check that could not be answered (webview round 10, R10-5)', () => {
+  // The pod is unreachable, so the store cannot confirm that the library is private; then it is back.
+  function outage() {
+    const pod = { down: false };
+    const exposure: ExposureCheck = async () => (pod.down ? 'unknown' : 'private');
+    return { pod, exposure };
+  }
+
+  it('writes nothing while the check cannot be answered, then saves by itself once it can', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: true });
+    expect(await podBoards(h)).toHaveLength(0);
+    // Still down: asked again with back-off, and still nothing is written.
+    await h.settle(60_000);
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    expect(await podBoards(h)).toHaveLength(0);
+    // Back, with no session, network or asset-mirror change to tell the copier.
+    pod.down = false;
+    await h.settle(10 * 60_000);
+    expect(h.mirror.summary().paused).toBeNull();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await podBoards(h)).toHaveLength(1);
+  });
+
+  it('asks again at once when the person chooses Retry, and still refuses while unconfirmed', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    expect(await podBoards(h)).toHaveLength(0);
+    pod.down = false;
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('asks again when the network comes back', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    h.network.set(false);
+    pod.down = false;
+    h.network.set(true);
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('keeps an exposed library paused until the person acts, and offers it as theirs to retry', async () => {
+    const pod = { exposed: false };
+    const h = await harness(async () => (pod.exposed ? 'exposed' : 'private'));
+    h.source.set(board('b1'));
+    pod.exposed = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true });
+    pod.exposed = false;
+    await h.settle(60 * 60_000);
+    expect(h.mirror.summary().paused).toBe('exposed');
+    expect(await podBoards(h)).toHaveLength(0);
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('does not offer its own retry for the asset mirror\'s pause', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.gate.set('exposure-unknown');
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: false });
+  });
+});
 
 function board(id: string, overrides: Partial<BoardSnapshot> = {}): BoardSnapshot {
   const items = overrides.items ?? {};
@@ -995,6 +1216,11 @@ async function harness(exposure: ExposureCheck = async () => 'private') {
     get: (id) => boards.get(id),
     canvasFor: (id) => canvases.get(id) ?? null,
     subscribe: boardEvents.subscribe,
+    // As the moodboard's source: recording the copy id is not an edit, so no change is reported.
+    recordCopyId(id, copyId) {
+      const current = boards.get(id);
+      if (current) boards.set(id, { ...current, podCopyId: copyId });
+    },
     set(b) {
       boards.set(b.id, b);
       boardEvents.emit([b.id]);
@@ -1024,14 +1250,14 @@ async function harness(exposure: ExposureCheck = async () => 'private') {
       gateEvents.emit();
     },
   };
-  const journal = createMemoryBoardJournal();
+  const journals = { current: createMemoryBoardJournal() };
   const session = fakeSession();
   const network = fakeNetwork();
   let ids = 0;
   const make = () =>
     new BoardMirror({
       account: { webId: WEB_ID, ownerId: OWNER },
-      journal,
+      journal: journals.current,
       openDocuments: async () => ({ ok: true, store: wrapped, storageRoot: ROOT }),
       boards: source,
       assets,
@@ -1047,7 +1273,9 @@ async function harness(exposure: ExposureCheck = async () => 'private') {
     docs,
     store: wrapped,
     storage,
-    journal,
+    get journal() {
+      return journals.current;
+    },
     source,
     canvases,
     assets,
@@ -1085,7 +1313,9 @@ async function harness(exposure: ExposureCheck = async () => 'private') {
       await h.mirror.start();
       await h.settle(0);
     },
-    async restart() {
+    /** A new copier; with `journalLost`, over an empty board journal (this computer's journal was lost). */
+    async restart(options: { journalLost?: boolean } = {}) {
+      if (options.journalLost) journals.current = createMemoryBoardJournal();
       h.mirror = make();
       return { start: () => h.start() };
     },

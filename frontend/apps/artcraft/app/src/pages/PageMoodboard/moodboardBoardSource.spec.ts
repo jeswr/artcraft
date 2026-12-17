@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("konva", () => ({ default: { Util: {}, Node: class {}, Stage: class {} } }));
 vi.mock("react-konva", () => ({}));
 
-import { toMoodboard } from "./moodboardBoardSource";
+import { useBoardLibraryStore } from "@storyteller/ui-moodboard";
+import { moodboardSource, toMoodboard } from "./moodboardBoardSource";
 
 const ASSET = "https://pod.example/alice/creative-assets/2026/12/a#it";
 
@@ -31,6 +32,31 @@ describe("a board brought back from the pod, as the mood board stores it", () =>
     expect(canvas?.nodes.n).toMatchObject({ podRef: { status: "pending" } });
     expect(canvas?.viewport).toBeDefined();
     expect(canvas?.rootOrder).toEqual(["n"]);
+  });
+});
+
+describe("the copy id of a board's pod copy (webview round 10, R10-4)", () => {
+  it("is kept on a board brought back from the pod", () => {
+    const withCopy = parts();
+    withCopy.board.podCopyId = "copy-1234-abcd";
+    expect(toMoodboard(withCopy).board.podCopyId).toBe("copy-1234-abcd");
+  });
+
+  it("is recorded on the board without counting as an edit for the copier or the hosted sync", () => {
+    const store = useBoardLibraryStore.getState();
+    const id = store.createBoard("Kept");
+    const before = useBoardLibraryStore.getState().boards[id]!;
+    const source = moodboardSource();
+    const heard: (readonly string[] | undefined)[] = [];
+    const off = source.subscribe((ids) => heard.push(ids));
+    source.recordCopyId?.(id, "copy-1234-abcd");
+    off();
+    const after = useBoardLibraryStore.getState().boards[id]!;
+    expect(after.podCopyId).toBe("copy-1234-abcd");
+    expect(after.updatedAt).toBe(before.updatedAt);
+    expect(after.needsSync).toBe(before.needsSync);
+    expect(heard).toEqual([]);
+    useBoardLibraryStore.getState().deleteBoard(id);
   });
 });
 

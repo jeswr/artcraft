@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from "vitest";
-import { boardStatusFor } from "./boardStatus";
+import { boardStatusFor, offersHostedSave } from "./boardStatus";
 import type { Board } from "./boards/boardTypes";
 
 describe("boardStatusFor", () => {
@@ -20,5 +20,15 @@ describe("boardStatusFor", () => {
     expect(boardStatusFor("grid", board, undefined)).toBeNull();
     expect(boardStatusFor("canvas", null, slot)).toBeNull();
     expect(boardStatusFor("canvas", board, undefined)).toBeNull();
+  });
+});
+
+describe("offersHostedSave (delta review 8)", () => {
+  it("offers the hosted save control for an ordinary board with sync on, never for a pod board", () => {
+    const ordinary = { id: "b1" } as unknown as Board;
+    const fromPod = { id: "b2", origin: "pod" } as unknown as Board;
+    expect(offersHostedSave(true, ordinary)).toBe(true);
+    expect(offersHostedSave(true, fromPod)).toBe(false);
+    expect(offersHostedSave(false, ordinary)).toBe(false);
   });
 });

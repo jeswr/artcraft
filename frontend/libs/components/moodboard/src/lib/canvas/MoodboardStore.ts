@@ -27,6 +27,49 @@ import {
   fitViewportToBounds,
 } from "./layout/geometry";
 import { SnapGuide } from "./layout/snapping";
+import { MAX_NATURAL_SIZE } from "../boards/BoardLibraryStore";
+
+// A measured picture size as the canvas keeps it (the pod copy reader's bound).
+const naturalSize = (value: number): number =>
+  Number.isFinite(value) ? Math.min(MAX_NATURAL_SIZE, Math.max(0, value)) : 0;
+
+// The most parents a canvas node may have (groups and cards inside groups and
+// cards). Grouping or carding that would nest deeper is not done. It is the
+// bound the pod copy's reader accepts ("Boards on my pod", RESTORE_LIMITS.depth
+// in @storyteller/pod-mirror), so a canvas this store holds can come back.
+export const MAX_CANVAS_NESTING = 64;
+
+// How many levels of containers lie below `id` (0 for a leaf). Iterative, and
+// it stops counting past MAX_CANVAS_NESTING (deeper is refused either way).
+const nestingBelow = (nodes: Record<string, MoodboardNode>, id: string): number => {
+  let deepest = 0;
+  const stack: [string, number][] = [[id, 0]];
+  const seen = new Set<string>();
+  while (stack.length) {
+    const [at, depth] = stack.pop()!;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    deepest = Math.max(deepest, depth);
+    if (deepest > MAX_CANVAS_NESTING) return deepest;
+    const n = nodes[at];
+    if (n && (n.kind === "group" || n.kind === "card")) {
+      for (const child of n.childIds) stack.push([child, depth + 1]);
+    }
+  }
+  return deepest;
+};
+
+// How many containers hold `id`.
+const parentsOf = (nodes: Record<string, MoodboardNode>, id: string): number => {
+  let count = 0;
+  for (let at = nodes[id]?.parentId ?? null; at !== null && count <= MAX_CANVAS_NESTING; at = nodes[at]?.parentId ?? null) count++;
+  return count;
+};
+
+// Whether putting `childIds` into a new container under `parents` containers
+// keeps every node within MAX_CANVAS_NESTING parents.
+const fitsNesting = (nodes: Record<string, MoodboardNode>, childIds: readonly string[], parents = 0): boolean =>
+  childIds.every((id) => parents + 1 + nestingBelow(nodes, id) <= MAX_CANVAS_NESTING);
 
 // Hover state published during a node drag so overlay UI can highlight the card
 // (or to-be card) the dragged node would land in. `targetId` is null when the
@@ -195,8 +238,8 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
       zIndex: get().rootOrder.length,
       src,
       mediaId,
-      naturalW,
-      naturalH,
+      naturalW: naturalSize(naturalW),
+      naturalH: naturalSize(naturalH),
     };
     set((s) => ({
       nodes: { ...s.nodes, [id]: node },
@@ -222,8 +265,8 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
       zIndex: get().rootOrder.length,
       src,
       mediaId,
-      naturalW,
-      naturalH,
+      naturalW: naturalSize(naturalW),
+      naturalH: naturalSize(naturalH),
       // Silent looping autoplay is the Milanote-style default — browsers
       // only permit autoplay when muted, so these three travel together.
       muted: true,
@@ -360,6 +403,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
       return n && n.parentId === null;
     });
     if (topLevelIds.length < 2) return null;
+    if (!fitsNesting(nodes, topLevelIds)) return null;
 
     get().pushHistory();
     const groupId = uuidv4();
@@ -423,6 +467,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
           return n && n.parentId === null;
         });
         if (topLevelIds.length < 2) continue;
+        if (!fitsNesting(newNodes, topLevelIds)) continue;
         const aabb = computeAABBById(newNodes, topLevelIds);
         if (!aabb) continue;
         const groupId = uuidv4();
@@ -476,6 +521,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
     }
     // Only top-level bare nodes can seed a new card.
     if (target.parentId !== null || dragged.parentId !== null) return null;
+    if (!fitsNesting(nodes, [targetId, draggedId])) return null;
 
     get().pushHistory();
     const cardId = uuidv4();
@@ -524,6 +570,7 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
     const dragged = nodes[draggedId];
     if (!card || card.kind !== "card" || !dragged) return;
     if (draggedId === cardId || card.childIds.includes(draggedId)) return;
+    if (!fitsNesting(nodes, [draggedId], parentsOf(nodes, cardId))) return;
 
     get().pushHistory();
     set((s) => {

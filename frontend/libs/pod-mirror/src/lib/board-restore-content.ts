@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { BOARD_POD_FORMAT, containsHostedMediaUrl, isUnderStorageRoot, matchesBoardDescription, type PodMediaRef } from './board-content.js';
+import { BOARD_POD_FORMAT, COPY_ID_PATTERN, containsHostedMediaUrl, isUnderStorageRoot, matchesBoardDescription, type PodMediaRef } from './board-content.js';
 import { readPodMediaRef } from './board-pod-ref.js';
 import { savedAssetIri } from './boards.js';
 import type { JournalRecord } from './journal.js';
@@ -27,36 +27,51 @@ export const RESTORE_LIMITS = {
   linkTitle: 500,
   linkDescription: 2000,
   url: 2048,
-  /** How many parents a canvas node may have (groups inside cards). */
-  depth: 8,
+  /**
+   * How many parents a canvas node may have (groups inside groups and cards). The moodboard's
+   * group and card actions refuse to nest deeper (`MAX_CANVAS_NESTING`, the same number), so the
+   * writer cannot store a tree this refuses; the bound keeps the canvas's recursive drawing shallow.
+   */
+  depth: 64,
 } as const;
+
+/** Any finite number: a value the views draw in bounded time whatever its size. */
+const FINITE = { min: -Number.MAX_VALUE, max: Number.MAX_VALUE };
 
 /**
  * The range of each number ArtCraft writes, `[min, max]`, inclusive; `integer` where it writes only
- * whole numbers. A value outside its range, or not a finite number, refuses the whole board. The ranges
- * follow what the app itself produces and what its views can draw without hanging: the grid's item
- * sequence (`createdAt`), the masonry aspect, the canvas camera (`zoom` is the zoom control's range),
- * and a dotted-grid step the background can draw (ArtCraft writes 32).
+ * whole numbers. A value outside its range, or not a finite number, refuses the whole board. Each
+ * range covers what every shipped writer can have stored (webview round 10 delta review, finding 1),
+ * and is narrower only where a view needs a bound, which the writer then enforces too:
+ *
+ * - `createdAt`: the grid's item sequence, capped at 2^42 by the library (`MAX_ORDER_VALUE`).
+ * - `aspect`: the picture's height over width; the library clamps it to the same range
+ *   (`mediaAspect`) so the masonry never computes an infinite height.
+ * - canvas geometry (`position`, `size`, `rotation`, `fontSize`, `pan`): the canvas actions do not
+ *   bound these (a resize past the opposite edge stores a negative size, scaling a group scales the
+ *   text in it, ungrouping adds rotations), and the canvas draws any finite value in bounded time.
+ * - `zoom` is the zoom control's range, `canvasSize` the stage's measured pixels, and the dotted-grid
+ *   step is what the app writes (32); the background is bounded whatever these hold.
  */
 export const RESTORE_NUMBERS = {
   createdAt: { min: 0, max: 2 ** 42, integer: true },
-  aspect: { min: 0.01, max: 100 },
+  aspect: { min: 1e-6, max: 1e6 },
   rating: { min: 0, max: 5, integer: true },
-  natural: { min: 0, max: 100_000 },
-  position: { min: -10_000_000, max: 10_000_000 },
-  size: { min: 0, max: 100_000 },
-  rotation: { min: -3600, max: 3600 },
+  natural: { min: 0, max: 1e9 },
+  position: FINITE,
+  size: FINITE,
+  rotation: FINITE,
   zIndex: { min: 0, max: 1_000_000, integer: true },
-  fontSize: { min: 0.1, max: 4000 },
+  fontSize: { min: 0, max: Number.MAX_VALUE },
   padding: { min: 0, max: 1000 },
   zoom: { min: 0.1, max: 8 },
-  pan: { min: -100_000_000, max: 100_000_000 },
+  pan: FINITE,
   canvasSize: { min: 0, max: 100_000, integer: true },
   gridSpacing: { min: 4, max: 512, integer: true },
 } as const satisfies Record<string, { min: number; max: number; integer?: boolean }>;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
+const COPY_ID = COPY_ID_PATTERN;
 /**
  * Names an object key cannot safely be (review finding 5): `JSON.parse` makes `__proto__` an own key,
  * and assigning it to an ordinary object sets the prototype instead of adding an entry, so the entry
@@ -65,15 +80,23 @@ const COPY_ID = /^[A-Za-z0-9-]{8,128}$/;
 const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
- * Characters ArtCraft never writes (review finding 11). Multi-line text (notes, captions, link
- * descriptions) keeps tab, line feed and carriage return and may hold bidirectional controls, which
- * right-to-left writing can need; it is shown in its own block, so a control cannot reorder the app's
- * words. A one-line field (board, section and tag names, link titles, addresses) comes from a text box
- * or a page title and is placed inside the app's own sentences, so it may hold no control character
- * (C0, DEL or C1) and no bidirectional embedding, override or isolate.
+ * Text fields (review finding 11, and finding 1 of the delta review at 60244d0). A text box or a
+ * paste can put any character in a name, tag or note, including tabs, other control characters and
+ * bidirectional marks, and the hosted library can hand back what another client stored, so every
+ * shipped writer can have stored them: the reader accepts any string within its length. A one-line
+ * field (board, section and tag names, link titles) is made plain when it enters this computer's
+ * library (`plainLine`): control characters become spaces and bidirectional embeddings, overrides
+ * and isolates are removed, so it cannot reorder the app's own sentences. The moodboard's actions
+ * store names and tags the same way. A note keeps what it holds; it is shown in its own block.
  */
-const MULTI_LINE_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
-const ONE_LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
+const LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F]/g;
+const BIDI_CONTROL = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/** A one-line field as this computer's library keeps it (see above). */
+export function plainLine(text: string): string {
+  return text.replace(LINE_CONTROL, ' ').replace(BIDI_CONTROL, '');
+}
+
 /** What the app writes: the colour picker and palette write `#RRGGBB`, the canvas defaults `#FFFFFF`. */
 const COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -190,18 +213,16 @@ function keys(value: Record<string, unknown>, required: readonly string[], optio
 class Checker {
   readonly strings: string[] = [];
 
-  /** Multi-line text: notes, captions, link descriptions. */
+  /** Text: notes, captions, link descriptions, and the one-line names, tags and titles. */
   text(value: unknown, max: number): string {
-    if (typeof value !== 'string' || value.length > max || MULTI_LINE_CONTROL.test(value)) fail();
+    if (typeof value !== 'string' || value.length > max) fail();
     this.strings.push(value);
     return value;
   }
 
-  /** A one-line field: names, tags, link titles. */
+  /** A one-line field: names, tags, link titles. Accepted as text; `toLocalBoard` makes it plain. */
   line(value: unknown, max: number): string {
-    const text = this.text(value, max);
-    if (ONE_LINE_CONTROL.test(text)) fail();
-    return text;
+    return this.text(value, max);
   }
 
   id(value: unknown): string {
@@ -221,7 +242,10 @@ class Checker {
   }
 
   url(value: unknown): string {
-    // ArtCraft stores a pasted address trimmed, as typed: no surrounding space and no control.
+    // ArtCraft stores a pasted address trimmed and otherwise as pasted: an address that wrapped
+    // keeps its line breaks, which the URL parser ignores (and so did the paste check). An address
+    // with a user name or password is refused, as before: the moodboard no longer makes a link of
+    // one, and the copier says a board that holds one cannot be brought back.
     const text = this.line(value, RESTORE_LIMITS.url);
     if (text.trim() !== text) fail();
     let url: URL;
@@ -231,6 +255,8 @@ class Checker {
       return fail();
     }
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') fail();
+    // The address as the parser reads it is checked for a hosted media address too (D5).
+    this.strings.push(url.href);
     return text;
   }
 
@@ -526,6 +552,8 @@ export interface LocalBoardParts {
     itemOrder: string[];
     items: Record<string, RestoredItem>;
     sections: { id: string; name: string; collapsed?: boolean }[];
+    /** The copy id of the pod copy the board is paired with; set by `restorePodBoard`. */
+    podCopyId?: string;
   };
   /** The canvas, or null when the pod copy had none. */
   canvas: {
@@ -570,7 +598,8 @@ export function toLocalBoard(
   const items: Record<string, RestoredItem> = {};
   for (const id of content.itemOrder) {
     const source = content.items.get(id)!;
-    const item: Record<string, unknown> = { ...source, tags: [...(source['tags'] as string[])] };
+    const item: Record<string, unknown> = { ...source, tags: (source['tags'] as string[]).map(plainLine) };
+    if (item['kind'] === 'link') item['title'] = plainLine(item['title'] as string);
     const kind = item['kind'] as RestoredItem['kind'];
     if (kind === 'image' || kind === 'video') {
       items[id] = media(item, kind, 'g') as RestoredItem;
@@ -602,11 +631,11 @@ export function toLocalBoard(
   return {
     board: {
       id: options.boardId,
-      name: content.name,
+      name: plainLine(content.name),
       ownerId: options.ownerId,
       itemOrder: [...content.itemOrder],
       items,
-      sections: content.sections.map((s) => ({ ...s })),
+      sections: content.sections.map((s) => ({ ...s, name: plainLine(s.name) })),
     },
     canvas,
     report,

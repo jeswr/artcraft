@@ -6,6 +6,7 @@ import { createPodClient } from "@jeswr/storage-client";
 import {
   type BoardRestoreDeps,
   type ItemState,
+  journalAccount,
   type LocalBoardParts,
   listPodBoards,
   lookupHostedTwins,
@@ -32,7 +33,7 @@ export interface BoardRestoreRuntimeDeps {
   /** The asset mirror's item states, when it runs here; the copier projects with the same. */
   stateOf: (token: string) => ItemState | undefined;
   /** The local board library (moodboard seam). */
-  boards: { get(boardId: string): unknown };
+  boards: BoardRestoreDeps["boards"];
   insert(parts: LocalBoardParts): boolean;
   placeholderSrc: string;
 }
@@ -114,11 +115,15 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
     placeholderSrc: deps.placeholderSrc,
     async hosted(assets, signal) {
       if (!deps.username || assets.length === 0) return new Map();
-      const account = { webId: deps.webId, username: deps.username };
+      const client = createHostedClient(deps.username);
+      // The asset mirror keys its journal by the hosted user on one API origin (`journalAccount`), so
+      // the pairings are read, and matched, under the same key (webview round 10, R10-2: with the bare
+      // username no record matched and no lookup was made).
+      const account = journalAccount({ webId: deps.webId, username: deps.username }, client.currentHost());
       const mirrorJournal = await openMirrorJournal();
       try {
         const records = await mirrorJournal.list(account);
-        return await lookupHostedTwins({ records, account, client: createHostedClient(deps.username) }, assets, signal);
+        return await lookupHostedTwins({ records, account, client }, assets, signal);
       } finally {
         mirrorJournal.close();
       }

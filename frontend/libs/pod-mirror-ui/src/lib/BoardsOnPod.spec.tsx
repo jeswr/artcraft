@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredText } from './BoardsOnPod.js';
@@ -174,6 +174,43 @@ describe('Boards on my pod', () => {
       });
       expect(document.body.textContent).not.toContain('is back on this computer');
     });
+
+    it('a restore that completed after its view had gone is not shown to another account (delta review 4)', async () => {
+      const p = pending();
+      const view = viewWith({ restore: p.restore, account: 'alice' });
+      await openDialog(view);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Bring back Colour studies' }));
+      });
+      cleanup();
+      await act(async () => p.settle(restored));
+      const other = viewWith({ account: 'bob' });
+      render(<BoardsOnPod view={other} />);
+      await act(async () => undefined);
+      expect(document.body.textContent).not.toContain('is back on this computer');
+      expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.openBoard })).toBeNull();
+      // Dropped, not kept for later: Alice's next view does not show it either.
+      cleanup();
+      render(<BoardsOnPod view={viewWith({ account: 'alice' })} />);
+      await act(async () => undefined);
+      expect(document.body.textContent).not.toContain('is back on this computer');
+    });
+
+    it('Dismiss moves focus to the Boards on my pod button, and the sentences are a status (delta review 6)', async () => {
+      const p = pending();
+      await startThenEscape(viewWith({ restore: p.restore }));
+      await act(async () => p.settle(restored));
+      const status = Array.from(document.querySelectorAll('[role="status"]')).find((n) => !n.closest('[role="dialog"]'))!;
+      expect(status.textContent).toContain('“Colour studies” is back on this computer.');
+      expect(status.querySelector('button')).toBeNull();
+      const dismiss = screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.dismiss });
+      dismiss.focus();
+      await act(async () => {
+        fireEvent.click(dismiss);
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.button }));
+    });
   });
 
   it.each([
@@ -201,7 +238,7 @@ describe('Boards on my pod', () => {
     }));
     const text = screen.getByRole('dialog').textContent ?? '';
     for (const sentence of [BOARDS_ON_POD_TEXT.here, BOARDS_ON_POD_TEXT.deleting, BOARDS_ON_POD_TEXT.otherAccount, '1 picture or video on your pod', 'No pictures or videos',
-      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 board is still being saved from another window or computer. Refresh in a minute.',
+      '2 other documents in the same folder are not ArtCraft mood boards and are not shown.', '1 board is still being saved to your pod. Refresh in a minute.',
       '3 boards on your pod could not be read.', 'Showing the 200 most recently saved boards; 4 more are not shown.']) {
       expect(text).toContain(sentence);
     }
@@ -284,6 +321,14 @@ describe('Boards on my pod', () => {
       expect(one).toContain('Its picture or video came back from your ArtCraft library.');
     });
 
+    it('says nothing about kinds a board did not have (delta review 8)', () => {
+      const none = restoredText({ ...restored, rewrite: false, report: { texts: 0, links: 0, colours: 0, media: 0, fromLibrary: 0, placeholders: 0, neverSaved: 0 } });
+      expect(none).toEqual(['“Colour studies” is back on this computer.', BOARDS_ON_POD_TEXT.localOnly]);
+      const some = restoredText({ ...restored, rewrite: false, report: { texts: 0, links: 0, colours: 3, media: 0, fromLibrary: 0, placeholders: 0, neverSaved: 0 } });
+      expect(some).toContain('3 colours came back.');
+      expect(some.slice(2)).toEqual(['3 colours came back.']);
+    });
+
     it('reads the list counts of one in the singular', async () => {
       await openDialog(viewWith({ load: vi.fn(async () => listed([row()], { notBoards: 1, pending: 1, unreadable: 1, more: 1 })) }));
       const text = screen.getByRole('dialog').textContent ?? '';
@@ -297,9 +342,10 @@ describe('Boards on my pod', () => {
   it('shows a loading status while the list is read', async () => {
     let resolve: (list: PodBoardList) => void = () => undefined;
     await openDialog(viewWith({ load: vi.fn(() => new Promise<PodBoardList>((r) => { resolve = r; })) }));
-    expect(screen.getByRole('status').textContent).toBe(BOARDS_ON_POD_TEXT.loading);
+    // In the dialog: the notice beside the button keeps its own, empty, status region mounted.
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toBe(BOARDS_ON_POD_TEXT.loading);
     await act(async () => resolve(listed([])));
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('dialog')).queryByRole('status')).toBeNull();
   });
 
   it('renders a pod name with markup as text', async () => {
@@ -333,6 +379,15 @@ describe('Boards on my pod', () => {
     expect(signInAgain).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.signInAgain }));
     expect(signInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not say the session has ended when the session says why it is not connected (C8)', async () => {
+    const problem = 'ArtCraft could not restore your previous sign-in.';
+    await openDialog(viewWith({ signedOut: { signInAgain: vi.fn(), problem } }));
+    const text = screen.getByRole('dialog').textContent ?? '';
+    expect(text).toContain(`${BOARDS_ON_POD_TEXT.notConnected} ${problem}`);
+    expect(text).not.toContain(BOARDS_ON_POD_TEXT.signedOut);
+    expect(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.signInAgain })).toBeTruthy();
   });
 
   it('without an ArtCraft account lists the boards but offers no Bring back', async () => {

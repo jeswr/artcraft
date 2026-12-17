@@ -331,14 +331,15 @@ describe('cancel while the browser is open, with real pod-auth and desktop-auth'
     expect(session.getState().kind).toBe('signing-in');
 
     session.cancel();
-    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    // The browser was opened at the provider, so the cancelled answer says so (delta review 7).
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled', browserOpened: true });
     await started;
     // desktop-auth stopped listening: the operating system's callback now reaches nothing.
     expect(listener).toBeNull();
     // Even delivered to the listener the session had, it is dropped.
     (stale as ((urls: string[]) => void) | null)?.([held!]);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled', browserOpened: true });
     expect(session.getFetch()).toBeNull();
   });
 });

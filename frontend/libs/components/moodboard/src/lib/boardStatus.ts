@@ -13,3 +13,11 @@ export const boardStatusFor = (
   board: Board | null | undefined,
   slot: ((board: Board) => ReactNode) | undefined,
 ): ReactNode => (board && slot ? slot(board) : null);
+
+/**
+ * Whether the hosted save control (its status and Save) is offered for the active board: only
+ * with hosted sync on, and never for a board brought back from the pod, which is not saved to
+ * the hosted library (see Board.origin).
+ */
+export const offersHostedSave = (syncEnabled: boolean, board: Board | null | undefined): boolean =>
+  syncEnabled && board?.origin !== "pod";

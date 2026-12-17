@@ -130,7 +130,9 @@ function stateText(status: ImportStatus, engine: PauseReason | null): string {
       return "Cancelled. Items already copied stay on your pod.";
     case "done":
       if (nothingNeeded(status)) {
-        return "Finished. Nothing needed copying: every item in your library was already in the copy to your pod. “Saved to pod” above shows how many of them are on your pod.";
+        // Items the live copy queued before the run are not the run's: they may still be waiting
+        // (delta review 9), so this does not say nothing needed copying.
+        return "Finished. ArtCraft was already copying or had copied every item in your library. “Saved to pod” above shows how many of them are on your pod.";
       }
       return `Finished. Saved ${status.saved}, not copied ${status.skipped}, not saved ${status.failed}. Items that were not saved are still only in ArtCraft.`;
     default:
