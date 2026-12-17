@@ -259,7 +259,12 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * aborted is gone from here, so what it built can no longer authorise anything.
    */
   /** `cancelled`: the person's `cancel()` ended it (which already cleared the hint and owes the wipe). */
-  type Attempt = { controller: AbortController; browserOpened: boolean; cancelled?: boolean };
+  /**
+   * `authorized`: pod-auth asked to open the browser (once per attempt; it then waits for the
+   * person's click at the provider confirmation). `browserOpened`: the click released the system
+   * browser, so it was really asked to open (webview round 11, R11-3).
+   */
+  type Attempt = { controller: AbortController; authorized: boolean; browserOpened: boolean; cancelled?: boolean };
   let attempt: Attempt | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
@@ -315,8 +320,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       ...(owner !== null ? { signal: owner.controller.signal } : {}),
       confirmOpen,
       authorizeSignIn: () => {
-        if (owner !== null && attempt === owner && !owner.controller.signal.aborted && !owner.browserOpened) {
-          owner.browserOpened = true;
+        if (owner !== null && attempt === owner && !owner.controller.signal.aborted && !owner.authorized) {
+          owner.authorized = true;
           return;
         }
         // Nothing the person is waiting for asked for this: a background read, or a second ask.
@@ -435,7 +440,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     if (blocked !== null) return fail(blocked);
     const controller = new AbortController();
     abort = controller;
-    const mine: Attempt = { controller, browserOpened: false };
+    const mine: Attempt = { controller, authorized: false, browserOpened: false };
     attempt = mine;
     signingFor = { hint, issuer: origin };
     set({ kind: 'signing-in', issuer: origin });
@@ -895,6 +900,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       const open = confirming;
       confirming = null;
       set({ kind: 'signing-in', issuer: signingFor.issuer, provider: state.provider });
+      // From here the system browser is asked to open the provider's page.
+      if (attempt) attempt.browserOpened = true;
       open.resolve();
     },
 
@@ -904,7 +911,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         // wipe is marked as owed first, so a quit or a rebuilt window before it finishes deletes the
         // stores before anything opens them; the attempt clears the mark once its wipe is done.
         const current = attempt;
-        const browserOpened = current?.browserOpened === true || (state.kind === 'signing-in' && state.provider !== undefined);
+        const browserOpened = current?.browserOpened === true;
         if (current) {
           current.cancelled = true;
           if (marker.get() === null) marker.set('wipe');

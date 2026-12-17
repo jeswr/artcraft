@@ -294,6 +294,40 @@ describe('approve, rebuild, resume, with a profile on another origin than the pr
   });
 });
 
+// Webview round 11, R11-3: pod-auth authorises the browser before the provider confirmation is
+// shown, so the cancelled answer must follow the opener itself, not that authorisation.
+describe('cancel at the provider confirmation, with real pod-auth and desktop-auth', () => {
+  it('does not say a browser was opened when the person cancelled before it was', async () => {
+    const { op } = world();
+    const opened: string[] = [];
+    const host = {
+      async onOpenUrl() {
+        return () => undefined;
+      },
+      async openUrl(url: string) {
+        opened.push(url);
+      },
+    };
+    const session = createPodSession({
+      config,
+      createAuth: (options) => createDefaultAuth(config, host, options),
+      wipeStores: async () => 'wiped',
+      podMode: fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin }),
+      marker: memoryMarker(),
+      pending: memoryPending({ hint: { kind: 'issuer', issuer: op.issuer } }),
+      selfTest: async () => ({ ok: true }),
+    });
+    await session.start();
+    const started = session.beginSignIn();
+    await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
+    session.cancel();
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+    await started;
+    expect(opened).toEqual([]);
+    expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
+  });
+});
+
 describe('cancel while the browser is open, with real pod-auth and desktop-auth', () => {
   it('stops waiting at once, stops listening for the callback, and a late callback connects nothing', async () => {
     const { op } = world();
