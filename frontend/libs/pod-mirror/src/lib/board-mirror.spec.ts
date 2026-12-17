@@ -1129,6 +1129,54 @@ describe('BoardMirror: a privacy check that could not be answered (webview round
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
   });
 
+  // Webview round 11, R11-1: with the pod unreachable, the automatic re-check's write failed as
+  // offline and the line fell back to "waiting to be saved" with no Retry, for as long as the pod
+  // stayed down.
+  it('stays paused with its Retry across back-off steps while the pod cannot be reached, then saves', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: true });
+    // Every request now fails to reach the pod.
+    h.failPuts = { kind: 'offline', reason: 'storage' };
+    const reported: Array<[PauseReason | null, boolean]> = [];
+    h.mirror.subscribe(() => {
+      const { paused, recheckable } = h.mirror.summary();
+      reported.push([paused, recheckable === true]);
+    });
+    const gaps: number[] = [];
+    for (let step = 0; step < 3; step++) {
+      const before = h.puts();
+      let waited = 0;
+      while (h.puts() === before && waited < 30 * 60_000) {
+        await h.settle(1000);
+        waited += 1000;
+      }
+      expect(h.puts()).toBe(before + 1);
+      gaps.push(waited);
+      expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: true });
+      expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting' });
+    }
+    // Never reported as merely waiting, and the back-off grew.
+    expect(reported.length).toBeGreaterThan(0);
+    expect(reported.every(([paused, recheckable]) => paused === 'exposure-unknown' && recheckable)).toBe(true);
+    expect(gaps[2]).toBeGreaterThan(gaps[0]!);
+    expect(await podBoards(h)).toHaveLength(0);
+    // Retry while still down lands on the pause too.
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposure-unknown', recheckable: true });
+    // Back: the next step saves, with nothing touched.
+    h.failPuts = null;
+    pod.down = false;
+    await h.settle(10 * 60_000);
+    expect(h.mirror.summary().paused).toBeNull();
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(await podBoards(h)).toHaveLength(1);
+  });
+
   it('does not offer its own retry for the asset mirror\'s pause', async () => {
     const h = await harness();
     h.source.set(board('b1'));

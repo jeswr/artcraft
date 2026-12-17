@@ -271,7 +271,10 @@ sibling, stable names, conditional updates). The local board library is the sour
   (`summary().recheckable`) is lifted by the person's `retry`; one that could not be answered
   (`exposure-unknown`, often a pod outage) is also asked again by itself with back-off, and when the
   network comes back. Each re-check is the store's own check on the next write, so nothing is written
-  until the library is confirmed private; an `exposed` answer waits for the person. A conflicting update is not overwritten unless the pod holds the
+  until the library is confirmed private; an `exposed` answer waits for the person. Until a re-check's
+  write gets an answer the pause is still reported, and a write that cannot reach the pod returns to
+  it with the next back-off step (webview round 11, R11-1), so the line keeps its Retry and never
+  falls back to "waiting to be saved" while the pod is down. A conflicting update is not overwritten unless the pod holds the
   board's confirmed or in-flight JSON, its description has the matching board name and members, and
   either the description's validator is the last confirmed one or the description holds every other
   field ArtCraft writes as it wrote them (`dateCreated`, `dateModified`, `schemaVersion`). Recovery
