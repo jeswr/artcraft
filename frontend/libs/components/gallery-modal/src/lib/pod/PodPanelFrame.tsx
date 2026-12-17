@@ -1,7 +1,7 @@
 import { CloseButton } from "@storyteller/ui-close-button";
 import { Modal } from "@storyteller/ui-modal";
 import type { ReactNode } from "react";
-import { SIGN_IN_STEP_TITLE, SIGNED_OUT_DETAIL, SIGNED_OUT_TITLE, STORAGE_UNKNOWN_TITLE } from "./podMessages";
+import { NOT_CONNECTED_DETAIL, SIGN_IN_STEP_TITLE, SIGNED_OUT_DETAIL, SIGNED_OUT_TITLE, STORAGE_UNKNOWN_TITLE } from "./podMessages";
 
 /**
  * The header of the "My pod" view (source switch, title, controls, close) around its body. The
@@ -57,8 +57,9 @@ export function PodStorageUnknown({ sentence }: { sentence: string }) {
 }
 
 /**
- * The body of "My pod" while the session has ended: says so where the person is looking, and
- * offers the way back. The button only asks the app; the browser opens after later clicks.
+ * The body of "My pod" while the pod cannot be read: says why where the person is looking (the
+ * session ended, or the window is not connected), and offers the way back. The button only asks
+ * the app; the browser opens after later clicks.
  */
 export function PodSignedOut({
   onSignInAgain,
@@ -66,6 +67,7 @@ export function PodSignedOut({
   problem = null,
   canPress = true,
   step = null,
+  ended = false,
 }: {
   onSignInAgain: () => void;
   /** The app is asking in its dialog: the button waits and says so. */
@@ -76,6 +78,8 @@ export function PodSignedOut({
   canPress?: boolean;
   /** A sign-in in progress: shown instead of "Sign in again", with its next click when it is the person's. */
   step?: { status: string; action?: { label: string; press(): void } | null } | null;
+  /** True only when a connected session ended; otherwise the window is just not connected. */
+  ended?: boolean;
 }) {
   if (step) {
     return (
@@ -105,7 +109,7 @@ export function PodSignedOut({
       <div className="flex max-w-sm flex-col items-center gap-3 text-center text-sm">
         <div role="alert" className="flex flex-col items-center gap-3">
           <div className="text-base-fg/70">{SIGNED_OUT_TITLE}</div>
-          <div className="text-xs text-base-fg/60">{SIGNED_OUT_DETAIL}</div>
+          <div className="text-xs text-base-fg/60">{ended ? SIGNED_OUT_DETAIL : NOT_CONNECTED_DETAIL}</div>
         </div>
         {/* Announced when it changes: the answer to a press is shown here, where the person is looking.
             Outside the alert, so a change re-announces only this line, not the whole alert. */}

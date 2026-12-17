@@ -2662,6 +2662,7 @@ export const GalleryModal = React.memo(
                 problem={podSignedOut.problem}
                 canPress={podSignedOut.canPress}
                 step={podSignedOut.step}
+                ended={podSignedOut.ended === true}
               />
             </PodPanelFrame>
           ) : showPod && podAccess?.storageUnknown ? (

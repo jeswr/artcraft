@@ -626,9 +626,18 @@ export const useMoodboardStore = create<MoodboardState>((set, get) => ({
 
   ungroup: () => {
     const { selectedIds, nodes } = get();
-    const groupIds = Array.from(selectedIds).filter(
-      (id) => nodes[id]?.kind === "group",
-    );
+    // A group whose released children would hold a non-finite position or
+    // rotation stays a group (closing review at 7b9389a, finding 5).
+    const groupIds = Array.from(selectedIds).filter((id) => {
+      const g = nodes[id];
+      if (!g || g.kind !== "group") return false;
+      return g.childIds.every((cid) => {
+        const child = nodes[cid];
+        if (!child) return true;
+        const stagePoint = applyGroupTransform(child, g);
+        return allFinite(stagePoint.x, stagePoint.y, child.rotation + g.rotation);
+      });
+    });
     if (groupIds.length === 0) return;
 
     get().pushHistory();

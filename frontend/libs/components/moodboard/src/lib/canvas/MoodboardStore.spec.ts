@@ -68,6 +68,47 @@ describe("canvas actions over extreme values", () => {
   });
 });
 
+describe("ungroup over extreme values", () => {
+  it("keeps a group whose released children would not be finite", () => {
+    const child = { ...img("c", EDGE, EDGE, 10, 10), parentId: "g", rotation: 1e308 };
+    const g: MoodboardNode = {
+      id: "g",
+      kind: "group",
+      parentId: null,
+      x: EDGE,
+      y: EDGE,
+      width: 10,
+      height: 10,
+      rotation: 1e308,
+      zIndex: 0,
+      childIds: ["c"],
+    };
+    useMoodboardStore.setState({
+      nodes: { g, c: child },
+      rootOrder: ["g"],
+      selectedIds: new Set(["g"]),
+    });
+    useMoodboardStore.getState().ungroup();
+    const { nodes, rootOrder } = useMoodboardStore.getState();
+    expect(rootOrder).toEqual(["g"]);
+    expect(nodes.c).toEqual(child);
+    expect(Object.values(nodes).every(finiteGeometry)).toBe(true);
+    // An ordinary group still ungroups.
+    useMoodboardStore.setState({
+      nodes: {
+        g: { ...g, x: 100, y: 50, rotation: 0 },
+        c: { ...child, x: 10, y: 20, rotation: 0 },
+      },
+      rootOrder: ["g"],
+      selectedIds: new Set(["g"]),
+    });
+    useMoodboardStore.getState().ungroup();
+    const after = useMoodboardStore.getState();
+    expect(after.rootOrder).toEqual(["c"]);
+    expect(after.nodes.c).toMatchObject({ parentId: null, x: 110, y: 70 });
+  });
+});
+
 const load = (list: MoodboardNode[]) => {
   useMoodboardStore.setState({
     nodes: Object.fromEntries(list.map((n) => [n.id, n])),
