@@ -10,6 +10,7 @@ export const THUMBNAIL_SIDE = 512;
 const MAX_PNG_BYTES = 400 * 1024;
 const QUALITY = 0.8;
 const TIMEOUT_MS = 15_000;
+const VIDEO_LOOKS = 6;
 
 /** The size that fits in a square of `side` with the shape kept; a small picture is not enlarged. */
 export function fitWithin(width: number, height: number, side = THUMBNAIL_SIDE): { width: number; height: number } {
@@ -33,14 +34,23 @@ export const makeThumbnail: MakeThumbnail = async (bytes, kind, signal) => {
     if (kind === 'image') {
       const image = new Image();
       await loaded(image, 'load', giveUp, () => (image.src = address));
-      return await draw(image, image.naturalWidth, image.naturalHeight);
+      return await encodeSmall(draw(image, image.naturalWidth, image.naturalHeight));
     }
     const element = (video = document.createElement('video'));
     element.muted = true;
     element.playsInline = true;
     element.preload = 'auto';
     await loaded(element, 'loadeddata', giveUp, () => (element.src = address));
-    return await draw(element, element.videoWidth, element.videoHeight);
+    // WebKitGTK says a frame is loaded before it can be drawn, and draws nothing: a video has no
+    // see-through frame, so look again, a moment into it, rather than keep an empty picture.
+    for (let look = 0; look < VIDEO_LOOKS; look++) {
+      const frame = draw(element, element.videoWidth, element.videoHeight);
+      if (!frame || !seeThrough(frame)) return await encodeSmall(frame);
+      element.currentTime = 0.1 * (look + 1);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (giveUp.aborted) return undefined;
+    }
+    return undefined;
   } catch {
     return undefined;
   } finally {
@@ -62,7 +72,12 @@ function loaded(element: HTMLElement, event: string, signal: AbortSignal, begin:
   });
 }
 
-async function draw(source: HTMLImageElement | HTMLVideoElement, width: number, height: number): Promise<Blob | undefined> {
+interface Drawn {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+}
+
+function draw(source: HTMLImageElement | HTMLVideoElement, width: number, height: number): Drawn | undefined {
   if (!(width > 0 && height > 0)) return undefined;
   const canvas = document.createElement('canvas');
   const size = fitWithin(width, height);
@@ -72,22 +87,31 @@ async function draw(source: HTMLImageElement | HTMLVideoElement, width: number, 
   if (!context) return undefined;
   context.imageSmoothingQuality = 'high';
   context.drawImage(source, 0, 0, size.width, size.height);
+  return { canvas, context };
+}
+
+async function encodeSmall(drawn: Drawn | undefined): Promise<Blob | undefined> {
+  if (!drawn) return undefined;
+  const { canvas, context } = drawn;
   // A webview that cannot write WebP (WebKit) answers with a PNG, which keeps transparency but is
   // large for a photo: it is kept only for a small, see-through picture.
   const first = await encode(canvas, 'image/webp');
   if (first?.type === 'image/webp') return first;
-  if (first?.type === 'image/png' && first.size <= MAX_PNG_BYTES && seeThrough(context, size.width, size.height)) return first;
+  if (first?.type === 'image/png' && first.size <= MAX_PNG_BYTES && seeThrough(drawn)) return first;
   context.globalCompositeOperation = 'destination-over';
   context.fillStyle = '#fff';
-  context.fillRect(0, 0, size.width, size.height);
+  context.fillRect(0, 0, canvas.width, canvas.height);
   const jpeg = await encode(canvas, 'image/jpeg');
   return jpeg?.type === 'image/jpeg' ? jpeg : undefined;
 }
 
 const encode = (canvas: HTMLCanvasElement, type: string): Promise<Blob | null> => new Promise((resolve) => canvas.toBlob(resolve, type, QUALITY));
 
-function seeThrough(context: CanvasRenderingContext2D, width: number, height: number): boolean {
-  const { data } = context.getImageData(0, 0, width, height);
+/** Whether any pixel inside the outermost one is see-through (scaling softens the very edge of an opaque picture). */
+function seeThrough({ canvas, context }: Drawn): boolean {
+  const { width, height } = canvas;
+  if (width < 3 || height < 3) return false;
+  const { data } = context.getImageData(1, 1, width - 2, height - 2);
   for (let at = 3; at < data.length; at += 4) if ((data[at] as number) < 255) return true;
   return false;
 }
