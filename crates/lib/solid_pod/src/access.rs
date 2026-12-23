@@ -99,6 +99,8 @@ fn judge(graph: &Graph, folder: &Url, own: bool, web_id: &str) -> Visibility {
     match (applies, owner_only) {
       (true, true) => applied = true,
       (true, false) => return Visibility::Shared,
+      // Whoever controls these rules can let themselves in later.
+      (false, false) if targeted && gives_control(graph, rule) => return Visibility::Shared,
       // The rule says something about somebody else that this code doesn't know.
       (false, false) if has_unknown_terms(graph, rule) => unsure = true,
       // Somebody is allowed something at an address spelled in a way this code doesn't match.
@@ -115,6 +117,11 @@ fn is_owner_only(graph: &Graph, rule: &NamedOrBlankNode, web_id: &str) -> bool {
   let agents: Vec<_> = who("agent").into_iter().filter(|agent| !matches!(agent.as_ref(), TermRef::NamedNode(agent) if agent.as_str().starts_with("mailto:"))).collect();
   let mine = agents.iter().all(|agent| matches!(agent.as_ref(), TermRef::NamedNode(agent) if agent.as_str() == web_id));
   mine && !agents.is_empty() && who("agentClass").is_empty() && who("agentGroup").is_empty()
+}
+
+fn gives_control(graph: &Graph, rule: &NamedOrBlankNode) -> bool {
+  let control = format!("{}Control", rdf::ACL);
+  rdf::objects(graph, rule, &format!("{}mode", rdf::ACL)).any(|mode| matches!(mode, TermRef::NamedNode(mode) if mode.as_str() == control))
 }
 
 fn has_unknown_terms(graph: &Graph, rule: &NamedOrBlankNode) -> bool {
@@ -185,5 +192,17 @@ mod tests {
     assert_eq!(header(r#"user="read", public="""#), Some(false));
     assert_eq!(header(r#"user="read""#), Some(false));
     assert_eq!(public_modes(&HeaderMap::new()), None);
+  }
+
+  /// Whoever controls the folder whose rules are inherited can change them at any time.
+  #[test]
+  fn someone_else_who_controls_the_inherited_rules_makes_it_shared() {
+    let rule = |who: &str, mode: &str| format!("{OWNER} <#x> a acl:Authorization; {who}; acl:accessTo <./>; acl:mode {mode}.");
+    let bob = "acl:agent <https://pod.example/bob/profile/card#me>";
+    for who in [bob, "acl:agentClass foaf:Agent"] {
+      assert_eq!(verdict(&rule(who, "acl:Read, acl:Control"), false), Visibility::Shared, "{who}");
+      assert_eq!(verdict(&rule(who, "acl:Read"), false), Visibility::Private, "{who} sees only the listing above");
+    }
+    assert_eq!(verdict(&rule("acl:agent </alice/profile/card#me>", "acl:Control"), false), Visibility::Private);
   }
 }
