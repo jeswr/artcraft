@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod media_cache;
+pub mod pod;
 pub mod providers;
 pub mod session;
 pub mod video;
@@ -39,13 +40,14 @@ use tokens::tokens::media_files::MediaFileToken;
 
 use crate::feed::types::MediaKind;
 use crate::models::{self, ModelInfo};
+use pod::Pod;
 use providers::Provider;
 use providers::accounts::ProviderAccounts;
 use providers::jobs::{JobStore, ProviderJob};
 use providers::submit::SubmitError;
 use providers::worker::Worker;
 use session::Credentials;
-use wire::{AudioModels, BatchMedia, CharactersPage, MediaFile, PromptResponse, SessionInfo, SessionJobs, SessionUser, UploadResponse, UserMediaList};
+use wire::{AudioModels, BatchMedia, CharactersPage, MediaFile, MediaFileResponse, PromptResponse, SessionInfo, SessionJobs, SessionUser, UploadResponse, UserMediaList};
 
 /// Items per library page (`useGalleryData`'s `PAGE_SIZE`).
 pub const LIBRARY_PAGE_SIZE: u32 = 40;
@@ -198,6 +200,7 @@ pub struct Backend {
   device_login_cancel: Arc<AtomicBool>,
   accounts: ProviderAccounts,
   jobs: JobStore,
+  pod: Pod,
 }
 
 impl Backend {
@@ -211,7 +214,8 @@ impl Backend {
     let (accounts, jobs) = (ProviderAccounts::load(&root), JobStore::load(&root));
     let creds = Arc::new(RwLock::new(creds));
     rt.spawn(Worker { host: host.clone(), creds: creds.clone(), http: http.clone(), accounts: accounts.clone(), jobs: jobs.clone(), tx: tx.clone(), ctx: ctx.clone() }.run());
-    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs }
+    let pod = Pod::new(rt.handle().clone(), ctx.clone(), host.clone(), creds.clone(), http.clone(), &root);
+    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, pod }
   }
 
   pub fn runtime(&self) -> tokio::runtime::Handle {
@@ -221,6 +225,11 @@ impl Backend {
   /// A plain HTTP client for CDN downloads (thumbnails, files).
   pub fn http(&self) -> reqwest::Client {
     self.http.clone()
+  }
+
+  /// The person's Solid pod, if they connected one.
+  pub fn pod(&self) -> &Pod {
+    &self.pod
   }
 
   pub fn data_root(&self) -> &Path {
@@ -855,12 +864,7 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct FileResponse {
-      media_file: MediaFile,
-    }
-    let info = self.get_json::<FileResponse>(&format!("/v1/media_files/file/{token}")).await.ok();
+    let info = self.get_json::<MediaFileResponse>(&format!("/v1/media_files/file/{token}")).await.ok();
     let file = info.map(|r| r.media_file);
     UploadedMedia { duration_secs: file.as_ref().and_then(|f| f.maybe_duration_millis).map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.as_ref().and_then(|f| f.thumbnail(256)), full_url: file.as_ref().map(|f| f.media_links.cdn_url.clone()).filter(|u| !u.is_empty()), token }
   }

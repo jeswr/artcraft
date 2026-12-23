@@ -17,6 +17,7 @@ artcraft_router.workspace = true
 cookie_store_wrapper.workspace = true
 fal_client.workspace = true
 midjourney_client.workspace = true
+solid_pod.workspace = true
 tokens.workspace = true
 
 # External
@@ -41,11 +42,16 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }
+sha2.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 # Pasting images from the clipboard (egui's own clipboard support is text only).
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+
+# The Solid pod session lives in the operating system's keychain.
+keyring = "4.2"
+keyring-core = "1.1"
 
 # The Midjourney sign-in window (its login cookies can only be captured inside a browser).
 wry = "0.55"

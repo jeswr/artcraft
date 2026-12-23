@@ -97,7 +97,9 @@ impl Session {
     if let Some(preferences) = profile.preferences.iter().find(|url| url.as_str().starts_with(root.as_str())) {
       match self.insert(preferences, &link).await {
         // The profile can name a preferences document that was never made.
-        Err(PodError::NotFound) => drop(self.create_document(preferences, &link).await?),
+        Err(PodError::NotFound) => {
+          self.create_document(preferences, &link).await?;
+        },
         other => other?,
       }
     } else {

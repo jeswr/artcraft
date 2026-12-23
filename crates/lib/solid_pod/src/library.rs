@@ -133,6 +133,11 @@ impl Library {
     &self.session
   }
 
+  /// Whether the pod answers at all, asked with the smallest request there is.
+  pub async fn ping(&self) -> Result<()> {
+    self.session.exists(&self.folder).await.map(|_| ())
+  }
+
   /// Who else can see what is saved. Answers are kept for a minute.
   pub async fn visibility(&self) -> Result<Visibility> {
     self.visibility_of(&self.folder).await

@@ -123,6 +123,13 @@ pub struct Account<'a> {
   pub username: Option<&'a str>,
   pub display_name: Option<&'a str>,
   pub credits: Option<u64>,
+  pub pod: Option<PodBadge>,
+}
+
+/// How the connected pod is doing, for the title bar.
+pub struct PodBadge {
+  pub status: String,
+  pub trouble: bool,
 }
 
 /// What the user did in the frame.
@@ -178,6 +185,15 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle) 
         if let Some(credits) = account.credits {
           if credits_pill(ui, credits).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
+          }
+        }
+        if let Some(pod) = &account.pod {
+          let resp = widgets::ghost(ui, Icon::Cloud, None, &format!("Your pod: {}", pod.status), false);
+          if pod.trouble {
+            ui.painter().circle_filled(resp.rect.right_top() + vec2(-9.0, 10.0), 3.5, theme::BADGE_BETA);
+          }
+          if resp.clicked() {
+            action = Some(ShellAction::OpenSettings);
           }
         }
       },

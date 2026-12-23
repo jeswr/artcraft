@@ -46,7 +46,7 @@ impl Lightbox {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn show(&mut self, ctx: &egui::Context, item: &FeedItem, order: &[String], prompt: Option<&Prompt>, names: &dyn ModelNames, cache: &mut MediaCache, audio: &mut AudioPlayer) -> Vec<LightboxAction> {
+  pub fn show(&mut self, ctx: &egui::Context, item: &FeedItem, order: &[String], prompt: Option<&Prompt>, in_pod: bool, names: &dyn ModelNames, cache: &mut MediaCache, audio: &mut AudioPlayer) -> Vec<LightboxAction> {
     let mut actions = Vec::new();
     let screen = ctx.content_rect();
     let size = vec2((screen.width() - 80.0).min(1200.0), (screen.height() - 80.0).min(760.0));
@@ -74,7 +74,7 @@ impl Lightbox {
         ui.add_space(16.0);
         ui.vertical(|ui| {
           ui.set_width(SIDE_WIDTH);
-          self.side(ui, item, prompt, names, cache, &mut actions);
+          self.side(ui, item, prompt, in_pod, names, cache, &mut actions);
         });
       });
     });
@@ -162,7 +162,8 @@ impl Lightbox {
     }
   }
 
-  fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
+  #[allow(clippy::too_many_arguments)]
+  fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, in_pod: bool, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
     ui.horizontal(|ui| {
       widgets::hud(ui, item.kind.label(), theme::MUTED);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -244,6 +245,12 @@ impl Lightbox {
       let local = created.with_timezone(&chrono::Local);
       info_row(ui, "Created", |ui| {
         ui.label(egui::RichText::new(local.format("%b %-d, %Y %-I:%M:%S %p").to_string()).size(12.5));
+      });
+    }
+
+    if in_pod {
+      info_row(ui, "Your pod", |ui| {
+        ui.label(egui::RichText::new("Saved").size(12.5));
       });
     }
 

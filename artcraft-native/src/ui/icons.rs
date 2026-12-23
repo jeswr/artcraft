@@ -15,6 +15,7 @@ pub enum Icon {
   ChevronRight,
   ChevronUp,
   Clock,
+  Cloud,
   Coins,
   Copy,
   Download,
@@ -150,6 +151,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     Icon::Clock => {
       g.circle(p, 12.0, 12.0, 10.0);
       g.line(p, &[(12.0, 6.0), (12.0, 12.0), (16.0, 14.0)]);
+    },
+    Icon::Cloud => {
+      g.arc(p, 9.0, 12.0, 7.0, 90.0, 345.0);
+      g.arc(p, 17.5, 14.5, 4.5, -120.0, 90.0);
+      g.line(p, &[(9.0, 19.0), (17.5, 19.0)]);
     },
     Icon::Coins => {
       g.circle(p, 8.0, 8.0, 6.0);

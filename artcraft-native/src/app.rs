@@ -21,6 +21,7 @@ use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, setting
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, fit_inside};
+use crate::overlays::pod::{PodAction, status_text};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
@@ -28,7 +29,7 @@ use crate::pages::create_image::{CreateImagePage, ImageSettings};
 use crate::pages::create_video::{CreateVideoPage, VideoSettings};
 use crate::pages::other;
 use crate::prompt_box::refs::{RefKind, RefMedia, References};
-use crate::shell::{self, Account, FeedToggles, Page, ShellAction};
+use crate::shell::{self, Account, FeedToggles, Page, PodBadge, ShellAction};
 use crate::theme;
 use crate::ui::toast::Toasts;
 use crate::ui::{creator_icons, widgets, window};
@@ -109,6 +110,8 @@ pub struct ArtcraftApp {
   midjourney_login: Option<MidjourneyLogin>,
   /// The fal key being typed (setup dialog and Settings).
   fal_key_input: String,
+  /// The pod address being typed in Settings.
+  pod_address: String,
   preview: Option<String>,
   requests: Vec<AppRequest>,
   screenshot: Option<ScreenshotRequest>,
@@ -132,7 +135,7 @@ impl ArtcraftApp {
       backend.load_models(modality);
     }
     backend.refresh_session();
-    let mut app = Self { cache, player, toasts: Toasts::default(), catalog: Catalog::default(), user: None, credits: None, page: saved.page, enter_to_generate: saved.enter_to_generate, view_mode: saved.view_mode, autoplay: saved.autoplay, sidebar_open: saved.sidebar_open, image: CreateImagePage::new(saved.image), video: CreateVideoPage::new(saved.video), audio: CreateAudioPage::new(saved.audio), library: FeedStore::default(), ratios: RatioCache::default(), prompts: HashMap::new(), prompt_records: HashMap::new(), requested_prompts: HashSet::new(), pending_recreate: None, batch_kinds: HashMap::new(), lightbox: None, picker: None, login: None, characters_modal: None, characters: Vec::new(), pending_characters: Vec::new(), settings_open: false, provider_setup: None, midjourney_login: None, fal_key_input: String::new(), preview: None, requests: Vec::new(), screenshot: ScreenshotRequest::from_env(), next_poll: 0.0, next_credits: CREDITS_INTERVAL, models_retry_at: None, backend };
+    let mut app = Self { cache, player, toasts: Toasts::default(), catalog: Catalog::default(), user: None, credits: None, page: saved.page, enter_to_generate: saved.enter_to_generate, view_mode: saved.view_mode, autoplay: saved.autoplay, sidebar_open: saved.sidebar_open, image: CreateImagePage::new(saved.image), video: CreateVideoPage::new(saved.video), audio: CreateAudioPage::new(saved.audio), library: FeedStore::default(), ratios: RatioCache::default(), prompts: HashMap::new(), prompt_records: HashMap::new(), requested_prompts: HashSet::new(), pending_recreate: None, batch_kinds: HashMap::new(), lightbox: None, picker: None, login: None, characters_modal: None, characters: Vec::new(), pending_characters: Vec::new(), settings_open: false, provider_setup: None, midjourney_login: None, fal_key_input: String::new(), pod_address: String::new(), preview: None, requests: Vec::new(), screenshot: ScreenshotRequest::from_env(), next_poll: 0.0, next_credits: CREDITS_INTERVAL, models_retry_at: None, backend };
     app.restore_provider_jobs();
     // Diagnostics: `ARTCRAFT_OPEN=settings` or `midjourney-login` opens that dialog at launch.
     match std::env::var("ARTCRAFT_OPEN").as_deref() {
@@ -155,6 +158,7 @@ impl ArtcraftApp {
       Event::Session(user) => {
         let changed = self.user.as_ref().map(|u| &u.username) != user.as_ref().map(|u| &u.username);
         self.user = user;
+        self.backend.pod().set_user(self.user.as_ref().map(|u| u.username.as_str()));
         if changed {
           for feed in self.feeds_mut() {
             feed.reset();
@@ -263,6 +267,7 @@ impl ArtcraftApp {
               FeedNotice::Completed => {
                 self.toasts.success(format!("{} generation complete!", kind.label()));
                 self.backend.refresh_credits();
+                self.backend.pod().nudge();
               },
               FeedNotice::Failed(reason) => self.toasts.error(reason),
               FeedNotice::LoadBatch { job_token, batch_token } => {
@@ -295,6 +300,7 @@ impl ArtcraftApp {
         self.toasts.error(format!("Couldn't load your library: {message}"));
       },
       Event::Batch { job_token, items } => {
+        self.backend.pod().nudge();
         let kind = self.batch_kinds.remove(&job_token).unwrap_or(MediaKind::Image);
         self.feed_mut(FeedKey::of(kind)).apply_batch(kind, &items);
       },
@@ -334,6 +340,7 @@ impl ArtcraftApp {
       },
       Event::ProviderAccountsChanged => {},
       Event::Deleted(token) => {
+        self.backend.pod().deleted(&token);
         for feed in self.feeds_mut() {
           feed.remove_item(&token);
         }
@@ -571,7 +578,7 @@ impl ArtcraftApp {
 
   /// The title bar and the sidebar (both on the window chrome).
   fn shell(&mut self, ui: &mut Ui) {
-    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits };
+    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_text(&pod), trouble: pod.trouble.is_some() || pod.failed > 0 }) };
     let mark = creator_icons::texture(ui.ctx(), "artcraft");
     let mut actions = Vec::new();
     let chrome = egui::Frame::NONE.fill(theme::CHROME);
@@ -669,7 +676,7 @@ impl ArtcraftApp {
       match self.find_item(&token).cloned() {
         Some(item) => {
           let prompt = item.prompt_token.as_ref().and_then(|t| self.prompt_records.get(t));
-          let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();
+          let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, self.backend.pod().copy_of(&item.token).is_some(), &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();
           for action in actions {
             self.lightbox_action(ctx, action, &item);
           }
@@ -748,7 +755,7 @@ impl ArtcraftApp {
       let username = self.user.as_ref().map(|u| u.username.clone());
       let accounts = self.backend.accounts();
       let view = AccountsView { midjourney: accounts.midjourney_account(), fal_key_hint: accounts.fal_key_hint() };
-      match settings_dialog(ctx, &mut self.enter_to_generate, username.as_deref(), self.credits, &view, &mut self.fal_key_input, self.backend.data_root()) {
+      match settings_dialog(ctx, &mut self.enter_to_generate, username.as_deref(), self.credits, &view, &mut self.fal_key_input, &self.backend.pod().view(), &mut self.pod_address, self.backend.data_root()) {
         Some(SettingsAction::Close) => self.settings_open = false,
         Some(SettingsAction::SignOut) => {
           self.settings_open = false;
@@ -759,6 +766,7 @@ impl ArtcraftApp {
           self.open_login();
         },
         Some(SettingsAction::Account(action)) => self.account_action(action),
+        Some(SettingsAction::Pod(action)) => self.pod_action(action),
         None => {},
       }
     }
@@ -823,6 +831,20 @@ impl ArtcraftApp {
           self.toasts.error(format!("Failed to clear provider credential: {err}"));
         }
       },
+    }
+  }
+
+  fn pod_action(&mut self, action: PodAction) {
+    let pod = self.backend.pod();
+    match action {
+      PodAction::Connect => pod.connect(self.pod_address.trim().to_owned()),
+      PodAction::CancelConnect => pod.cancel_connect(),
+      PodAction::Reconnect(address) => pod.connect(address),
+      PodAction::Disconnect => pod.disconnect(),
+      PodAction::CopyWholeLibrary => pod.copy_whole_library(),
+      PodAction::SetPaused(paused) => pod.set_paused(paused),
+      PodAction::TryAgain => pod.try_again(),
+      PodAction::AcceptUnknown => pod.accept_unknown(),
     }
   }
 
