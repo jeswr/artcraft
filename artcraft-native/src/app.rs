@@ -341,7 +341,7 @@ impl ArtcraftApp {
             self.apply_recreate(kind, &prompt);
           }
         }
-        self.prompt_records.insert(prompt.token.clone(), prompt);
+        self.prompt_records.insert(prompt.token.clone(), *prompt);
       },
       Event::Characters(list) => self.characters = list,
       Event::CharacterCreating { job_token, name } => {
@@ -720,7 +720,7 @@ impl ArtcraftApp {
           let place = match is_pod(&item.full_url) {
             true if item.kind == MediaKind::Video => Place::Pod { video: self.backend.pod().files().local(&self.backend.runtime(), &item.full_url) },
             true => Place::Pod { video: LocalFile::Loading },
-            false => Place::ArtCraft { in_pod: self.backend.pod().copy_of(&item.token).is_some() },
+            false => Place::ArtCraft { pod_copy: self.backend.pod().copy_of(&item.token) },
           };
           let prompt = item.prompt_token.as_ref().and_then(|t| self.prompt_records.get(t));
           let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, &place, &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();

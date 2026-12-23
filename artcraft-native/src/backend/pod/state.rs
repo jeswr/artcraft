@@ -156,6 +156,16 @@ impl Copies {
     self.copies.insert((copy.storage.clone(), copy.token.clone()), copy);
   }
 
+  /// Another item with the same content, which shares the file in the pod.
+  fn twin<'a>(&'a self, copy: &'a Copy) -> Option<&'a Copy> {
+    let saved = copy.saved.as_ref()?;
+    self.of(&copy.storage).find(|other| other.token != copy.token && other.state == CopyState::Saved && other.saved.as_ref().is_some_and(|theirs| theirs.description == saved.description))
+  }
+
+  pub fn has_twin(&self, copy: &Copy) -> bool {
+    self.twin(copy).is_some()
+  }
+
   /// Records that `token` was deleted in ArtCraft. When another item has the same content, the
   /// file stays for it, and that item becomes the one that may delete it later.
   pub fn deleted(&mut self, storage: &Url, token: &str) {
@@ -164,7 +174,7 @@ impl Copies {
     if matches!(copy.state, CopyState::Deleting | CopyState::Deleted) && copy.saved.is_none() {
       return self.put(copy);
     }
-    let twin = copy.saved.as_ref().and_then(|saved| self.of(storage).find(|other| other.token != token && other.state == CopyState::Saved && other.saved.as_ref().is_some_and(|theirs| theirs.description == saved.description)).cloned());
+    let twin = self.twin(&copy).cloned();
     if let Some(mut twin) = twin {
       twin.wrote = Wrote { file: twin.wrote.file || copy.wrote.file, thumbnail: twin.wrote.thumbnail || copy.wrote.thumbnail, description: twin.wrote.description || copy.wrote.description };
       self.put(twin);

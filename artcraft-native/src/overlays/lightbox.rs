@@ -32,8 +32,8 @@ pub struct Lightbox {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
   ArtCraft {
-    /// Whether the pod has a copy.
-    in_pod: bool,
+    /// Whether the pod has a copy and, if so, whether deleting the item deletes it.
+    pod_copy: Option<bool>,
   },
   /// In the person's pod; a video plays from this local copy.
   Pod {
@@ -96,7 +96,7 @@ impl Lightbox {
       actions.push(LightboxAction::Close);
     }
     if self.confirm_delete {
-      self.confirm(ctx, *place == Place::ArtCraft { in_pod: true }, &mut actions);
+      self.confirm(ctx, *place == Place::ArtCraft { pod_copy: Some(true) }, &mut actions);
     }
     actions
   }
@@ -277,7 +277,7 @@ impl Lightbox {
       });
     }
 
-    if matches!(place, Place::ArtCraft { in_pod: true }) {
+    if matches!(place, Place::ArtCraft { pod_copy: Some(_) }) {
       info_row(ui, "Your pod", |ui| {
         ui.label(egui::RichText::new("Saved").size(12.5));
       });
@@ -307,12 +307,12 @@ impl Lightbox {
     });
   }
 
-  fn confirm(&mut self, ctx: &egui::Context, in_pod: bool, actions: &mut Vec<LightboxAction>) {
+  fn confirm(&mut self, ctx: &egui::Context, deletes_copy: bool, actions: &mut Vec<LightboxAction>) {
     let mut choice = None;
     let close = widgets::modal(ctx, Id::new("lightbox-delete"), 420.0, |ui| {
       ui.label(widgets::heading("Delete this media?", 20.0));
       ui.add_space(8.0);
-      let text = if in_pod { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
+      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
       ui.label(egui::RichText::new(text).color(theme::MUTED));
       ui.add_space(16.0);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

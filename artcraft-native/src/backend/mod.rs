@@ -149,7 +149,7 @@ pub enum Event {
     job_token: String,
     items: Vec<MediaFile>,
   },
-  Prompt(wire::Prompt),
+  Prompt(Box<wire::Prompt>),
   /// The user's characters, newest first.
   Characters(Vec<wire::Character>),
   /// A character is being made by job `job_token`.
@@ -621,7 +621,7 @@ impl Backend {
     self.spawn(move |tx| async move {
       match api.get_json::<PromptResponse>(&format!("/v1/prompts/{prompt_token}")).await {
         Ok(r) if r.success => {
-          let _ = tx.send(Event::Prompt(r.prompt));
+          let _ = tx.send(Event::Prompt(Box::new(r.prompt)));
         },
         Ok(_) => warn!("Prompt {prompt_token} not found"),
         Err(err) => warn!("Loading prompt {prompt_token} failed: {err}"),

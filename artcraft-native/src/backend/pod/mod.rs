@@ -21,7 +21,6 @@ use solid_pod::library::Library;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
-use url::Url;
 
 use super::Api;
 use super::session::Credentials;
@@ -50,8 +49,6 @@ pub struct Connected {
   pub label: String,
   /// The account's address, to sign in again with.
   pub address: String,
-  /// The library's folder in the pod, once it has been opened.
-  pub folder: Option<Url>,
   pub saved: usize,
   /// Items that didn't copy after several tries.
   pub failed: usize,
@@ -150,7 +147,6 @@ impl State {
     self.view.connected = Some(Connected {
       label,
       address: connection.account.web_id,
-      folder: self.library.as_ref().map(|library| library.folder().clone()),
       saved,
       failed,
       activity: old.as_ref().map(|old| old.activity).unwrap_or_default(),
@@ -300,12 +296,12 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// Where an item's copy is, when it has one.
-  pub fn copy_of(&self, token: &str) -> Option<Url> {
+  /// Whether an item has a copy in the pod and, if so, whether deleting the item deletes it.
+  pub fn copy_of(&self, token: &str) -> Option<bool> {
     let state = self.inner.lock();
     let storage = &state.connection()?.storage;
     let copy = state.copies.get(storage, token).filter(|copy| copy.state == CopyState::Saved)?;
-    copy.saved.as_ref().map(|saved| saved.file.clone())
+    Some(copy.wrote.file && !state.copies.has_twin(copy))
   }
 }
 

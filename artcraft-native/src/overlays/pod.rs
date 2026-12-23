@@ -144,7 +144,7 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::SignedOut), ..) => "Sign in to your pod again to carry on copying.",
     (Some(Trouble::Full), ..) => "Your pod is full. Make some room and copying carries on.",
     (Some(Trouble::Refused), ..) => "Your pod won't let ArtCraft save there.",
-    (Some(Trouble::Shared), ..) => "Other people can see the creative-assets folder in your pod, so nothing more is copied. Make the folder private to carry on.",
+    (Some(Trouble::Shared), ..) => "Other people can see the creative-assets folder in your pod, so copying is on hold. Make the folder private to carry on.",
     (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see the creative-assets folder in your pod. Copy only if you know it's private.",
     (None, true, _) => "Copying is paused.",
     (None, false, Activity::Opening) => "Opening your pod\u{2026}",
@@ -162,7 +162,7 @@ mod tests {
   use egui_kittest::kittest::Queryable;
 
   fn connected() -> Connected {
-    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), folder: None, saved: 3, failed: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
+    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, failed: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
   }
 
   struct Shown {

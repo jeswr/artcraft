@@ -35,6 +35,7 @@ The workspace's default member is the Tauri app, so pass `-p artcraft_native`.
 | `backend::media_cache` | Thumbnails and previews: downloaded and decoded off-thread, evicted when unused |
 | `backend::audio`   | One clip at a time: reference previews, feed tracks (pause, seek, volume), waveforms |
 | `backend::providers` | Midjourney and fal: accounts, submitting, and a worker that finishes jobs into the library |
+| `backend::pod`     | Solid pod: sign-in, the keychain, background copying, reading the pod's library |
 | `models`           | Model catalog from OmniGen listings, plus names, families and limits           |
 | `prompt_box`       | The shared prompt box: editor, reference deck, keyframes, pickers, model selector |
 | `pages`            | Create Image, Video and Audio, Home, Library, and the shared page shell        |
@@ -59,6 +60,29 @@ How the backend works:
   (`~/Artcraft/credentials`), so connecting in either app works in both. Those jobs are tracked in
   `~/Artcraft/state/native_provider_jobs.json` and their results uploaded into your library, resuming
   after a restart.
+
+## Solid pod
+
+A [Solid](https://solidproject.org) pod is storage a person chooses for themselves. In Settings they
+can connect theirs, and the app keeps a copy of what they make there. ArtCraft's library works as
+before; without a pod nothing changes.
+
+- **Signing in** happens in the browser. The session is kept in the system keychain only. Where there
+  is no keychain, the pod has to be connected again after a restart.
+- **Copying** runs in the background, one item at a time: new items as they finish, and older ones if
+  asked. A pod that is down, full or signed out puts copying on hold; nothing is lost. What was
+  copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
+- **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
+  settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
+- **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
+  can see what. Logs name no pod address.
+- **Deleting** an item in ArtCraft deletes its copy if this app made it, never a file that was
+  already there. Disconnecting leaves the copies in the pod.
+- **My pod** shows what the pod holds. Pictures, video and audio open there, and Recreate works from
+  the saved prompt and settings.
+
+3D models are copied but not shown yet. Items over 100 MB are not copied. The protocol and file format
+live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.
 
 ## Prompt box parity
 
@@ -100,7 +124,7 @@ Feed and lightbox:
 ## Diagnostics
 
 Set `ARTCRAFT_SCREENSHOT=<file.png>` to save a screenshot once the window has settled.
-`ARTCRAFT_PAGE` (`home`, `create-image`, `create-video`, `create-audio` or `library`) picks the page,
+`ARTCRAFT_PAGE` (`home`, `create-image`, `create-video`, `create-audio`, `library` or `pod`) picks the page,
 `ARTCRAFT_OPEN` (`settings` or `midjourney-login`) opens a dialog, and `ARTCRAFT_SCREENSHOT_EXIT=1`
 closes the app afterwards. The screenshot shows egui only, not the sign-in webview.
 
