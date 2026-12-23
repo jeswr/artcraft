@@ -661,7 +661,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   }
 
   function dropAuth(created: PodAuthPort): void {
-    if (auth === created) releaseAuth();
+    // A leave is signing out with this very pod-auth and releases it itself: disposed now, the
+    // provider would never be told.
+    if (auth === created && leaving === null) releaseAuth();
   }
 
   /** The stored sign-in could not be checked because the provider or the network failed: says so, and tries again by itself. */
@@ -675,7 +677,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   function restoreAgain(): void {
     stopRestoringAgain();
-    if (state.kind === 'error' && state.error === 'restore-failed' && podMode.isPodMode()) void restore();
+    // Also from what a "Sign in again" that did not happen left behind: the stored sign-in is still there.
+    if (state.kind === 'error' && SIGN_IN_AGAIN_FROM.has(state.error) && podMode.isPodMode()) void restore();
   }
 
   function stopRestoringAgain(): void {
@@ -943,6 +946,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       const remembered = signedIn.get();
       const hint: SignInHint =
         remembered !== null && originOfHint(remembered, deps.config.allowLoopbackHttp) === recorded ? remembered : { kind: 'issuer', issuer: recorded };
+      // A stored sign-in that only could not be checked is still there when this one does not happen.
+      const stillStored = state.kind === 'error' && state.error === 'restore-failed' && restoreAgainTries > 0;
       pending.set({ hint });
       set({ kind: 'connecting', issuer: recorded });
       let answer: Awaited<ReturnType<typeof request>>;
@@ -957,6 +962,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       }
       if (answer === 'declined') {
         pending.set(null);
+        if (stillStored) return restoreAgainLater();
         set({ kind: 'disconnected', outcome: 'declined' });
       } else if (answer === 'too-fast') {
         pending.set(null);

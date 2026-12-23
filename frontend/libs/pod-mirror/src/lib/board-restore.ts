@@ -15,6 +15,7 @@ import {
   validatedAssets,
   validatedCopyId,
 } from './board-restore-content.js';
+import { savedAssetIri } from './boards.js';
 import type { JournalRecord } from './journal.js';
 import { classify } from './mapping.js';
 import type { HostedClient, ItemState, MirrorAccount } from './types.js';
@@ -512,7 +513,8 @@ export async function takePodVersion(
       const now = deps.local(boardId);
       return !now || contentKey(now) !== asked;
     };
-    if (!confirmed || askedAbout.get(confirmed) !== asked) {
+    const agreed = confirmed !== undefined && askedAbout.get(confirmed) === asked;
+    if (!agreed) {
       const saved = await buildPodBoardContent(local.board, local.canvas, deps.stateOf, deps.storageRoot, copyId);
       if (!saved.ok || !isLastSaved(saved, row.writtenHash)) return stopped() ? cancelled : ask();
     }
@@ -528,7 +530,11 @@ export async function takePodVersion(
         return twin && twin.kind === kind ? { token: twin.token, url: twin.url } : undefined;
       },
     });
-    const kept = keepLocalMedia(restored, local);
+    if (!agreed && losesUnsavedMedia(local, restored, deps.stateOf)) return ask();
+    const kept = keepLocalMedia(restored, local, (mediaId) => {
+      const state = deps.stateOf(mediaId);
+      return state?.kind === 'saved' ? savedAssetIri(state.descriptionUrl) : undefined;
+    });
     const parts: LocalBoardParts = { ...kept, board: { ...kept.board, podCopyId: copyId } };
     const projected = await buildPodBoardContent(parts.board as unknown as BoardSnapshot, parts.canvas as unknown as CanvasSnapshot | null, deps.stateOf, deps.storageRoot, copyId);
     if (!projected.ok) return { ok: false, reason: 'invalid' };
@@ -584,6 +590,21 @@ export async function takePodVersion(
     await patch({ lastError: undefined, conflictVersion: undefined }).catch(() => undefined);
     return { ok: true, outcome: 'replaced', boardId, name: parts.board.name, report: parts.report };
   });
+}
+
+/** Whether a picture or video that is only on this computer's board (never saved to the pod) is not on the pod's version. */
+function losesUnsavedMedia(
+  local: { board: BoardSnapshot; canvas: CanvasSnapshot | null },
+  pod: LocalBoardParts,
+  stateOf: (token: string) => ItemState | undefined,
+): boolean {
+  const unsaved = (entry: object) => {
+    const { kind, mediaId, podRef } = entry as { kind?: unknown; mediaId?: unknown; podRef?: unknown };
+    if (kind !== 'image' && kind !== 'video') return false;
+    return typeof mediaId === 'string' ? stateOf(mediaId)?.kind !== 'saved' : podRef === undefined;
+  };
+  const missing = (here: Readonly<Record<string, object>>, there: Readonly<Record<string, object>>) => Object.entries(here).some(([id, entry]) => !Object.hasOwn(there, id) && unsaved(entry));
+  return missing(local.board.items, pod.board.items) || missing(local.canvas?.nodes ?? {}, pod.canvas?.nodes ?? {});
 }
 
 /** What of a record `takePodVersion` changes, as it was, to put it back. */

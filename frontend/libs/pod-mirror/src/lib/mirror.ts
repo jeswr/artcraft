@@ -378,6 +378,12 @@ export class PodMirror {
   /** Items the pod failed on since it last answered (`notePodDown`), and the pause that follows when they are several. */
   private readonly podFailed = new Set<string>();
   private podDown = false;
+  /** One item at a time, from the pause until something gets through. */
+  private podTrial = false;
+  /** The pod itself did not answer during this pause. */
+  private podWasGone = false;
+  /** Bumped when a pause ends another way, so a late answer about it is dropped. */
+  private podDownRound = 0;
   private podDownWaits = 0;
   private podDownTimer: ReturnType<typeof setTimeout> | null = null;
   private resumed = false;
@@ -627,7 +633,11 @@ export class PodMirror {
     if (this.cachedSummary?.version === this.version) return this.cachedSummary;
     const counts: MirrorCounts = { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 };
     let gone = 0;
-    for (const record of this.records.values()) if (record.state === 'saved' && record.goneFromArtcraft) gone++;
+    let goneKept = 0;
+    for (const record of this.records.values()) if (record.state === 'saved' && record.goneFromArtcraft) {
+      gone++;
+      if (!wroteCopy(record)) goneKept++;
+    }
     for (const state of this.states.values()) {
       if (state.kind === 'saved') {
         counts.saved++;
@@ -648,6 +658,8 @@ export class PodMirror {
       counts,
       import: this.importStatus(),
       goneFromArtcraft: gone,
+      ...(goneKept > 0 ? { goneButKept: goneKept } : {}),
+      ...(this.podDown ? { waitsForPod: true as const } : {}),
       journalUnavailable: this.journalFailing,
       libraryMissing: this.libraryMissing ? { missing: this.libraryMissing.tokens.length, checked: this.libraryMissing.checked } : null,
       mediaHostBlocked: this.mediaHostBlocked(),
@@ -1162,8 +1174,7 @@ export class PodMirror {
     // Neither was a file the mirror's put found already on the pod: it may be the person's own original,
     // imported on another computer (whose journal alone says so) or saved by another app. Only a copy
     // the mirror wrote itself is deleted; a leftover copy is better than a deleted original.
-    const address = record.descriptionUrl ?? record.lastDescriptionUrl;
-    if (address && record.createdCopyAt !== canonicalUrl(address)) return this.dropRecord(record.token);
+    if (!wroteCopy(record)) return this.dropRecord(record.token);
     // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
     const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
     if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
@@ -1571,14 +1582,16 @@ export class PodMirror {
   /**
    * The person's explicit choice: remove the pod copies of items ArtCraft no longer lists. The
    * only path that deletes on the strength of a lookup, and only after a confirmation in the UI.
+   * Files the mirror did not write stay (`beginRemoval`); resolves with how many it does remove.
    */
   async removeGoneFromPod(): Promise<number> {
     if (!this.running || !this.sameIdentity()) return 0;
     let count = 0;
     for (const record of [...this.records.values()]) {
       if (record.state !== 'saved' || !record.goneFromArtcraft) continue;
+      const removes = wroteCopy(record);
       await this.onHostedDeleted(record.token);
-      count++;
+      if (removes) count++;
     }
     return count;
   }
@@ -1623,9 +1636,8 @@ export class PodMirror {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = null;
     }
-    // While the pod is down one item at a time goes out, once per wait, to see whether it is back.
-    if (this.stopReason() !== null || this.podDownTimer) return;
-    const concurrency = this.podDown ? 1 : this.o.concurrency;
+    if (this.pauseReason() !== null) return;
+    const concurrency = this.podTrial ? 1 : this.o.concurrency;
     const now = this.o.now();
     const importHeld = this.importRun.state === 'paused';
     // A paused import's items wait, copies and thumbnails alike.
@@ -2158,6 +2170,8 @@ export class PodMirror {
       const record = this.records.get(token);
       if (!record || record.descriptionUrl !== url || record.state !== 'removing') return;
       if (signal.aborted) return;
+      // Queued by an older build, which did not ask whose file it is (see `beginRemoval`).
+      if (!wroteCopy(record)) return this.dropRecord(token);
       // A journal that cannot be written cannot be trusted to say what pairs with a copy.
       if (this.journalFailing) return this.failTask(token, 'remove', 'unexpected', signal, 'transient');
       let shared: boolean;
@@ -2329,41 +2343,70 @@ export class PodMirror {
 
   /**
    * The pod could not be reached or answered with a server error. Every try costs a download from
-   * ArtCraft, so once several items in a row have met it the whole queue waits, and then one item
-   * at a time tries again, further and further apart.
+   * ArtCraft, so once several items in a row have met it the whole queue waits, asks the pod itself
+   * further and further apart, and then sends one item at a time until one gets through.
    */
   private notePodDown(token: string): void {
     this.podFailed.add(token);
-    if (!this.podDown && this.podFailed.size < POD_DOWN_ITEMS) return;
-    this.podDown = true;
+    if (this.podFailed.size < POD_DOWN_ITEMS) return;
+    this.podTrial = true;
+    this.waitForPod();
+  }
+
+  private waitForPod(): void {
     if (this.podDownTimer) return;
+    this.podDown = true;
     this.podDownWaits++;
     this.podDownTimer = setTimeout(() => {
       this.podDownTimer = null;
-      this.pump();
+      void this.askWhetherPodIsBack();
     }, backoffDelay(this.podDownWaits, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random));
     this.changed();
   }
 
-  /** The pod answered: the queue goes on, and items that waited for the pod alone do not wait any longer. */
-  private notePodUp(): void {
-    const wasDown = this.podDown;
-    this.endPodDown();
-    const now = this.o.now();
-    for (const record of this.records.values()) {
-      if (this.inflight.has(record.token) || !this.waitsForPod(record, now)) continue;
-      const work = this.work.get(record.token);
-      if (work && work.due > now) work.due = 0;
+  private async askWhetherPodIsBack(): Promise<void> {
+    const round = this.podDownRound;
+    const store = this.store;
+    // Without a store `prepare` is already asking, and the queue waits for it.
+    const answer = store && this.canTalk() ? await store.probeLibrary(this.lifecycle?.signal).catch(() => 'unknown' as const) : 'ok';
+    if (round !== this.podDownRound || !this.running || !this.podDown) return;
+    if (answer === 'unknown') {
+      this.podWasGone = true;
+      return this.waitForPod();
     }
-    if (wasDown) {
+    this.podDown = false;
+    // It really was away: what waited for it alone is due. (When it answers reads and refuses only
+    // these items, they keep their own pace.) `now`, not 0, so items never tried yet go first.
+    if (this.podWasGone) this.wakePodWaiters();
+    this.podWasGone = false;
+    this.changed();
+    this.pump();
+  }
+
+  /** The pod took something: the queue goes on as usual, and items that waited for the pod alone do not wait any longer. */
+  private notePodUp(): void {
+    const wasTrial = this.podTrial;
+    this.endPodDown();
+    this.wakePodWaiters();
+    if (wasTrial) {
       this.changed();
       this.pump();
     }
   }
 
+  private wakePodWaiters(): void {
+    const now = this.o.now();
+    for (const record of this.records.values()) {
+      if (this.inflight.has(record.token) || !this.waitsForPod(record, now)) continue;
+      const work = this.work.get(record.token);
+      if (work && work.due > now) work.due = now;
+    }
+  }
+
   private endPodDown(): void {
+    this.podDownRound++;
     this.podFailed.clear();
-    this.podDown = false;
+    this.podDown = this.podTrial = this.podWasGone = false;
     this.podDownWaits = 0;
     if (this.podDownTimer) clearTimeout(this.podDownTimer);
     this.podDownTimer = null;
@@ -2794,4 +2837,10 @@ function agrees(expects: Expected, kind: AssetKind): boolean {
 
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** Whether the mirror itself wrote the file this record points at (or no file is known): only then is it the mirror's to delete. */
+function wroteCopy(record: JournalRecord): boolean {
+  const address = record.descriptionUrl ?? record.lastDescriptionUrl;
+  return !address || (!record.twin && record.createdCopyAt === canonicalUrl(address));
 }

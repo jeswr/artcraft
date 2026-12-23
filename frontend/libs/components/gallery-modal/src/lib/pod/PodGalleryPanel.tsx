@@ -148,6 +148,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const search = useRef({ key: "", found: 0, from: 0 });
   const searchKey = JSON.stringify([kind, text.trim(), path.map((one) => one.name)]);
   if (search.current.key !== searchKey || search.current.found !== items.length || checked < search.current.from) search.current = { key: searchKey, found: items.length, from: checked };
+  const statusRef = useRef<HTMLSpanElement | null>(null);
   const [, keepSearching] = useReducer((count: number) => count + 1, 0);
   const searchHeld = Boolean(ready?.hasMore) && !ready?.loadingMore && !ready?.loadMoreFailed && (filtering || kinds !== null) && checked - search.current.from >= SEARCH_STRETCH;
 
@@ -333,7 +334,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             />
           </label>
           {filtering && ready && (
-            <span className="w-full text-xs text-base-fg/60" data-testid="pod-filter-status">
+            <span ref={statusRef} tabIndex={-1} className="w-full text-xs text-base-fg/60 outline-none" data-testid="pod-filter-status">
               {listed}
             </span>
           )}
@@ -438,7 +439,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             {searchHeld && items.length > 0 && (
               <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70">
                 <span>{checked} items checked so far.</span>
-                <KeepSearching onClick={() => { search.current.from = checked; keepSearching(); }} />
+                <KeepSearching onClick={() => { statusRef.current?.focus(); search.current.from = checked; keepSearching(); }} />
               </div>
             )}
             {ready.loadMoreFailed && (

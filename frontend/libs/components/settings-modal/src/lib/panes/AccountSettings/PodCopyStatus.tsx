@@ -80,7 +80,7 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
       </div>
       {/* Only when the pod check found much of the library missing; nothing is queued until Copy again. */}
       <PodLibraryMissingBlock />
-      {summary.goneFromArtcraft > 0 && <PodGoneBlock count={summary.goneFromArtcraft} remove={() => view.removeGoneFromPod()} />}
+      {summary.goneFromArtcraft > 0 && <PodGoneBlock count={summary.goneFromArtcraft} kept={summary.goneButKept ?? 0} remove={() => view.removeGoneFromPod()} />}
       {view.import && <PodImportBlock controls={view.import} status={summary.import} />}
       <details className="text-xs text-base-fg/70">
         <summary className="w-fit cursor-pointer">Advanced</summary>

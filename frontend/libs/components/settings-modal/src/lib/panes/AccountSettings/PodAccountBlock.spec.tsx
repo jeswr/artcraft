@@ -564,6 +564,20 @@ it("says items gone from ArtCraft are still in the pod, and removes them only af
   expect(view.removeGoneFromPod).toHaveBeenCalledTimes(1);
 });
 
+it("does not claim to delete files ArtCraft may not have made", async () => {
+  const user = userEvent.setup();
+  renderWithMirror({ ...SUMMARY, goneFromArtcraft: 3, goneButKept: 1 });
+  await user.click(screen.getByRole("button", { name: "Remove from my pod" }));
+  expect(screen.getByRole("alertdialog").textContent).toMatch(/deletes 2 copies from your pod.*One file may have been on your pod before ArtCraft, so it stays there/);
+  expect(screen.getByRole("button", { name: "Remove 2 copies" })).toBeTruthy();
+  cleanup();
+  const view = renderWithMirror({ ...SUMMARY, goneFromArtcraft: 2, goneButKept: 2 });
+  expect(screen.getByTestId("pod-gone").textContent).toMatch(/2 files may have been on your pod before ArtCraft, so they stay there/);
+  expect(screen.queryByRole("button", { name: "Remove from my pod" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Got it" }));
+  expect(view.removeGoneFromPod).toHaveBeenCalledTimes(1);
+});
+
 it("shows nothing about gone items when there are none", () => {
   renderWithMirror(SUMMARY);
   expect(screen.queryByTestId("pod-gone")).toBeNull();

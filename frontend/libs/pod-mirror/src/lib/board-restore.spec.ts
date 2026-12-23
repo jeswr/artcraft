@@ -237,6 +237,17 @@ describe('the pod’s version over the board here (takePodVersion)', () => {
     expect(a.boards.get('b1')!.name).toBe('From the other computer');
   });
 
+  it('asks when a picture that never reached the pod would go, though nothing was edited here', async () => {
+    const { a } = await changedElsewhere((b) => {
+      const { i2: _emptyThere, ...items } = b.items;
+      return { ...b, items, itemOrder: b.itemOrder.filter((id) => id !== 'i2') };
+    });
+    expect(await takePodVersion(a.takeDeps(), { boardId: 'b1' })).toMatchObject({ outcome: 'confirm' });
+    expect(a.boards.get('b1')!.items).toHaveProperty('i2');
+    expect(await takePodVersion(a.takeDeps(), { boardId: 'b1' }, await confirmation(a))).toMatchObject({ outcome: 'replaced' });
+    expect(a.boards.get('b1')!.items).not.toHaveProperty('i2');
+  });
+
   it('says "here" and changes nothing when the pod copy is the one last saved', async () => {
     const pod = await memoryPod();
     const a = computer(pod, {});

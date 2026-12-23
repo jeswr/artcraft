@@ -55,6 +55,18 @@ describe("filtering the pod's items", () => {
     expect(screen.queryByRole("button", { name: "Keep searching" })).toBeNull();
   });
 
+  it("keeps the keyboard's place when a search with matches goes on", async () => {
+    const pages = Array.from({ length: 30 }, (_, p) => page(Array.from({ length: 50 }, (_, i) => asset(100 + p * 50 + i, p === 0 && i === 0 ? { name: "zzz" } : {})), p < 29 ? `page-${p}` : null));
+    mount(testPod(pages, { files: pngFiles(1) }));
+    await screen.findByRole("button", { name: "zzz" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search names and prompts" }), { target: { value: "zzz" } });
+    const more = await screen.findByRole("button", { name: "Keep searching" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(screen.getByTestId("pod-filter-status").textContent).toBe("1 match in the 1050 items loaded so far"));
+    expect(document.activeElement).toBe(screen.getByTestId("pod-filter-status"));
+  });
+
   it("filters by kind, and says plainly when nothing matches", async () => {
     mount(testPod([page([boat, tower])], { files: pngFiles(2) }));
     await screen.findByRole("button", { name: "Boat.png" });

@@ -420,6 +420,58 @@ describe('failures at each point', () => {
     expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 40, pending: 0 } });
   });
 
+  describe('the pause for a pod that is down ends', () => {
+    const down = async (hours: number, count = 3, probe: 'ok' | 'unknown' = 'unknown') => {
+      const files = Array.from({ length: count }, (_, i) => hostedFile(i + 1));
+      const t = setup([...files, hostedFile(9)], { thumbnailDelaysMs: [] });
+      t.store.libraryProbe = probe;
+      for (let i = 0; i < 5000; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+      await t.mirror.start();
+      for (const f of files) await t.mirror.enqueue(f.token);
+      for (let i = 0; i < hours * 12; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await settle(t.mirror);
+      }
+      return t;
+    };
+    const wait = async (t: ReturnType<typeof setup>, minutes: number) => {
+      for (let i = 0; i < minutes; i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle(t.mirror);
+      }
+    };
+
+    it('soon after the pod is back, however long it was away, and nothing was downloaded meanwhile', async () => {
+      const t = await down(12);
+      expect(t.mirror.summary()).toMatchObject({ paused: 'store-unavailable', waitsForPod: true });
+      expect(t.store.puts).toHaveLength(3);
+      t.store.putFailures.length = 0;
+      t.store.libraryProbe = 'ok';
+      await wait(t, 20);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('when the items it failed on are deleted and nothing is left to try', async () => {
+      const t = await down(1);
+      for (const n of [1, 2, 3]) t.events.emit({ type: 'deleted', token: token(n) });
+      await settle(t.mirror);
+      t.store.libraryProbe = 'ok';
+      await wait(t, 20);
+      expect(t.mirror.summary().paused).toBeNull();
+    });
+
+    it('when only some items are refused: the rest are saved and the pod is not called down for ever', async () => {
+      const t = await down(12, 3, 'ok');
+      const tried = t.store.puts.length;
+      expect(tried).toBeLessThan(80);
+      expect(t.mirror.summary().paused).toBeNull();
+      t.store.putFailures.length = 0;
+      await t.mirror.enqueue(token(9));
+      await settle(t.mirror);
+      expect(t.mirror.stateOf(token(9))?.kind).toBe('saved');
+    });
+  });
+
   it('one item the pod keeps refusing does not hold the others back', async () => {
     const t = setup([hostedFile(1), hostedFile(2), hostedFile(3)]);
     t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
@@ -1106,6 +1158,17 @@ describe('delete pairing', () => {
     expect(t.mirror.stateOf(token(1))).toBeUndefined();
   });
 
+  it('does not finish a removal an older build queued for a file it did not write', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.ensureBaseline(JOURNAL_ACCOUNT, { kind: 'empty' });
+    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX' });
+    const t = setup([], {}, journal);
+    await t.mirror.start();
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual([]);
+    expect(await journal.get(JOURNAL_ACCOUNT, token(1))).toBeUndefined();
+  });
+
   it('deletes a copy two items share with the last of them, when the first of them wrote it', async () => {
     const t = setup([hostedFile(1), hostedFile(2)]);
     t.store.fixedUrl = 'https://pod.example/alice/creative-assets/2026/06/shared';
@@ -1142,7 +1205,7 @@ describe('delete pairing', () => {
   it('resumes a removal that a crash interrupted', async () => {
     const journal = createMemoryMirrorJournal();
     await journal.ensureBaseline(JOURNAL_ACCOUNT, { kind: 'empty' });
-    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX' });
+    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX', createdCopyAt: 'https://pod.example/alice/creative-assets/2026/06/descX' });
     const t = setup([], {}, journal);
     await t.mirror.start();
     await settle(t.mirror);

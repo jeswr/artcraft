@@ -314,11 +314,11 @@ describe('start in a pod window', () => {
       vi.unstubAllGlobals();
     });
     /** As pod-auth does: any failed read ends in "no session" with the stored sign-in kept. */
-    function failing(answer: () => Promise<Response>, options: { expires?: boolean } = {}) {
+    function failing(answer: () => Promise<Response>, options: { expires?: boolean; againAnswer?: 'declined' } = {}) {
       vi.useFakeTimers();
       vi.stubGlobal('fetch', vi.fn(answer));
       const built: ReturnType<typeof fakeAuth>[] = [];
-      const t = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER] });
+      const t = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER], ...(options.againAnswer ? { againAnswer: options.againAnswer } : {}) });
       t.createAuth.mockImplementation((given) => {
         const auth = fakeAuth();
         auth.restore = async () => {
@@ -373,6 +373,40 @@ describe('start in a pod window', () => {
       await pressed;
       expect(t.session.getState()).toMatchObject({ kind: 'connected' });
       expect(t.built).toHaveLength(2);
+    });
+
+    it('a declined "Sign in again" keeps trying the stored sign-in', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer(), { againAnswer: 'declined' });
+      await t.session.start();
+      await t.session.signInAgain();
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
+    });
+
+    it('an attempt that ends while the person is disconnecting does not stop the sign-out from reaching the provider', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const auth = t.built[1]!;
+      let signedOut: () => void = () => undefined;
+      auth.logout = () => {
+        auth.calls.push('logout');
+        return new Promise((resolve) => (signedOut = resolve));
+      };
+      const left = t.session.leave();
+      release(new Response('ok'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(auth.calls).toEqual(['logout']);
+      signedOut();
+      await left;
+      expect(auth.calls).toEqual(['logout', 'dispose']);
+      expect(t.session.getState()).toMatchObject({ kind: 'disconnected' });
     });
 
     it('stops trying once the person disconnects, and an answer that comes later does not reconnect', async () => {

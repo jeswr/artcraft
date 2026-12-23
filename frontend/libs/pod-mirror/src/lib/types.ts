@@ -220,6 +220,10 @@ export interface MirrorSummary extends MirrorStatus {
   import: ImportStatus;
   /** Saved items ArtCraft no longer lists. Their pod copies stay until the person asks to remove them. */
   goneFromArtcraft: number;
+  /** How many of those point at a file ArtCraft did not write (as far as its journal says): it is never deleted from here. */
+  goneButKept?: number;
+  /** `paused` is only the asset queue waiting for a pod that failed on it (boards have their own back-off). */
+  waitsForPod?: true;
   /**
    * The pod check found more of the library missing than it believes on its own (more than
    * max(5, 10%) of the items asked): nothing was requeued. `copyAgain()` is the person's go-ahead.

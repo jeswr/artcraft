@@ -655,11 +655,15 @@ export function toLocalBoard(
  *
  * - A picture or video the pod copy has no file for (it was never saved there) keeps this computer's
  *   own item or upload instead of becoming an empty place.
+ * - One that is here as the library item saved as that very file keeps its library item, also when
+ *   ArtCraft could not be asked about it just now.
  * - A link with the same address and preview as here stays a link: neither came from the pod.
  */
 export function keepLocalMedia(
   parts: LocalBoardParts,
   local: { board: { items: Readonly<Record<string, object>> }; canvas: { nodes: Readonly<Record<string, object>> } | null },
+  /** The pod asset a library item is saved as, from this computer's journal. */
+  savedAs: (mediaId: string) => string | undefined = () => undefined,
 ): LocalBoardParts {
   const report = { ...parts.report };
   const keep = <T extends RestoredItem | RestoredNode>(entries: Record<string, T>, here: Readonly<Record<string, object>> | undefined): Record<string, T> => {
@@ -674,6 +678,8 @@ export function keepLocalMedia(
         const { podRef: _slot, ...rest } = from;
         out[id] = { ...rest, src: own['src'], mediaId: own['mediaId'] ?? null } as unknown as T;
         report.neverSaved--;
+      } else if (ref && 'asset' in ref && !from['mediaId'] && typeof own['mediaId'] === 'string' && typeof own['src'] === 'string' && savedAs(own['mediaId']) === ref.asset) {
+        out[id] = { ...from, src: own['src'], mediaId: own['mediaId'] } as unknown as T;
       } else if (from['kind'] === 'link' && from['inert'] === true && own['inert'] !== true && own['url'] === from['url'] && own['image'] === from['image']) {
         const { inert: _inert, ...rest } = from;
         out[id] = rest as unknown as T;
