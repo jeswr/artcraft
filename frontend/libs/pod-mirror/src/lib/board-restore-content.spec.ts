@@ -134,6 +134,7 @@ describe('keepLocalMedia (the pod’s version over a board that is still here)',
     // Saved from here as that very file: the library item stays, though the library was not asked.
     const paired = keepLocalMedia(restored, { board: here, canvas }, (mediaId) => (mediaId === 'm_a' ? `${DOC('a')}#it` : undefined));
     expect(paired.board.items['a']).toMatchObject({ mediaId: 'm_a', src: 'https://cdn-2.fakeyou.com/x.png', podRef: { asset: `${DOC('a')}#it` } });
+    expect(paired.report).toMatchObject({ placeholders: restored.report.placeholders - 1, fromLibrary: restored.report.fromLibrary + 1 });
     // The restored board itself is not changed.
     expect(restored.board.items['p']).toHaveProperty('podRef');
   });

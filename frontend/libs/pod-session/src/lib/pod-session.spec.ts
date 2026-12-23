@@ -314,7 +314,7 @@ describe('start in a pod window', () => {
       vi.unstubAllGlobals();
     });
     /** As pod-auth does: any failed read ends in "no session" with the stored sign-in kept. */
-    function failing(answer: () => Promise<Response>, options: { expires?: boolean; againAnswer?: 'declined' } = {}) {
+    function failing(answer: () => Promise<Response>, options: { expires?: boolean; againAnswer?: 'declined' | 'too-fast' } = {}) {
       vi.useFakeTimers();
       vi.stubGlobal('fetch', vi.fn(answer));
       const built: ReturnType<typeof fakeAuth>[] = [];
@@ -373,6 +373,22 @@ describe('start in a pod window', () => {
       await pressed;
       expect(t.session.getState()).toMatchObject({ kind: 'connected' });
       expect(t.built).toHaveLength(2);
+    });
+
+    it('a "Sign in again" that came to nothing during an attempt does not end the retries', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer(), { againAnswer: 'too-fast' });
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await t.session.signInAgain();
+      release(new Response('', { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'approval-too-fast' });
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
     });
 
     it('a declined "Sign in again" keeps trying the stored sign-in', async () => {

@@ -669,6 +669,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /** The stored sign-in could not be checked because the provider or the network failed: says so, and tries again by itself. */
   function restoreAgainLater(): void {
     fail('restore-failed');
+    scheduleRestore();
+  }
+
+  function scheduleRestore(): void {
+    stopRestoringAgain();
     const wait = RESTORE_AGAIN_MS[Math.min(restoreAgainTries, RESTORE_AGAIN_MS.length - 1)] ?? 0;
     restoreAgainTries++;
     restoreAgainTimer = setTimeout(restoreAgain, wait);
@@ -735,6 +740,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   }
 
   async function runLeave(): Promise<void> {
+    stopRestoringAgain();
     pending.set(null);
     signedIn.set(null);
     abort?.abort();
@@ -955,6 +961,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         answer = await request();
       } catch (error) {
         pending.set(null);
+        if (stillStored) scheduleRestore();
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
         if (word === 'busy' || word === 'cooling_down') return fail('sign-in-again-wait');
         if (word === 'too_many_prompts') return fail('sign-in-again-limit');
@@ -966,6 +973,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         set({ kind: 'disconnected', outcome: 'declined' });
       } else if (answer === 'too-fast') {
         pending.set(null);
+        if (stillStored) scheduleRestore();
         fail('approval-too-fast');
       }
       // 'requested': the app rebuilds this window, which signs in from the hint.

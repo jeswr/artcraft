@@ -666,6 +666,7 @@ export function keepLocalMedia(
   savedAs: (mediaId: string) => string | undefined = () => undefined,
 ): LocalBoardParts {
   const report = { ...parts.report };
+  const paired = new Set<string>();
   const keep = <T extends RestoredItem | RestoredNode>(entries: Record<string, T>, here: Readonly<Record<string, object>> | undefined): Record<string, T> => {
     const out: Record<string, T> = {};
     for (const [id, entry] of Object.entries(entries)) {
@@ -680,6 +681,9 @@ export function keepLocalMedia(
         report.neverSaved--;
       } else if (ref && 'asset' in ref && !from['mediaId'] && typeof own['mediaId'] === 'string' && typeof own['src'] === 'string' && savedAs(own['mediaId']) === ref.asset) {
         out[id] = { ...from, src: own['src'], mediaId: own['mediaId'] } as unknown as T;
+        // Counted once per file, as `toLocalBoard` does.
+        if (!paired.has(ref.asset)) report.placeholders--, report.fromLibrary++;
+        paired.add(ref.asset);
       } else if (from['kind'] === 'link' && from['inert'] === true && own['inert'] !== true && own['url'] === from['url'] && own['image'] === from['image']) {
         const { inert: _inert, ...rest } = from;
         out[id] = rest as unknown as T;

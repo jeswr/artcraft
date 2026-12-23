@@ -215,6 +215,7 @@ const LONG_WAIT_MS = 24 * 60 * 60_000;
 
 /** This many different items in a row that the pod could not take mean the pod is down, not the items. */
 const POD_DOWN_ITEMS = 3;
+const LEAVING_POD: ReadonlySet<string> = new Set(['removing', 'remove-failed']);
 /** Failures of the pod rather than of the item: no longer a reason to wait once the pod works. */
 const POD_FAILURES: ReadonlySet<string> = new Set(['store', 'offline']);
 
@@ -659,7 +660,7 @@ export class PodMirror {
       import: this.importStatus(),
       goneFromArtcraft: gone,
       ...(goneKept > 0 ? { goneButKept: goneKept } : {}),
-      ...(this.podDown ? { waitsForPod: true as const } : {}),
+      ...(this.podDown && this.stopReason() === null ? { waitsForPod: true as const } : {}),
       journalUnavailable: this.journalFailing,
       libraryMissing: this.libraryMissing ? { missing: this.libraryMissing.tokens.length, checked: this.libraryMissing.checked } : null,
       mediaHostBlocked: this.mediaHostBlocked(),
@@ -2369,10 +2370,16 @@ export class PodMirror {
     const store = this.store;
     // Without a store `prepare` is already asking, and the queue waits for it.
     const answer = store && this.canTalk() ? await store.probeLibrary(this.lifecycle?.signal).catch(() => 'unknown' as const) : 'ok';
-    if (round !== this.podDownRound || !this.running || !this.podDown) return;
+    // (A timer: an upload that began before the pause has failed meanwhile, and the wait is on again.)
+    if (round !== this.podDownRound || !this.running || !this.podDown || this.podDownTimer) return;
     if (answer === 'unknown') {
       this.podWasGone = true;
-      return this.waitForPod();
+      // One folder that never lists is not a pod that takes nothing: at the slowest pace an item goes too.
+      if (this.o.baseDelayMs * 2 ** (this.podDownWaits - 1) < this.o.maxDelayMs) return this.waitForPod();
+      this.podDown = false;
+      this.wakePodWaiters();
+      this.changed();
+      return this.pump();
     }
     this.podDown = false;
     // It really was away: what waited for it alone is due. (When it answers reads and refuses only
@@ -2603,6 +2610,8 @@ export class PodMirror {
         if (this.journalFailing || this.journalClosed) return false;
         const url = canonicalUrl(entry.descriptionUrl);
         if (this.unrecorded.has(url)) return false;
+        // A delete an older build began for a file the mirror did not write (see `beginRemoval`).
+        if ([...this.records.values()].some((record) => LEAVING_POD.has(record.state) && record.descriptionUrl === url && !wroteCopy(record))) return 'withdraw';
         const paired = this.pairedHere(url, '') || (await this.o.journal.isPairedElsewhere(url));
         if (!paired) return true;
         if (entry.phase === 'deleted') {

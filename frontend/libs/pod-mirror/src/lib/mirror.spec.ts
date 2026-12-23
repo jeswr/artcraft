@@ -441,14 +441,45 @@ describe('failures at each point', () => {
       }
     };
 
-    it('soon after the pod is back, however long it was away, and nothing was downloaded meanwhile', async () => {
+    it('soon after the pod is back, however long it was away, with hardly anything downloaded meanwhile', async () => {
       const t = await down(12);
       expect(t.mirror.summary()).toMatchObject({ paused: 'store-unavailable', waitsForPod: true });
-      expect(t.store.puts).toHaveLength(3);
+      // One item a quarter of an hour at most; it used to be every item.
+      expect(t.store.puts.length).toBeLessThan(55);
       t.store.putFailures.length = 0;
       t.store.libraryProbe = 'ok';
       await wait(t, 20);
       expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('also when the pod takes files but one of its folders never lists', async () => {
+      const t = await down(2);
+      t.store.putFailures.length = 0;
+      await wait(t, 40);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('but not by the answer to a question asked before a late failure', async () => {
+      const t = setup(Array.from({ length: 12 }, (_, i) => hostedFile(i + 1)), { thumbnailDelaysMs: [], concurrency: 4 });
+      for (let i = 0; i < 500; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+      let answer: (value: 'ok') => void = () => undefined;
+      t.store.probeLibrary = () => new Promise((resolve) => (answer = resolve));
+      let late: () => void = () => undefined;
+      const put = t.store.put.bind(t.store);
+      let calls = 0;
+      t.store.put = async (input) => {
+        if (++calls === 4) await new Promise<void>((resolve) => (late = resolve));
+        return put(input);
+      };
+      await t.mirror.start();
+      for (let n = 1; n <= 12; n++) await t.mirror.enqueue(token(n));
+      await vi.advanceTimersByTimeAsync(6_000);
+      late();
+      await vi.advanceTimersByTimeAsync(0);
+      answer('ok');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(t.mirror.summary().paused).toBe('store-unavailable');
+      expect(calls).toBe(4);
     });
 
     it('when the items it failed on are deleted and nothing is left to try', async () => {
