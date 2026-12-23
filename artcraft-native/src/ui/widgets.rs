@@ -346,8 +346,14 @@ pub fn modal(ctx: &egui::Context, id: egui::Id, width: f32, content: impl FnOnce
   if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
     ctx.data_mut(|d| d.insert_temp(just_opened, true));
     ctx.request_repaint();
-  } else if ctx.data_mut(|d| d.remove_temp::<bool>(just_opened)).is_some() {
+  } else if ctx.data(|d| d.get_temp::<bool>(just_opened)).is_some() {
     ctx.move_to_top(layer);
+    // A second press in this frame raises the modal below again.
+    if ctx.input(|i| i.pointer.any_pressed()) {
+      ctx.request_repaint();
+    } else {
+      ctx.data_mut(|d| d.remove_temp::<bool>(just_opened));
+    }
   }
   let resp = egui::Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha(153)).show(ctx, |ui| {
     ui.set_width(width.min(ctx.content_rect().width() - 48.0));
