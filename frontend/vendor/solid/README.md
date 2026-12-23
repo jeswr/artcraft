@@ -1,8 +1,8 @@
 # Vendored Solid sign-in packages (placeholder)
 
 **Current state:** every tarball here is packed from plain Solid SDK `main` at `398313c`, except
-`pod-media-store` and `storage-client`, which come from SDK `main` at `e32a0ca` (the merge of PR #869;
-see [the section at the end](#re-vendor-at-sdk-main-e32a0ca)); see
+`storage-client` (SDK `main` at `e32a0ca`) and `solid-creative-assets`, `pod-media-store` and
+`pod-media-loader` (an SDK branch **not merged yet**, see [Audio](#audio-at-204ea502)); see
 [Current vendored set](#current-vendored-set-re-vendor-at-main-398313c). The sections below
 describe earlier sets and are kept as history.
 
@@ -234,12 +234,12 @@ One tarball per package. This table is the authority; earlier hash lists in this
 | `jeswr-model-runtime-0.2.0-398313c.tgz` | main 398313c | `32135abacbd40cec1e7423d34e4e99b51e9032759ea730df43d61c3d26824b9f` |
 | `jeswr-pod-access-0.1.0-398313c.tgz` | main 398313c | `d8aa5edadefc003badbd18c6da97b13ad72a3e0bc23fb622894d79419efcc7e2` |
 | `jeswr-pod-auth-0.1.0-398313c.tgz` | main 398313c | `b88153cea85ab475b90ae60826cc5686c18703513133bcb04b599c18ac5546f6` |
-| `jeswr-pod-media-loader-0.1.0-fdf084a.tgz` | feat/pod-media-loader fdf084a, merged; main 398313c packs it to the same bytes | `b69d680862d923516b339df849693303ca7b73416f4f3feca8079e9163b3e9fc` |
-| `jeswr-pod-media-store-0.1.0-e32a0ca.tgz` | SDK `main` at `e32a0ca` (merge of PR #869); see [Re-vendor at SDK main e32a0ca](#re-vendor-at-sdk-main-e32a0ca) | `47848982da87f95e9d931bf870a6184d22cebdce9abec54aed8646d9e6af0be8` |
+| `jeswr-pod-media-loader-0.1.0-204ea502.tgz` | branch `claude/project-thread-s8jcw7` at `204ea502`; see [Audio](#audio-at-204ea502) | `a7697c0ca7086eedef61142f9e738330f0ad65efaeeeab6d25d33a8cdbb6fefe` |
+| `jeswr-pod-media-store-0.1.0-204ea502.tgz` | branch `claude/project-thread-s8jcw7` at `204ea502`; see [Audio](#audio-at-204ea502) | `9ac00ea776b1fd4d2db2c00e7cc43904cf715236dc8c1211a0656051f24ee4bb` |
 | `jeswr-pod-type-index-0.1.0-398313c.tgz` | main 398313c | `a25ac0b2f974b3fb55cf22ea60413d4a9dbf68e5d2e9e434fd5b5eeba2c6e280` |
 | `jeswr-rdf-serialize-0.1.0.tgz` | feat/pod-media-store ce7d766, merged; main 398313c packs it to the same bytes | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
 | `jeswr-reactive-authentication-0.1.5-398313c.tgz` | main 398313c | `9ebd30527ee6cf3b8b784595b1b0bf6e74882289aea701aa74eb55ba3715168b` |
-| `jeswr-solid-creative-assets-0.1.0-398313c.tgz` | main 398313c | `c9a6488d1eb076043e157820e8e70a039f51e267b4ee062b876340ba5e91c5db` |
+| `jeswr-solid-creative-assets-0.1.0-204ea502.tgz` | branch `claude/project-thread-s8jcw7` at `204ea502`; see [Audio](#audio-at-204ea502) | `aa8df9c15672189c47399b01135bb190ab2df7fe5e857b0e1df8cd326d5dd6c7` |
 | `jeswr-solid-odrl-0.1.0-961a8a9.tgz` | build 961a8a95e; main 398313c packs it to the same bytes | `5f16bfefefba8196180ec2ee257ab32dba91989bc21bd992da8695b69379f8d8` |
 | `jeswr-storage-capabilities-0.1.0-398313c.tgz` | main 398313c | `7dd4b9fc84547839eaec1326ed8e83915c4ae52e45f14d8703a676409afe2ec0` |
 | `jeswr-storage-client-0.1.0-e32a0ca.tgz` | SDK `main` at `e32a0ca` | `4e4fd6ca87bbd8fe9953053ec7f473bc6a06b06fa8899f1cb92485336aa75e7c` |
@@ -605,4 +605,28 @@ final project-document store review fixes. Every other tarball stays at `398313c
 ```
 47848982da87f95e9d931bf870a6184d22cebdce9abec54aed8646d9e6af0be8  jeswr-pod-media-store-0.1.0-e32a0ca.tgz
 4e4fd6ca87bbd8fe9953053ec7f473bc6a06b06fa8899f1cb92485336aa75e7c  jeswr-storage-client-0.1.0-e32a0ca.tgz
+```
+
+## Audio at `204ea502`
+
+<!-- AUTHORED-BY Claude Opus 5.6 -->
+
+Copying music and sound effects needs the audio kind (`schema:AudioObject`) in
+`@jeswr/solid-creative-assets`. It is on the SDK branch `claude/project-thread-s8jcw7` at `204ea502`,
+which is SDK `main` at `c4d85b51` plus one commit. **Not merged yet: re-vendor these three files from
+SDK `main` once it is.**
+
+- `solid-creative-assets`: the audio kind. Documents of the other kinds are written and read as before.
+- `pod-media-store`: when a library was made before audio, the next copy also registers it for audio in the
+  private Type Index. It also carries what `main` gained since `e32a0ca` (safer first create, aborts honoured).
+- `pod-media-loader`: shows M4A by default. It also carries what `main` gained since `fdf084a` (animation evidence on handles).
+
+Every other tarball is kept, and no dependency or licence changed. Packed with Node 24:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts --filter "@jeswr/solid-creative-assets..." --filter "@jeswr/pod-media-store..." \
+  --filter "@jeswr/pod-media-loader..." --filter @jeswr/solid-sdk-workspace
+pnpm exec turbo run build --filter "@jeswr/pod-media-store..." --filter "@jeswr/pod-media-loader..."
+for p in solid-creative-assets pod-media-store pod-media-loader; do (cd packages/$p && pnpm pack --pack-destination <dir>); done
+# then rename each to <name>-0.1.0-204ea502.tgz, set its real SHA-512 in package-lock.json, and run npm ci
 ```
