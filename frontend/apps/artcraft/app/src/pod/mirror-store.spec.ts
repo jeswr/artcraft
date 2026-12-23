@@ -135,7 +135,7 @@ describe("the access model of the pod", () => {
   const probe = async (features: unknown = UNADVERTISED) => {
     sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT, features }, features: { protocol: "solid" } });
     await createStoreOpener({ podFetch: () => vi.fn() as unknown as typeof fetch, webId: WEB_ID, journal: createMemoryMirrorJournal() })(signal, { allowUnknownExposureFor: () => false });
-    return sdk.openCreativeAssetStore.mock.calls[0][0].exposure as (url: string, signal?: AbortSignal) => Promise<string>;
+    return sdk.openCreativeAssetStore.mock.calls[0][0].exposure as (url: string, signal?: AbortSignal, question?: { forNewMember?: boolean }) => Promise<string>;
   };
   const storageSeenByCheck = (call = 0) => sdk.checkOwnerOnly.mock.calls[call][0].storage;
 
@@ -170,6 +170,16 @@ describe("the access model of the pod", () => {
       expect(await exposure(`${ROOT}a/`)).toBe("unknown");
       expect(storageSeenByCheck().features).toBe(UNADVERTISED);
     }
+  });
+
+  // A new pod's root is often listed publicly while passing only the owner's access on. Asking about
+  // the root itself refused every such pod.
+  it("asks what a new library would inherit when the store does, and about the container itself otherwise", async () => {
+    const exposure = await probe();
+    await exposure(ROOT, undefined, { forNewMember: true });
+    await exposure(`${ROOT}creative-assets/`);
+    expect(sdk.checkOwnerOnly.mock.calls[0][0]).toMatchObject({ url: ROOT, ownerWebId: WEB_ID, forNewMember: true });
+    expect(sdk.checkOwnerOnly.mock.calls[1][0]).not.toHaveProperty("forNewMember");
   });
 
   it("does not turn a failed detection into an answer, and tries again next time", async () => {
