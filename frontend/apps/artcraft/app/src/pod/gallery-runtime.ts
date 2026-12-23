@@ -31,6 +31,26 @@ export const TILE_LIMITS = {
   allow: ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"],
 } as const;
 
+/**
+ * Limits for the originals the grid draws small when an image has no usable thumbnail (`PodTilePicture`).
+ *
+ * - `maxBytes` 15 MiB and `maxPixels` 25 MP cover what ArtCraft generates (a 4K PNG is about 10 MiB and
+ *   8 MP) and most photographs. 25 MP decodes to about 100 MB, so few run at once.
+ * - Three at a time (`SHRUNK_CONCURRENT`, the same number here), and a file is dropped as soon as it is
+ *   drawn: at most three files and three decoded pictures are in memory at any moment, whatever the grid's
+ *   length. What stays is the small drawing, capped at 32 MB for the library.
+ */
+export const ORIGINAL_TILE_LIMITS = {
+  maxBytes: 15 * 1024 * 1024,
+  maxTotalBytes: 45 * 1024 * 1024,
+  maxEntries: 6,
+  assumedBytes: 1024 * 1024,
+  maxPixels: 25_000_000,
+  maxConcurrent: 3,
+  budgetWaitMs: 15_000,
+  allow: TILE_LIMITS.allow,
+} as const;
+
 /** Limits for the originals the viewer opens: one item at a time, so very few entries and reads. */
 export const VIEWER_LIMITS = {
   maxBytes: 25 * 1024 * 1024,
@@ -91,7 +111,7 @@ export interface OpenLibraryDeps {
 
 /**
  * Builds the pod library for viewing: the media store for listing and the media loaders (small
- * thumbnails for the grid, originals for the viewer, and whole-file reads for an import and for a
+ * thumbnails for the grid, originals drawn small where there is none, originals for the viewer, and whole-file reads for an import and for a
  * save to the computer) over one storage client. Read only by
  * construction: the store is wrapped by a source that has no write method, its delete journal is
  * in memory and never read, and its exposure probe answers "unknown", which makes any write the
@@ -113,6 +133,7 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
   const store = opened.value;
   const scope = (url: string) => store.isInsideLibrary(url);
   const tileLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...TILE_LIMITS, allow: [...TILE_LIMITS.allow] });
+  const originalTileLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...ORIGINAL_TILE_LIMITS, allow: [...ORIGINAL_TILE_LIMITS.allow] });
   const viewerLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...VIEWER_LIMITS });
   const importLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...IMPORT_LIMITS });
   const saveLoader = createMediaLoader({ storage: cached.storage, scope, getSessionKey, ...SAVE_LIMITS });
@@ -124,6 +145,7 @@ export async function openPodLibrary({ storage, features, typeIndex, signal, get
     saveLoader,
     sessionEnded: () => problem.rejected,
     tileLoader,
+    originalTileLoader,
     viewerLoader,
     resetSessionProblem: () => {
       problem.rejected = false;

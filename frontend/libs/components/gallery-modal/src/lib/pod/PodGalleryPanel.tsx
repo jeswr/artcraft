@@ -372,7 +372,8 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                 row.assets.map((asset, column) => (
                   <PodTile
                     key={podAssetKey(asset.ref)}
-                    loader={ready.library.tileLoader}
+                    library={ready.library}
+                    size={layout.tileSize}
                     sessionEnded={ready.library.sessionEnded?.bind(ready.library)}
                     asset={asset}
                     imageFit={imageFit}

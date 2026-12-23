@@ -1,6 +1,5 @@
-import type { MediaLoader } from "@jeswr/pod-media-loader";
-import { podAssetKey, type PodAsset } from "@storyteller/pod-gallery";
-import { PodImage, type PodImageView } from "@storyteller/pod-gallery/media";
+import { podAssetKey, type PodAsset, type PodLibrary } from "@storyteller/pod-gallery";
+import { type PodImageView, PodTilePicture } from "@storyteller/pod-gallery/media";
 import { CheckIcon, EllipsisIcon, ImageOffIcon, RefreshCwIcon } from "lucide-react";
 import { type CSSProperties, useId } from "react";
 import { twMerge } from "tailwind-merge";
@@ -8,7 +7,9 @@ import { assetLabel, kindIcon, kindWord, motionHiddenNote } from "./podKinds";
 import { describeMediaError, isFileRefusal, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA } from "./podMessages";
 
 export interface PodTileProps {
-  loader: MediaLoader;
+  library: Pick<PodLibrary, "tileLoader" | "originalTileLoader">;
+  /** The tile's side in CSS pixels. */
+  size: number;
   /** Asked when a read failed: true when the session has ended, so the tile says to sign in. */
   sessionEnded?: () => boolean;
   asset: PodAsset;
@@ -31,17 +32,16 @@ export interface PodTileProps {
  * A failure is written on the tile (and read out), with "Try again" where a second attempt can help.
  */
 export function PodTile(props: PodTileProps) {
-  const { loader, asset, imageFit = "contain" } = props;
+  const { library, size, asset, imageFit = "contain" } = props;
   return (
-    <PodImage
-      loader={loader}
-      address={asset.thumbnail}
-      alt=""
-      reducedMotion="respect"
+    <PodTilePicture
+      library={library}
+      asset={asset}
+      size={size}
       className={twMerge("h-full w-full bg-black/30", imageFit === "contain" ? "object-contain" : "object-cover")}
     >
       {(media) => <TileBody {...props} media={media} />}
-    </PodImage>
+    </PodTilePicture>
   );
 }
 

@@ -2,7 +2,7 @@ import type { PodAsset } from "@storyteller/pod-gallery";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MOUNTED_TILES, PodLibraryOpenError } from "@storyteller/pod-gallery";
-import { asset, contentUrl, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, testPod, thumbUrl } from "./podTestKit";
+import { asset, contentUrl, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, stubDrawing, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
 afterEach(() => {
@@ -23,7 +23,7 @@ describe("the My pod panel: the grid", () => {
     expect(screen.getByRole("button", { name: "Item 2" })).toBeTruthy();
   });
 
-  it("never pulls a full-size original into the grid: an image without a thumbnail is a generic tile with its name", async () => {
+  it("shows an image without a thumbnail as a generic tile with its name when its original cannot be drawn", async () => {
     const files = pngFiles(2);
     const pod = testPod([page([asset(1, { thumbnail: null }), asset(2)])], { files });
     const { container } = mount(pod);
@@ -34,6 +34,28 @@ describe("the My pod panel: the grid", () => {
     // Only the viewer reads the original.
     fireEvent.click(screen.getByRole("button", { name: "Item 1" }));
     await waitFor(() => expect(pod.reads).toContain(contentUrl(1)));
+  });
+
+  it("draws the original of an image without a usable thumbnail, small, and keeps nothing of the file", async () => {
+    const drawing = stubDrawing();
+    try {
+      const files = pngFiles(3);
+      files.set(thumbUrl(2), { bytes: png(9, 4000, 4000) }); // not a thumbnail: over the tile loader's pixels
+      files.set(contentUrl(3), { bytes: png(3, 6000, 6000) }); // over the grid's cap for originals
+      const items = [asset(1, { thumbnail: null }), asset(2), asset(3, { thumbnail: null }), asset(4, { kind: "video", thumbnail: null })];
+      const pod = testPod([page(items)], { files, originals: {} });
+      const { container, unmount } = mount(pod);
+      await waitFor(() => expect(container.querySelectorAll("[data-pod-small-original]")).toHaveLength(2));
+      // Too big to draw, and a video without a poster: the icon with the name, no error.
+      expect(screen.getAllByTestId("pod-generic-tile").map((node) => node.textContent)).toEqual(["Item 3", "Item 4Video"]);
+      expect(pod.reads).not.toContain(contentUrl(4));
+      expect(pod.originalTileLoader!.stats().entries).toBe(0);
+      expect(container.innerHTML).not.toMatch(/blob:|alice\.example/);
+      unmount();
+      expect(pod.objectUrls.revokeObjectURL).toHaveBeenCalledTimes(pod.objectUrls.createObjectURL.mock.calls.length);
+    } finally {
+      drawing.restore();
+    }
   });
 
   it("gives a 3D model and a video without a thumbnail a generic tile and reads nothing for them", async () => {

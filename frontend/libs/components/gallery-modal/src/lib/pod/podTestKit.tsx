@@ -64,6 +64,8 @@ export interface FakeFile {
 export interface TestPodOptions {
   files?: Map<string, FakeFile>;
   tile?: Partial<Parameters<typeof createMediaLoader>[0]>;
+  /** Set to have a loader for originals in the grid; without it such a tile shows its icon. */
+  originals?: Partial<Parameters<typeof createMediaLoader>[0]>;
   viewer?: Partial<Parameters<typeof createMediaLoader>[0]>;
   save?: Partial<Parameters<typeof createMediaLoader>[0]>;
   getSessionKey?: () => string;
@@ -124,6 +126,7 @@ export function testPod(pages: PodSourceResult<PodListPage>[], options: TestPodO
   const objectUrls = { createObjectURL: vi.fn(() => `blob:test/${++created}`), revokeObjectURL: vi.fn() };
   const common = { storage: storage as never, scope: (url: string) => url.startsWith(POD), objectUrls, ...(options.getSessionKey ? { getSessionKey: options.getSessionKey } : {}) };
   const tileLoader = createMediaLoader({ ...common, maxBytes: 512 * 1024, maxTotalBytes: 64 * 1024 * 1024, maxEntries: 640, assumedBytes: 64 * 1024, maxPixels: 1_100_000, ...options.tile });
+  const originalTileLoader = options.originals ? createMediaLoader({ ...common, maxBytes: 15 * 1024 * 1024, maxTotalBytes: 45 * 1024 * 1024, maxEntries: 6, maxConcurrent: 3, maxPixels: 25_000_000, ...options.originals }) : undefined;
   const viewerLoader = createMediaLoader({ ...common, maxBytes: 25 * 1024 * 1024, maxTotalBytes: 64 * 1024 * 1024, maxEntries: 4, maxConcurrent: 2, ...options.viewer });
   // The save loader's blobs are kept, so `fetchSavedBlob` can answer the read of its blob: URL.
   const savedBlobs = new Map<string, Blob>();
@@ -157,8 +160,8 @@ export function testPod(pages: PodSourceResult<PodListPage>[], options: TestPodO
     get: vi.fn(async (ref: PodAsset["ref"]): Promise<PodSourceResult<PodAsset>> => (options.get ? { ok: true, value: await options.get(ref) } : { ok: false, error: "not-found" })),
   };
   const session = { ended: false };
-  const library: PodLibrary = { source, tileLoader, viewerLoader, saveLoader, invalidateListing: vi.fn(), sessionEnded: () => session.ended };
-  return { session, library, source, storage, reads, objectUrls, tileLoader, viewerLoader, saveLoader, fetchSavedBlob, tileCounts, viewerCounts, files };
+  const library: PodLibrary = { source, tileLoader, ...(originalTileLoader ? { originalTileLoader } : {}), viewerLoader, saveLoader, invalidateListing: vi.fn(), sessionEnded: () => session.ended };
+  return { session, library, source, storage, reads, objectUrls, tileLoader, originalTileLoader, viewerLoader, saveLoader, fetchSavedBlob, tileCounts, viewerCounts, files };
 }
 
 export function page(items: PodAsset[], next: string | null = null, unreadable = 0): PodSourceResult<PodListPage> {
@@ -235,4 +238,16 @@ export function fakeRelay({ answer, already = false }: { answer?: (asset: PodAss
     subscribe: () => () => undefined,
   };
   return { relay, imports };
+}
+
+/** Lets jsdom decode and draw: `decode()` resolves and a canvas has a 2D context that does nothing. */
+export function stubDrawing() {
+  Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: async () => undefined });
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({ drawImage: () => undefined })) as never);
+  return {
+    restore() {
+      Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+      context.mockRestore();
+    },
+  };
 }
