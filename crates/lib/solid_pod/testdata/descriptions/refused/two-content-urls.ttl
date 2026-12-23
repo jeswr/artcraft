@@ -1,0 +1,5 @@
+@prefix schema: <https://schema.org/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+
+<https://pod.example/alice/creative-assets/2026/12/83c874d33e8bff73caaa762c79cd1ed101d727c7f20fe4972c67e67978292f23#it> a schema:ImageObject ;
+  schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/83c874d33e8bff73caaa762c79cd1ed101d727c7f20fe4972c67e67978292f23.png>, <https://pod.example/alice/creative-assets/2026/12/83c874d33e8bff73caaa762c79cd1ed101d727c7f20fe4972c67e67978292f23.jpg> .

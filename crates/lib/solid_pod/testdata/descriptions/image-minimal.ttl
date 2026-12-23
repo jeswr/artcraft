@@ -1,0 +1,8 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/d75279c4131512be0e6ff9625057a754940db84488c25d31f3fd477f11d47d21#it> a schema:ImageObject;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/d75279c4131512be0e6ff9625057a754940db84488c25d31f3fd477f11d47d21.png>;
+    schema:encodingFormat "image/png".

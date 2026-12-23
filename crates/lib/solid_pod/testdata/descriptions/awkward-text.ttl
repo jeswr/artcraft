@@ -1,0 +1,23 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#it> a schema:ImageObject;
+    prov:wasGeneratedBy <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#run>;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57.webp>;
+    schema:encodingFormat "image/webp";
+    schema:name "She said \"hi\" \\ C:\\temp\\new".
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#run> a prov:Activity;
+    prov:used <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#prompt>, <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#setting-1>, <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#setting-2>;
+    prov:wasAssociatedWith <https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#model>.
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#prompt> a schema:CreativeWork, prov:Entity;
+    schema:text "line one\nline two\r\n\ttabbed \"quoted\" '''triple''' \"\"\"triple\"\"\" back\\slash\n\U0001f98a\U0001f468‍\U0001f469‍\U0001f467 東京の夜景 مدينة Ελλάδα naïve café <b>&amp;</b> \\u0041 ends with backslash \\".
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#setting-1> a schema:PropertyValue;
+    schema:propertyID "seed";
+    schema:value "18446744073709551557".
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#setting-2> a schema:PropertyValue;
+    schema:propertyID "negative_prompt";
+    schema:value "no \"text\", no \\ marks".
+<https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57#model> a schema:SoftwareApplication, prov:SoftwareAgent;
+    schema:identifier "seedream_5p5".

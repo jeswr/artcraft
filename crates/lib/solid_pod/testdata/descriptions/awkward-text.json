@@ -1,0 +1,27 @@
+{
+  "url": "https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57",
+  "description": {
+    "kind": "image",
+    "asset": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/12/2d9f5c1892a338eb3624a78f526ec24d80f0d8b7a95a8e3d5d817292ccfdcf57.webp",
+      "encodingFormat": "image/webp",
+      "name": "She said \"hi\" \\ C:\\temp\\new"
+    },
+    "generation": {
+      "prompt": "line one\nline two\r\n\ttabbed \"quoted\" '''triple''' \"\"\"triple\"\"\" back\\slash\n🦊👨‍👩‍👧 東京の夜景 مدينة Ελλάδα naïve café <b>&amp;</b> \\u0041 ends with backslash \\",
+      "model": {
+        "identifier": "seedream_5p5"
+      },
+      "settings": [
+        {
+          "propertyID": "seed",
+          "value": "18446744073709551557"
+        },
+        {
+          "propertyID": "negative_prompt",
+          "value": "no \"text\", no \\ marks"
+        }
+      ]
+    }
+  }
+}

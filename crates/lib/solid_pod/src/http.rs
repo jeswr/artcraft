@@ -1,0 +1,159 @@
+//! Requests to a pod: signed, size-limited, and never redirected.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_NONE_MATCH};
+use reqwest::{Method, StatusCode};
+use url::Url;
+
+use crate::auth::Session;
+use crate::{PodError, Result, rdf};
+
+/// The largest document (not file) this crate reads.
+pub(crate) const MAX_DOCUMENT: usize = 8 * 1024 * 1024;
+const BASE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Transfers slower than this are given up on.
+const SLOWEST_BYTES_PER_SECOND: u64 = 32 * 1024;
+
+pub(crate) fn client(user_agent: &str) -> Result<reqwest::Client> {
+  // Redirects are refused because a token must never follow one to another server.
+  reqwest::Client::builder().user_agent(user_agent).redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(15)).build().map_err(PodError::from)
+}
+
+/// Pods and providers are reached over HTTPS; plain HTTP is only for servers on this computer.
+pub(crate) fn is_safe(url: &Url) -> bool {
+  let local = match url.host() {
+    Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+    None => return false,
+  };
+  let no_password = url.username().is_empty() && url.password().is_none();
+  no_password && (url.scheme() == "https" || (url.scheme() == "http" && local))
+}
+
+pub(crate) struct Reply {
+  pub status: StatusCode,
+  pub headers: HeaderMap,
+  pub body: Vec<u8>,
+}
+
+impl Reply {
+  /// The reply, or what its status means.
+  pub fn ok(self) -> Result<Reply> {
+    if self.status.is_success() { Ok(self) } else { Err(failure(self.status)) }
+  }
+
+  pub fn header(&self, name: HeaderName) -> Option<&str> {
+    self.headers.get(name).and_then(|value| value.to_str().ok())
+  }
+}
+
+pub(crate) fn failure(status: StatusCode) -> PodError {
+  match status.as_u16() {
+    401 => PodError::SignedOut,
+    403 => PodError::Forbidden,
+    404 | 410 => PodError::NotFound,
+    409 | 412 => PodError::Conflict,
+    413 => PodError::TooLarge,
+    507 => PodError::Full,
+    408 | 425 | 429 | 500 | 502 | 503 | 504 => PodError::Offline,
+    other => PodError::unexpected(format!("status {other}")),
+  }
+}
+
+/// Sends a request and reads at most `limit` bytes of the answer.
+pub(crate) async fn send(request: reqwest::RequestBuilder, sent: usize, limit: usize) -> Result<Reply> {
+  let seconds = (sent as u64).saturating_add(limit as u64) / SLOWEST_BYTES_PER_SECOND;
+  let mut response = request.timeout(BASE_TIMEOUT + Duration::from_secs(seconds)).send().await?;
+  let (status, headers) = (response.status(), response.headers().clone());
+  let mut body = Vec::new();
+  while let Some(chunk) = response.chunk().await? {
+    if body.len() + chunk.len() > limit {
+      return Err(PodError::TooLarge);
+    }
+    body.extend_from_slice(&chunk);
+  }
+  Ok(Reply { status, headers, body })
+}
+
+/// One request, before it is signed.
+pub(crate) struct Ask<'a> {
+  pub method: Method,
+  pub url: &'a Url,
+  pub headers: Vec<(HeaderName, HeaderValue)>,
+  pub body: Option<Bytes>,
+  pub limit: usize,
+}
+
+impl Session {
+  /// What a `HEAD` says, whatever its status.
+  pub(crate) async fn head(&self, url: &Url) -> Result<Reply> {
+    self.ask(Ask { method: Method::HEAD, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit: 0 }).await
+  }
+
+  /// Whether there is something at `url`.
+  pub(crate) async fn exists(&self, url: &Url) -> Result<bool> {
+    let reply = self.head(url).await?;
+    match reply.status {
+      status if status.is_success() => Ok(true),
+      StatusCode::NOT_FOUND | StatusCode::GONE => Ok(false),
+      status => Err(failure(status)),
+    }
+  }
+
+  /// A Turtle document as a graph, with its response headers.
+  pub(crate) async fn read_graph(&self, url: &Url) -> Result<(oxrdf::Graph, HeaderMap)> {
+    let reply = self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("text/turtle"))], body: None, limit: MAX_DOCUMENT }).await?.ok()?;
+    if !reply.header(CONTENT_TYPE).is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("text/turtle")) {
+      return Err(PodError::unexpected("a document that isn't Turtle"));
+    }
+    let mut base = url.clone();
+    base.set_fragment(None);
+    Ok((rdf::parse(&reply.body, &base)?, reply.headers))
+  }
+
+  pub(crate) async fn read_bytes(&self, url: &Url, limit: usize) -> Result<Vec<u8>> {
+    Ok(self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit }).await?.ok()?.body)
+  }
+
+  /// Creates something new. `Conflict` when anything is already there; nothing is ever replaced.
+  pub(crate) async fn create(&self, url: &Url, content_type: &'static str, body: impl Into<Bytes>) -> Result<()> {
+    let headers = vec![(CONTENT_TYPE, HeaderValue::from_static(content_type)), (IF_NONE_MATCH, HeaderValue::from_static("*"))];
+    self.ask(Ask { method: Method::PUT, url, headers, body: Some(body.into()), limit: MAX_DOCUMENT }).await?.ok().map(|_| ())
+  }
+
+  /// Deletes; already gone is success.
+  pub(crate) async fn remove(&self, url: &Url) -> Result<()> {
+    match self.ask(Ask { method: Method::DELETE, url, headers: vec![], body: None, limit: MAX_DOCUMENT }).await?.ok() {
+      Ok(_) | Err(PodError::NotFound) => Ok(()),
+      Err(error) => Err(error),
+    }
+  }
+
+  /// Adds statements to a document and leaves everything else in it alone.
+  pub(crate) async fn insert(&self, url: &Url, statements: &rdf::Triples) -> Result<()> {
+    let body = format!("@prefix solid: <{}>.\n_:patch a solid:InsertDeletePatch; solid:inserts {{\n{}}}.\n", rdf::SOLID, statements.0.iter().map(|triple| format!("{triple} .\n")).collect::<String>());
+    let headers = vec![(CONTENT_TYPE, HeaderValue::from_static("text/n3"))];
+    self.ask(Ask { method: Method::PATCH, url, headers, body: Some(body.into()), limit: MAX_DOCUMENT }).await?.ok().map(|_| ())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn only_this_computer_may_use_plain_http() {
+    let safe = |url: &str| is_safe(&Url::parse(url).unwrap());
+    assert!(safe("https://pod.example/"));
+    assert!(safe("http://localhost:3000/"));
+    assert!(safe("http://127.0.0.1:3000/"));
+    assert!(safe("http://[::1]:3000/"));
+    assert!(!safe("http://pod.example/"));
+    assert!(!safe("http://localhost.example/"));
+    assert!(!safe("https://user:pass@pod.example/"));
+    assert!(!safe("ftp://pod.example/"));
+  }
+}

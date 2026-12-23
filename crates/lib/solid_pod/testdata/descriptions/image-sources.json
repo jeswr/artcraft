@@ -1,0 +1,21 @@
+{
+  "url": "https://pod.example/alice/creative-assets/2026/11/c57c948529c57ec89d94d5644ab1b55ab52bd43285a443c1a63c1333f1ffb4ab",
+  "description": {
+    "kind": "image",
+    "asset": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/11/c57c948529c57ec89d94d5644ab1b55ab52bd43285a443c1a63c1333f1ffb4ab.jpg",
+      "encodingFormat": "image/jpeg",
+      "dateCreated": "2026-11-20T08:00:00.000Z"
+    },
+    "generation": {
+      "prompt": "Combine both references",
+      "model": {
+        "identifier": "seedream_4p5"
+      },
+      "usedAssets": [
+        "https://pod.example/alice/creative-assets/2026/12/d75279c4131512be0e6ff9625057a754940db84488c25d31f3fd477f11d47d21#it",
+        "https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#it"
+      ]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "url": "https://pod.example/alice/creative-assets/2026/12/6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b",
+  "description": {
+    "kind": "audio",
+    "asset": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/12/6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b.mp3",
+      "encodingFormat": "audio/mpeg",
+      "name": "Harbour ambience",
+      "dateCreated": "2026-12-06T21:15:30.000Z",
+      "duration": "PT183S"
+    }
+  }
+}

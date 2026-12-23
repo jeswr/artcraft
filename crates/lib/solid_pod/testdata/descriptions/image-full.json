@@ -1,0 +1,42 @@
+{
+  "url": "https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96",
+  "description": {
+    "kind": "image",
+    "asset": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96.png",
+      "encodingFormat": "image/png",
+      "name": "Lighthouse at dusk",
+      "dateCreated": "2026-12-03T17:42:09.250Z"
+    },
+    "thumbnail": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96-thumb.webp",
+      "encodingFormat": "image/webp"
+    },
+    "generation": {
+      "prompt": "A lighthouse on a basalt cliff at dusk, long exposure",
+      "model": {
+        "name": "Nano Banana Pro",
+        "identifier": "nano_banana_pro",
+        "provider": "https://provider.example/"
+      },
+      "settings": [
+        {
+          "propertyID": "generation_mode",
+          "value": "text"
+        },
+        {
+          "propertyID": "aspect_ratio",
+          "value": "wide_sixteen_by_nine"
+        },
+        {
+          "propertyID": "resolution",
+          "value": "two_k"
+        },
+        {
+          "propertyID": "batch_count",
+          "value": "2"
+        }
+      ]
+    }
+  }
+}

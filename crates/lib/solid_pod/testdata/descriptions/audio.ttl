@@ -1,0 +1,11 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b#it> a schema:AudioObject;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b.mp3>;
+    schema:dateCreated "2026-12-06T21:15:30.000Z"^^xsd:dateTime;
+    schema:duration "PT183S"^^xsd:duration;
+    schema:encodingFormat "audio/mpeg";
+    schema:name "Harbour ambience".
