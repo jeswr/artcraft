@@ -8,9 +8,9 @@
 //!
 //! Names come from the content, so saving the same file twice changes nothing, and two devices can
 //! save at once. Files are only ever created. What was already there is left exactly as it was, and
-//! [`Wrote`] records what this app made, because that is all it may later delete.
+//! [`Made`] records what this app made, because that is all it may later delete.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -54,15 +54,36 @@ pub struct NewFile {
   pub details: Details,
 }
 
-/// Which files this app created, as opposed to finding them already there.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Wrote {
-  #[serde(default)]
-  pub file: bool,
-  #[serde(default)]
-  pub thumbnail: bool,
-  #[serde(default)]
-  pub description: bool,
+/// The addresses of the files this app made for one item, as opposed to finding them already there.
+///
+/// An address is added before its file is sent, because an answer can get lost on the way back, and
+/// taken out again when the pod says the file wasn't made after all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Made(BTreeSet<Url>);
+
+impl Made {
+  pub fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
+
+  pub fn contains(&self, url: &Url) -> bool {
+    self.0.contains(url)
+  }
+
+  /// Takes over what `other` lists.
+  pub fn absorb(&mut self, other: Made) {
+    self.0.extend(other.0);
+  }
+}
+
+/// What a delete did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removed {
+  /// Everything this app made is gone.
+  All,
+  /// Another app or computer described the file, so it stays.
+  Kept,
 }
 
 /// Where a file ended up.
@@ -98,7 +119,9 @@ impl Library {
     };
     if !session.exists(&folder).await? {
       match session.create(&folder, "text/turtle", Vec::new()).await {
-        Ok(()) | Err(PodError::Conflict) => {},
+        Ok(()) => {},
+        // Another app can have made it a moment ago.
+        Err(PodError::Conflict) if session.exists(&folder).await? => {},
         Err(error) => return Err(error),
       }
     }
@@ -155,11 +178,13 @@ impl Library {
 
   /// Saves a file, with its description beside it. Saving the same file again finds the first copy.
   ///
-  /// `wrote` is updated as each part is created, so the caller can record it even when a later part
-  /// fails; passing it back in when trying again keeps the record whole. Nothing is sent to a folder
-  /// that others can see, nor to one whose rules can't be read unless `accept_unknown` says the
-  /// person has agreed to that.
-  pub async fn save(&self, new: &NewFile, accept_unknown: bool, wrote: &mut Wrote) -> Result<Saved> {
+  /// `made` lists what this app has made for the item. `record` is called with it whenever it
+  /// changes, before anything is sent, so that a caller who stores it there and then can still
+  /// clean up after a crash. Passing the same list in when trying again keeps it whole.
+  ///
+  /// Nothing is sent to a folder that others can see, nor to one whose rules can't be read unless
+  /// `accept_unknown` says the person has agreed to that.
+  pub async fn save(&self, new: &NewFile, accept_unknown: bool, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Saved> {
     if new.bytes.len() > MAX_FILE {
       return Err(PodError::TooLarge);
     }
@@ -171,24 +196,32 @@ impl Library {
 
     let place = |name: String| month.join(&name).map_err(|_| PodError::unexpected("a name that can't be stored"));
     let (description_url, file_url) = (place(hash.clone())?, place(format!("{hash}{}", file_type.extension))?);
+    let mut maker = Maker { session: &self.session, made, record };
 
     if let Some(existing) = self.existing(&description_url).await? {
       // Somebody, perhaps this app on another computer, already described this file.
-      if existing.file.url == file_url && !self.session.exists(&file_url).await? {
-        self.create_file(&file_url, file_type.mime, &new.bytes, &hash, &mut wrote.file).await?;
+      if existing.file.url == file_url {
+        if !self.session.exists(&file_url).await? {
+          maker.make(&file_url, file_type.mime, new.bytes.clone()).await?;
+        }
+      } else if !existing.file.url.as_str().starts_with(&format!("{description_url}.")) || !self.session.exists(&existing.file.url).await? {
+        // It describes some other file, so this one would not be saved.
+        return Err(PodError::Conflict);
       }
       return Ok(Saved { description: description_url, file: existing.file.url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
     }
 
-    self.create_file(&file_url, file_type.mime, &new.bytes, &hash, &mut wrote.file).await?;
+    // The name promises the content, so make sure it is true before relying on it.
+    if maker.make(&file_url, file_type.mime, new.bytes.clone()).await? == Making::Found && sha256(&self.session.read_bytes(&file_url, MAX_FILE).await?) != hash {
+      maker.disown(&file_url);
+      return Err(PodError::Conflict);
+    }
     let thumbnail = match &new.thumbnail {
       Some(bytes) if bytes.len() <= MAX_THUMBNAIL => match filetype::identify(bytes, None).filter(|thumbnail| thumbnail.kind == Kind::Image) {
         Some(thumbnail) => {
           let url = place(format!("{hash}-thumb{}", thumbnail.extension))?;
-          match self.session.create(&url, thumbnail.mime, bytes.clone()).await {
-            Ok(()) => wrote.thumbnail = true,
-            Err(PodError::Conflict) => {},
-            Err(error) => return Err(error),
+          if maker.make(&url, thumbnail.mime, bytes.clone()).await? == Making::Found && maker.made.contains(&url) && self.session.read_bytes(&url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes) {
+            maker.disown(&url);
           }
           Some(FileLink { url, mime: Some(thumbnail.mime.to_string()) })
         },
@@ -202,23 +235,26 @@ impl Library {
       details.duration = None;
     }
     let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail, details };
-    match self.session.create(&description_url, "text/turtle", description.to_turtle()?).await {
-      Ok(()) => wrote.description = true,
-      Err(PodError::Conflict) => {},
-      Err(error) => return Err(error),
+    // An earlier try that lost its answer was found above, as `existing`, so finding one now means
+    // that another computer was faster.
+    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found {
+      maker.disown(&description_url);
     }
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
   }
 
   async fn require_private(&self, month: &Url, accept_unknown: bool) -> Result<()> {
-    // The month's own rules decide once it exists; until then it takes them from the library.
-    let visibility = match self.visibility_of(&self.folder).await? {
-      Visibility::Shared => Visibility::Shared,
-      library => match self.session.exists(month).await? {
-        true => self.visibility_of(month).await?,
-        false => library,
-      },
-    };
+    let mut visibility = self.visibility_of(&self.folder).await?;
+    if visibility != Visibility::Shared {
+      // The closest folder there is decides; a month not made yet will take its rules from it.
+      let year = month.join("..").map_err(|_| PodError::unexpected("a month without a year"))?;
+      for folder in [month, &year] {
+        if self.session.exists(folder).await? {
+          visibility = self.visibility_of(folder).await?;
+          break;
+        }
+      }
+    }
     match visibility {
       Visibility::Private => Ok(()),
       Visibility::Unknown if accept_unknown => Ok(()),
@@ -235,32 +271,25 @@ impl Library {
     }
   }
 
-  async fn create_file(&self, url: &Url, mime: &'static str, bytes: &Bytes, hash: &str, wrote: &mut bool) -> Result<()> {
-    match self.session.create(url, mime, bytes.clone()).await {
-      Ok(()) => {
-        *wrote = true;
-        Ok(())
-      },
-      // The name promises the content, so make sure it is true before relying on it.
-      Err(PodError::Conflict) => match sha256(&self.session.read_bytes(url, MAX_FILE).await?) == hash {
-        true => Ok(()),
-        false => Err(PodError::Conflict),
-      },
-      Err(error) => Err(error),
-    }
-  }
-
-  /// Deletes the parts of a saved file that this app created, and only those.
-  pub async fn delete(&self, saved: &Saved, wrote: Wrote) -> Result<()> {
-    // The description goes first, so a half-finished delete never leaves one pointing at nothing.
-    let parts = [(Some(&saved.description), wrote.description), (Some(&saved.file), wrote.file), (saved.thumbnail.as_ref(), wrote.thumbnail)];
-    for (url, _) in parts.into_iter().filter(|(_, wrote)| *wrote) {
-      if let Some(url) = url {
-        self.require_inside(url)?;
-        self.session.remove(url).await?;
+  /// Deletes what this app made for an item, and only that. A file that somebody else described
+  /// stays with its description, which would otherwise point at nothing.
+  pub async fn delete(&self, made: &Made) -> Result<Removed> {
+    let mut parts = Vec::new();
+    for url in &made.0 {
+      let (folder, name) = url.as_str().rsplit_once('/').ok_or_else(|| PodError::unexpected("an address without a folder"))?;
+      let hash = name.get(..64).filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && url.as_str().starts_with(self.root.as_str())).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
+      let description = Url::parse(&format!("{folder}/{hash}")).map_err(|_| PodError::unexpected("an address outside the library"))?;
+      if !made.contains(&description) && self.session.exists(&description).await? {
+        return Ok(Removed::Kept);
       }
+      parts.push((*url != description, url));
     }
-    Ok(())
+    // The description goes first, so a half-finished delete never leaves one pointing at nothing.
+    parts.sort();
+    for (_, url) in parts {
+      self.session.remove(url).await?;
+    }
+    Ok(Removed::All)
   }
 
   fn month_folder(&self, created: DateTime<Utc>) -> Result<Url> {
@@ -322,6 +351,51 @@ impl Library {
   }
 }
 
+#[derive(PartialEq, Eq)]
+enum Making {
+  New,
+  Found,
+}
+
+/// Makes an item's files and keeps its [`Made`] list true.
+struct Maker<'a> {
+  session: &'a Session,
+  made: &'a mut Made,
+  record: &'a (dyn Fn(&Made) + Send + Sync),
+}
+
+impl Maker<'_> {
+  async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes) -> Result<Making> {
+    // Asked first because some servers ignore the condition that keeps `create` from replacing.
+    if self.session.exists(url).await? {
+      return Ok(Making::Found);
+    }
+    if self.made.0.insert(url.clone()) {
+      (self.record)(self.made);
+    }
+    match self.session.create(url, mime, bytes).await {
+      Ok(()) => Ok(Making::New),
+      Err(PodError::Conflict) => {
+        self.disown(url);
+        // Some servers also say this when they refuse for another reason.
+        if self.session.exists(url).await? { Ok(Making::Found) } else { Err(PodError::Conflict) }
+      },
+      // No clear answer: the file may be there.
+      Err(PodError::Offline) => Err(PodError::Offline),
+      Err(error) => {
+        self.disown(url);
+        Err(error)
+      },
+    }
+  }
+
+  fn disown(&mut self, url: &Url) {
+    if self.made.0.remove(url) {
+      (self.record)(self.made);
+    }
+  }
+}
+
 fn sha256(bytes: &[u8]) -> String {
   Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut text, byte| {
     let _ = write!(text, "{byte:02x}");
@@ -332,3 +406,7 @@ fn sha256(bytes: &[u8]) -> String {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+#[path = "library_tests.rs"]
+mod tests;

@@ -141,6 +141,41 @@ async fn only_the_providers_own_refusal_ends_a_session() {
 }
 
 #[tokio::test]
+async fn hiccups_that_look_like_refusals_do_not_end_a_session() {
+  for (status, body) in [("429 Too Many Requests", r#"{"error":"rate_limited"}"#), ("404 Not Found", r#"{"error":"Not Found"}"#), ("200 OK", "<html>maintenance</html>")] {
+    let calls = AtomicUsize::new(0);
+    let (base, _) = server(move |request, _| match (request.line.starts_with("POST"), calls.fetch_add(1, Ordering::SeqCst)) {
+      (true, 0) => (status.into(), body.into()),
+      (true, _) => ok(r#"{"access_token":"a","expires_in":"3600"}"#),
+      _ => ok("hello"),
+    })
+    .await;
+    let session = session(&base, Some("r"), nobody());
+    let url = Url::parse(&format!("{base}/x")).unwrap();
+    assert_eq!(session.read_bytes(&url, 100).await, Err(PodError::Offline), "{status}");
+    assert_eq!(session.read_bytes(&url, 100).await.unwrap(), b"hello", "{status}");
+  }
+}
+
+#[tokio::test]
+async fn one_thing_that_is_always_refused_does_not_cost_the_session() {
+  let (base, seen) = server(|request, _| match request.line.split(' ').nth(1).unwrap() {
+    "/token" => ok(r#"{"access_token":"a","expires_in":3600}"#),
+    "/closed" => ("401 Unauthorized".into(), String::new()),
+    _ => ok("hello"),
+  })
+  .await;
+  let session = session(&base, Some("r"), nobody());
+  let at = |path: &str| Url::parse(&format!("{base}{path}")).unwrap();
+  for _ in 0..3 {
+    assert_eq!(session.read_bytes(&at("/closed"), 100).await, Err(PodError::Forbidden));
+  }
+  assert_eq!(session.read_bytes(&at("/open"), 100).await.unwrap(), b"hello");
+  let renewals = seen.lock().unwrap().iter().filter(|request| request.line.starts_with("POST")).count();
+  assert!(renewals <= 2, "{renewals} renewals");
+}
+
+#[tokio::test]
 async fn the_token_goes_to_nobody_else() {
   let (stranger, seen) = server(|_, _| ok("public")).await;
   let target = stranger.clone();
@@ -169,7 +204,7 @@ fn provider(issuer: Option<&'static str>, claims: impl Fn(&str) -> Value + Send 
   move |request, base| match request.line.split(' ').nth(1).unwrap() {
     "/.well-known/openid-configuration" => ok(serde_json::json!({ "issuer": format!("{base}/"), "authorization_endpoint": format!("{base}/auth"), "token_endpoint": format!("{base}/token"), "registration_endpoint": format!("{base}/reg") })),
     "/reg" => ("201 Created".into(), r#"{"client_id":"registered"}"#.into()),
-    "/token" => ok(serde_json::json!({ "access_token": "a", "refresh_token": "r", "id_token": format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims(base).to_string())) })),
+    "/token" => ok(serde_json::json!({ "access_token": "a", "refresh_token": "lasting-token", "id_token": format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims(base).to_string())) })),
     "/profile/card" => ("200 OK\r\nContent-Type: text/turtle".into(), format!("<#me> <http://www.w3.org/ns/solid/terms#oidcIssuer> <{}> .", issuer.map_or(format!("{base}/"), str::to_string))),
     _ => ("404 Not Found".into(), String::new()),
   }
@@ -177,12 +212,18 @@ fn provider(issuer: Option<&'static str>, claims: impl Fn(&str) -> Value + Send 
 
 /// Plays the browser: answers the sign-in page's address with `code`.
 fn browser(nonce: Arc<Mutex<String>>) -> impl FnOnce(&str) {
+  browser_with(nonce, "", Arc::default())
+}
+
+/// Adds `extra` to the answer, and keeps the page's `code_challenge`.
+fn browser_with(nonce: Arc<Mutex<String>>, extra: &'static str, challenge: Arc<Mutex<String>>) -> impl FnOnce(&str) {
   move |page| {
     let page = Url::parse(page).unwrap();
     let value = |name: &str| page.query_pairs().find(|(key, _)| key == name).unwrap().1.into_owned();
     *nonce.lock().unwrap() = value("nonce");
     assert_eq!(value("code_challenge_method"), "S256");
-    let back = format!("{}?code=c&state={}", value("redirect_uri"), value("state"));
+    *challenge.lock().unwrap() = value("code_challenge");
+    let back = format!("{}?code=c&state={}{extra}", value("redirect_uri"), value("state"));
     tokio::spawn(async move { reqwest::get(back).await.unwrap() });
   }
 }
@@ -201,7 +242,9 @@ async fn signs_in_from_a_provider_or_a_profile_address() {
     let session = sign_in(&app(), &address, browser(nonce.clone()), nobody()).await.unwrap_or_else(|error| panic!("{address}: {error}"));
     assert_eq!(session.web_id(), format!("{base}/profile/card#me"));
     assert!(session.is_lasting().await);
-    assert!(!format!("{session:?} {:?}", session.secrets().await).contains("registered"));
+    let secrets = session.secrets().await;
+    let shown = format!("{session:?} {secrets:?}");
+    assert!(!shown.contains(secrets.refresh_token.as_deref().unwrap()) && !shown.contains(&secrets.key));
   }
 }
 
@@ -211,6 +254,27 @@ async fn a_provider_cannot_vouch_for_somebody_elses_profile() {
   let own = nonce.clone();
   let (base, _) = server(provider(Some("https://other.example/"), move |base| claims_for(base, &own))).await;
   assert!(matches!(sign_in(&app(), &base, browser(nonce), nobody()).await, Err(PodError::Unexpected(_))));
+}
+
+#[tokio::test]
+async fn the_code_is_only_good_with_this_sign_ins_own_proof() {
+  let (nonce, challenge) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
+  let own = nonce.clone();
+  let (base, seen) = server(provider(None, move |base| claims_for(base, &own))).await;
+  sign_in(&app(), &base, browser_with(nonce, "", challenge.clone()), nobody()).await.unwrap();
+  let seen = seen.lock().unwrap();
+  let form = &seen.iter().find(|request| request.line.starts_with("POST /token")).unwrap().body;
+  let verifier = url::form_urlencoded::parse(form.as_bytes()).find(|(name, _)| name == "code_verifier").unwrap().1.into_owned();
+  assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())), *challenge.lock().unwrap());
+}
+
+#[tokio::test]
+async fn an_answer_from_another_provider_is_refused_before_the_code_is_used() {
+  let nonce = Arc::new(Mutex::new(String::new()));
+  let own = nonce.clone();
+  let (base, seen) = server(provider(None, move |base| claims_for(base, &own))).await;
+  assert!(sign_in(&app(), &base, browser_with(nonce, "&iss=https://evil.example", Arc::default()), nobody()).await.is_err());
+  assert!(!seen.lock().unwrap().iter().any(|request| request.line.starts_with("POST /token")));
 }
 
 #[test]

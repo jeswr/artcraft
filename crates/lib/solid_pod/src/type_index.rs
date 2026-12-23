@@ -118,6 +118,10 @@ impl Session {
   }
 
   async fn create_document(&self, url: &Url, triples: &rdf::Triples) -> Result<Made> {
+    // Asked first because some servers ignore the condition that keeps `create` from replacing.
+    if self.exists(url).await? {
+      return Ok(Made::Already);
+    }
     match self.create(url, "text/turtle", rdf::write(&triples.0, &[("solid", rdf::SOLID), ("pim", rdf::PIM)])?).await {
       Ok(()) => Ok(Made::New),
       Err(PodError::Conflict) => Ok(Made::Already),

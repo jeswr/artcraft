@@ -93,12 +93,14 @@ fn judge(graph: &Graph, folder: &Url, own: bool, web_id: &str) -> Visibility {
   let (mut applied, mut unsure) = (false, false);
   for rule in &rules {
     let names = |predicate: &str| rdf::links(graph, rule, &acl(predicate)).iter().any(|target| target == folder.as_str());
-    let applies = names("default") || (own && names("accessTo"));
+    let applies = names("default") || names("defaultForNew") || (own && names("accessTo"));
     let targeted = applies || names("accessTo");
     let owner_only = is_owner_only(graph, rule, web_id);
     match (applies, owner_only) {
       (true, true) => applied = true,
       (true, false) => return Visibility::Shared,
+      // The rule says something about somebody else that this code doesn't know.
+      (false, false) if has_unknown_terms(graph, rule) => unsure = true,
       // Somebody is allowed something at an address spelled in a way this code doesn't match.
       (false, false) if !targeted => unsure = true,
       _ => {},
@@ -109,9 +111,15 @@ fn judge(graph: &Graph, folder: &Url, own: bool, web_id: &str) -> Visibility {
 
 fn is_owner_only(graph: &Graph, rule: &NamedOrBlankNode, web_id: &str) -> bool {
   let who = |name: &str| rdf::objects(graph, rule, &format!("{}{name}", rdf::ACL)).map(|term| term.into_owned()).collect::<Vec<_>>();
-  let agents = who("agent");
+  // Some servers add the owner's recovery e-mail address, which nobody can sign in as.
+  let agents: Vec<_> = who("agent").into_iter().filter(|agent| !matches!(agent.as_ref(), TermRef::NamedNode(agent) if agent.as_str().starts_with("mailto:"))).collect();
   let mine = agents.iter().all(|agent| matches!(agent.as_ref(), TermRef::NamedNode(agent) if agent.as_str() == web_id));
   mine && !agents.is_empty() && who("agentClass").is_empty() && who("agentGroup").is_empty()
+}
+
+fn has_unknown_terms(graph: &Graph, rule: &NamedOrBlankNode) -> bool {
+  const KNOWN: [&str; 8] = ["agent", "agentClass", "agentGroup", "accessTo", "default", "defaultForNew", "mode", "origin"];
+  graph.triples_for_subject(rule).filter_map(|triple| triple.predicate.as_str().strip_prefix(rdf::ACL)).any(|term| !KNOWN.contains(&term))
 }
 
 #[cfg(test)]
@@ -139,6 +147,20 @@ mod tests {
     for who in ["acl:agentClass foaf:Agent", "acl:agentClass acl:AuthenticatedAgent", "acl:agent </bob#me>", "acl:agentGroup </team#us>", "acl:agent </alice/profile/card#me>, </bob#me>"] {
       assert_eq!(verdict(&format!("{OWNER} <#x> a acl:Authorization; {who}; acl:default <./>; acl:mode acl:Read."), true), Visibility::Shared, "{who}");
     }
+  }
+
+  #[test]
+  fn the_owners_recovery_address_is_nobody_else() {
+    let rule = |who: &str| format!("<#o> a acl:Authorization; acl:agent {who}; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read, acl:Write.");
+    assert_eq!(verdict(&rule("</alice/profile/card#me>, <mailto:alice@example.org>"), false), Visibility::Private);
+    assert_ne!(verdict(&rule("<mailto:alice@example.org>"), false), Visibility::Private);
+  }
+
+  #[test]
+  fn older_and_unknown_kinds_of_rule_count() {
+    let with = |rule: &str| verdict(&format!("{OWNER} <#x> a acl:Authorization; acl:agent </bob#me>; acl:accessTo <./>; {rule}; acl:mode acl:Read."), false);
+    assert_eq!(with("acl:defaultForNew <./>"), Visibility::Shared);
+    assert_eq!(with("acl:somethingNew <./>"), Visibility::Unknown);
   }
 
   #[test]

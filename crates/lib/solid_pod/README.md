@@ -5,8 +5,8 @@ Signs a person in to their [Solid](https://solidproject.org/) pod from a desktop
 ```rust,ignore
 let session = auth::sign_in(&app, "solidcommunity.net", |page| open_browser(page), keep).await?;
 let library = Library::open(&session, None).await?;
-let mut wrote = Wrote::default();
-let saved = library.save(&new_file, false, &mut wrote).await?;
+let mut made = Made::default();
+let saved = library.save(&new_file, false, &mut made, &|made| store(made)).await?;
 ```
 
 - **Sign-in** is Solid-OIDC in the person's own browser: authorization code with PKCE, a redirect to a port on this computer, and tokens bound to a key made on this device (DPoP). `Secrets` belongs in the system keychain; `Account` holds nothing secret.

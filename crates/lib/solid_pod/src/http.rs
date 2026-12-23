@@ -12,7 +12,8 @@ use crate::{PodError, Result, rdf};
 
 /// The largest document (not file) this crate reads.
 pub(crate) const MAX_DOCUMENT: usize = 8 * 1024 * 1024;
-const BASE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a server may stay silent.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// Transfers slower than this are given up on.
 const SLOWEST_BYTES_PER_SECOND: u64 = 32 * 1024;
 
@@ -58,18 +59,28 @@ pub(crate) fn failure(status: StatusCode) -> PodError {
     409 | 412 => PodError::Conflict,
     413 => PodError::TooLarge,
     507 => PodError::Full,
-    408 | 425 | 429 | 500 | 502 | 503 | 504 => PodError::Offline,
+    408 | 425 | 429 | 500 | 502..=504 | 520..=530 => PodError::Offline,
     other => PodError::unexpected(format!("status {other}")),
   }
 }
 
 /// Sends a request and reads at most `limit` bytes of the answer.
 pub(crate) async fn send(request: reqwest::RequestBuilder, sent: usize, limit: usize) -> Result<Reply> {
-  let seconds = (sent as u64).saturating_add(limit as u64) / SLOWEST_BYTES_PER_SECOND;
-  let mut response = request.timeout(BASE_TIMEOUT + Duration::from_secs(seconds)).send().await?;
+  exchange(request, sent, limit, false).await
+}
+
+/// Like [`send`], but with `status_only` the answer counts as soon as its status is known: a write
+/// that went through did so even when the connection drops right after.
+pub(crate) async fn exchange(request: reqwest::RequestBuilder, sent: usize, limit: usize, status_only: bool) -> Result<Reply> {
+  let at_most = |bytes: usize| PATIENCE + Duration::from_secs(bytes as u64 / SLOWEST_BYTES_PER_SECOND);
+  let silent = |_| PodError::Offline;
+  let mut response = tokio::time::timeout(at_most(sent), request.timeout(at_most(sent.saturating_add(limit))).send()).await.map_err(silent)??;
   let (status, headers) = (response.status(), response.headers().clone());
   let mut body = Vec::new();
-  while let Some(chunk) = response.chunk().await? {
+  if status_only {
+    return Ok(Reply { status, headers, body });
+  }
+  while let Some(chunk) = tokio::time::timeout(PATIENCE, response.chunk()).await.map_err(silent)?? {
     if body.len() + chunk.len() > limit {
       return Err(PodError::TooLarge);
     }

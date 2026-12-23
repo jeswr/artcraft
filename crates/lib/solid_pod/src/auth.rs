@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,6 +27,10 @@ use crate::{PodError, Result, rdf};
 
 const SCOPE: &str = "openid webid offline_access";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A token answer is small; reading it never takes long.
+const MAX_TOKEN_ANSWER: usize = 256 * 1024;
+/// A server that refuses a token this soon after it was renewed refuses the account, not the token.
+const RENEWAL_REST: Duration = Duration::from_secs(60);
 /// Tokens are renewed this long before they run out.
 const RENEW_EARLY: Duration = Duration::from_secs(30);
 const NONCE_HEADER: &str = "dpop-nonce";
@@ -88,6 +92,8 @@ struct Tokens {
   expires: Instant,
   refresh: Option<String>,
   ended: bool,
+  /// When a server's refusal last led to a renewal.
+  renewed: Option<Instant>,
 }
 
 struct Inner {
@@ -164,7 +170,7 @@ async fn run_sign_in(app: &App, address: &str, open: impl FnOnce(&str), keep: Ke
     client_id: client.id,
     client_auth: client.auth,
   };
-  let live = Tokens { expires: tokens.expires(), access: Some(tokens.access_token), refresh: tokens.refresh_token, ended: false };
+  let live = Tokens { expires: tokens.expires(), access: Some(tokens.access_token), refresh: tokens.refresh_token, ended: false, renewed: None };
   Session::build(http, account, key, client.secret, live, keep)
 }
 
@@ -172,7 +178,7 @@ impl Session {
   /// Picks up a stored session. Makes no request: a session that has ended says so on first use.
   pub fn restore(app: &App, account: Account, secrets: Secrets, keep: Keep) -> Result<Session> {
     let key = DpopKey::from_text(&secrets.key)?;
-    let tokens = Tokens { access: None, expires: Instant::now(), refresh: secrets.refresh_token, ended: false };
+    let tokens = Tokens { access: None, expires: Instant::now(), refresh: secrets.refresh_token, ended: false, renewed: None };
     Session::build(http::client(&app.user_agent)?, account, key, secrets.client_secret, tokens, keep)
   }
 
@@ -210,7 +216,7 @@ impl Session {
     tokens.access = None;
     let (Some(refresh), Some(endpoint)) = (tokens.refresh.take(), self.inner.account.revocation_endpoint.as_deref().and_then(|url| safe_url(url).ok())) else { return };
     drop(tokens);
-    if self.inner.grant(&endpoint).request(&[("token", refresh.as_str()), ("token_type_hint", "refresh_token")]).await.is_err() {
+    if self.inner.grant(&endpoint).send(&[("token", refresh.as_str()), ("token_type_hint", "refresh_token")]).await.is_err() {
       log::info!("The pod provider could not be told about the sign-out");
     }
   }
@@ -233,16 +239,17 @@ impl Session {
       return Err(PodError::unexpected("an address that isn't secure"));
     }
     let origin = ask.url.origin().ascii_serialization();
+    let (sent, writes) = (ask.body.as_ref().map_or(0, |body| body.len()), !matches!(ask.method, Method::GET | Method::HEAD));
     if !lock(&self.inner.trusted).contains(&origin) {
-      return http::send(self.plain(&ask), ask.body.as_ref().map_or(0, |body| body.len()), ask.limit).await;
+      return http::exchange(self.plain(&ask), sent, ask.limit, writes).await;
     }
-    let mut token = self.access_token(None).await?;
+    let mut token = self.access_token(None).await?.ok_or(PodError::SignedOut)?;
     let (mut renewed, mut nonced) = (false, false);
     loop {
       let nonce = lock(&self.inner.nonces).get(&origin).cloned();
       let proof = self.inner.key.proof(ask.method.as_str(), ask.url, Some(&token), nonce.as_deref());
       let request = self.plain(&ask).header(AUTHORIZATION, secret_header(&format!("DPoP {token}"))?).header("DPoP", proof);
-      let reply = http::send(request, ask.body.as_ref().map_or(0, |body| body.len()), ask.limit).await?;
+      let reply = http::exchange(request, sent, ask.limit, writes).await?;
       let fresh = reply.headers.get(NONCE_HEADER).and_then(|value| value.to_str().ok()).map(str::to_string);
       let new_nonce = fresh.is_some() && fresh != nonce;
       if let Some(fresh) = fresh {
@@ -256,9 +263,10 @@ impl Session {
         nonced = true;
       } else if !renewed {
         renewed = true;
-        token = self.access_token(Some(&token)).await?;
+        token = self.access_token(Some(&token)).await?.ok_or(PodError::Forbidden)?;
       } else {
-        return Ok(reply);
+        // The session is fine; this server just doesn't want it here.
+        return Err(PodError::Forbidden);
       }
     }
   }
@@ -275,7 +283,8 @@ impl Session {
   }
 
   /// The current access token, or a new one when it ran out or the server refused `refused`.
-  async fn access_token(&self, refused: Option<&str>) -> Result<String> {
+  /// `None` when a refused token is still good, so that another one would be refused too.
+  async fn access_token(&self, refused: Option<&str>) -> Result<Option<String>> {
     // In its own task: once the provider has replaced the refresh token, losing its answer (because
     // the caller was cancelled) would end the session.
     let (inner, refused) = (self.inner.clone(), refused.map(str::to_string));
@@ -292,16 +301,20 @@ impl Inner {
     Grant { http: &self.http, key: &self.key, endpoint, client_id: &self.account.client_id, client_auth: self.account.client_auth, client_secret: self.client_secret.as_deref() }
   }
 
-  async fn access_token(&self, refused: Option<&str>) -> Result<String> {
+  async fn access_token(&self, refused: Option<&str>) -> Result<Option<String>> {
     let mut tokens = self.tokens.lock().await;
     if tokens.ended {
       return Err(PodError::SignedOut);
     }
     if let Some(access) = &tokens.access
-      && refused != Some(access.as_str())
       && tokens.expires.saturating_duration_since(Instant::now()) > RENEW_EARLY
     {
-      return Ok(access.clone());
+      if refused != Some(access.as_str()) {
+        return Ok(Some(access.clone()));
+      }
+      if tokens.refresh.is_none() || tokens.renewed.is_some_and(|at| at.elapsed() < RENEWAL_REST) {
+        return Ok(None);
+      }
     }
     let Some(refresh) = tokens.refresh.clone() else {
       tokens.ended = true;
@@ -311,6 +324,7 @@ impl Inner {
     match self.grant(&endpoint).request(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)]).await? {
       Ok(answer) => {
         tokens.expires = answer.expires();
+        tokens.renewed = refused.map(|_| Instant::now());
         tokens.access = Some(answer.access_token.clone());
         if let Some(next) = answer.refresh_token
           && next != refresh
@@ -318,7 +332,7 @@ impl Inner {
           tokens.refresh = Some(next.clone());
           (self.keep)(&self.secrets(Some(next)));
         }
-        Ok(answer.access_token)
+        Ok(Some(answer.access_token))
       },
       Err(Refused) => {
         tokens.ended = true;
@@ -337,14 +351,19 @@ struct TokenAnswer {
   #[serde(default)]
   id_token: Option<String>,
   #[serde(default)]
-  expires_in: Option<u64>,
+  expires_in: Value,
 }
 
 impl TokenAnswer {
   fn expires(&self) -> Instant {
-    Instant::now() + Duration::from_secs(self.expires_in.unwrap_or(300).min(24 * 60 * 60))
+    // Some providers send the number as text.
+    let seconds = self.expires_in.as_f64().or_else(|| self.expires_in.as_str()?.parse().ok()).filter(|seconds| *seconds >= 0.0);
+    Instant::now() + Duration::from_secs(seconds.map_or(300, |seconds| seconds as u64).min(24 * 60 * 60))
   }
 }
+
+/// The answers that mean the provider won't renew or grant this sign-in, whenever it is asked.
+const REFUSALS: [&str; 7] = ["invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "access_denied"];
 
 /// The provider said no, as opposed to not answering.
 #[derive(Debug)]
@@ -361,6 +380,14 @@ struct Grant<'a> {
 
 impl Grant<'_> {
   async fn request(&self, form: &[(&str, &str)]) -> Result<std::result::Result<TokenAnswer, Refused>> {
+    match self.send(form).await? {
+      // A page that isn't a token answer comes from something in between, not from the provider.
+      Ok(reply) => serde_json::from_slice(&reply.body).map(Ok).map_err(|_| PodError::Offline),
+      Err(refused) => Ok(Err(refused)),
+    }
+  }
+
+  async fn send(&self, form: &[(&str, &str)]) -> Result<std::result::Result<Reply, Refused>> {
     let encode = |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
     let secret = self.client_secret.filter(|_| self.client_auth == ClientAuth::Post).map(|secret| ("client_secret", secret));
     let fields = form.iter().copied().chain([("client_id", self.client_id)]).chain(secret);
@@ -371,25 +398,23 @@ impl Grant<'_> {
       if let (ClientAuth::Basic, Some(secret)) = (self.client_auth, self.client_secret) {
         request = request.header(AUTHORIZATION, secret_header(&format!("Basic {}", STANDARD.encode(format!("{}:{}", encode(self.client_id), encode(secret)))))?);
       }
-      let reply = http::send(request, body.len(), MAX_DOCUMENT).await?;
+      let reply = http::send(request, body.len(), MAX_TOKEN_ANSWER).await?;
       if reply.status.is_success() {
-        // A revocation has an empty answer; it is only ever asked whether it went through.
-        return Ok(serde_json::from_slice(&reply.body).map_err(|_| Refused));
+        return Ok(Ok(reply));
       }
       let error = serde_json::from_slice::<Value>(&reply.body).ok().and_then(|value| value.get("error")?.as_str().map(str::to_string));
       let offered = reply.headers.get(NONCE_HEADER).and_then(|value| value.to_str().ok()).map(str::to_string);
       match error.as_deref() {
         Some("use_dpop_nonce") if nonce.is_none() && offered.is_some() => nonce = offered,
-        Some("temporarily_unavailable" | "server_error" | "slow_down") => return Err(PodError::Offline),
-        // Only a provider's own refusal ends a session; a proxy's error page doesn't.
-        Some(error) if reply.status.is_client_error() => {
-          log::info!("The pod provider refused a token request: {}", error.chars().filter(|c| c.is_ascii_lowercase() || *c == '_').take(40).collect::<String>());
+        // Only a refusal of this sign-in ends it; a rate limit or a proxy's error page doesn't.
+        Some(error) if reply.status.is_client_error() && REFUSALS.contains(&error) => {
+          log::info!("The pod provider refused a token request: {error}");
           return Ok(Err(Refused));
         },
         _ => return Err(PodError::Offline),
       }
     }
-    Ok(Err(Refused))
+    Err(PodError::Offline)
   }
 }
 

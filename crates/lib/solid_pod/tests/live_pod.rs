@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use solid_pod::asset::{Details, Generation, Kind, Model};
 use solid_pod::auth::{App, Keep, Session, sign_in};
-use solid_pod::library::{Library, NewFile, Visibility, Wrote};
+use solid_pod::library::{Library, Made, NewFile, Removed, Visibility};
 use solid_pod::PodError;
 
 /// A real 1x1 PNG; `tail` makes each test file different.
@@ -51,14 +51,14 @@ async fn a_file_goes_to_the_pod_and_back() {
   assert_eq!(again.folder(), library.folder(), "found through the type index");
 
   let new = new_file("one");
-  let mut wrote = Wrote::default();
-  let saved = library.save(&new, false, &mut wrote).await.unwrap();
-  assert_eq!(wrote, Wrote { file: true, thumbnail: true, description: true });
+  let mut made = Made::default();
+  let saved = library.save(&new, false, &mut made, &|_| {}).await.unwrap();
+  assert!(made.contains(&saved.file) && made.contains(&saved.description) && saved.thumbnail.as_ref().is_some_and(|thumbnail| made.contains(thumbnail)));
   assert!(saved.file.path().contains("/creative-assets/2026/11/"));
 
-  let mut second = Wrote::default();
-  assert_eq!(library.save(&new, false, &mut second).await.unwrap(), saved, "saving twice finds the first copy");
-  assert_eq!(second, Wrote::default());
+  let mut second = Made::default();
+  assert_eq!(library.save(&new, false, &mut second, &|_| {}).await.unwrap(), saved, "saving twice finds the first copy");
+  assert!(second.is_empty());
 
   let month = library.months().await.unwrap().into_iter().find(|month| (month.year, month.month) == (2026, 11)).unwrap();
   assert!(library.items(&month).await.unwrap().contains(&saved.description));
@@ -67,12 +67,12 @@ async fn a_file_goes_to_the_pod_and_back() {
   assert_eq!(library.open_file(&read.file.url).await.unwrap(), new.bytes);
 
   // A copy somebody else made is adopted, and a delete leaves it alone.
-  library.delete(&saved, second).await.unwrap();
+  assert_eq!(library.delete(&second).await.unwrap(), Removed::All);
   assert!(library.read(&saved.description).await.is_ok());
-  library.delete(&saved, wrote).await.unwrap();
+  library.delete(&made).await.unwrap();
   assert_eq!(library.read(&saved.description).await.unwrap_err(), PodError::NotFound);
   assert_eq!(library.open_file(&saved.file).await.unwrap_err(), PodError::NotFound);
-  library.delete(&saved, wrote).await.unwrap();
+  library.delete(&made).await.unwrap();
 
   session.sign_out().await;
   assert_eq!(library.months().await.unwrap_err(), PodError::SignedOut);
