@@ -175,6 +175,18 @@ fn items_the_pod_will_not_take_hold_up_no_others() {
 }
 
 #[test]
+fn an_item_that_stops_the_queue_before_anything_is_sent_counts_its_tries() {
+  let rig = Rig::start();
+  for token in ["bad1", "bad2"] {
+    rig.add(token, token);
+    rig.fail("GET", &format!("12/{}", rig.digest(token)), 403);
+  }
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::Refused));
+  assert!(["bad1", "bad2"].iter().all(|token| rig.copy(token).is_some_and(|copy| copy.attempts == 1)));
+}
+
+#[test]
 fn another_account_on_the_same_pod_leaves_unfinished_items_alone() {
   let rig = Rig::start();
   rig.add("a", "one");

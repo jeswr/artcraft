@@ -365,6 +365,16 @@ async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_
   assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
 }
 
+#[test]
+fn a_file_confirmed_for_one_of_two_identical_items_is_confirmed() {
+  let url = Url::parse("https://pod.example/creative-assets/2026/12/a").unwrap();
+  let (sure, unsure) = (Made(BTreeMap::from([(url.clone(), None)])), Made(BTreeMap::from([(url, Some("digest".into()))])));
+  for (mut one, other) in [(sure.clone(), unsure.clone()), (unsure, sure.clone())] {
+    one.absorb(other);
+    assert_eq!(one, sure);
+  }
+}
+
 #[tokio::test]
 async fn rules_that_the_server_does_not_say_it_enforces_prove_nothing() {
   let pod = Pod::start().await;

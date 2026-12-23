@@ -76,7 +76,10 @@ impl Made {
 
   /// Takes over what `other` lists.
   pub fn absorb(&mut self, other: Made) {
-    self.0.extend(other.0);
+    for (url, sent) in other.0 {
+      // One confirmation is enough.
+      self.0.entry(url).and_modify(|mine| *mine = mine.take().and(sent.clone())).or_insert(sent);
+    }
   }
 }
 

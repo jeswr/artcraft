@@ -387,7 +387,7 @@ impl Worker {
     };
     let mut state = self.inner.lock();
     // What happened in the pod is a fact, also when another account took over meanwhile.
-    if halt.is_none() || state.copies.get(storage, token).is_some() {
+    if halt.is_none() || copy.attempts > 0 || state.copies.get(storage, token).is_some() {
       state.copies.finish(copy);
     }
     if state.epoch == self.epoch {
