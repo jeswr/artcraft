@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from 'vitest';
-import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, partitionBoardMedia } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, partitionBoardMedia, sameAsPodCopy } from './board-content.js';
 import type { ItemState } from './types.js';
 
 const ROOT = 'https://pod.example/alice/';
@@ -294,5 +294,30 @@ describe('containsHostedMediaUrl', () => {
       itemOrder: ['link'], items: { link: { id: 'link', kind: 'link', url } },
     }), null, stateOf, ROOT);
     expect(built.ok && JSON.parse(built.json).board.items.link.url).toBe(url);
+  });
+});
+
+// Closing review at 7b9389a, finding 6: a copy is "the same" only when all three parts are.
+describe('sameAsPodCopy', () => {
+  const A = `${ROOT}creative-assets/2026/12/a#it`;
+  const B = `${ROOT}creative-assets/2026/12/b#it`;
+  const projected = { json: '{"a":1,"b":[1,2]}', name: 'Colour studies', hasPart: [A, B] };
+  const pod = (description: { name?: string; hasPart?: string[] }, content: Record<string, unknown> = { b: [1, 2], a: 1 }) => ({ content, description });
+
+  it('is the same with another key order and member order', () => {
+    expect(sameAsPodCopy(projected, pod({ name: 'Colour studies', hasPart: [B, A] }))).toBe(true);
+    expect(sameAsPodCopy({ ...projected, hasPart: [] }, pod({ name: 'Colour studies' }))).toBe(true);
+  });
+
+  it.each([
+    ['content', pod({ name: 'Colour studies', hasPart: [A, B] }, { a: 1, b: [2, 1] })],
+    ['name', pod({ name: 'Evening colours', hasPart: [A, B] })],
+    ['missing name', pod({ hasPart: [A, B] })],
+    ['member left out', pod({ name: 'Colour studies', hasPart: [A] })],
+    ['member added', pod({ name: 'Colour studies', hasPart: [A, B, `${ROOT}c#it`] })],
+    ['other member', pod({ name: 'Colour studies', hasPart: [A, `${ROOT}c#it`] })],
+    ['no members', pod({ name: 'Colour studies' })],
+  ])('is not the same with a different %s', (_what, copy) => {
+    expect(sameAsPodCopy(projected, copy)).toBe(false);
   });
 });

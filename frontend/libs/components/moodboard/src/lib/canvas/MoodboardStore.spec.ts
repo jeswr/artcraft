@@ -4,7 +4,7 @@
 // finite values (final review at a881cf5, finding 2): fit to content, group
 // and pack keep the previous value instead.
 import { beforeEach, describe, expect, it } from "vitest";
-import { useMoodboardStore } from "./MoodboardStore";
+import { MAX_CANVAS_NESTING, useMoodboardStore } from "./MoodboardStore";
 import { computeAABB } from "./layout/geometry";
 import { computePackPatches } from "./layout/packCollage";
 import { MoodboardNode } from "./types";
@@ -106,6 +106,78 @@ describe("ungroup over extreme values", () => {
     const after = useMoodboardStore.getState();
     expect(after.rootOrder).toEqual(["c"]);
     expect(after.nodes.c).toMatchObject({ parentId: null, x: 110, y: 70 });
+  });
+});
+
+// A board nested deeper than MAX_CANVAS_NESTING is refused by the pod copy's
+// reader, so no canvas action may make one (closing review at 7b9389a, finding 6).
+describe("dropping onto a card at the nesting limit", () => {
+  // A top-level group holding a chain of groups, `depth` levels below it.
+  const chain = (depth: number): Record<string, MoodboardNode> =>
+    Object.fromEntries(
+      Array.from({ length: depth + 1 }, (_, i): [string, MoodboardNode] => [
+        `g${i}`,
+        {
+          id: `g${i}`,
+          kind: "group",
+          parentId: i === 0 ? null : `g${i - 1}`,
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+          rotation: 0,
+          zIndex: 0,
+          childIds: i < depth ? [`g${i + 1}`] : [],
+        },
+      ]),
+    );
+  const start = (nodes: Record<string, MoodboardNode>, rootOrder: string[]) => {
+    useMoodboardStore.setState({ nodes, rootOrder, selectedIds: new Set() });
+    return useMoodboardStore.getState();
+  };
+
+  it.each([
+    ["dragged", "g0", "a"],
+    ["target", "a", "g0"],
+  ])("makes no card when the %s node is already at the limit", (_which, dragged, target) => {
+    const full = { ...chain(MAX_CANVAS_NESTING), a: img("a", 0, 0, 10, 10) };
+    expect(start(full, ["g0", "a"]).createCardFromDrop(dragged, target)).toBeNull();
+    expect(useMoodboardStore.getState().nodes).toBe(full);
+    // One level less still makes a card.
+    const fits = { ...chain(MAX_CANVAS_NESTING - 1), a: img("a", 0, 0, 10, 10) };
+    const cardId = start(fits, ["g0", "a"]).createCardFromDrop(dragged, target);
+    expect(cardId).not.toBeNull();
+    expect(useMoodboardStore.getState().rootOrder).toEqual([cardId]);
+  });
+
+  it("adds nothing to a card past the limit, counting the card's own parents", () => {
+    const withCard = (depth: number, parentId: string | null) => {
+      const card: MoodboardNode = {
+        id: "card",
+        kind: "card",
+        parentId,
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        rotation: 0,
+        zIndex: 0,
+        childIds: [],
+        padding: 8,
+        backgroundColor: "#ffffff",
+      };
+      const outer: MoodboardNode = { ...img("outer", 0, 0, 100, 100), kind: "group", childIds: ["card"] } as MoodboardNode;
+      return { ...chain(depth), card, ...(parentId ? { outer } : {}) };
+    };
+    const append = (depth: number, parentId: string | null) => {
+      start(withCard(depth, parentId), ["g0", parentId ?? "card"]).appendToCard("card", "g0");
+      return useMoodboardStore.getState().nodes.g0.parentId;
+    };
+    expect(append(MAX_CANVAS_NESTING, null)).toBeNull();
+    expect(append(MAX_CANVAS_NESTING - 1, null)).toBe("card");
+    // Inside a group the card has one level less to give.
+    expect(append(MAX_CANVAS_NESTING - 1, "outer")).toBeNull();
+    expect(append(MAX_CANVAS_NESTING - 2, "outer")).toBe("card");
   });
 });
 
