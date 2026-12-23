@@ -1,4 +1,6 @@
-import { createPublicBytesFetcher, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
+import type { PodAsset, PodDeleter } from "@storyteller/pod-gallery";
+import { podAssetDescriptionUrl } from "@storyteller/pod-gallery/relay";
+import { type BoardSource, boardsShowing, createPublicBytesFetcher, makeThumbnail, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
 import { createTauriMirrorEvents } from "./mirror-events";
@@ -21,10 +23,17 @@ export interface MirrorDeps {
   currentUsername: () => string | null;
   /** The hosted API origin in use right now (it can be changed while the app runs). */
   currentHost?: () => string;
+  /** The mood boards on this computer, looked through before the person deletes a pod item. */
+  boards?: () => Promise<BoardSource>;
 }
 
 export interface RunningMirror {
   mirror: PodMirror;
+  /**
+   * Deletes an item from the pod for "My pod". Only the mirror does this: it knows who else uses the copy,
+   * and has to know the person deleted it, or it would copy the item again.
+   */
+  deleteItem: PodDeleter;
   /** Stops the mirror, waits for what is in flight, then closes the journal. */
   dispose(): Promise<void>;
 }
@@ -34,7 +43,7 @@ export interface RunningMirror {
  * the app's start-up path, so a window that never connects a pod never loads any of it. Throws
  * when the durable journal cannot be opened: a copy that cannot be remembered is not started.
  */
-export async function startPodMirror({ session, webId, username, currentUsername, currentHost }: MirrorDeps): Promise<RunningMirror> {
+export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards }: MirrorDeps): Promise<RunningMirror> {
   const journal = await openMirrorJournal();
   const mirror = new PodMirror({
     account: { webId, username },
@@ -46,6 +55,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
     network: browserNetworkPort(),
     events: createTauriMirrorEvents(),
     editDescription: editAssetDescription,
+    makeThumbnail,
     reconcileIntervalMs: RECONCILE_INTERVAL_MS,
     podCheckPaceMs: POD_CHECK_PACE_MS,
   });
@@ -57,6 +67,9 @@ export async function startPodMirror({ session, webId, username, currentUsername
   }
   return {
     mirror,
+    deleteItem: Object.assign((asset: PodAsset) => mirror.deleteFromPod(podAssetDescriptionUrl(asset.ref)), {
+      boardsShowing: async (asset: PodAsset) => (boards ? boardsShowing(await boards(), (token) => mirror.stateOf(token), podAssetDescriptionUrl(asset.ref)) : []),
+    }),
     async dispose() {
       await mirror.stop().catch(() => undefined);
       journal.close();

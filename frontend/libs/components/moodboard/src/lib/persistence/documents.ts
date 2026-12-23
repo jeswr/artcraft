@@ -44,7 +44,7 @@ export const EMPTY_CANVAS_DOCUMENT: MoodboardCanvasDocument = {
 //    display them again). Dropped canvas nodes are also pruned from
 //    rootOrder and from group/card childIds.
 //
-// A pod reference (`podRef`, "Boards on my pod") never enters this document:
+// A pod reference (`podRef`, "Open from my pod") never enters this document:
 // it is a pod address, and this document goes to the hosted server.
 export function serializeMoodboardDocument({
   board,

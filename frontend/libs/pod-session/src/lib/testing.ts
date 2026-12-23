@@ -1,7 +1,7 @@
 import type { PodGate } from '@storyteller/pod-mode';
 import type { HintStore, PendingSignIn, PendingStore, SignInHint } from './pending.js';
 import type { Marker, MarkerValue, PodAuthPort, PodModePort, SignedInIdentity } from './pod-session.js';
-import type { AddOriginResult } from '@storyteller/pod-mode';
+import type { AddOriginResult, FreshGrant } from '@storyteller/pod-mode';
 
 export type FakeAuth = PodAuthPort & {
   calls: string[];
@@ -70,6 +70,8 @@ export type FakePodMode = PodModePort & {
   issuer: string | null;
   /** The issuer of a connect approved in a dialog in this process. */
   fresh: string | null;
+  /** Where the dialogs of this attempt said the browser opens. Default: `fresh`. */
+  signInAt: string[] | null;
   /** What the shell's native dialog answers. */
   answer: 'requested' | 'declined' | 'too-fast' | 'throws';
   /** What the shell answers to "sign in again": an answer, or the word it rejects with. */
@@ -90,7 +92,7 @@ export type FakePodMode = PodModePort & {
 
 export function fakePodMode(
   initial: Partial<
-    Pick<FakePodMode, 'podWindow' | 'shell' | 'flagged' | 'issuer' | 'fresh' | 'answer' | 'leaveFails' | 'consumeFails' | 'listed' | 'addAnswer' | 'againAnswer' | 'againAvailable'>
+    Pick<FakePodMode, 'podWindow' | 'shell' | 'flagged' | 'issuer' | 'fresh' | 'signInAt' | 'answer' | 'leaveFails' | 'consumeFails' | 'listed' | 'addAnswer' | 'againAnswer' | 'againAvailable'>
   > = {},
 ): FakePodMode {
   const mode: FakePodMode = {
@@ -99,6 +101,7 @@ export function fakePodMode(
     flagged: false,
     issuer: null,
     fresh: null,
+    signInAt: null,
     answer: 'requested',
     againAnswer: 'requested',
     againAvailable: true,
@@ -140,9 +143,9 @@ export function fakePodMode(
     async consumeFresh() {
       mode.log.push('consume');
       if (mode.consumeFails || mode.fresh === null) throw new Error('not fresh');
-      const issuer = mode.fresh;
+      const grant: FreshGrant = { origin: mode.fresh, signInAt: mode.signInAt ?? [mode.fresh] };
       mode.fresh = null;
-      return issuer;
+      return grant;
     },
     async requestReload() {
       mode.log.push('reload');
@@ -199,4 +202,18 @@ export function memoryHint(initial: SignInHint | null = null): HintStore & { val
     },
   };
   return store;
+}
+
+/** Follows a session's sign-in attempts: `done()` is the latest, settled once it has ended and cleaned up. */
+export function trackSignIn() {
+  let latest: Promise<void> | null = null;
+  return {
+    onSignIn: (attempt: Promise<void>) => {
+      latest = attempt;
+    },
+    done: (): Promise<void> => {
+      if (!latest) throw new Error('no sign-in was started');
+      return latest;
+    },
+  };
 }

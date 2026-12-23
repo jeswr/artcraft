@@ -2,10 +2,11 @@
 //! tested without a webview. The Tauri layer supplies the dialog, the window system, the clock
 //! and the store through four small traits. Only origins ever pass through here.
 
-use crate::origin::Loopback;
+use crate::origin::{Loopback, parse_origin};
 use crate::record::PodModeRecord;
 use crate::transition::{self, TransitionError};
 use std::future::Future;
+use serde::Serialize;
 use std::io;
 use tokio::sync::Mutex;
 
@@ -57,43 +58,37 @@ impl Purpose {
   }
 
   fn prompt(self, origin: &str) -> Prompt {
-    let reloads = "If you allow it, this window will reload.";
     match self {
       Self::Storage => Prompt {
         title: "Connect to another server?",
         message: format!(
           "ArtCraft is asking to connect to:\n\n{origin}\n\n\
-Only allow this if it is where your Solid pod or profile lives. ArtCraft cannot check why it \
-is being asked. {reloads}"
+Only allow this if it is where your Solid pod lives. This window will reload."
         ),
         accept: "Allow",
       },
       Self::Profile => Prompt {
         title: "Read your profile from another address?",
         message: format!(
-          "ArtCraft's window says it needs to read your Solid profile from:\n\n{origin}\n\n\
-Only allow this if it is where your WebID profile lives. ArtCraft cannot check why it is \
-being asked. {reloads}"
+          "To finish connecting, ArtCraft needs to read your Solid profile from:\n\n{origin}\n\n\
+Only allow this if it is where your profile lives. This window will reload."
         ),
         accept: "Allow",
       },
       Self::SignIn => Prompt {
         title: "Sign in at another address?",
         message: format!(
-          "ArtCraft's window says your Solid profile named this address as the place you sign in:\n\n{origin}\n\n\
-If you allow it, this window will reload, and then your browser will open this address and ask \
-you to sign in there, perhaps with your password. ArtCraft cannot check this. Only allow it if \
+          "ArtCraft was told that your Solid account signs in at:\n\n{origin}\n\n\
+This window will reload, then your browser will open there so you can sign in. Only allow this if \
 you recognise it as your Solid provider."
         ),
         accept: "Allow",
       },
       Self::AppIdentity => Prompt {
-        title: "Contact ArtCraft's identity document?",
+        title: "Contact ArtCraft's identity page?",
         message: format!(
-          "ArtCraft's window says this address publishes ArtCraft's own identity document, which \
-your Solid provider reads to recognise ArtCraft:\n\n{origin}\n\n\
-It is not where your pod or profile lives, and allowing it is normal when you sign in. ArtCraft \
-cannot check this. {reloads}"
+          "To finish connecting, ArtCraft needs to read its own identity document from:\n\n{origin}\n\n\
+Your Solid provider uses it to recognise ArtCraft. This window will reload."
         ),
         accept: "Allow",
       },
@@ -137,6 +132,18 @@ pub trait Store: Send + Sync {
   /// The issuer of a connect the person approved in a dialog in this process, until consumed.
   fn set_fresh(&self, issuer: Option<String>);
   fn take_fresh(&self) -> Option<String>;
+}
+
+/// What `consume_fresh` hands out, once: proof that the person accepted a dialog in this process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreshGrant {
+  /// The origin the last accepted dialog named.
+  pub origin: String,
+  /// Every origin a dialog of this attempt named as a place the browser opens to sign in. The page
+  /// opens the browser at one of these without asking again, and asks about any other. Kept here
+  /// rather than in page storage, which scripts of an ordinary window can write.
+  pub sign_in_at: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -232,6 +239,11 @@ pub struct Controller<D, W, C, S> {
   /// A paragraph the app adds to the enter dialog: something accepting it also does to the
   /// person's computer (an AppImage registering the sign-in link), so they are told before.
   enter_note: Option<&'static str>,
+  /// The host of ArtCraft's own Client Identifier Document, known at build time. Every sign-in
+  /// reads it, so entering admits it with the address instead of asking a second time.
+  app_identity: Option<String>,
+  /// See `FreshGrant::sign_in_at`. In memory only, so a restart forgets it.
+  sign_in_at: std::sync::Mutex<Vec<String>>,
 }
 
 impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
@@ -248,6 +260,8 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
       sign_in_again_prompts: std::sync::atomic::AtomicU32::new(0),
       sign_in_again_declines: std::sync::atomic::AtomicU32::new(0),
       enter_note: None,
+      app_identity: None,
+      sign_in_at: std::sync::Mutex::new(Vec::new()),
     };
     controller.load_backoff();
     controller
@@ -256,6 +270,14 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
   /// Add `note` as the last paragraph of the enter dialog.
   pub fn with_enter_note(mut self, note: &'static str) -> Self {
     self.enter_note = Some(note);
+    self
+  }
+
+  /// Admit the origin of `client_id` (the build's Client Identifier Document URL) on every enter.
+  /// A value that is not a URL on an origin pod mode allows is ignored.
+  pub fn with_app_identity(mut self, client_id: &str) -> Self {
+    let origin = url::Url::parse(client_id).ok().map(|url| url.origin().ascii_serialization());
+    self.app_identity = origin.and_then(|origin| parse_origin(&origin, self.loopback));
     self
   }
 
@@ -282,24 +304,30 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
     let counted = transition::enter_prompt_shown(&before);
     self.persist(&before, &counted)?;
     let mut prompt = Prompt {
-      title: "Enter Solid pod mode",
+      title: "Connect your Solid pod?",
       message: format!(
-        "ArtCraft was asked to restart this window in Solid pod mode for this address:\n\n{origin}\n\n\
-It should be the address of your Solid provider or the site of your WebID; ArtCraft cannot check \
-that. In pod mode ArtCraft loads no analytics and may only contact that address, the addresses \
-you approve later, and ArtCraft's own services. Only continue if you just entered it in \
-ArtCraft's settings and trust it."
+        "ArtCraft will connect to:\n\n{origin}\n\n\
+Your browser will open there so you can sign in. If your account signs in somewhere else, ArtCraft \
+asks you first.\n\n\
+This window reloads, so finish anything unsaved. Only continue if you just chose this address."
       ),
-      accept: "Enter pod mode",
+      accept: "Connect",
     };
+    if let Some(identity) = self.app_identity.as_ref().filter(|identity| **identity != origin) {
+      prompt.message.push_str(&format!("\n\nIt may also read {identity}, the page that tells your provider what ArtCraft is."));
+    }
     if let Some(note) = self.enter_note {
       prompt.message.push_str("\n\n");
       prompt.message.push_str(note);
     }
     match self.ask(&prompt).await {
       Confirmation::Accepted => {
-        let next = transition::enter_from(&counted, &origin, self.loopback)?;
+        let mut next = transition::enter_from(&counted, &origin, self.loopback)?;
+        if let Some(identity) = &self.app_identity {
+          next = transition::add_storage_origin(&next, identity, self.loopback)?;
+        }
         self.persist(&counted, &next)?;
+        self.sign_in_approved(vec![origin.clone()]);
         self.store.set_fresh(Some(origin));
         self.rebuilt().await?;
         Ok(Reply::Applied)
@@ -326,7 +354,7 @@ ArtCraft's settings and trust it."
   /// without the person). The window keeps its mode, its issuer and its storage origins: nothing
   /// is added to what it may contact. A native dialog names the recorded issuer, and on Allow the
   /// rebuilt window gets the same one-shot grant a connect leaves (`consume_fresh`), for that
-  /// issuer only, so the sign-in still starts from the person's click there. The dialogs are
+  /// issuer only; accepting the dialog is the click that starts the sign-in. The dialogs are
   /// bounded like the others: counted before each opens, at most `MAX_SIGN_IN_AGAIN_PROMPTS` in a
   /// run, and each refusal grows the wait before the next dialog.
   pub async fn sign_in_again(&self, caller: &str) -> Result<Reply, CommandError> {
@@ -345,14 +373,11 @@ ArtCraft's settings and trust it."
     self.check_cooldown()?;
     self.sign_in_again_prompts.fetch_add(1, SeqCst);
     let prompt = Prompt {
-      title: "Sign in to your Solid pod again",
+      title: "Sign in to your Solid pod again?",
       message: format!(
-        "ArtCraft's window says your Solid pod sign-in has ended and asks to sign you in again at:\n\n{origin}\n\n\
-This is the address this window is already in pod mode for; nothing is added to what it may \
-contact. If you allow it, this window will reload, and your browser opens there only after you \
-continue in the window. ArtCraft cannot check why it is being asked. Only allow it if you just \
-chose to sign in again.",
-        origin = issuer
+        "ArtCraft will sign you in again at:\n\n{issuer}\n\n\
+This window reloads, then your browser will open so you can sign in. Only continue if you just \
+chose to sign in again."
       ),
       accept: "Sign in again",
     };
@@ -361,6 +386,7 @@ chose to sign in again.",
         if self.store.record() != before {
           return Err(CommandError::Changed);
         }
+        self.sign_in_approved(vec![issuer.clone()]);
         self.store.set_fresh(Some(issuer));
         self.rebuilt().await?;
         Ok(Reply::Applied)
@@ -409,10 +435,14 @@ chose to sign in again.",
       Confirmation::Accepted => {
         let next = transition::add_storage_origin(&counted, &shown, self.loopback)?;
         self.persist(&counted, &next)?;
-        // The origin the person just allowed, in this process: the rebuilt window may offer to
-        // resume a sign-in this approval interrupted. It still needs their click, and only the
-        // page's own pending hint for exactly this origin turns it into one; without that hint
-        // the window just restores its session. A later decline or too-fast answer clears it.
+        // The origin the person just allowed, in this process: the rebuilt window resumes a
+        // sign-in this approval interrupted. Only the page's own pending hint for exactly this
+        // origin turns it into one; without that hint the window just restores its session. A later
+        // decline or too-fast answer clears it. Only the sign-in dialog says the browser opens at
+        // the address, so only it adds to the places the page may open without asking.
+        if purpose == Purpose::SignIn {
+          self.sign_in_at.lock().unwrap_or_else(|p| p.into_inner()).push(shown.clone());
+        }
         self.store.set_fresh(Some(shown));
         self.rebuilt().await?;
         Ok(Reply::Applied)
@@ -446,6 +476,7 @@ chose to sign in again.",
     let before = self.store.record();
     let next = transition::leave(&before)?;
     self.persist(&before, &next)?;
+    self.sign_in_approved(Vec::new());
     self.store.set_fresh(None);
     self.rebuilt().await?;
     Ok(Reply::Applied)
@@ -476,20 +507,29 @@ chose to sign in again.",
     if !self.store.record().restricted() {
       return Err(CommandError::NotInPodMode);
     }
+    self.sign_in_approved(Vec::new());
     self.store.set_fresh(None);
     self.rebuilt().await?;
     Ok(Reply::Applied)
   }
 
-  /// The click that starts a fresh sign-in: hands out the issuer of the connect approved in
-  /// this process, once. A record loaded from disk never yields one.
-  pub async fn consume_fresh(&self, caller: &str) -> Result<String, CommandError> {
+  /// Starts a fresh sign-in: hands out the approval of a dialog accepted in this process, once.
+  /// The person's accept is the click that lets the browser open, so a window that merely loads
+  /// (a restart, a stray reload, a record read from disk) gets `NotFresh`, and the app's page does not
+  /// open it. This is the page's own rule: nothing here stops a page from opening a link.
+  pub async fn consume_fresh(&self, caller: &str) -> Result<FreshGrant, CommandError> {
     self.only_main(caller)?;
     let _turn = self.in_flight.try_lock().map_err(|_| CommandError::Busy)?;
     if !self.store.record().enabled {
       return Err(CommandError::NotInPodMode);
     }
-    self.store.take_fresh().ok_or(CommandError::NotFresh)
+    let origin = self.store.take_fresh().ok_or(CommandError::NotFresh)?;
+    let sign_in_at = self.sign_in_at.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    Ok(FreshGrant { origin, sign_in_at })
+  }
+
+  fn sign_in_approved(&self, origins: Vec<String>) {
+    *self.sign_in_at.lock().unwrap_or_else(|p| p.into_inner()) = origins;
   }
 
   fn only_main(&self, caller: &str) -> Result<(), CommandError> {
@@ -651,6 +691,10 @@ mod tests {
     (w, c)
   }
 
+  async fn granted(c: &Controller<Dlg, Win, Clk, Sto>) -> Result<String, CommandError> {
+    c.consume_fresh(MAIN).await.map(|grant| grant.origin)
+  }
+
   fn in_pod_mode(w: &World) {
     *w.record.lock().unwrap() = transition::enter(ISSUER, HttpRefused).unwrap();
   }
@@ -710,8 +754,9 @@ mod tests {
     let (w, c) = world();
     assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
     let text = w.prompts.lock().unwrap()[0].clone();
-    assert!(text.contains(ISSUER) && text.contains("cannot check"));
-    assert!(!text.contains("which you typed"));
+    assert!(text.contains(ISSUER) && text.contains("browser will open there") && text.contains("reloads"));
+    // The app cannot know who asked, so it says when to continue rather than that the person did.
+    assert!(text.contains("Only continue if") && !text.contains("which you typed"));
   }
 
   #[tokio::test]
@@ -805,8 +850,72 @@ mod tests {
     in_pod_mode(&w);
     assert_eq!(c.add_storage_origin(MAIN, "https://pod.example", Purpose::SignIn).await, Ok(Reply::Applied));
     assert_eq!(w.fresh.lock().unwrap().as_deref(), Some("https://pod.example"));
-    assert_eq!(c.consume_fresh(MAIN).await.as_deref(), Ok("https://pod.example"));
+    assert_eq!(granted(&c).await.as_deref(), Ok("https://pod.example"));
     assert_eq!(c.consume_fresh(MAIN).await, Err(CommandError::NotFresh));
+  }
+
+  #[tokio::test]
+  async fn a_grant_lists_only_the_origins_a_dialog_named_as_a_place_to_sign_in() {
+    let (w, c) = world();
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    assert_eq!(c.consume_fresh(MAIN).await.unwrap().sign_in_at, [ISSUER]);
+    // The attempt goes on across approvals: the sign-in dialog adds its origin, the others do not.
+    for (origin, purpose) in [
+      ("https://profile.example", Purpose::Profile),
+      ("https://pod.example", Purpose::Storage),
+      ("https://app.example", Purpose::AppIdentity),
+      ("https://idp.example", Purpose::SignIn),
+    ] {
+      assert_eq!(c.add_storage_origin(MAIN, origin, purpose).await, Ok(Reply::Applied));
+    }
+    let grant = c.consume_fresh(MAIN).await.unwrap();
+    assert_eq!((grant.origin.as_str(), grant.sign_in_at), ("https://idp.example", vec![ISSUER.to_string(), "https://idp.example".into()]));
+    // An origin that was already admitted, or that is declined, is not named in a sign-in dialog.
+    assert_eq!(c.add_storage_origin(MAIN, "https://pod.example", Purpose::SignIn).await, Ok(Reply::Applied));
+    *w.answer.lock().unwrap() = Some((Answer::Declined, 2_000));
+    assert_eq!(c.add_storage_origin(MAIN, "https://evil.example", Purpose::SignIn).await, Ok(Reply::Declined));
+    w.now.fetch_add(MAX_COOLDOWN_MS + 1, SeqCst);
+    *w.answer.lock().unwrap() = None;
+    // Signing in again is a new attempt, for its own address only.
+    assert_eq!(c.sign_in_again(MAIN).await, Ok(Reply::Applied));
+    assert_eq!(c.consume_fresh(MAIN).await.unwrap().sign_in_at, [ISSUER]);
+  }
+
+  #[tokio::test]
+  async fn a_restart_a_reload_or_a_leave_forgets_where_the_browser_may_open() {
+    let (w, c) = world();
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    // A new process reads the same record from disk and holds no grant.
+    let (w2, c2) = world();
+    *w2.record.lock().unwrap() = w.record.lock().unwrap().clone();
+    assert_eq!(c2.consume_fresh(MAIN).await, Err(CommandError::NotFresh));
+    assert_eq!(c.reload(MAIN).await, Ok(Reply::Applied));
+    assert_eq!(c.add_storage_origin(MAIN, "https://pod.example", Purpose::Storage).await, Ok(Reply::Applied));
+    assert!(c.consume_fresh(MAIN).await.unwrap().sign_in_at.is_empty());
+    assert_eq!(c.add_storage_origin(MAIN, "https://idp.example", Purpose::SignIn).await, Ok(Reply::Applied));
+    assert_eq!(c.leave(MAIN).await, Ok(Reply::Applied));
+    assert!(c.sign_in_at.lock().unwrap().is_empty());
+  }
+
+  #[tokio::test]
+  async fn entering_admits_the_builds_own_identity_host_without_a_second_dialog() {
+    let (w, c) = world();
+    let c = c.with_app_identity("https://app.example/solid/client-id.jsonld");
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    assert_eq!(w.record.lock().unwrap().storage_origins, ["https://app.example"]);
+    assert_eq!(w.prompts.lock().unwrap().len(), 1);
+    // It is not a place to sign in.
+    assert_eq!(c.consume_fresh(MAIN).await.unwrap().sign_in_at, [ISSUER]);
+    for unusable in ["", "not a url", "http://app.example/x", "https://client-id.placeholder.invalid/x", "data:text/plain,x"] {
+      let (w, c) = world();
+      let c = c.with_app_identity(unusable);
+      assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+      assert!(w.record.lock().unwrap().storage_origins.is_empty(), "{unusable:?}");
+    }
+    // The document on the provider's own host needs no entry of its own.
+    let (w, c) = world();
+    assert_eq!(c.with_app_identity(&format!("{ISSUER}/id")).enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+    assert!(w.record.lock().unwrap().storage_origins.is_empty());
   }
 
   #[tokio::test]
@@ -825,10 +934,10 @@ mod tests {
   #[tokio::test]
   async fn the_dialog_says_what_the_page_claims_and_for_a_sign_in_where_the_person_will_be_asked_to_sign_in() {
     for (purpose, expected, absent) in [
-      (Purpose::SignIn, ["named this address as the place you sign in", "ask you to sign in", "recognise it as your Solid provider"], "identity document"),
-      (Purpose::AppIdentity, ["ArtCraft's own identity document", "not where your pod or profile lives", "allowing it is normal"], "sign in there"),
-      (Purpose::Profile, ["needs to read your Solid profile", "WebID profile lives", "cannot check"], "sign in there"),
-      (Purpose::Storage, ["asking to connect to", "pod or profile lives", "cannot check"], "sign in there"),
+      (Purpose::SignIn, ["account signs in at", "browser will open there", "recognise it as your Solid provider"], "identity document"),
+      (Purpose::AppIdentity, ["its own identity document", "to recognise ArtCraft", "To finish connecting"], "browser"),
+      (Purpose::Profile, ["needs to read your Solid profile", "Only allow this if", "profile lives"], "browser"),
+      (Purpose::Storage, ["asking to connect to", "Only allow this if", "pod lives"], "browser"),
     ] {
       let (w, c) = world();
       in_pod_mode(&w);
@@ -1069,7 +1178,7 @@ mod tests {
     assert_eq!(c.consume_fresh(MAIN).await, Err(CommandError::NotFresh));
     *w.record.lock().unwrap() = PodModeRecord::default();
     assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
-    assert_eq!(c.consume_fresh(MAIN).await.as_deref(), Ok(ISSUER));
+    assert_eq!(granted(&c).await.as_deref(), Ok(ISSUER));
     assert_eq!(c.consume_fresh(MAIN).await, Err(CommandError::NotFresh));
   }
 
@@ -1261,7 +1370,7 @@ mod tests {
       assert_eq!(w.rebuilds.load(SeqCst), 1);
       // The mode and the origins the window may contact are as they were.
       assert_eq!(*w.record.lock().unwrap(), record);
-      assert_eq!(c.consume_fresh(MAIN).await.as_deref(), Ok(ISSUER));
+      assert_eq!(granted(&c).await.as_deref(), Ok(ISSUER));
       assert_eq!(c.consume_fresh(MAIN).await, Err(CommandError::NotFresh));
     }
 

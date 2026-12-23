@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultAuth } from './default-auth.js';
 import { createPodSession } from './pod-session.js';
 import { deletePodAuthDatabases, podAuthDatabaseNames } from './wipe.js';
-import { fakePodMode, memoryMarker, memoryPending } from './testing.js';
+import { fakePodMode, memoryMarker, memoryPending, trackSignIn } from './testing.js';
 import type { PodSessionConfig } from './config.js';
 
 const config: PodSessionConfig = {
@@ -65,15 +65,6 @@ function world(cfg: PodSessionConfig = config) {
   return { op, host, callbacks, opened };
 }
 
-/** The click that starts a sign-in, then the click that opens the browser at the provider. */
-async function signInThroughTheBrowserClick(session: ReturnType<typeof createPodSession>, provider?: string): Promise<void> {
-  const started = session.beginSignIn();
-  await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
-  if (provider) expect(session.getState()).toMatchObject({ provider });
-  session.openBrowser();
-  await started;
-}
-
 describe('sign-in through pod-auth and desktop-auth', () => {
   it('connects, gives a credentialed fetch, and never logs the callback', async () => {
     const { op, host, callbacks, opened } = world();
@@ -82,7 +73,9 @@ describe('sign-in through pod-auth and desktop-auth', () => {
       vi.spyOn(console, level).mockImplementation((...args) => void logged.push(args));
     }
     const podMode = fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin });
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => 'wiped',
@@ -92,14 +85,9 @@ describe('sign-in through pod-auth and desktop-auth', () => {
       selfTest: async () => ({ ok: true }),
     });
 
+    // The person accepted the app's dialog naming the provider, so nothing more is asked.
     await session.start();
-    const started = session.beginSignIn();
-    await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
-    // Nothing has opened yet: the person sees the provider the address names, then clicks.
-    expect(opened).toEqual([]);
-    expect(session.getState()).toMatchObject({ provider: new URL(op.issuer).origin });
-    session.openBrowser();
-    await started;
+    await signIns.done();
 
     expect(session.getState()).toEqual({ kind: 'connected', webId: op.webId });
     const podFetch = session.getFetch();
@@ -129,7 +117,9 @@ describe('sign-in through pod-auth and desktop-auth', () => {
         queueMicrotask(() => listener?.([callback.href]));
       },
     };
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, forging, options),
       wipeStores: async () => 'wiped',
@@ -139,7 +129,7 @@ describe('sign-in through pod-auth and desktop-auth', () => {
       selfTest: async () => ({ ok: true }),
     });
     await session.start();
-    await signInThroughTheBrowserClick(session);
+    await signIns.done();
     expect(session.getState()).toEqual({ kind: 'error', error: 'sign-in-failed' });
     expect(session.getFetch()).toBeNull();
     expect(op.stats.tokens).toBe(0);
@@ -147,7 +137,7 @@ describe('sign-in through pod-auth and desktop-auth', () => {
 });
 
 describe('an origin the window has not approved, through real pod-auth', () => {
-  function gated(op: ReturnType<typeof createMockOp>, host: ReturnType<typeof world>['host'], hint: { kind: 'issuer'; issuer: string } | { kind: 'webid'; webId: string }, answer: 'requested' | 'declined', listed: string[] = []) {
+  function gated(op: ReturnType<typeof createMockOp>, host: ReturnType<typeof world>['host'], hint: { kind: 'issuer'; issuer: string } | { kind: 'webid'; webId: string }, answer: 'too-fast' | 'declined', listed: string[] = []) {
     const requested: string[] = [];
     const origin = new URL(hint.kind === 'webid' ? hint.webId : hint.issuer).origin;
     const podMode = {
@@ -162,7 +152,9 @@ describe('an origin the window has not approved, through real pod-auth', () => {
       },
     };
     const pending = memoryPending({ hint });
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => 'wiped',
@@ -171,10 +163,10 @@ describe('an origin the window has not approved, through real pod-auth', () => {
       pending,
       selfTest: async () => ({ ok: true }),
     });
-    return { session, pending, requested, podMode };
+    return { session, signIn: signIns.done, pending, requested, podMode };
   }
 
-  it('explains first when pod-auth reads a WebID profile from an origin that is not listed, and sends nothing to it', async () => {
+  it('opens the app dialog when pod-auth needs an origin that is not listed, and sends nothing to it', async () => {
     const { op, host, opened } = world();
     const seen: string[] = [];
     const inner = globalThis.fetch;
@@ -183,17 +175,16 @@ describe('an origin the window has not approved, through real pod-auth', () => {
       return inner(input, init);
     });
     // As the real port does: the window lists the origin it was entered for (here the profile's).
-    const t = gated(op, host, { kind: 'webid', webId: op.webId }, 'requested', [new URL(op.webId).origin]);
+    const t = gated(op, host, { kind: 'webid', webId: op.webId }, 'too-fast', [new URL(op.webId).origin]);
     await t.session.start();
-    expect(t.session.getState().kind).toBe('ready-to-sign-in');
-    await t.session.beginSignIn();
-    // The profile is readable; the first address pod-auth then needs is not listed, so the page
-    // explains before anything is sent there and before any browser opens.
-    expect(t.session.getState()).toMatchObject({ kind: 'needs-approval', phase: 'sign-in', webId: op.webId });
+    await t.signIn();
+    // The profile is readable; the first address pod-auth then needs is not listed, so the app
+    // asks before anything is sent there and before any browser opens.
+    await vi.waitFor(() => expect(t.session.getState()).toMatchObject({ kind: 'needs-approval', phase: 'sign-in', webId: op.webId, wait: 'too-fast' }));
     expect(seen.every((url) => new URL(url).origin === new URL(op.webId).origin)).toBe(true);
     expect(opened).toEqual([]);
     expect(t.pending.value).toMatchObject({ hint: { kind: 'webid', webId: op.webId } });
-    expect(t.requested).toEqual([]);
+    expect(t.requested).toHaveLength(1);
     expect(t.session.getFetch()).toBeNull();
   });
 
@@ -201,17 +192,15 @@ describe('an origin the window has not approved, through real pod-auth', () => {
     const { op, host } = world();
     const t = gated(op, host, { kind: 'issuer', issuer: op.issuer }, 'declined');
     await t.session.start();
-    await t.session.beginSignIn();
-    expect(t.session.getState()).toMatchObject({ kind: 'needs-approval', purpose: 'app-identity' });
-    await t.session.approveOrigin();
+    await t.signIn();
+    await vi.waitFor(() => expect(t.session.getState()).toEqual({ kind: 'error', error: 'origin-declined' }));
     expect(t.requested).toEqual([new URL(config.clientId).origin]);
-    expect(t.session.getState()).toEqual({ kind: 'error', error: 'origin-declined' });
     expect(t.pending.value).toBeNull();
   });
 });
 
 describe('approve, rebuild, resume, with a profile on another origin than the provider', () => {
-  it('runs the whole flow with real pod-auth and ends connected, showing the provider apart from the profile', async () => {
+  it('runs the whole flow with real pod-auth on the dialogs of the app alone, and opens the browser once', async () => {
     const { op, host, opened } = world();
     const profileOrigin = new URL(op.webId).origin; // https://id.example
     const providerOrigin = new URL(op.issuer).origin; // https://op.example
@@ -221,11 +210,13 @@ describe('approve, rebuild, resume, with a profile on another origin than the pr
     const listed: string[] = [];
     const approved: { origin: string; purpose: string }[] = [];
     let fresh: string | null = null;
+    // What the app keeps: where its dialogs said the browser opens.
+    const signInAt: string[] = [];
 
     /** A window the app has just built: the record's issuer, the listed origins and the grant. */
     const window = (podWindow: boolean) => {
       const podMode = {
-        ...fakePodMode({ podWindow, issuer: podWindow ? profileOrigin : null, fresh }),
+        ...fakePodMode({ podWindow, issuer: podWindow ? profileOrigin : null, fresh, signInAt }),
         admission: {
           known: () => (podWindow ? [...listed] : []),
           async request(origin: string, purpose: string) {
@@ -235,7 +226,9 @@ describe('approve, rebuild, resume, with a profile on another origin than the pr
           },
         },
       };
-      const session = createPodSession({
+      const signIns = trackSignIn();
+    const session = createPodSession({
+      onSignIn: signIns.onSignIn,
         config,
         createAuth: (options) => createDefaultAuth(config, host, options),
         wipeStores: async () => 'wiped',
@@ -244,48 +237,40 @@ describe('approve, rebuild, resume, with a profile on another origin than the pr
         pending,
         selfTest: async () => ({ ok: true }),
       });
-      return session;
+      return { session, signIn: signIns.done };
     };
 
     // The ordinary window: the person types their WebID. The app confirms the profile's origin.
-    const ordinary = window(false);
+    const ordinary = window(false).session;
     await ordinary.connect(op.webId);
     expect(pending.value).toEqual({ hint: { kind: 'webid', webId: op.webId } });
     listed.push(profileOrigin);
     fresh = profileOrigin;
+    signInAt.push(profileOrigin);
 
-    // Rebuilt windows, one per approval, until the browser is about to open.
-    let provider: string | null = null;
-    for (let round = 0; round < 6 && provider === null; round++) {
-      const session = window(true);
+    // Rebuilt windows, one per approval, until the sign-in goes through.
+    let connected = false;
+    for (let round = 0; round < 6 && !connected; round++) {
+      const { session, signIn } = window(true);
       await session.start();
-      const ready = session.getState();
-      expect(ready).toMatchObject({ kind: 'ready-to-sign-in', issuer: profileOrigin, webId: op.webId });
-      const started = session.beginSignIn();
-      await vi.waitFor(() => expect(['needs-approval', 'confirm-provider']).toContain(session.getState().kind));
+      await signIn();
       const next = session.getState();
       if (next.kind === 'needs-approval') {
-        await started;
-        // Explained first, nothing was sent to that address and no browser opened.
+        // Nothing opened; the app's dialog is up, and the person accepts it.
         expect(opened).toEqual([]);
-        const before = approved.length;
-        void session.approveOrigin();
-        await vi.waitFor(() => expect(approved).toHaveLength(before + 1));
+        await vi.waitFor(() => expect(approved).toHaveLength(round + 1));
         const last = approved[approved.length - 1]!;
         listed.push(last.origin);
         fresh = last.origin;
+        if (last.purpose === 'sign-in') signInAt.push(last.origin);
         continue;
       }
-      expect(next).toEqual({ kind: 'confirm-provider', provider: providerOrigin, webId: op.webId });
-      expect(opened).toEqual([]);
-      provider = providerOrigin;
-      session.openBrowser();
-      await started;
-      expect(session.getState()).toEqual({ kind: 'connected', webId: op.webId });
+      expect(next).toEqual({ kind: 'connected', webId: op.webId });
+      connected = true;
       listed.push(new URL(op.root).origin); // the pod's storage, approved the same way as the others
       expect(await (await session.getFetch()!(`${op.root}private`)).text()).toBe('protected Solid');
     }
-    expect(provider).toBe(providerOrigin);
+    expect(connected).toBe(true);
     // The provider was approved as the place to sign in; the identity document's host as ArtCraft's own.
     expect(approved).toEqual(expect.arrayContaining([{ origin: providerOrigin, purpose: 'sign-in' }, { origin: clientOrigin, purpose: 'app-identity' }]));
     expect(approved.every((a) => a.origin !== profileOrigin)).toBe(true);
@@ -308,17 +293,19 @@ describe('cancel at the provider confirmation, with real pod-auth and desktop-au
         opened.push(url);
       },
     };
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => 'wiped',
-      podMode: fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin }),
+      podMode: fakePodMode({ podWindow: true, issuer: new URL(op.issuer).origin, fresh: new URL(op.issuer).origin, signInAt: [] }),
       marker: memoryMarker(),
       pending: memoryPending({ hint: { kind: 'issuer', issuer: op.issuer } }),
       selfTest: async () => ({ ok: true }),
     });
     await session.start();
-    const started = session.beginSignIn();
+    const started = signIns.done();
     await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
     session.cancel();
     expect(session.getState()).toEqual({ kind: 'disconnected', outcome: 'cancelled' });
@@ -347,7 +334,9 @@ describe('cancel while the browser is open, with real pod-auth and desktop-auth'
         held = await op.getCode(new URL(url), new AbortController().signal);
       },
     };
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => 'wiped',
@@ -357,9 +346,7 @@ describe('cancel while the browser is open, with real pod-auth and desktop-auth'
       selfTest: async () => ({ ok: true }),
     });
     await session.start();
-    const started = session.beginSignIn();
-    await vi.waitFor(() => expect(session.getState().kind).toBe('confirm-provider'));
-    session.openBrowser();
+    const started = signIns.done();
     await vi.waitFor(() => expect(held).not.toBeNull());
     expect(listener).not.toBeNull();
     expect(session.getState().kind).toBe('signing-in');
@@ -385,7 +372,9 @@ describe('the wipe against the databases pod-auth really creates', () => {
     const { op, host } = world(own);
     const names = async () => (await indexedDB.databases()).flatMap((d) => (d.name ? [d.name] : []));
     const before = podAuthDatabaseNames(await names()).length;
+    const signIns = trackSignIn();
     const session = createPodSession({
+      onSignIn: signIns.onSignIn,
       config: own,
       createAuth: (options) => createDefaultAuth(own, host, options),
       wipeStores: async () => 'wiped',
@@ -395,7 +384,7 @@ describe('the wipe against the databases pod-auth really creates', () => {
       selfTest: async () => ({ ok: true }),
     });
     await session.start();
-    await signInThroughTheBrowserClick(session);
+    await signIns.done();
     expect(session.getState().kind).toBe('connected');
 
     // Not hand-built names: these exist because pod-auth created them.

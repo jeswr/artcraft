@@ -107,6 +107,7 @@ export type FailureReason =
 
 /** Why an item is deliberately not copied. */
 export type SkipReason =
+  /** Only in a journal written before audio was copied: such an item is queued again at the next start. */
   | 'audio-unsupported'
   | 'scene'
   | 'intermediate'
@@ -115,7 +116,16 @@ export type SkipReason =
   /** The pod refused this one item for its size (HTTP 413); nothing else is affected. */
   | 'too-large-for-pod'
   | 'bad-date'
-  | 'hosted-deleted';
+  | 'hosted-deleted'
+  /** The person deleted the pod copy from "My pod": it is never copied again. */
+  | 'removed-by-person';
+
+/**
+ * What came of `PodMirror.deleteFromPod`. `finishing`: the deletion is recorded and is completed when the pod
+ * can be reached. `shared`: a record of another account on this device uses the copy. `busy`: the copy is
+ * being written. `failed`: nothing was deleted.
+ */
+export type PodDeleteResult = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
 
 /**
  * Where one item stands. Every journalled item is in exactly one of these; the gallery shows
@@ -210,6 +220,10 @@ export interface MirrorSummary extends MirrorStatus {
   import: ImportStatus;
   /** Saved items ArtCraft no longer lists. Their pod copies stay until the person asks to remove them. */
   goneFromArtcraft: number;
+  /** How many of those point at a file ArtCraft did not write (as far as its journal says): it is never deleted from here. */
+  goneButKept?: number;
+  /** `paused` is only the asset queue waiting for a pod that failed on it (boards have their own back-off). */
+  waitsForPod?: true;
   /**
    * The pod check found more of the library missing than it believes on its own (more than
    * max(5, 10%) of the items asked): nothing was requeued. `copyAgain()` is the person's go-ahead.

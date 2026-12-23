@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { LayersIcon, PlusIcon, Trash2Icon, WandSparklesIcon, XIcon } from "lucide-react";
+import { ImageDownIcon, LayersIcon, PlusIcon, Trash2Icon, WandSparklesIcon, XIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardSection } from "../boards/boardTypes";
 
@@ -10,6 +10,9 @@ interface Props {
   canUseReference: boolean;
   sections: BoardSection[];
   onUseReference: () => void;
+  // Set when the selection has pictures or videos that are only on the
+  // person's pod: the host adds them to the ArtCraft library.
+  addToLibrary?: { label: string; onSelect: () => void };
   onAssignToSection: (sectionId: string | null) => void;
   onCreateSectionWithSelection: () => void;
   onDelete: () => void;
@@ -23,6 +26,7 @@ export const SelectionBar = ({
   canUseReference,
   sections,
   onUseReference,
+  addToLibrary,
   onAssignToSection,
   onCreateSectionWithSelection,
   onDelete,
@@ -47,6 +51,16 @@ export const SelectionBar = ({
           onAssignToSection={onAssignToSection}
           onCreateSectionWithSelection={onCreateSectionWithSelection}
         />
+        {addToLibrary && (
+          <button
+            type="button"
+            onClick={addToLibrary.onSelect}
+            className="flex items-center gap-2 rounded-full bg-ui-controls/60 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-ui-controls/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <ImageDownIcon className="h-3.5 w-3.5" />
+            {addToLibrary.label}
+          </button>
+        )}
         {canUseReference && (
           <button
             type="button"

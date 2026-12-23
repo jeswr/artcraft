@@ -144,6 +144,10 @@ pub fn finish_helper() -> Option<Result<(), String>> {
 }
 
 pub fn show_previous_outcome(app: &AppHandle) {
+  // The record is the official app's, which can be installed next to this build.
+  if official_build(&app.config().identifier).is_err() {
+    return;
+  }
   let Ok(paths) = Paths::for_app(&APP) else {
     return;
   };
@@ -174,6 +178,16 @@ fn stable_choice(pins: &Pins) -> Result<(), String> {
   }
 }
 
+/// The releases checked here are ArtCraft's own. A build under another identifier (such as the Solid
+/// preview) must not offer them: installing one would replace it with a different app.
+fn official_build(identifier: &str) -> Result<(), String> {
+  if Some(identifier) == APP.bundle_id_override {
+    Ok(())
+  } else {
+    Err("This is not an official ArtCraft release, so it does not update itself. Get newer builds from where you downloaded it.".into())
+  }
+}
+
 fn ensure_idle(app: &AppHandle) -> Result<(), String> {
   let db = app.try_state::<TaskDatabase>().ok_or("ArtCraft is still starting. Try checking again in a moment.")?;
   let tasks = tauri::async_runtime::block_on(list_tasks_for_frontend(db.get_connection())).map_err(|error| format!("Could not check running tasks: {error}"))?;
@@ -194,12 +208,15 @@ fn active_task(status: TaskStatus) -> bool {
 
 impl Backend for NativeBackend<'_> {
   fn stable_choice(&self) -> Result<(), String> {
+    // The launcher's choices are about the official app.
+    official_build(&self.0.config().identifier)?;
     stable_choice(&Pins::load_default())
   }
 
   fn check(&self) -> Result<Option<Release>, String> {
+    official_build(&self.0.config().identifier)?;
     let http = Http::new(&format!("ArtCraft/{ARTCRAFT_VERSION}"))?;
-    craft_update::check_for_update(&APP, &http, ARTCRAFT_VERSION)
+    craft_update::check_for_update(&APP, &http, ARTCRAFT_VERSION).map_err(|error| error.to_string())
   }
 
   fn idle(&self) -> Result<(), String> {
@@ -211,7 +228,7 @@ impl Backend for NativeBackend<'_> {
   }
 
   fn can_replace(&self) -> bool {
-    self_update::is_self_updating(&APP)
+    official_build(&self.0.config().identifier).is_ok() && self_update::is_self_updating(&APP)
   }
 
   fn prepare(&self, install: &Install, release: &Release, platform: Platform, before_replace: &dyn Fn() -> Result<(), String>) -> Result<Restart, String> {
@@ -348,6 +365,8 @@ mod tests {
     assert!(!update_info(None, true, false).can_install);
     assert_eq!(update_info(Some(&release), false, false).maybe_available_version.as_deref(), Some("artcraft-v99.0.0"));
     assert_eq!(APP.bundle_id(), "ai.artcraft.app");
+    assert!(super::official_build("ai.artcraft.app").is_ok());
+    assert!(super::official_build("io.github.jeswr.artcraft-solid").is_err());
   }
 
   #[test]

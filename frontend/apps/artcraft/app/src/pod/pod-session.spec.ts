@@ -29,12 +29,14 @@ describe("createTauriPodModeRequests", () => {
     ]);
   });
 
-  it("consumes the approved issuer and rejects anything but a string", async () => {
-    const call = vi.fn(async (_c: string, _a?: Record<string, unknown>): Promise<unknown> => "https://id.example");
-    await expect(createTauriPodModeRequests(call).requestConsumeFresh()).resolves.toBe("https://id.example");
+  it("takes the app's grant and rejects any other shape", async () => {
+    const grant = { origin: "https://id.example", signInAt: ["https://id.example"] };
+    const call = vi.fn(async (_c: string, _a?: Record<string, unknown>): Promise<unknown> => grant);
+    await expect(createTauriPodModeRequests(call).requestConsumeFresh()).resolves.toEqual(grant);
     expect(call).toHaveBeenCalledWith("pod_mode_consume_fresh_command");
-    await expect(createTauriPodModeRequests(async () => "").requestConsumeFresh()).rejects.toThrow();
-    await expect(createTauriPodModeRequests(async () => 3).requestConsumeFresh()).rejects.toThrow();
+    for (const answer of ["", 3, null, "https://id.example", { origin: "https://id.example" }, { ...grant, origin: "" }, { ...grant, signInAt: [1] }]) {
+      await expect(createTauriPodModeRequests(async () => answer).requestConsumeFresh()).rejects.toThrow();
+    }
   });
 
   it("asks the app to sign in again with no origin, and maps its consent answers", async () => {

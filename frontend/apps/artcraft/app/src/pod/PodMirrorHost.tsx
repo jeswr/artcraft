@@ -1,10 +1,11 @@
 import { useSignals } from "@preact/signals-react/runtime";
 import type { BoardMirror, PodMirror } from "@storyteller/pod-mirror";
+import { PodDeleterProvider, type PodDeleter } from "@storyteller/pod-gallery";
 import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authentication } from "~/signals";
-import { setRunningBoardCopier } from "./board-seams";
+import { moodboardSeamNow, setRunningBoardCopier } from "./board-seams";
 
 /**
  * Copies the hosted library to the pod while a pod is connected and its storage is known. Everything under it can read
@@ -23,6 +24,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   // The ArtCraft account's stable id: the board copier copies the boards it owns (design phase 3, D1).
   const ownerId = authentication.userInfo.value?.user_token ?? null;
   const [mirror, setMirror] = useState<PodMirror | null>(null);
+  // How "My pod" deletes an item; offered only while the mirror runs.
+  const [deleter, setDeleter] = useState<PodDeleter | null>(null);
   const [boardCopier, setBoardCopier] = useState<{ boards: BoardMirror; assign(boardId: string): void } | null>(null);
   // Why copying cannot run here, once a start failed; null while it runs or has not been tried.
   const [unavailable, setUnavailable] = useState<MirrorUnavailableReason | null>(null);
@@ -54,7 +57,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       let started: Awaited<ReturnType<typeof startPodMirror>>;
       try {
-        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null });
+        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, boards: moodBoards });
       } catch (error) {
         // The journal's own error type, by name: importing the class would load the mirror's code here.
         throw new MirrorStartError(error instanceof Error && error.name === "JournalError" ? "journal" : "start", error);
@@ -65,6 +68,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       running = started;
       setMirror(started.mirror);
+      const { deleteItem } = started;
+      setDeleter(() => deleteItem);
       // The board copier runs next to the mirror, from the same chunk. If it cannot start, boards are
       // not copied and the board line says the board itself is not copied; the asset mirror runs on.
       if (!ownerId) return;
@@ -95,6 +100,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     return () => {
       cancelled = true;
       setMirror(null);
+      setDeleter(null);
       setBoardCopier(null);
       // A start still in flight disposes its own mirror when it finishes (above); either way this
       // run counts as stopped only after its mirror's dispose has settled.
@@ -145,8 +151,15 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     return unavailable ? { ...UNAVAILABLE_VIEW, unavailableReason: unavailable } : null;
   }, [mirror, boardCopier, unavailable, forgetAccount]);
 
-  return <PodMirrorViewProvider view={view}>{children}</PodMirrorViewProvider>;
+  return (
+    <PodMirrorViewProvider view={view}>
+      <PodDeleterProvider deleter={deleter}>{children}</PodDeleterProvider>
+    </PodMirrorViewProvider>
+  );
 }
+
+/** The boards of this computer, also when the mood board page has not been opened yet. */
+const moodBoards = async () => moodboardSeamNow()?.source ?? (await import("../pages/PageMoodboard/moodboardBoardSource")).moodboardSource();
 
 /** A failed start, with which step failed. */
 class MirrorStartError extends Error {

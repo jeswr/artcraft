@@ -10,3 +10,4 @@ export * from './lib/sign-in-gate.js';
 export * from './lib/react.js';
 export * from './lib/storage-origins.js';
 export * from './lib/pending.js';
+export * from './lib/providers.js';

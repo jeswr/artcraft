@@ -13,7 +13,7 @@ describe('buildPodModeCsp', () => {
       buildPodModeCsp({ issuer: 'https://id.example', storage: 'https://pod.example' }, HOSTED_CONNECT_SOURCES),
     ).toBe(
       "default-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai ipc://localhost tauri://localhost; " +
-        "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; " +
+        "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; " +
         "img-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai https://asset.localhost ipc://localhost tauri://localhost; " +
         "media-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai ipc://localhost tauri://localhost; " +
         "object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; " +
@@ -33,11 +33,14 @@ describe('buildPodModeCsp', () => {
     expect(d['script-src']).not.toContain("'unsafe-inline'");
   });
 
-  it('names no analytics or font host anywhere', () => {
+  it('names no analytics host, and the font hosts only where fonts load', () => {
     const csp = buildPodModeCsp({ issuer: 'https://id.example' }, HOSTED_CONNECT_SOURCES);
-    for (const bad of ['clarity', 'google-analytics', 'googletagmanager', 'googleapis', 'gstatic']) {
+    for (const bad of ['clarity', 'google-analytics', 'googletagmanager']) {
       expect(csp).not.toContain(bad);
     }
+    const naming = (host: string) => Object.entries(directives(csp)).filter(([, sources]) => sources.includes(host)).map(([name]) => name);
+    expect(naming('https://fonts.googleapis.com')).toEqual(['style-src']);
+    expect(naming('https://fonts.gstatic.com')).toEqual(['font-src']);
   });
 
   it('adds the issuer and storage origins to connect-src only', () => {

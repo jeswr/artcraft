@@ -1,0 +1,173 @@
+# AUTHORED-BY Claude Opus 5.6
+# Fork only: tests the Solid code and builds the unofficial "ArtCraft Solid" preview for Linux,
+# macOS and Windows. A push to solid/integration also publishes the builds as the pre-release that
+# https://jeswr.github.io/artcraft/ links to. The preview has its own app identifier
+# (tauri-solid-preview.conf.json), so it installs beside an official ArtCraft.
+name: ArtCraft Solid preview
+on:
+  push:
+    branches: [solid/integration]
+  pull_request:
+    branches: [solid/integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: solid-preview-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  SQLX_OFFLINE: 'true'
+  NODE_OPTIONS: --max-old-space-size=8192
+
+jobs:
+  test:
+    if: github.repository == 'jeswr/artcraft'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Frontend tests
+        working-directory: frontend
+        run: |
+          failed=""
+          for lib in pod-session pod-mode pod-mirror pod-mirror-ui pod-gallery pod-relay components/moodboard components/settings-modal components/gallery-modal; do
+            npx vitest run --config "libs/$lib/vite.config.ts" || failed="$failed $lib"
+          done
+          npx vitest run --config apps/artcraft/vitest.config.ts || failed="$failed app"
+          if [ -n "$failed" ]; then echo "::error::Failed suites:$failed"; exit 1; fi
+      - name: Pod mode shell tests
+        run: cargo test -p pod_mode
+
+  build:
+    if: github.repository == 'jeswr/artcraft'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04, bundles: appimage, target: x86_64-unknown-linux-gnu, ext: AppImage }
+          - { name: macos-apple-silicon, os: macos-latest, bundles: 'app,dmg', target: aarch64-apple-darwin, ext: dmg }
+          - { name: macos-intel, os: macos-latest, bundles: 'app,dmg', target: x86_64-apple-darwin, ext: dmg }
+          - { name: windows-x86_64, os: windows-latest, bundles: nsis, target: x86_64-pc-windows-msvc, ext: exe }
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # Both the page and the Rust shell read this at build time.
+      VITE_SOLID_CLIENT_ID: https://jeswr.github.io/artcraft/artcraft-client-id.jsonld
+      VITE_ENVIRONMENT_TYPE: production
+      VITE_RELEASES_URL: https://jeswr.github.io/artcraft/
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libclang-dev libasound2-dev libxdo-dev libdbus-1-dev build-essential clang file cmake nasm xdg-utils
+      - name: Install Windows build tools
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm -y --no-progress
+          echo "C:\\Program Files\\NASM" >> "$GITHUB_PATH"
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install nasm
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          cd apps/artcraft
+          if ! npm run build 2>&1 | tee "$RUNNER_TEMP/vite.log"; then
+            grep -iE 'error|not exported' "$RUNNER_TEMP/vite.log" | head -5 | while read -r line; do echo "::error::$line"; done || echo "::error::$(tail -3 "$RUNNER_TEMP/vite.log" | tr '\n' ' ')"
+            exit 1
+          fi
+      - name: Build the app
+        working-directory: crates/desktop/artcraft
+        env:
+          CARGO_TERM_COLOR: never
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          if ! npx -y @tauri-apps/cli@2.11.5 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config tauri-solid-preview.conf.json 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            # One annotation: the compiler's own errors, or the end of the log when it is something else.
+            text="$(grep -E '^error' -A6 "$RUNNER_TEMP/build.log" | head -60 || true)"
+            [ -n "$text" ] || text="$(tail -40 "$RUNNER_TEMP/build.log")"
+            echo "::error::$(printf '%s' "$text" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
+      - name: Check that it starts
+        if: matrix.name != 'macos-intel'
+        run: |
+          dir="target/${{ matrix.target }}/release"
+          case "$RUNNER_OS" in
+            macOS)
+              app="$dir/bundle/macos/ArtCraft Solid.app"
+              codesign --verify --deep --strict "$app"
+              plutil -extract CFBundleURLTypes json -o - "$app/Contents/Info.plist" | grep -q 'io.github.jeswr.artcraft-solid' || { echo '::error::link scheme missing'; exit 1; }
+              bin="$(find "$app/Contents/MacOS" -type f | head -1)"; "$bin" > start.log 2>&1 & ;;
+            Windows) "./$(find "$dir" -maxdepth 1 -iname '*artcraft*.exe' | head -1)" > start.log 2>&1 & ;;
+            *) sudo apt-get install -y xvfb > /dev/null; xvfb-run -a "$(find "$dir/bundle/appimage" -name '*.AppImage' | head -1)" --appimage-extract-and-run > start.log 2>&1 & ;;
+          esac
+          pid=$!; sleep 25
+          if ! kill -0 "$pid" 2>/dev/null; then echo "::error::The app stopped within 25 seconds: $(tail -3 start.log | tr '\n' ' ')"; exit 1; fi
+          kill "$pid" || true
+      - name: Name the download
+        run: |
+          mkdir -p out
+          found="$(find "target/${{ matrix.target }}/release/bundle" -name "*.${{ matrix.ext }}" | head -1)"
+          cp "$found" "out/ArtCraft-Solid-${{ matrix.name }}.${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+
+  publish:
+    needs: [test, build]
+    if: github.repository == 'jeswr/artcraft' && github.ref == 'refs/heads/solid/integration'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: solid-preview
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish pre-release
+        run: |
+          cd out && sha256sum ArtCraft-Solid-* > SHA256SUMS.txt
+          cat > ../notes.md <<NOTES
+          Unofficial preview of ArtCraft with Solid pod support, built from ${GITHUB_SHA::7}. Not made or endorsed by the ArtCraft team.
+
+          Install and first-run help: https://jeswr.github.io/artcraft/
+          NOTES
+          # Uploaded in full as a draft first, so a failed upload leaves the previous downloads up.
+          gh release delete "$TAG-next" --yes || true
+          gh release create "$TAG-next" ./* --draft --prerelease --target "$GITHUB_SHA" --title "ArtCraft Solid preview" --notes-file ../notes.md
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release edit "$TAG-next" --tag "$TAG" --target "$GITHUB_SHA" --draft=false --prerelease

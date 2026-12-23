@@ -28,6 +28,9 @@
   "references": [
     {
       "path": "../pod-mirror/tsconfig.lib.json"
+    },
+    {
+      "path": "../components/action-reminder-modal/tsconfig.lib.json"
     }
   ]
 }

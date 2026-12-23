@@ -11,6 +11,8 @@ import { useBoardItemEntry } from "../boards/useBoardItemEntry";
 import { useGalleryBoardDrop } from "./useGalleryBoardDrop";
 import { BoardImageItem, BoardItem } from "../boards/boardTypes";
 import type { MoodboardAdapter } from "../adapter";
+import type { BoardSourceAction } from "../boardSource";
+import { TOP_BAR_CONTENT_OFFSET } from "../topBar";
 import { BoardGrid } from "./BoardGrid";
 import { BoardGridToolbar } from "./BoardGridToolbar";
 import { BoardEmptyState } from "./BoardEmptyState";
@@ -20,16 +22,18 @@ import {
   isEventFromEditableElement,
   useResolvedKeybinds,
 } from "@storyteller/keybinds";
+import { addableTargets, useExternalMediaHost } from "../externalMedia";
 
 interface Props {
   active: boolean;
   adapter: MoodboardAdapter;
+  source?: BoardSourceAction;
 }
 
 // Grid mode — the default moodboard view. Owns add-flows, filtering, selection,
 // and OS file drop; delegates layout/virtualization to <BoardGrid>. Platform
 // seams (upload, library picker, "use as reference") arrive via the adapter.
-export const BoardGridView = ({ active, adapter }: Props) => {
+export const BoardGridView = ({ active, adapter, source }: Props) => {
   const ensureActiveBoard = useBoardLibraryStore((s) => s.ensureActiveBoard);
   const board = useActiveBoard();
   const { density, searchQuery, activeTagFilters, ratingFilter } =
@@ -141,6 +145,13 @@ export const BoardGridView = ({ active, adapter }: Props) => {
           })
         : false,
     [board, selectedItemIds],
+  );
+
+  // Selected pictures and videos that are only on the person's pod.
+  const externalHost = useExternalMediaHost();
+  const addable = useMemo(
+    () => addableTargets(externalHost, Array.from(selectedItemIds).flatMap((id) => board?.items[id] ?? [])),
+    [externalHost, board, selectedItemIds],
   );
 
   const handleNewSection = () => {
@@ -260,12 +271,13 @@ export const BoardGridView = ({ active, adapter }: Props) => {
         onNewSection={handleNewSection}
       />
 
-      <div className="h-full w-full pt-[68px]">
+      <div className="h-full w-full" style={{ paddingTop: TOP_BAR_CONTENT_OFFSET }}>
         {isEmpty ? (
           noItemsAtAll ? (
             <BoardEmptyState
               onUpload={triggerUpload}
               onLibrary={triggerGallery}
+              source={source}
             />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-base-fg/45">
@@ -315,6 +327,11 @@ export const BoardGridView = ({ active, adapter }: Props) => {
         canUseReference={canUseReference}
         sections={board?.sections ?? []}
         onUseReference={referenceSelected}
+        addToLibrary={
+          externalHost?.add && addable.length > 0
+            ? { label: externalHost.add.label, onSelect: () => externalHost.add?.run(addable) }
+            : undefined
+        }
         onAssignToSection={handleAssignToSection}
         onCreateSectionWithSelection={handleGroupSelectionIntoNewSection}
         onDelete={deleteSelected}

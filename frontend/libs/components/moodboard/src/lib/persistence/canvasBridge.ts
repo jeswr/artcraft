@@ -102,6 +102,22 @@ export function stashLiveCanvas(boardId: string): void {
   setCanvasForBoard(boardId, captureCanvasDocument());
 }
 
+// Rewrites the nodes of every stored canvas; `map` returns the same record when
+// there is nothing to change.
+export function mapStoredCanvases(
+  map: (nodes: MoodboardCanvasDocument["nodes"]) => MoodboardCanvasDocument["nodes"],
+): void {
+  ensureLoaded();
+  let changed = false;
+  for (const [boardId, doc] of canvasByBoard.entries()) {
+    const nodes = map(doc.nodes);
+    if (nodes === doc.nodes) continue;
+    canvasByBoard.set(boardId, { ...doc, nodes });
+    changed = true;
+  }
+  if (changed) schedulePersist();
+}
+
 // Restore the live canvas from the replica on page load. Applied once by
 // the workspace mount; a no-op when the board has no stored canvas.
 export function restoreLiveCanvasForBoard(boardId: string | null): void {
@@ -176,6 +192,48 @@ export function importBoard({
     .insertBoard({ ...board, origin: "pod" });
   if (!added && canvas) dropCanvasForBoard(board.id);
   return added;
+}
+
+// Puts the pod's version of a board, grid and canvas, over the board with the
+// same id. The board is marked `origin: "pod"` like an imported one: its
+// content came from the pod. When it is on screen the live canvas is swapped
+// too, with the selection, the open text editor and the undo history (they
+// belong to the content that is gone). False, with both parts as they were,
+// when the board is not in the library or either part could not be saved to
+// this computer's storage. Synchronous, so no edit can come in between.
+export function replaceBoard({
+  board,
+  canvas,
+}: {
+  board: Board;
+  canvas: MoodboardCanvasDocument | null;
+}): boolean {
+  if (!useBoardLibraryStore.getState().boards[board.id]) return false;
+  ensureLoaded();
+  const previous = canvasByBoard.get(board.id);
+  const putBack = () => {
+    if (previous) canvasByBoard.set(board.id, previous);
+    else canvasByBoard.delete(board.id);
+  };
+  canvasByBoard.set(board.id, canvas ?? EMPTY_CANVAS_DOCUMENT);
+  if (!writeToStorage()) {
+    putBack();
+    schedulePersist();
+    return false;
+  }
+  const replaced = useBoardLibraryStore
+    .getState()
+    .replaceBoard({ ...board, origin: "pod" });
+  if (!replaced) {
+    putBack();
+    if (!writeToStorage()) schedulePersist();
+    return false;
+  }
+  if (useBoardLibraryStore.getState().activeBoardId === board.id) {
+    useMoodboardStore.getState().setEditingText(null);
+    applyCanvasDocument(canvas);
+  }
+  return true;
 }
 
 // Records the copy id of a board's pod copy (the pod copier calls it). Not an

@@ -2,15 +2,20 @@ import { Button } from "@storyteller/ui-button";
 import { LoadingSpinner } from "@storyteller/ui-loading-spinner";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
-import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodFolder, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
-import { ChevronRightIcon, FolderIcon, RefreshCwIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodAssetKind, type PodFolder, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
+import { ChevronRightIcon, FolderIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { PodItemMenu } from "./PodItemMenu";
+import { PodJobLine } from "./PodJobLine";
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
+import { type PodPicker, PodPickerFooter, usePodSelection } from "./PodPicker";
 import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
 import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
+import { describeFiltered, filterAssets, KIND_LABELS, type KindFilter } from "./podFilter";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
-import { describeListError, EMPTY_DETAIL, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, REFRESH_LIST_DETAIL, VIEW_ONLY_NOTE } from "./podMessages";
+import { describeListError, EMPTY_DETAIL, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, REFRESH_LIST_DETAIL } from "./podMessages";
+import { type PodHostedHandlers, usePodActions } from "./usePodActions";
 
 export interface PodGalleryPanelProps {
   access: PodGalleryAccess;
@@ -26,10 +31,21 @@ export interface PodGalleryPanelProps {
   imageFit: "cover" | "contain";
   /** Something was added to the ArtCraft library from here: the hosted view refreshes when it is shown again. */
   onImported?: () => void;
+  /** What the ArtCraft library's items can be sent to; the same is offered here, after an upload. */
+  handlers?: PodHostedHandlers;
+  /** Set when the gallery is a picker: tiles are picked instead of opened. */
+  picker?: PodPicker;
 }
+
+const NO_HANDLERS: PodHostedHandlers = {};
+const ALL_KINDS: readonly PodAssetKind[] = ["image", "video", "model3d", "audio"];
+/** Two galleries can show one library (a picker over the open gallery): the last to close frees the pictures. */
+const showing = new WeakMap<PodLibrary, number>();
 
 /** How close to the end of the list (in pixels) the next page is asked for. */
 const LOAD_MORE_DISTANCE = 100;
+/** Items a search goes through without a new match before it asks whether to go on. */
+const SEARCH_STRETCH = 500;
 /** Sizes assumed before the view has been measured (and where nothing can be measured). */
 const FALLBACK_WIDTH = 1000;
 const FALLBACK_HEIGHT = 600;
@@ -38,15 +54,18 @@ const DUPLICATE_PAGE_TITLE = "Stopped loading because the last page added no new
 /**
  * The "My pod" source of the gallery: the assets in the person's pod library, newest day first,
  * shown in pages and drawn by row (only the rows near the view are mounted, and never more tiles
- * than the tile loader has room for). View only. Mounted only while the gallery is open on this
- * source and a pod is connected; unmounting releases every picture it holds.
+ * than the tile loader has room for). Mounted only while the gallery is open on this source and a pod
+ * is connected; unmounting releases every picture it holds.
+ *
+ * In the gallery itself a tile opens the viewer and its menu holds the item's actions. In a picker a tile
+ * is picked, and the bar at the bottom uploads what was picked and hands over the hosted items.
  *
  * The library's year and month folders are shown above the grid; opening one shows that folder
  * alone (a year's months, a month's items) with a path back to the library. Moving between
  * folders unmounts the old folder's tiles, so their pictures are released, and moves focus to
  * the new folder's first entry (or its empty or error state) and says where the person now is.
  */
-export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit, onImported }: PodGalleryPanelProps) {
+export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderValue, onSliderChange, minColumns, maxColumns, gridColumns, imageFit, onImported, handlers = NO_HANDLERS, picker }: PodGalleryPanelProps) {
   // The folders opened from the library down to the one shown; empty for the library itself.
   const [path, setPath] = useState<readonly PodFolder[]>([]);
   const folder = path.length > 0 ? path[path.length - 1]! : null;
@@ -56,12 +75,16 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     setPathAccess(access);
     setPath([]);
   }
-  const { state, loadMore, refresh } = usePodAssets(access, folder);
+  const { state, loadMore, refresh, remove } = usePodAssets(access, folder);
   // A read was refused for an address this window may not contact yet: said here, allowed in Settings.
   const blocked = usePodGalleryBlocked();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ scrollTop: 0, width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT });
-  const [open, setOpen] = useState<{ asset: PodAsset; opener: HTMLElement } | null>(null);
+  const [open, setOpen] = useState<PodAsset | null>(null);
+  const [menu, setMenu] = useState<{ asset: PodAsset; at: { x: number; y: number }; opener: HTMLElement } | null>(null);
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [text, setText] = useState("");
+  const selection = usePodSelection(picker);
 
   const measure = useCallback(() => {
     const node = scrollRef.current;
@@ -110,23 +133,40 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   }, [state]);
 
   const ready = state.status === "ready" ? state : null;
-  const groups = useMemo(() => (ready ? groupByDay(ready.items) : []), [ready?.items]);
+  const kinds = picker?.kinds ?? null;
+  const items = useMemo(() => (ready ? filterAssets(ready.items, kinds, kind, text) : []), [ready?.items, kinds, kind, text]);
+  const filtering = kind !== "all" || text.trim() !== "";
+  const groups = useMemo(() => groupByDay(items), [items]);
+  // The order on screen, which the viewer's next and previous follow.
+  const ordered = useMemo(() => groups.flatMap((group) => group.items), [groups]);
   const layout = useMemo(() => layoutGrid(groups, gridColumns, view.width), [groups, gridColumns, view.width]);
   const rows = useMemo(() => visibleRows(layout, view.scrollTop, view.height), [layout, view.scrollTop, view.height]);
 
+  // Every page read is one request per item, so a search that finds nothing for a long stretch waits
+  // for the person instead of reading the whole library.
+  const checked = ready?.items.length ?? 0;
+  const search = useRef({ key: "", found: 0, from: 0 });
+  const searchKey = JSON.stringify([kind, text.trim(), path.map((one) => one.name)]);
+  if (search.current.key !== searchKey || search.current.found !== items.length || checked < search.current.from) search.current = { key: searchKey, found: items.length, from: checked };
+  const statusRef = useRef<HTMLSpanElement | null>(null);
+  const [, keepSearching] = useReducer((count: number) => count + 1, 0);
+  const searchHeld = Boolean(ready?.hasMore) && !ready?.loadingMore && !ready?.loadMoreFailed && (filtering || kinds !== null) && checked - search.current.from >= SEARCH_STRETCH;
+
   // A list that does not fill the view has no scrolling to ask for the next page.
   useEffect(() => {
-    if (ready?.hasMore && !ready.loadingMore && !ready.loadMoreFailed && (ready.items.length === 0 || layout.total - view.height < LOAD_MORE_DISTANCE)) loadMore();
-  }, [ready, layout.total, view.height, loadMore]);
+    if (searchHeld) return;
+    if (ready?.hasMore && !ready.loadingMore && !ready.loadMoreFailed && (items.length === 0 || layout.total - view.height < LOAD_MORE_DISTANCE)) loadMore();
+  }, [ready, items.length, layout.total, view.height, loadMore, searchHeld]);
 
-  // What an import says (progress, the question, the result), spoken through the one live region below.
+  // What an action says (progress, the result), spoken through the one live region below.
   const [importNotice, setImportNotice] = useState("");
-  const closeViewer = useCallback(() => {
-    setOpen(null);
-    setImportNotice("");
-  }, []);
-  // The outcome of an upload ended by closing the viewer is spoken here; one ended by closing the whole
-  // gallery arrives after this panel (and its region) is gone, so it goes to a region on the page.
+  // Old news once the person looks elsewhere: from then on the list speaks for itself again. (Before
+  // `usePodActions` below, so a result that arrives in the same update is kept.)
+  useEffect(() => setImportNotice(""), [path, kind, text]);
+  useEffect(() => {
+    if (state.status === "loading") setImportNotice("");
+  }, [state.status]);
+  // An outcome that arrives after the gallery closed finds this panel's region gone: it goes to one on the page.
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -138,27 +178,87 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const announceImport = useCallback((text: string) => (mounted.current ? setImportNotice(text) : speakOutside(text)), []);
   // A reload starts a new list: the item that was open belongs to the old one.
   useEffect(() => {
-    if (state.status !== "ready") setOpen(null);
+    if (state.status === "ready") return;
+    setOpen(null);
+    setMenu(null);
   }, [state.status]);
+
+  const focusTile = useCallback((asset: PodAsset | null) => {
+    const root = scrollRef.current;
+    const key = asset ? podAssetKey(asset.ref) : null;
+    const tiles = Array.from(root?.querySelectorAll<HTMLElement>("[data-pod-tile]") ?? []);
+    const tile = tiles.find((node) => node.dataset["podTile"] === key) ?? tiles[0];
+    (tile?.querySelector<HTMLElement>("button") ?? root?.querySelector<HTMLElement>("[data-pod-focus-target], [data-pod-search]"))?.focus();
+  }, []);
+  const lastOpen = useRef<PodAsset | null>(null);
+  if (open) lastOpen.current = open;
+  const orderedRef = useRef(ordered);
+  orderedRef.current = ordered;
+  // The tile that had focus is gone with its item: focus goes to its neighbour, unless it is somewhere else.
+  const refocus = useRef<{ to: PodAsset | null } | null>(null);
+  useEffect(() => {
+    if (!refocus.current) return;
+    const { to } = refocus.current;
+    refocus.current = null;
+    // The viewer is on top and has moved on by itself.
+    if (open) return;
+    if (!document.activeElement || document.activeElement === document.body) focusTile(to);
+    // `open` is the one of this same update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordered, focusTile]);
+  const deleted = useCallback(
+    (asset: PodAsset) => {
+      const key = podAssetKey(asset.ref);
+      const list = orderedRef.current;
+      const index = list.findIndex((one) => podAssetKey(one.ref) === key);
+      const neighbour = list[index + 1] ?? list[index - 1] ?? null;
+      setOpen((current) => (current && podAssetKey(current.ref) === key ? neighbour : current));
+      if (lastOpen.current && podAssetKey(lastOpen.current.ref) === key) lastOpen.current = neighbour;
+      refocus.current = { to: neighbour };
+      remove(asset);
+    },
+    [remove],
+  );
+  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, announce: announceImport });
   // Closing the gallery frees every picture: the library outlives this panel, so releasing the holds
   // would leave the pictures cached as live blob URLs. Purging revokes them; resuming lets the next
   // open load again.
+  const shownLibrary = ready?.library ?? null;
   const libraryRef = useRef<PodLibrary | null>(null);
-  libraryRef.current = state.status === "ready" ? state.library : null;
+  useEffect(() => {
+    if (!shownLibrary || libraryRef.current === shownLibrary) return;
+    if (libraryRef.current) stopShowing(libraryRef.current);
+    libraryRef.current = shownLibrary;
+    showing.set(shownLibrary, (showing.get(shownLibrary) ?? 0) + 1);
+  }, [shownLibrary]);
   useEffect(
     () => () => {
-      const library = libraryRef.current;
-      if (!library) return;
-      for (const loader of [library.tileLoader, library.viewerLoader]) {
-        loader.purge();
-        loader.resume();
-      }
+      if (libraryRef.current) stopShowing(libraryRef.current);
+      libraryRef.current = null;
     },
     [],
   );
-  const emptyTitle = ready?.unreadable ? "No viewable items" : folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
+  // What came of the last action is about another item than the one now opened.
+  const { dismiss } = actions;
+  const show = useCallback(
+    (asset: PodAsset) => {
+      dismiss();
+      setOpen(asset);
+    },
+    [dismiss],
+  );
+  const openIndex = open ? ordered.findIndex((one) => podAssetKey(one.ref) === podAssetKey(open.ref)) : -1;
+  const step = (index: number) => {
+    const next = ordered[index];
+    if (!next) return undefined;
+    return () => {
+      show(next);
+      if (index >= ordered.length - 3) loadMore();
+    };
+  };
+  const emptyTitle = ready && ready.items.length > 0 ? (filtering ? "Nothing matches" : "Nothing here can be used for this") : ready?.unreadable ? "No viewable items" : folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
   const stopped = ready?.pagingStopped ? `${ready.pagingStopped === "listing-loop" ? LISTING_LOOP_TITLE : DUPLICATE_PAGE_TITLE}. ${REFRESH_LIST_DETAIL}` : null;
-  const listed = stopped ?? (ready ? describeListed(ready.folders.length, ready.items.length, ready.hasMore, emptyTitle, folder !== null) : "");
+  const listed = stopped ?? (ready ? (filtering ? describeFiltered({ matches: items.length, checked: ready.items.length, hasMore: ready.hasMore, loading: ready.loadingMore }) : describeListed(picker ? 0 : ready.folders.length, items.length, ready.hasMore, emptyTitle, folder !== null)) : "");
   // Inside a folder every announcement says which one, so a move between folders is heard.
   const where = folder ? `${path.map((one) => one.name).join(", ")}: ` : "";
   // The refusal is spoken through this one region, which exists from the start: a status line that
@@ -199,8 +299,47 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     </>
   );
 
+  // A year folder holds only months: there is nothing in it to look through.
+  const searchable = folder?.kind !== "year" && state.status !== "error";
+  const offered = picker?.kinds ?? ALL_KINDS;
   return (
     <PodPanelFrame sourceSwitch={sourceSwitch} controls={controls} onClose={onClose}>
+      {searchable && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2" role="search" aria-label="My pod">
+          {offered.length > 1 && (
+            <div className="flex items-center gap-1" role="group" aria-label="Show">
+              {(["all", ...offered] as const).map((one) => (
+                <button
+                  key={one}
+                  type="button"
+                  aria-pressed={kind === one}
+                  onClick={() => setKind(one)}
+                  className={`rounded-[3px] px-3 py-1 text-sm font-medium transition-colors ${kind === one ? "bg-ui-controls text-base-fg" : "text-base-fg/60 hover:text-base-fg"}`}
+                >
+                  {KIND_LABELS[one]}
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="relative ml-auto w-full sm:w-64">
+            <span className="sr-only">Search names and prompts</span>
+            <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-base-fg/50" aria-hidden="true" />
+            <input
+              type="search"
+              data-pod-search
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Search names and prompts"
+              className="h-9 w-full rounded-[3px] border border-ui-controls-border bg-ui-controls/60 pl-8 pr-2 text-sm text-base-fg outline-none placeholder:text-base-fg/40 focus:border-primary"
+            />
+          </label>
+          {filtering && ready && (
+            <span ref={statusRef} tabIndex={-1} className="w-full text-xs text-base-fg/60 outline-none" data-testid="pod-filter-status">
+              {listed}
+            </span>
+          )}
+        </div>
+      )}
       <div
         ref={setScrollNode}
         className="flex-1 overflow-y-auto bg-ui-panel"
@@ -213,9 +352,6 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         <span role="status" aria-live="polite" className="sr-only" data-testid="pod-announcement">
           {announcement}
         </span>
-        <p className="px-4 pt-3 text-xs text-base-fg/70" data-testid="pod-view-only">
-          {VIEW_ONLY_NOTE}
-        </p>
         {blocked && state.status !== "error" && (
           <p className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
             {blocked}
@@ -242,22 +378,28 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
         {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
-        {ready && ready.items.length === 0 && ready.hasMore && !ready.loadMoreFailed && (
+        {ready && searchHeld && items.length === 0 && (
+          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-base-fg/70 outline-none" tabIndex={-1} data-pod-focus-target>
+            <span>Nothing found in the {checked} items checked so far.</span>
+            <KeepSearching onClick={(event) => { focusPending.current = event.currentTarget; search.current.from = checked; keepSearching(); }} />
+          </div>
+        )}
+        {ready && items.length === 0 && ready.hasMore && !ready.loadMoreFailed && !searchHeld && (
           <div className="flex justify-center py-12 outline-none" tabIndex={-1} data-pod-focus-target data-pod-focus-provisional>
             <LoadingSpinner className="h-8 w-8" />
             <span className="sr-only">Loading more items</span>
           </div>
         )}
-        {ready && ready.items.length === 0 && !ready.hasMore && !ready.pagingStopped && ready.folders.length === 0 && (
+        {ready && items.length === 0 && !ready.hasMore && !ready.pagingStopped && (filtering || kinds !== null || ready.folders.length === 0) && folder?.kind !== "year" && (
           <div className="flex h-64 items-center justify-center px-6">
             <div className="flex max-w-sm flex-col items-center gap-2 text-center outline-none" tabIndex={-1} data-pod-focus-target>
               <div className="text-sm text-base-fg/70">{emptyTitle}</div>
-              {!folder && <div className="text-xs text-base-fg/60">{EMPTY_DETAIL}</div>}
+              {!folder && ready.items.length === 0 && <div className="text-xs text-base-fg/60">{EMPTY_DETAIL}</div>}
               {ready.unreadable > 0 && <UnreadableNote count={ready.unreadable} />}
             </div>
           </div>
         )}
-        {ready && ready.items.length > 0 && (
+        {ready && items.length > 0 && (
           <div className="relative" style={{ height: layout.total }} data-testid="pod-grid">
             {rows.map((row) =>
               row.kind === "heading" ? (
@@ -268,11 +410,18 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                 row.assets.map((asset, column) => (
                   <PodTile
                     key={podAssetKey(asset.ref)}
-                    loader={ready.library.tileLoader}
+                    library={ready.library}
+                    size={layout.tileSize}
                     sessionEnded={ready.library.sessionEnded?.bind(ready.library)}
                     asset={asset}
                     imageFit={imageFit}
-                    onOpen={(item, opener) => setOpen({ asset: item, opener })}
+                    onOpen={picker ? selection.toggle : show}
+                    {...(picker
+                      ? {
+                          selected: selection.keys.has(podAssetKey(asset.ref)),
+                          unavailable: selection.locked || (selection.full && !selection.keys.has(podAssetKey(asset.ref))),
+                        }
+                      : { onMenu: (item: PodAsset, at: { x: number; y: number }, opener: HTMLElement) => setMenu({ asset: item, at, opener }) })}
                     style={{ top: row.top, left: GRID_PADDING + column * (layout.tileSize + layout.gap), width: layout.tileSize, height: layout.tileSize }}
                   />
                 ))
@@ -280,11 +429,17 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             )}
           </div>
         )}
-        {ready && (ready.items.length > 0 || ready.loadMoreFailed || ready.pagingStopped) && (
+        {ready && (items.length > 0 || ready.loadMoreFailed || ready.pagingStopped) && (
           <div className="px-4 pb-4">
             {ready.loadingMore && (
               <div className="flex justify-center py-4">
                 <LoadingSpinner className="h-8 w-8" />
+              </div>
+            )}
+            {searchHeld && items.length > 0 && (
+              <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70">
+                <span>{checked} items checked so far.</span>
+                <KeepSearching onClick={() => { if (statusRef.current) statusRef.current.focus(); else scrollRef.current?.querySelector<HTMLElement>("[data-pod-tile] button")?.focus({ preventScroll: true }); search.current.from = checked; keepSearching(); }} />
               </div>
             )}
             {ready.loadMoreFailed && (
@@ -294,7 +449,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                   type="button"
                   className="text-blue-400 underline hover:text-blue-300"
                   onClick={(event) => {
-                    if (ready.items.length === 0) focusPending.current = event.currentTarget;
+                    if (items.length === 0) focusPending.current = event.currentTarget;
                     loadMore({ force: true });
                   }}
                 >
@@ -314,9 +469,48 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {ready && open && <PodViewer library={ready.library} asset={open.asset} opener={open.opener} onClose={closeViewer} onImported={onImported} announce={announceImport} />}
+      {!picker && !open && actions.job && (
+        <div className="border-t border-ui-panel-border bg-ui-panel px-4 py-3">
+          <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
+        </div>
+      )}
+      {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} setLocked={selection.setLocked} announce={announceImport} />}
+      {menu && (
+        <PodItemMenu
+          asset={menu.asset}
+          at={menu.at}
+          actions={actions.actionsFor(menu.asset)}
+          busy={actions.job?.status === "working"}
+          onOpen={() => show(menu.asset)}
+          onClose={() => {
+            menu.opener.focus();
+            setMenu(null);
+          }}
+        />
+      )}
+      {ready && open && (
+        <PodViewer
+          library={ready.library}
+          asset={open}
+          actions={actions}
+          onClose={() => setOpen(null)}
+          onClosed={() => focusTile(lastOpen.current)}
+          onPrevious={step(openIndex - 1)}
+          onNext={openIndex >= 0 ? step(openIndex + 1) : undefined}
+        />
+      )}
     </PodPanelFrame>
   );
+}
+
+function stopShowing(library: PodLibrary): void {
+  const left = (showing.get(library) ?? 1) - 1;
+  if (left > 0) return void showing.set(library, left);
+  showing.delete(library);
+  for (const loader of [library.tileLoader, library.originalTileLoader, library.viewerLoader]) {
+    loader?.purge();
+    loader?.resume();
+  }
 }
 
 /** A failed listing. While a read was refused for an address, that is the reason given, not a generic one. */
@@ -346,6 +540,14 @@ function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describ
 }
 
 /** What the live region says about a loaded list: folders and items, or that it is empty. */
+function KeepSearching({ onClick }: { onClick: (event: MouseEvent<HTMLButtonElement>) => void }) {
+  return (
+    <button type="button" className="text-blue-400 underline hover:text-blue-300" onClick={onClick}>
+      Keep searching
+    </button>
+  );
+}
+
 function describeListed(folders: number, items: number, hasMore: boolean, emptyTitle: string, inFolder: boolean): string {
   if (folders === 0 && items === 0) return hasMore ? "0 items loaded" : emptyTitle;
   const parts: string[] = [];

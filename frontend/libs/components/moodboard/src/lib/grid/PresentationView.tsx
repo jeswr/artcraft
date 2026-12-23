@@ -3,6 +3,7 @@ import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardItem } from "../boards/boardTypes";
 import { shownAddress } from "../boards/linkMeta";
+import { externalTargetOf, useExternalMediaHost } from "../externalMedia";
 import { useResolvedKeybinds } from "@storyteller/keybinds";
 
 interface Props {
@@ -78,6 +79,11 @@ export const PresentationView = ({ items, onClose }: Props) => {
 };
 
 const Stage = ({ item }: { item: BoardItem }) => {
+  const host = useExternalMediaHost();
+  const target = externalTargetOf(item);
+  if (host && target) {
+    return <host.Detail {...target} label={item.kind === "image" ? item.caption : ""} className="max-h-full max-w-full object-contain" />;
+  }
   switch (item.kind) {
     case "image":
       return (

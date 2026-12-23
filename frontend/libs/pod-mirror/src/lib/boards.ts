@@ -168,3 +168,26 @@ export function planBoardPodCopy(
   }
   return plan;
 }
+
+/**
+ * The names of the boards on this computer that show the pod item at `descriptionUrl`, on the grid or
+ * the canvas: by the reference a restored picture keeps, or because it is the copy of the ArtCraft
+ * item on the board. Asked before the person deletes that item from the pod.
+ */
+export function boardsShowing(
+  source: {
+    list(): Iterable<{ id: string; name: string; items: Readonly<Record<string, BoardItemRef>> }>;
+    canvasFor(boardId: string): { nodes: Readonly<Record<string, BoardItemRef>> } | null;
+  },
+  stateOf: (token: string) => ItemState | undefined,
+  descriptionUrl: string,
+): string[] {
+  const iri = savedAssetIri(descriptionUrl);
+  if (iri === undefined) return [];
+  const names: string[] = [];
+  for (const board of source.list()) {
+    const entries = [...Object.values(board.items), ...Object.values(source.canvasFor(board.id)?.nodes ?? {})].filter((entry) => MEDIA_KINDS.has(entry?.kind));
+    if (planBoardPodCopy(entries, stateOf).members.includes(iri)) names.push(board.name);
+  }
+  return names;
+}

@@ -650,6 +650,56 @@ export function toLocalBoard(
 }
 
 /**
+ * For the pod's version of a board that is still on this computer (`takePodVersion`): what this
+ * computer already has for the same item is kept, because the pod copy cannot give it back.
+ *
+ * - A picture or video the pod copy has no file for (it was never saved there) keeps this computer's
+ *   own item or upload instead of becoming an empty place.
+ * - One that is here as the library item saved as that very file keeps its library item, also when
+ *   ArtCraft could not be asked about it just now.
+ * - A link with the same address and preview as here stays a link: neither came from the pod.
+ */
+export function keepLocalMedia(
+  parts: LocalBoardParts,
+  local: { board: { items: Readonly<Record<string, object>> }; canvas: { nodes: Readonly<Record<string, object>> } | null },
+  /** The pod asset a library item is saved as, from this computer's journal. */
+  savedAs: (mediaId: string) => string | undefined = () => undefined,
+): LocalBoardParts {
+  const report = { ...parts.report };
+  const paired = new Set<string>();
+  const keep = <T extends RestoredItem | RestoredNode>(entries: Record<string, T>, here: Readonly<Record<string, object>> | undefined): Record<string, T> => {
+    const out: Record<string, T> = {};
+    for (const [id, entry] of Object.entries(entries)) {
+      const own = (here && Object.hasOwn(here, id) ? here[id] : undefined) as Record<string, unknown> | undefined;
+      const from = entry as Record<string, unknown>;
+      out[id] = entry;
+      if (!own || own['kind'] !== from['kind']) continue;
+      const ref = from['podRef'] as PodMediaRef | undefined;
+      if (ref && !('asset' in ref) && typeof own['src'] === 'string' && (own['mediaId'] || !own['podRef'])) {
+        const { podRef: _slot, ...rest } = from;
+        out[id] = { ...rest, src: own['src'], mediaId: own['mediaId'] ?? null } as unknown as T;
+        report.neverSaved--;
+      } else if (ref && 'asset' in ref && !from['mediaId'] && typeof own['mediaId'] === 'string' && typeof own['src'] === 'string' && savedAs(own['mediaId']) === ref.asset) {
+        out[id] = { ...from, src: own['src'], mediaId: own['mediaId'] } as unknown as T;
+        // Counted once per file, as `toLocalBoard` does.
+        if (!paired.has(ref.asset)) report.placeholders--, report.fromLibrary++;
+        paired.add(ref.asset);
+      } else if (from['kind'] === 'link' && from['inert'] === true && own['inert'] !== true && own['url'] === from['url'] && own['image'] === from['image']) {
+        const { inert: _inert, ...rest } = from;
+        out[id] = rest as unknown as T;
+        report.links--;
+      }
+    }
+    return out;
+  };
+  return {
+    board: { ...parts.board, items: keep(parts.board.items, local.board.items) },
+    canvas: parts.canvas && { ...parts.canvas, nodes: keep(parts.canvas.nodes, local.canvas?.nodes) },
+    report,
+  };
+}
+
+/**
  * Restore design 2.5a: this computer's own pairings of pod assets with hosted items. Maps the `#it`
  * IRI of each `saved` record of `account` to its hosted token, the lowest token when several
  * records share one pod copy. Nothing from the pod is involved: the records are the mirror's own.

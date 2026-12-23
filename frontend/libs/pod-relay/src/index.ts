@@ -1,6 +1,7 @@
 export type {
   BytesPort,
   HostedItem,
+  HostedKind,
   HostedPort,
   HostedRelay,
   ImportEntry,
@@ -16,4 +17,4 @@ export type {
 } from './lib/types.js';
 export * from './lib/messages.js';
 export { PodRelayProvider, usePodRelayAccess, type PodRelayAccess } from './lib/context.js';
-export { usePodImport, type PodImport, type PodImportState } from './lib/usePodImport.js';
+export { importPodAssets, usePodUploads, type PodUploads, type UploadOutcome, type UploadProgress } from './lib/usePodUploads.js';

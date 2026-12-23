@@ -6,12 +6,17 @@ library item. `PodAssetRef` and `PodMediaAddress` stay opaque, so nothing else c
 
 What it does, in order: reads the item's own file through the pod library's loader (inside the
 library's storage, bounded by the mirror's size ceiling), sniffs the type from the bytes (the sniffed
-type picks the upload endpoint; images and videos only, 3D and audio are refused as `no-hosted-path`),
+type picks the upload endpoint; images, videos and audio, while 3D is refused as `no-hosted-path`),
 looks the SHA-256 up in the journal (an existing twin whose hosted item still exists is returned
 without a second upload), asks `confirm` with what will be sent, writes an INTENT to the journal,
 uploads, and records the twin. The journal is the pod-mirror's; the mirror adopts a hosted item as
 the twin of the pod item (never copying it back) by token, or by the bytes' hash while an intent is
 open. See `libs/pod-mirror/src/lib/journal.ts` (`ImportTwin`, `recordImportTwin`).
+
+The consent is the button: `usePodUploads` (`importPodAssets`) answers `confirm` with yes, so it is run only
+from a press on a control that says it uploads, with `UPLOAD_NOTE` beside it. It takes several items one
+after another, goes on past a failure, and reports which items worked, which failed and why, and how many
+files were really sent. A run ends with the view that started it; its outcome then goes to `onAway`.
 
 Ports are injected (`RelayPorts`), so the relay runs against fakes. The app wires them in
 `apps/artcraft/app/src/pod/relay-runtime.ts`.
@@ -22,7 +27,7 @@ description address, whole-file read) are for the relay and the app's runtime on
 `libs/pod-gallery/src/relay-boundary.spec.ts` fails if any library other than these two names them, in any import form (static, `export … from`, bare, `import()` or `require`), by package name or by a relative path into either library's sources or build.
 
 Limits worth knowing:
-- Private visibility is REQUESTED for the upload and never verified, so the confirmation does not
+- Private visibility is REQUESTED for the upload and never verified, so the text does not
   promise it.
 - The upload is given a real `AbortSignal`, but ending the request does not undo a server that already
   received it: after a cancel that came once the request had started the result is `upload-may-finish`,

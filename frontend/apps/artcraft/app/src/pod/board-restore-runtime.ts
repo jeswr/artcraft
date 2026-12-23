@@ -5,6 +5,7 @@ import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient } from "@jeswr/storage-client";
 import {
   type BoardRestoreDeps,
+  type LocalBoardEdits,
   type ItemState,
   journalAccount,
   type LocalBoardParts,
@@ -18,6 +19,9 @@ import {
   type PodReadFailure,
   type RestoreResult,
   restorePodBoard,
+  type TakePodVersionDeps,
+  type TakePodVersionResult,
+  takePodVersion,
 } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
@@ -35,6 +39,9 @@ export interface BoardRestoreRuntimeDeps {
   /** The local board library (moodboard seam). */
   boards: BoardRestoreDeps["boards"];
   insert(parts: LocalBoardParts): boolean;
+  /** A local board and its canvas as they are now, and the swap of its content (moodboard seam). */
+  local: TakePodVersionDeps["local"];
+  replace(parts: LocalBoardParts): boolean;
   placeholderSrc: string;
 }
 
@@ -43,6 +50,12 @@ export type BoardRestoreOpenFailure = PodReadFailure | "sign-in";
 export interface BoardRestoreRuntime {
   list(signal?: AbortSignal): Promise<PodBoardList | { ok: false; reason: "sign-in" }>;
   restore(handle: PodBoardHandle, signal?: AbortSignal): Promise<RestoreResult | { ok: false; reason: "sign-in" }>;
+  /** Puts the pod's version over the local board it is paired with (`takePodVersion`); reads only. */
+  takePodVersion(
+    target: { handle: PodBoardHandle } | { boardId: string },
+    confirmed?: LocalBoardEdits,
+    signal?: AbortSignal,
+  ): Promise<TakePodVersionResult | { ok: false; reason: "sign-in" }>;
   close(): void;
 }
 
@@ -54,7 +67,7 @@ const EMPTY_STORE: Pick<ProjectDocumentStore, "list" | "get"> = {
 };
 
 /**
- * "Boards on my pod" (design phase 3, restore): lists the boards on the pod and brings one back.
+ * "Open from my pod" (design phase 3, restore): lists the boards on the pod and brings one back.
  * Every pod request goes through the session's background fetch for the gallery, read per request:
  * it never opens the browser or the app's dialog, an address the window may not contact is refused
  * and recorded for the gallery, and an ended session stops reads. The store is opened read only:
@@ -104,30 +117,18 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
     return "failed";
   };
 
-  const restoreDeps = (store: Pick<ProjectDocumentStore, "list" | "get">, storageRoot: string): BoardRestoreDeps => ({
+  const restoreDeps = (store: Pick<ProjectDocumentStore, "list" | "get">, storageRoot: string): BoardRestoreDeps & TakePodVersionDeps => ({
     account: { webId: deps.webId, ownerId: deps.ownerId },
     journal,
     store,
     storageRoot,
     boards: deps.boards,
     insert: deps.insert,
+    local: deps.local,
+    replace: deps.replace,
     stateOf: deps.stateOf,
     placeholderSrc: deps.placeholderSrc,
-    async hosted(assets, signal) {
-      if (!deps.username || assets.length === 0) return new Map();
-      const client = createHostedClient(deps.username);
-      // The asset mirror keys its journal by the hosted user on one API origin (`journalAccount`), so
-      // the pairings are read, and matched, under the same key (webview round 10, R10-2: with the bare
-      // username no record matched and no lookup was made).
-      const account = journalAccount({ webId: deps.webId, username: deps.username }, client.currentHost());
-      const mirrorJournal = await openMirrorJournal();
-      try {
-        const records = await mirrorJournal.list(account);
-        return await lookupHostedTwins({ records, account, client }, assets, signal);
-      } finally {
-        mirrorJournal.close();
-      }
-    },
+    hosted: (assets, signal) => findLibraryTwins(deps, assets, signal),
   });
 
   return {
@@ -151,8 +152,43 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
         return { ok: false, reason: failure(error) };
       }
     },
+    async takePodVersion(target, confirmed, signal) {
+      rejected = false;
+      try {
+        const { store, storageRoot } = await open(signal);
+        const result = await takePodVersion(restoreDeps(store ?? EMPTY_STORE, storageRoot), target, confirmed, signal);
+        return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
+      } catch (error) {
+        return { ok: false, reason: failure(error) };
+      }
+    },
     close() {
       journal.close();
     },
   };
+}
+
+/**
+ * The ArtCraft library items that hold the same pictures as `assets`, by this computer's own pairings
+ * (design 2.5a). No pod request; the hosted library is asked only about items paired here, so nothing
+ * is sent about a picture that is only on the pod.
+ */
+export async function findLibraryTwins(
+  { webId, username }: { webId: string; username: string | null },
+  assets: { asset: string; kind: "image" | "video" }[],
+  signal?: AbortSignal,
+): ReturnType<BoardRestoreDeps["hosted"]> {
+  if (!username || assets.length === 0) return new Map();
+  const client = createHostedClient(username);
+  // The asset mirror keys its journal by the hosted user on one API origin (`journalAccount`), so
+  // the pairings are read, and matched, under the same key (webview round 10, R10-2: with the bare
+  // username no record matched and no lookup was made).
+  const account = journalAccount({ webId, username }, client.currentHost());
+  const mirrorJournal = await openMirrorJournal();
+  try {
+    const records = await mirrorJournal.list(account);
+    return await lookupHostedTwins({ records, account, client }, assets, signal);
+  } finally {
+    mirrorJournal.close();
+  }
 }

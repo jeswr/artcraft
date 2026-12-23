@@ -21,9 +21,7 @@ of origins. **The desktop app owns the mode; the page can only ask for it.**
   that names the origin** (the non-consenting button is first and default, it stays up at least
   800 ms, and a refusal starts a wait that grows with every refusal), persists the record,
   remembers the approval in process memory as a one-shot "fresh connect" and rebuilds the main
-  window. The dialog says only what the app knows: it was asked to enter pod mode for this
-  address, which should be the person's provider or the site of their WebID (it cannot check
-  that), and to continue only if they just entered it. The `enter` dialogs are bounded in the
+  window. The dialog says that the browser will open at this address to sign in, that the window reloads, and to continue only if they just chose it. The `enter` dialogs are bounded in the
   app, like the storage ones (see below). Adding a storage
   origin works the same way (`addStorageOrigin`). Leaving is `pod_mode_leave_command`; the app
   cannot verify the page wiped first, so `leavePodMode(wipe)` enforces the order, but leaving
@@ -65,17 +63,13 @@ of origins. **The desktop app owns the mode; the page can only ask for it.**
     closed `purpose` (`profile`, `storage`, `sign-in`, `app-identity`): the page's own statement
     of why it asks, which the app cannot check and which only changes the wording (an unknown
     word is `invalid_purpose`):
-    - `storage`: "ArtCraft is asking to connect to <origin>. Only allow this if it is where your
-      Solid pod or profile lives."
-    - `profile`: "ArtCraft's window says it needs to read your Solid profile from <origin>."
-    - `sign-in`: "ArtCraft's window says your Solid profile named this address as the place you
-      sign in. If you allow it, your browser will open this address and ask you to sign in
-      there, perhaps with your password ... Only allow it if you recognise it as your Solid
-      provider." A profile is data a third party may control, so this is the dialog that matters.
-    - `app-identity`: "this address publishes ArtCraft's own identity document ... It is not
-      where your pod or profile lives, and allowing it is normal when you sign in", so the person
-      is not told to refuse it.
-    Every wording says the app cannot check the reason and that the window reloads. Cancel is the
+    - `storage`: only allow it if it is where your pod lives.
+    - `profile`: only allow it if it is where your profile lives.
+    - `sign-in`: your browser will open there so you can sign in; only allow it if you recognise it as
+      your provider. A profile is data a third party may control, so this is the dialog that matters.
+    - `app-identity`: ArtCraft's own document, by which your provider recognises it, so the person is
+      not told to refuse it.
+    Every wording names the origin and says that the window reloads (`controller.rs` has the texts). Cancel is the
     default button; an Allow that comes back in under 800 ms is reported as `too_fast` (nothing
     changes, the origin is not recorded as refused, ask again after the wait).
   - **The dialog budget is the app's and outlives leaving pod mode.** The record persists, and
@@ -117,16 +111,17 @@ of origins. **The desktop app owns the mode; the page can only ask for it.**
   (issuer metadata, the Client Identifier Document, the WebID profile, storage descriptions;
   body-less GET and HEAD only) receives the gate in a mode that refuses an unlisted origin at
   once instead of opening the dialog, so a profile on another origin than the provider is not
-  fetched before the person has seen why: the page explains, the person clicks Allow, and only
-  then does the app's dialog appear. A WebID typed in Settings enters pod mode for its own
+  fetched before the person allowed it. During a sign-in the app's dialog for that origin opens at
+  once; for a restore or a background read the page explains and waits for a press of Allow. A WebID typed in Settings enters pod mode for its own
   origin. After an accepted add the app leaves the rebuilt window a one-shot fresh grant for **the
-  origin that was just allowed**, so a sign-in interrupted by an approval can continue with one
-  click; the page only uses it with a pending hint of its own for that exact origin, which the
+  origin that was just allowed**, so a sign-in interrupted by an approval goes on by itself; the page only uses it with a pending hint of its own for that exact origin, which the
   window's policy must list (see `libs/pod-session`). The window script carries it only while it is
   the recorded issuer or one of the saved origins, and a later decline or too-fast answer clears
   it.
-  The trade-off: a planted record and hint plus a dialog the person allowed could offer one
-  Continue click, and the page shows the address first. Token, registration and revocation POSTs
+  `pod_mode_consume_fresh_command` hands the grant out
+  once, as `{ origin, signInAt }`: `signInAt` lists the origins this attempt's dialogs named as where
+  the browser opens, kept in memory only and forgotten on leave, reload and restart. The browser opens
+  without a question on the page only at one of those. Token, registration and revocation POSTs
   and redirect hops are not gated and fail untyped under the policy (see `libs/pod-session`,
   "Remaining limits").
 - **One CSP header, read live.** In pod mode the app sets a single `Content-Security-Policy`
@@ -140,7 +135,7 @@ of origins. **The desktop app owns the mode; the page can only ask for it.**
   comes from the dev server, no header is added and the meta policy below is the only one.
 - An initialization script defines frozen, non-writable globals before any page script:
   `__ARTCRAFT_POD_MODE__` (`enabled`, `storageOrigins`, `headerPolicy`, `credentialsMayExist`,
-  and, for a connect approved in this process, `freshConnect`) and `__ARTCRAFT_APP_IDENTIFIER__`.
+  and, for a connect approved in this process, `freshConnect`, which stays visible after a page reload although the grant itself works once) and `__ARTCRAFT_APP_IDENTIFIER__`.
   `readHostPodMode()` reads the first; when it exists the `localStorage` flag is not consulted.
 - A rebuild waits for the old window's `Destroyed` event before building the new one, retries a
   failed build, and holds back the window-driven `ExitRequested` while it runs; if the build

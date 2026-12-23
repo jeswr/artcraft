@@ -3,6 +3,8 @@ import Konva from "konva";
 import { Image as KonvaImage, Rect } from "react-konva";
 import { VideoNode as VideoNodeData } from "../types";
 import { useNodeDrag } from "../interactions/useNodeDrag";
+import { externalTargetOf, useExternalPicture } from "../../externalMedia";
+import { ExternalNote } from "./ExternalNote";
 
 interface Props {
   node: VideoNodeData;
@@ -24,10 +26,15 @@ const VideoNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
   const drag = useNodeDrag(node.id);
   const ref = useRef<Konva.Image | null>(null);
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  // A video on the person's pod: the host paints its still, and there is no
+  // file to play here.
+  const external = useExternalPicture(node);
+  const onPod = externalTargetOf(node) !== null;
 
   // Build the element once per src; autoplay only succeeds while muted, which
   // is why addVideo() forces muted+loop+autoplay to travel together.
   useEffect(() => {
+    if (onPod) return undefined;
     const el = document.createElement("video");
     el.crossOrigin = "anonymous";
     el.src = node.src;
@@ -46,7 +53,7 @@ const VideoNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
       el.load();
       setVideo(null);
     };
-  }, [node.src, node.muted, node.loop, node.autoplay]);
+  }, [onPod, node.src, node.muted, node.loop, node.autoplay]);
 
   // Drive repaints off the layer the image node lives on, for as long as the
   // element is actually playing. The animation auto-stops on unmount/cleanup.
@@ -68,7 +75,7 @@ const VideoNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
 
   return (
     <>
-      {!video && (
+      {!video && !external?.drawable && (
         <Rect
           x={node.x}
           y={node.y}
@@ -85,7 +92,7 @@ const VideoNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
         ref={(n) => {
           ref.current = n;
         }}
-        image={video ?? undefined}
+        image={external?.drawable ?? video ?? undefined}
         x={node.x}
         y={node.y}
         width={node.width}
@@ -98,6 +105,7 @@ const VideoNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
         onDragMove={drag.onDragMove}
         onDragEnd={drag.onDragEnd}
       />
+      {external?.note && <ExternalNote node={node} note={external.note} />}
     </>
   );
 };

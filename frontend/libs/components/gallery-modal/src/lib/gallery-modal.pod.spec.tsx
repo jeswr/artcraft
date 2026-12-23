@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { PodGalleryProvider, type PodGalleryAccess, type PodGallerySignedOut } from "@storyteller/pod-gallery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { galleryModalVisibleViewMode } from "./galleryModalSignals";
-import { asset, page, pngFiles, testPod } from "./pod/podTestKit";
+import { PodRelayProvider } from "@storyteller/pod-relay";
+import { asset, fakeRelay, page, pngFiles, testPod } from "./pod/podTestKit";
 
 // The real panel is loaded; the mock only counts loads, can hold one back, and can make it throw.
 const world = vi.hoisted(() => ({ panelLoads: 0, gate: null as Promise<void> | null, explode: false }));
@@ -49,15 +50,27 @@ describe("the gallery's source switch", () => {
     expect(world.panelLoads).toBe(0);
   });
 
-  it("is absent in select mode even with a pod, because pod items cannot be selected", async () => {
+  it("is offered in a picker only when what the pod holds can be used there", async () => {
     const pod = testPod([page([])]);
-    render(
-      <PodGalleryProvider access={accessFor(pod)}>
-        <GalleryModal mode="select" isOpen />
-      </PodGalleryProvider>,
-    );
+    const picker = (props: Partial<Parameters<typeof GalleryModal>[0]>, options: { relay?: boolean; access?: PodGalleryAccess | null; signedOut?: PodGallerySignedOut } = {}) => {
+      cleanup();
+      render(
+        <PodRelayProvider access={options.relay === false ? null : { sessionKey: KEY, open: async () => fakeRelay().relay }}>
+          <PodGalleryProvider access={options.access === undefined ? accessFor(pod) : options.access} signedOut={options.signedOut ?? null}>
+            <GalleryModal mode="select" isOpen {...props} />
+          </PodGalleryProvider>
+        </PodRelayProvider>,
+      );
+      return screen.queryByRole("group", { name: "Library source" });
+    };
+    for (const forceFilter of [undefined, "image", "video", "audio"]) expect(picker({ forceFilter })).toBeTruthy();
+    // ArtCraft takes no 3D upload, so a 3D picker could use nothing from the pod.
+    for (const forceFilter of ["mesh", "splat"]) expect(picker({ forceFilter })).toBeNull();
+    expect(picker({}, { relay: false })).toBeNull();
+    expect(picker({}, { access: { ...accessFor(pod), storageUnknown: "no storage" } })).toBeNull();
+    // Signing in reloads the app and would lose what the picker was opened for.
+    expect(picker({}, { access: null, signedOut: { signInAgain: vi.fn() } })).toBeNull();
     await act(async () => undefined);
-    expect(screen.queryByRole("group", { name: "Library source" })).toBeNull();
     expect(world.panelLoads).toBe(0);
   });
 
@@ -83,6 +96,27 @@ describe("the gallery's source switch", () => {
     expect(screen.queryByRole("button", { name: "Item 1" })).toBeNull();
     expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "ArtCraft library" }));
+  });
+
+  it("hands a picker's caller the hosted item once the picked pod item is uploaded", async () => {
+    const pod = testPod([page([asset(1), asset(2, { kind: "video", declaredType: "video/mp4" })])], { files: pngFiles(2) });
+    const fake = fakeRelay();
+    const onUseSelected = vi.fn();
+    render(
+      <PodRelayProvider access={{ sessionKey: KEY, open: async () => fake.relay }}>
+        <PodGalleryProvider access={accessFor(pod)}>
+          <GalleryModal mode="select" isOpen forceFilter="image" maxSelections={1} onUseSelected={onUseSelected} />
+        </PodGalleryProvider>
+      </PodRelayProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "My pod" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Item 1" }));
+    // The picker takes images: the video is not listed.
+    expect(screen.queryByRole("button", { name: "Item 2" })).toBeNull();
+    expect(fake.imports).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Upload and use" }));
+    await waitFor(() => expect(onUseSelected).toHaveBeenCalledTimes(1));
+    expect(onUseSelected.mock.calls[0]![0]).toEqual([expect.objectContaining({ id: "m_1", fullImage: "https://cdn.example/m_1", mediaClass: "image", label: "Item 1" })]);
   });
 
   it("keeps the switch and the header on screen while the panel's code is loading", async () => {
@@ -285,7 +319,7 @@ describe("what the gallery lets go of", () => {
         <GalleryModal mode="view" />
       </PodGalleryProvider>,
     );
-    expect(screen.getByRole("alert").textContent).toMatch(/ArtCraft is not connected to your pod/);
+    expect(screen.getByRole("alert").textContent).toMatch(/isn't connected to your pod/);
     expect(screen.getByRole("alert").textContent).not.toMatch(/ended/);
     expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
     // A connected session that ended: says so.
@@ -294,6 +328,6 @@ describe("what the gallery lets go of", () => {
         <GalleryModal mode="view" />
       </PodGalleryProvider>,
     );
-    expect(screen.getByRole("alert").textContent).toMatch(/Your pod session has ended/);
+    expect(screen.getByRole("alert").textContent).toMatch(/Your pod sign-in has ended/);
   });
 });

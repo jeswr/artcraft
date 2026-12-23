@@ -3,6 +3,8 @@ import Konva from "konva";
 import { Image as KonvaImage, Rect } from "react-konva";
 import { ImageNode as ImageNodeData } from "../types";
 import { useNodeDrag } from "../interactions/useNodeDrag";
+import { useExternalPicture } from "../../externalMedia";
+import { ExternalNote } from "./ExternalNote";
 
 interface Props {
   node: ImageNodeData;
@@ -20,6 +22,8 @@ const ImageNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
   const drag = useNodeDrag(node.id);
   const ref = useRef<Konva.Image | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  // A picture on the person's pod: the host paints it.
+  const external = useExternalPicture(node);
 
   useEffect(() => {
     const i = new window.Image();
@@ -54,7 +58,7 @@ const ImageNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
         ref={(n) => {
           ref.current = n;
         }}
-        image={img ?? undefined}
+        image={external?.drawable ?? img ?? undefined}
         x={node.x}
         y={node.y}
         width={node.width}
@@ -67,6 +71,7 @@ const ImageNodeInner = ({ node, draggable, selected, onSelect }: Props) => {
         onDragMove={drag.onDragMove}
         onDragEnd={drag.onDragEnd}
       />
+      {external?.note && <ExternalNote node={node} note={external.note} />}
     </>
   );
 };

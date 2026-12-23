@@ -19,15 +19,15 @@ export const SmartSearchBar = ({
 }: Props) => {
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <div className="bg-ui-controls flex h-9 min-w-[200px] transition-all items-center gap-2 rounded-xl border border-ui-controls px-3 focus-within:ring-2 focus-within:ring-primary/50">
+      <div className="bg-ui-controls flex h-9 w-[216px] min-w-[112px] transition-all items-center gap-2 rounded-xl border border-ui-controls px-3 focus-within:ring-2 focus-within:ring-primary/50">
         <SearchIcon
           
-          className="h-3.5 w-3.5 text-base-fg/45" />
+          className="h-3.5 w-3.5 shrink-0 text-base-fg/45" />
         <input
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="Search this board"
-          className="w-full bg-transparent text-sm text-base-fg placeholder:text-base-fg/40 focus:outline-none"
+          className="w-full min-w-0 bg-transparent text-sm text-base-fg placeholder:text-base-fg/40 focus:outline-none"
         />
         {query && (
           <button

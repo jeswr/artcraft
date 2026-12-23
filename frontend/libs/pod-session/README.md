@@ -5,8 +5,7 @@ Solid pod session for the desktop app: a small state machine over `@jeswr/pod-au
 pod-mode requests.
 
 States: `disconnected` (with an `outcome` of `disconnected` or `declined` so a rebuilt window
-still shows the answer), `connecting` (the app's native dialog is open), `ready-to-sign-in` (the person approved the
-address; nothing starts until they click Continue), `signing-in`,
+still shows the answer), `connecting` (the app's native dialog is open), `signing-in`, `confirm-provider`,
 `needs-approval(origin, phase)` (pod-auth needs to read from an address the window may not contact yet),
 `connected(webId)`, `leaving`, `signed-out-locally` (disconnected here, but the provider could
 not be told), `error(kind)` and `unsupported(reason)`. Error kinds and reasons are closed sets;
@@ -19,9 +18,8 @@ const session = createPodSession({
   wipeStores: () => deletePodAuthDatabases(),
   podMode: realPodModePort(requests), // requests: the app's pod-mode commands
 });
-await session.start();           // settle a step left by a rebuild, self-test, restore
+await session.start();           // settle a step left by a rebuild, self-test, then sign in (one-shot grant) or restore
 await session.connect(input);    // a WebID or a provider address: validates, asks the app, which confirms and rebuilds
-await session.beginSignIn();     // the click in the rebuilt window that starts the sign-in
 const podFetch = session.getFetch(); // pod-auth's fetch, or null unless connected
 await session.approveOrigin();   // from needs-approval: asks the app (dialog, rebuild)
 await session.retry();           // from a declined address: runs the restore again
@@ -30,16 +28,16 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
 
 ## Flow and rules
 
-- `connect` validates what was typed, a WebID or a provider address (a bare https origin or an
-  https URL; `http://localhost` only in a dev build with `VITE_SOLID_ALLOW_LOOPBACK=true`; see
+- `connect` validates what was typed, a WebID or a provider address (a bare host such as `solidcommunity.net`, an https origin or an https URL; `http://localhost` only in a dev build with `VITE_SOLID_ALLOW_LOOPBACK=true`; see
   "A WebID on another origin" below), and asks the app to enter pod mode for its origin. The app
   shows a native dialog naming the origin; on approval it records it, remembers the approval in
-  memory and rebuilds the window. There is no "connect" marker: the rebuilt window starts in
-  `ready-to-sign-in` only when the app reports a fresh approval for the origin the page's own
-  pending hint names and the window's policy lists, and `beginSignIn()` (the Continue button, no
-  autofocus) consumes that approval once, using the hint it displayed, and then wipes pod-auth's
-  stores and signs in. A record merely loaded from disk only restores a session and never starts
-  a sign-in. A declined dialog is shown as such; an answer that came too fast is reported as a
+  memory and rebuilds the window. Accepting that dialog is the
+  person's consent to sign in, so the rebuilt window signs in by itself, once: `start()` does it only
+  when the app reports a fresh approval for the origin the page's own pending hint names and the
+  window's policy lists. It clears the hint, consumes the approval (`consumeFreshConnect`, in-memory
+  in the app and one-shot), wipes pod-auth's stores and signs in. The app answers with the origins its
+  dialogs of this attempt named as where the browser opens (`signInAt`). A stray reload finds the
+  approval used, and a record merely loaded from disk has none: both only restore a session. A declined dialog is shown as such; an answer that came too fast is reported as a
   too-fast answer, not as a decline. The app turns a connect away without a dialog for an address
   the person declined earlier in this run (`refused_origin`, until ArtCraft restarts) and once its
   dialogs for the run are used up (`too_many_prompts`); these are `connect-declined-earlier` and
@@ -57,8 +55,7 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
   (`AuthOptions.signal`), which stops listening for the callback, so a callback that arrives
   later reaches nothing; a late login result is dropped. The attempt then logs out (waiting at
   most 5 s for that logout, then disposing pod-auth) and wipes the stores as for any failure. A
-  `leave()` during the wait keeps its own answer. The state, PKCE, issuer and click-only checks
-  are unchanged: a cancel only ends an attempt.
+  `leave()` during the wait keeps its own answer. The state, PKCE and issuer checks are unchanged: a cancel only ends an attempt.
 - `leave()` works from every state. It revokes through pod-auth if it can, **always** deletes
   the local pod-auth databases, then asks the app to leave pod mode. A failed revocation does
   not stop the wipe and ends in `signed-out-locally`. A delete that is only queued behind an
@@ -141,25 +138,25 @@ it is refused with `StorageOriginRefused('needs-approval', origin)`, which pod-a
 the request through unchanged (so `redirect` is honoured) and returns the real response.
 
 - **WebID typed.** The app is asked to enter pod mode for the WebID's own origin, which becomes the
-  window's recorded origin. After the dialog and rebuild, Continue runs `login({ webId })`;
+  window's recorded origin. After the dialog and rebuild, the window runs `login({ webId })`;
   pod-auth reads the profile first, finds the issuer there, and goes to it. A refusal before the
   authorization request costs no trip to the provider.
 - **Provider typed.** The window allows the provider only. If pod-auth then needs another origin
   (the WebID the provider reports, the Client Identifier Document host), the state is
-  `needs-approval`: the page says which address and that nothing was sent there, and **Allow**
-  calls `approveOrigin()` (native dialog, rebuild). The rebuilt window offers Continue again with
-  what was typed.
+  `needs-approval` and the app's native dialog for that address opens at once (nothing was sent
+  there). Accepting it rebuilds the window, which signs in again with what was typed. The page's own
+  **Allow** (`approveOrigin()`) appears only after an answer that changed nothing, or for a restore.
 - **The profile chooses the provider, so the person is shown it before the browser opens.** With a
   typed WebID, the provider is whatever the profile names, and a profile can be written by someone
   else. pod-auth's discovery read to that provider is refused until the person allows it with
   purpose `sign-in` (the native dialog says this is where they will be asked to sign in, that
-  their profile named it, and to allow it only if they recognise it). After the rebuild
-  `ready-to-sign-in` says "You allowed <that address> as the place you sign in", never the
-  recorded one. Then, before the system browser opens, the session holds pod-auth at the point of
-  `openUrl` (`confirmOpen`), reads the origin of the authorization address it is about to open,
-  and shows `confirm-provider`: "Your profile is at <profile origin>. It says you sign in at
-  <provider origin>." with a button "Sign in at <provider origin>". Only that click opens the
-  browser (`openBrowser()`); Cancel and Leave abort. The two origins are separate values in the
+  their profile named it, and to allow it only if they recognise it). Before the system browser opens,
+  the session holds pod-auth at the point of `openUrl` (`confirmOpen`) and reads the origin of the
+  authorization address it is about to open. When it is exactly one of the grant's `signInAt`
+  origins, the person has just accepted it in a native dialog and the browser opens. Any other origin
+  shows `confirm-provider`, naming the profile and the provider, with a button "Sign in at <provider
+  origin>"; only that click opens the browser (`openBrowser()`), and Cancel aborts. `signInAt` comes
+  from the app, never from page storage, which scripts of an ordinary window can write. The two origins are separate values in the
   state (`webId`, `provider`), and the signing-in text names only the provider, only once it is
   open. An address that is not an origin the app would allow is not opened.
 - **Purposes.** The page tells the app why it asks, from a closed set it cannot be trusted on:
@@ -185,9 +182,9 @@ the build's loopback flag), and used only when the app also reports a fresh appr
 exact origin, which the window's policy must list. It is cleared on success, decline, cancel and
 leave. The app sets that fresh approval (the origin just allowed) after an accepted add as well,
 and clears it on a later decline or too-fast answer; without a pending hint (a connected
-session's later approvals) the window just restores. The trade-off: a
-planted hint plus a planted record plus an Allow the person clicked could offer one Continue click,
-and the page shows the address (and WebID) before it.
+session's later approvals) the window just restores. A planted hint
+  cannot start a sign-in by itself: the app's approval must be for that same origin, and the browser
+  opens without a page question only at an origin a dialog of this attempt named.
 
 **Remaining limits.**
 
@@ -199,9 +196,9 @@ and the page shows the address (and WebID) before it.
   through the gate. Under the window's policy they fail untyped, and a provider whose token
   endpoint is on another origin than the issuer is not supported.
 - The first sign-in may ask about the Client Identifier Document host (it is another origin than
-  the provider). The dialog says it is ArtCraft's own identity document. The app does not know
-  that host; putting it in the policy at entry would save the dialog but needs the host as a
-  build constant in Rust, which is not done.
+  the provider). The dialog says it is ArtCraft's own identity document. The app
+  admits that host at entry, without that dialog, when `VITE_SOLID_CLIENT_ID` is also set in the
+  environment of the Rust build (`option_env!`); set it for both builds.
 - A host name outside the validators (an internationalised name, a special-use name such as
   `.local` or `.lan`, port 0) cannot be a provider or a profile address; the sign-in message says
   internationalised names are not supported yet.
@@ -215,7 +212,7 @@ refresh failed (pod-auth then tries a silent `prompt=none` authorization). The s
 pod-auth it builds an `authorizeSignIn` gate (`sign-in-gate.ts`), which pod-auth calls before its
 code provider:
 
-- It returns only for the attempt `beginSignIn()` started and is still waiting for, and only once
+- It returns only for the attempt `start()` began on the app's one-shot approval and is still waiting for, and only once
   for that attempt. The provider confirmation (`confirmOpen`, `confirm-provider`) still sits
   between it and `openUrl`.
 - Anything else throws `SignInNotInProgressError` (`code: 'sign-in-not-in-progress'`, fixed text,
@@ -234,8 +231,7 @@ which stores a pending hint and asks the app (`requestSignInAgain`, the
 `pod_mode_sign_in_again_command`): a native dialog names the recorded issuer, and on Allow the app
 rebuilds the window with the same one-shot fresh grant a connect leaves, for that issuer only. The
 mode, the recorded issuer and the storage origins do not change, so the window's policy is not
-widened. The rebuilt window takes the ordinary path: `ready-to-sign-in`, Continue, the provider
-confirmation, then the browser. The hint is what the person typed for the last sign-in that
+widened. The rebuilt window takes the ordinary path and the browser opens by itself when the provider is the origin the dialog named. The hint is what the person typed for the last sign-in that
 succeeded (`artcraft.podSession.signedIn`, a public address, re-validated on read, cleared on
 leave) when its origin is the recorded issuer, and otherwise the recorded issuer itself. A declined
 or too-fast answer and the app's `busy`, `cooling_down` and `too_many_prompts` words are each
@@ -257,8 +253,7 @@ removes it: delete `~/.local/share/applications/<binary>-handler.desktop` (Linux
 
 **A release AppImage registers the sign-in link when pod mode is entered.** An AppImage is not
 installed, so the OS has no handler for `ai.artcraft.app:` and the callback would never reach the
-app. In a release AppImage (`app.env().appimage` set, identifier not `.dev`) the "Enter Solid pod
-mode" dialog gains a paragraph saying that entering also adds a link handler for the current user,
+app. In a release AppImage (`app.env().appimage` set, identifier not `.dev`) the "Connect your Solid pod?" dialog gains a paragraph saying that entering also adds a link handler for the current user,
 and only accepting it runs `register_appimage_deep_link` (`crates/desktop/artcraft/src/lib.rs`). That
 calls the deep-link plugin's `register`, which writes `~/.local/share/applications/artcraft-handler.desktop`
 with `Exec` set to the AppImage file and runs `xdg-mime` and `update-desktop-database`. The

@@ -3,6 +3,7 @@ import {
   consumeFreshConnect,
   credentialsCleared,
   enterPodMode,
+  type FreshGrant,
   gatePodMode,
   isPodMode,
   leavePodMode,
@@ -29,13 +30,13 @@ export type AuthOptions = {
   fetch?: typeof fetch;
   /**
    * Called with the address pod-auth is about to open in the system browser; the browser opens
-   * only after it resolves. The session uses it to show the person the provider's origin and wait
-   * for their click.
+   * only after it resolves. It resolves at once for an address a native dialog of this attempt
+   * named, and otherwise after the person has seen the provider's origin and clicked.
    */
   confirmOpen?: (url: string) => Promise<void>;
   /**
    * Asked before pod-auth may open the system browser. It returns only while the sign-in the
-   * person started with `beginSignIn` is in progress, and only once for that attempt; otherwise
+   * person approved in the app's dialog is in progress, and only once for that attempt; otherwise
    * it throws `SignInNotInProgressError` and the session ends (see `getFetch`).
    */
   authorizeSignIn?: SignInGate;
@@ -98,8 +99,8 @@ export interface PodModePort {
   freshIssuer(): string | null;
   /** Asks the shell to enter pod mode for `issuer` (native dialog). */
   requestEnter(issuer: string): Promise<'requested' | 'declined' | 'too-fast'>;
-  /** The click that starts a fresh sign-in: the shell hands out the approved issuer, once. */
-  consumeFresh(): Promise<string>;
+  /** Takes the shell's grant for the dialog the person accepted; rejects when it is spent or gone. */
+  consumeFresh(): Promise<FreshGrant>;
   /** Asks the shell to rebuild the window, staying in the current mode. */
   requestReload(): Promise<void>;
   /** Asks the shell to leave pod mode (the wipe has already succeeded). */
@@ -156,20 +157,21 @@ export interface PodSessionDeps {
   pending?: PendingStore;
   /** What the person typed for the last sign-in that succeeded, for "Sign in again". */
   signedIn?: HintStore;
+  /** Told of each sign-in attempt; the promise settles once it has ended and cleaned up (tests). */
+  onSignIn?(attempt: Promise<void>): void;
 }
 
 export interface PodSession {
   getState(): PodSessionState;
   subscribe(listener: (state: PodSessionState) => void): () => void;
-  /** Settles any step left by a window rebuild, then self-test and restore. Idempotent. */
+  /**
+   * Settles any step left by a window rebuild, then self-test, then either signs in, when the
+   * person has just accepted the app's dialog for it (the app's one-shot grant), or restores the
+   * stored session. Idempotent. It resolves once a sign-in has started, not when it is finished.
+   */
   start(): Promise<PodSessionState>;
   /** Asks the app to enter pod mode for the typed issuer. The app confirms in its own dialog. */
   connect(issuerInput: string): Promise<void>;
-  /**
-   * The click that starts a sign-in, in a pod window that has a freshly approved connect. Wipes
-   * stale stores, then opens the system browser. Never called by anything but a click.
-   */
-  beginSignIn(): Promise<void>;
   /** An ordinary window that may still hold pod credentials shows only the finish flow. */
   finishing(): boolean;
   /**
@@ -181,8 +183,9 @@ export interface PodSession {
   cancel(): void;
   /**
    * From `needs-approval`: asks the app to let this window contact the address pod-auth needs
-   * (native dialog; the window reloads when it is allowed). A sign-in is then offered again; a
-   * restore simply runs again. A decline ends in `error('origin-declined')`.
+   * (native dialog; the window reloads when it is allowed, and the sign-in or the restore runs
+   * again). A sign-in calls this itself; a restore waits for the press of Allow. A decline ends in
+   * `error('origin-declined')`.
    */
   approveOrigin(): Promise<void>;
   /** From an error that left the stored session alone (a declined address): tries the restore again. */
@@ -194,8 +197,7 @@ export interface PodSession {
   canSignInAgain(): boolean;
   /**
    * The click on "Sign in again": asks the app to confirm the window's recorded issuer in its own
-   * dialog. When it is allowed the window is rebuilt and offers "Continue sign-in", which opens
-   * the browser only after the person's next clicks. Nothing about the window's mode or the
+   * dialog. When it is allowed the window is rebuilt and signs in, as after a connect. Nothing about the window's mode or the
    * addresses it may contact changes. Never called by anything but that click.
    */
   signInAgain(): Promise<void>;
@@ -240,6 +242,8 @@ export interface PodSession {
 const MARKER_KEY = 'artcraft.podSession.marker';
 /** How long a cancelled attempt waits for its logout before it disposes pod-auth and wipes. */
 const CANCEL_REVOKE_BOUND_MS = 5_000;
+/** How long the session waits before it tries again by itself to restore a sign-in it could not check. The last one repeats. */
+const RESTORE_AGAIN_MS: readonly number[] = [15_000, 60_000, 5 * 60_000, 15 * 60_000];
 const MARKER_VALUES: readonly MarkerValue[] = ['wipe', 'leave', 'leave-revocation-failed', 'done', 'done-revocation-failed'];
 
 export function createPodSession(deps: PodSessionDeps): PodSession {
@@ -260,11 +264,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    */
   /** `cancelled`: the person's `cancel()` ended it (which already cleared the hint and owes the wipe). */
   /**
-   * `authorized`: pod-auth asked to open the browser (once per attempt; it then waits for the
-   * person's click at the provider confirmation). `browserOpened`: the click released the system
-   * browser, so it was really asked to open (webview round 11, R11-3).
+   * `authorized`: pod-auth asked to open the browser (once per attempt). `browserOpened`: the
+   * system browser was released, so it was really asked to open (webview round 11, R11-3).
+   * `signInAt`: where the app's own dialogs said the browser opens, from its grant.
    */
-  type Attempt = { controller: AbortController; authorized: boolean; browserOpened: boolean; cancelled?: boolean };
+  type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; cancelled?: boolean };
   let attempt: Attempt | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
@@ -276,13 +280,34 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const gatedBackground = new Map<BackgroundReader | '', { source: typeof fetch; fetch: typeof fetch }>();
   // pod-auth's own reads: an unlisted origin is refused at once so the page can explain first.
   const authFetch: typeof fetch | undefined = originGate ? gateFetch((input, init) => globalThis.fetch(input, init), originGate, { prompt: false }) : undefined;
-  // What the displayed `ready-to-sign-in` offered: used by the click, never re-read from storage.
-  let offered: { hint: SignInHint; fresh: string } | null = null;
+  /**
+   * A read of pod-auth's failed in a way that passes (no answer, a server error, too many requests)
+   * since the last restore began. pod-auth answers a restore with a bare "no session" then, and keeps
+   * the stored sign-in: this is what tells that apart from having none.
+   */
+  let providerTrouble = false;
+  const watchedFetch = (inner: typeof fetch): typeof fetch => async (input, init) => {
+    try {
+      const response = await inner(input, init);
+      if (response.status >= 500 || response.status === 429) providerTrouble = true;
+      return response;
+    } catch (error) {
+      if (refusalOf(error) === null) providerTrouble = true;
+      throw error;
+    }
+  };
+  let restoreAgainTimer: ReturnType<typeof setTimeout> | null = null;
+  let restoreAgainTries = 0;
+  let restoring: Promise<void> | null = null;
   let signingFor: { hint: SignInHint; issuer: string } | null = null;
   let confirming: { resolve: () => void; reject: (reason: unknown) => void } | null = null;
 
-  /** Holds the system browser until the person has seen the provider's origin and clicked. */
-  const confirmOpen = (url: string): Promise<void> => {
+  /**
+   * Holds the system browser until the person has agreed to the provider's origin: already, when a
+   * native dialog of this attempt named it as where the browser opens, or by a click on the page.
+   * Only for the attempt in progress, and once: a pod-auth left over from another never gets here.
+   */
+  const confirmOpen = (owner: Attempt | null, url: string): Promise<void> => {
     let provider: string | null = null;
     try {
       provider = parseOrigin(new URL(url).origin, deps.config.allowLoopbackHttp);
@@ -290,14 +315,20 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       provider = null;
     }
     if (provider === null || signingFor === null) return Promise.reject(new Error('not an origin'));
-    const signal = abort?.signal;
+    if (owner === null || attempt !== owner || owner.browserOpened) return Promise.reject(new SignInNotInProgressError());
+    const signal = owner.controller.signal;
     const shown = provider;
     const typed = signingFor.hint;
+    if (!signal.aborted && owner.signInAt.includes(shown)) {
+      owner.browserOpened = true;
+      set({ kind: 'signing-in', issuer: signingFor.issuer, provider: shown });
+      return Promise.resolve();
+    }
     return new Promise<void>((resolve, reject) => {
-      if (signal?.aborted) return reject(signal.reason ?? new Error('aborted'));
+      if (signal.aborted) return reject(signal.reason ?? new Error('aborted'));
       const entry = { resolve, reject };
       confirming = entry;
-      signal?.addEventListener(
+      signal.addEventListener(
         'abort',
         () => {
           if (confirming === entry) confirming = null;
@@ -316,9 +347,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const buildAuth = (owner: Attempt | null): PodAuthPort => {
     let built: PodAuthPort | null = null;
     built = deps.createAuth({
-      ...(authFetch ? { fetch: authFetch } : {}),
+      ...(authFetch ? { fetch: watchedFetch(authFetch) } : {}),
       ...(owner !== null ? { signal: owner.controller.signal } : {}),
-      confirmOpen,
+      confirmOpen: (url) => confirmOpen(owner, url),
       authorizeSignIn: () => {
         if (owner !== null && attempt === owner && !owner.controller.signal.aborted && !owner.authorized) {
           owner.authorized = true;
@@ -435,12 +466,12 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /** The pod-auth login hint for what the person typed. */
   const loginHint = (hint: SignInHint) => (hint.kind === 'webid' ? { webId: hint.webId } : { issuer: hint.issuer });
 
-  async function signIn(hint: SignInHint, origin: string): Promise<void> {
+  async function signIn(hint: SignInHint, origin: string, signInAt: readonly string[]): Promise<void> {
     const blocked = gate();
     if (blocked !== null) return fail(blocked);
     const controller = new AbortController();
     abort = controller;
-    const mine: Attempt = { controller, authorized: false, browserOpened: false };
+    const mine: Attempt = { signInAt, controller, authorized: false, browserOpened: false };
     attempt = mine;
     signingFor = { hint, issuer: origin };
     set({ kind: 'signing-in', issuer: origin });
@@ -547,8 +578,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   /**
    * A failure that may be the origin gate speaking: an address that is not allowed yet is
-   * explained first (`needs-approval`; what the person typed is kept so the sign-in can be
-   * offered again after the window reloads), a final refusal is reported as such, and a
+   * `needs-approval` (for a sign-in the person is waiting for, the app's dialog opens at once and
+   * what they typed is kept for the window after the reload; a restore, which nobody asked for,
+   * waits for a press of Allow), a final refusal is reported as such, and a
    * document pod-auth could not accept is a plain failure. Anything else is classified as before.
    */
   function settleFailure(error: unknown, phase: 'sign-in' | 'restore', hint?: SignInHint): void {
@@ -556,7 +588,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     if (refusal?.reason === 'needs-approval') {
       const purpose = purposeOf(refusal.origin, phase, hint);
       if (phase === 'sign-in' && hint) pending.set({ hint, origin: refusal.origin, purpose });
-      return set({ kind: 'needs-approval', origin: refusal.origin, phase, purpose, ...(hint?.kind === 'webid' ? { webId: hint.webId } : {}) });
+      set({ kind: 'needs-approval', origin: refusal.origin, phase, purpose, ...(hint?.kind === 'webid' ? { webId: hint.webId } : {}) });
+      if (phase === 'sign-in') void session.approveOrigin();
+      return;
     }
     if (phase === 'sign-in') pending.set(null);
     if (refusal) return fail(refusal.reason === 'limit' ? 'origin-limit' : refusal.reason === 'declined' ? 'origin-declined' : phase === 'restore' ? 'restore-failed' : 'sign-in-failed');
@@ -583,25 +617,81 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     return 'profile';
   }
 
-  async function restore(): Promise<void> {
+  function restore(): Promise<void> {
+    restoring ??= restoreOnce().finally(() => {
+      restoring = null;
+    });
+    return restoring;
+  }
+
+  async function restoreOnce(): Promise<void> {
+    stopRestoringAgain();
     const blocked = gate();
     if (blocked !== null) return fail(blocked);
+    const before = state;
+    let created: PodAuthPort | null = null;
+    // A leave, or a press of "Sign in again", took over while the provider was answering.
+    const superseded = () => state !== before || auth !== created;
+    let ended = false;
+    providerTrouble = false;
     try {
-      const created = buildAuth(null);
+      created = buildAuth(null);
       auth = created;
+      created.on?.('expired', () => {
+        ended = true;
+      });
       const identity = await created.restore();
-      if (identity?.webId) set(connectedAs(identity.webId, identity));
-      else {
-        releaseAuth();
-        // Nothing to restore: a new state object, so a view that offers "Sign in again" re-renders.
-        set({ kind: 'disconnected' });
+      if (superseded()) return dropAuth(created);
+      if (identity?.webId) {
+        restoreAgainTries = 0;
+        return set(connectedAs(identity.webId, identity));
       }
+      releaseAuth();
+      if (identity === null && providerTrouble && !ended) return restoreAgainLater();
+      // Nothing to restore: a new state object, so a view that offers "Sign in again" re-renders.
+      set({ kind: 'disconnected' });
     } catch (error) {
+      if (created && superseded()) return dropAuth(created);
       // A refusal is never a reason to drop the stored session: nothing is wiped, so approving
       // the address (or declining) leaves the sign-in data as it was.
       releaseAuth();
+      if (providerTrouble && refusalOf(error) === null && !isInvalidInjectedResponse(error)) return restoreAgainLater();
       settleFailure(error, 'restore');
     }
+  }
+
+  function dropAuth(created: PodAuthPort): void {
+    // A leave is signing out with this very pod-auth and releases it itself: disposed now, the
+    // provider would never be told.
+    if (auth === created && leaving === null) releaseAuth();
+  }
+
+  /** The stored sign-in could not be checked because the provider or the network failed: says so, and tries again by itself. */
+  function restoreAgainLater(): void {
+    fail('restore-failed');
+    scheduleRestore();
+  }
+
+  function scheduleRestore(): void {
+    stopRestoringAgain();
+    const wait = RESTORE_AGAIN_MS[Math.min(restoreAgainTries, RESTORE_AGAIN_MS.length - 1)] ?? 0;
+    restoreAgainTries++;
+    restoreAgainTimer = setTimeout(restoreAgain, wait);
+    globalThis.addEventListener?.('online', restoreAgain);
+  }
+
+  function restoreAgain(): void {
+    stopRestoringAgain();
+    // An attempt that has not answered yet: asked again later rather than given up.
+    if (restoring) return scheduleRestore();
+    // Also from what a "Sign in again" that did not happen left behind: the stored sign-in is still there.
+    if (state.kind === 'error' && SIGN_IN_AGAIN_FROM.has(state.error) && podMode.isPodMode()) void restore();
+  }
+
+  function stopRestoringAgain(): void {
+    if (restoreAgainTimer) clearTimeout(restoreAgainTimer);
+    restoreAgainTimer = null;
+    globalThis.removeEventListener?.('online', restoreAgain);
   }
 
   /**
@@ -652,6 +742,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   }
 
   async function runLeave(): Promise<void> {
+    stopRestoringAgain();
+    restoreAgainTries = 0;
     pending.set(null);
     signedIn.set(null);
     abort?.abort();
@@ -729,29 +821,28 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           set({ kind: 'signed-out-locally' });
         }
         if (!inPod) return state;
-        // A connect the person approved in the dialog in this process waits for a click. Nothing
-        // starts a sign-in on its own, and a record merely loaded from disk only restores.
-        // The pending hint is what makes an approval a sign-in rather than a restore: a window
-        // rebuilt after an approval for a connected session has none and just restores.
+        // Accepting the app's dialog is what lets a sign-in start here, so it takes three things:
+        // the app's word that a dialog was accepted in this process (never a record loaded from
+        // disk), the page's own hint for exactly the address that dialog named, and the grant
+        // itself, which the app gives out once. Any one missing (a restart, a stray reload, an
+        // approval for something else) and the window only restores its session.
         const fresh = podMode.freshIssuer();
         const waiting = pending.get();
         const recorded = podMode.recordedIssuer();
-        // What the approval was for: the address the person was asked about, which is the entered
-        // issuer, or the address they then allowed. It must be one the window's policy lists.
+        // The entered issuer, or the address the person then allowed. It must be one the window's
+        // policy lists.
         const target = waiting === null ? null : (waiting.origin ?? originOfHint(waiting.hint, deps.config.allowLoopbackHttp));
         const listed = fresh !== null && (fresh === recorded || (podMode.admission?.known().includes(fresh) ?? false));
-        if (fresh !== null && recorded !== null && target === fresh && listed && waiting !== null && gate() === null) {
-          offered = { hint: waiting.hint, fresh };
-          set({
-            kind: 'ready-to-sign-in',
-            issuer: recorded,
-            ...(waiting.hint.kind === 'webid' ? { webId: waiting.hint.webId } : {}),
-            ...(waiting.origin ? { approved: waiting.origin } : {}),
-            ...(waiting.origin && waiting.purpose ? { purpose: waiting.purpose } : {}),
-          });
-          return state;
-        }
+        // Spent now, whatever happens next: a reload during the sign-in must not find it.
         if (waiting !== null) pending.set(null);
+        if (fresh !== null && recorded !== null && target === fresh && listed && waiting !== null && gate() === null) {
+          const grant = await podMode.consumeFresh().catch(() => null);
+          if (grant?.origin === fresh) {
+            const done = signIn(waiting.hint, recorded, grant.signInAt);
+            deps.onSignIn?.(done);
+            return state;
+          }
+        }
         if (state.kind !== 'error') await restore();
         return state;
       })().finally(() => {
@@ -787,43 +878,33 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           pending.set(null);
           fail('approval-too-fast');
         }
-        // 'requested': the app rebuilds this window; the person clicks Continue in the new one.
+        // 'requested': the app rebuilds this window, and the new one signs in.
       } catch (error) {
         pending.set(null);
         // The app turns the request away without a dialog for an address the person declined
         // earlier in this run, and once its dialogs for this run are used up: neither is a
         // failure a retry fixes, so neither says "try again".
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+        if (word === 'busy' || word === 'cooling_down') return fail('approval-wait');
         if (word === 'refused_origin') return fail('connect-declined-earlier');
         if (word === 'too_many_prompts') return fail('connect-limit');
         fail('request-failed');
       }
     },
 
-    async beginSignIn() {
-      if (state.kind !== 'ready-to-sign-in' || offered === null) return;
-      // What the click was offered for: the hint and address the page showed, not a re-read.
-      const { hint, fresh } = offered;
-      const issuer = state.issuer;
-      let approved: string;
-      try {
-        approved = await podMode.consumeFresh();
-      } catch {
-        return fail('request-failed');
-      }
-      if (approved !== fresh) return fail('request-failed');
-      offered = null;
-      await signIn(hint, issuer);
-    },
-
     async approveOrigin() {
       if (state.kind !== 'needs-approval' || !podMode.admission) return;
-      const waiting = state;
+      if (state.wait === 'asking') return;
+      const { wait: _answered, ...waiting } = state;
       const { origin, phase, purpose } = waiting;
+      set({ ...waiting, wait: 'asking' });
       let answer: Awaited<ReturnType<OriginAdmission['request']>>;
+      // A disconnect pressed meanwhile owns the state (and has forgotten the hint).
+      const superseded = () => session.getState().kind !== 'needs-approval';
       try {
         answer = await podMode.admission.request(origin, purpose);
       } catch (error) {
+        if (superseded()) return;
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
         // The app is showing another dialog or still waiting after a refusal: nothing changed, so
         // the person can press Allow again in a moment and what they typed is kept.
@@ -833,6 +914,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         if (word === 'too_many_prompts' || word === 'too_many_origins') return fail('origin-limit');
         return fail('request-failed');
       }
+      if (superseded()) return;
       if (answer === 'declined') {
         pending.set(null);
         return fail('origin-declined');
@@ -851,6 +933,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     async retry() {
       if (state.kind !== 'error' || !podMode.isPodMode()) return;
       if (state.error !== 'origin-declined' && state.error !== 'restore-failed') return;
+      // The session is trying again by itself at this moment: the press waits for that answer.
+      if (restoring) return restoring;
       set({ kind: 'disconnected' });
       await restore();
     },
@@ -871,6 +955,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       const remembered = signedIn.get();
       const hint: SignInHint =
         remembered !== null && originOfHint(remembered, deps.config.allowLoopbackHttp) === recorded ? remembered : { kind: 'issuer', issuer: recorded };
+      // A stored sign-in that only could not be checked is still there when this one does not happen.
+      const stillStored = state.kind === 'error' && restoreAgainTries > 0;
       pending.set({ hint });
       set({ kind: 'connecting', issuer: recorded });
       let answer: Awaited<ReturnType<typeof request>>;
@@ -878,19 +964,24 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         answer = await request();
       } catch (error) {
         pending.set(null);
+        // A disconnect, or an automatic attempt, has taken over since.
+        if (state.kind !== 'connecting') return;
+        if (stillStored) scheduleRestore();
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
         if (word === 'busy' || word === 'cooling_down') return fail('sign-in-again-wait');
         if (word === 'too_many_prompts') return fail('sign-in-again-limit');
         return fail('request-failed');
       }
+      if (answer !== 'requested') pending.set(null);
+      if (state.kind !== 'connecting') return;
       if (answer === 'declined') {
-        pending.set(null);
+        if (stillStored) return restoreAgainLater();
         set({ kind: 'disconnected', outcome: 'declined' });
       } else if (answer === 'too-fast') {
-        pending.set(null);
+        if (stillStored) scheduleRestore();
         fail('approval-too-fast');
       }
-      // 'requested': the app rebuilds this window, which offers "Continue sign-in" from the hint.
+      // 'requested': the app rebuilds this window, which signs in from the hint.
     },
 
     finishing: () => podMode.finishing(),
@@ -919,9 +1010,6 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         pending.set(null);
         set({ kind: 'disconnected', outcome: 'cancelled', ...(browserOpened ? { browserOpened: true as const } : {}) });
         abort?.abort();
-      } else if (state.kind === 'ready-to-sign-in') {
-        pending.set(null);
-        set({ kind: 'disconnected' });
       }
     },
 

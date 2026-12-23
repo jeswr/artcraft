@@ -147,7 +147,7 @@ describe("importing from the real pod library, with the real journal adapter", (
     const { relay } = await relayFor(hosted, journal);
     const seen: unknown[] = [];
     const result = await relay.import(byName("Fox"), { confirm: (preview) => (seen.push(preview), true) });
-    expect(result).toEqual({ ok: true, value: { mediaToken: "m_up1", url: "https://cdn.example/m_up1.png" } });
+    expect(result).toEqual({ ok: true, value: { mediaToken: "m_up1", url: "https://cdn.example/m_up1.png", kind: 'image' } });
     expect(seen).toEqual([{ kind: "image", size: png(1).byteLength, contentType: "image/png", name: "Fox" }]);
     const sent = hosted.uploads[0]!;
     expect(new Uint8Array(await sent.blob.arrayBuffer())).toEqual(png(1));
@@ -318,7 +318,7 @@ describe("an item the mirror already copied from the hosted library", () => {
     const { relay } = await relayFor(hosted, journal);
     expect(await relay.imported(byName("Fox"))).toBe(true);
     const confirm = vi.fn(() => true);
-    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png" } });
+    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png", kind: 'image' } });
     expect(confirm).not.toHaveBeenCalled();
     expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
   });
@@ -342,7 +342,7 @@ describe("an item the mirror already copied from the hosted library", () => {
     const { relay } = await relayFor(hosted, journal);
     expect(await relay.imported(byName("Fox"))).toBe(true);
     const confirm = vi.fn(() => true);
-    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png" } });
+    expect(await relay.import(byName("Fox"), { confirm })).toEqual({ ok: true, value: { mediaToken: "m_orig", url: "https://cdn.example/m_orig.png", kind: 'image' } });
     expect(confirm).not.toHaveBeenCalled();
     expect(hosted.upload.UploadImage).not.toHaveBeenCalled();
   });

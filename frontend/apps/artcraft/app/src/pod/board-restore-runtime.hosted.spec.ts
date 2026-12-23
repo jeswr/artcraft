@@ -50,7 +50,7 @@ describe("Boards on my pod: pictures this computer copied (R10-2)", () => {
     const session = { getBackgroundFetch: () => podFetch, getFetch: vi.fn() } as unknown as PodSession;
     const runtime = await openBoardRestore({
       session, webId: WEB_ID, ownerId: "user_a", username: USERNAME, stateOf: () => undefined,
-      boards: { get: () => undefined }, insert: (parts) => { inserted.push(parts); return true; }, placeholderSrc: "data:image/svg+xml,x",
+      boards: { get: () => undefined }, insert: (parts) => { inserted.push(parts); return true; }, local: () => undefined, replace: () => false, placeholderSrc: "data:image/svg+xml,x",
     });
     const listed = await runtime.list();
     if (!listed.ok) throw new Error(listed.reason);

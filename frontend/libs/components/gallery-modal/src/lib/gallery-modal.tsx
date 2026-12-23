@@ -100,6 +100,8 @@ import {
   usePodGallerySignedOut,
   type GallerySource,
 } from "@storyteller/pod-gallery";
+import { usePodRelayAccess } from "@storyteller/pod-relay";
+import { kindsForPicker } from "./pod/podHosted";
 import { PodPanelBoundary } from "./pod/PodPanelBoundary";
 import { PodPanelFrame, PodSignedOut, PodSkeleton, PodStorageUnknown } from "./pod/PodPanelFrame";
 
@@ -277,6 +279,8 @@ interface GroupedItems {
 type ModalMode = "select" | "view";
 
 interface GalleryModalProps {
+  /** Shown where the library's source is chosen, while there is no pod to choose. */
+  sourceAction?: React.ReactNode;
   onClose?: () => void;
   mode: ModalMode;
   selectedItemIds?: string[];
@@ -608,6 +612,7 @@ export const GalleryModal = React.memo(
     onRecreateClicked,
     hideFilter,
     onDeleteMedia,
+    sourceAction,
     subscribeToMediaEvents,
   }: GalleryModalProps) => {
     const [loading, setLoading] = useState(false);
@@ -629,14 +634,20 @@ export const GalleryModal = React.memo(
     const [usernameError, setUsernameError] = useState(false);
     const [usernameRetryCount, setUsernameRetryCount] = useState(0);
     const [activeFilter, setActiveFilter] = useState(forceFilter || "all");
-    // "My pod" is a second source for the view-mode gallery, offered only while a
-    // pod is connected. Its code is a lazy chunk, loaded when it is first shown, and
+    // "My pod" is a second source of the gallery, offered only while a pod is connected. A picker offers
+    // it when it can use what is there: an upload is possible and the pod can hold the kind asked for.
+    // Signing in reloads the app, so a picker leaves that to the gallery itself. Its code is a lazy chunk, loaded when it is first shown, and
     // it is unmounted (releasing every picture it holds) when the gallery closes.
     const podAccess = usePodGalleryAccess();
     // A session that ended keeps "My pod", which then says so and offers to sign in again, rather
     // than the gallery quietly switching to the ArtCraft library.
     const podSignedOut = usePodGallerySignedOut();
-    const podOffered = podAccess !== null || podSignedOut !== null;
+    const podRelay = usePodRelayAccess();
+    const podKinds = useMemo(() => kindsForPicker(forceFilter), [forceFilter]);
+    const podOffered =
+      mode === "view"
+        ? podAccess !== null || podSignedOut !== null
+        : podAccess !== null && !podAccess.storageUnknown && podRelay !== null && podKinds.length > 0;
     const [source, setSource] = useState<GallerySource>("hosted");
     useEffect(() => {
       // A disconnected pod takes the choice with it: reconnecting starts on the ArtCraft library.
@@ -645,7 +656,7 @@ export const GalleryModal = React.memo(
     // Not tied to the gallery being visible: while the modal fades out the pod view stays, so the
     // ArtCraft library never flashes through. The modal unmounts it (releasing every picture)
     // once it has closed.
-    const showPod = mode === "view" && podOffered && source === "pod";
+    const showPod = podOffered && source === "pod";
     // Focus returns to the source switch when the person changed source with it.
     const [switchFocus, setSwitchFocus] = useState(false);
     const chooseSource = useCallback((next: GallerySource) => {
@@ -1646,7 +1657,7 @@ export const GalleryModal = React.memo(
       selectedItemIds.forEach((id: any) => onSelectItem?.(id));
     }, [selectedItemIds, onSelectItem]);
 
-    const handleUseSelected = useCallback(() => {
+    const hostedSelection = useCallback((): GalleryItem[] => {
       // Selected items can live in the root library (groupedItems) or inside
       // the active folder (folderGroupedItems). Search both, deduping by id,
       // so picks made while browsing a folder still resolve to real items.
@@ -1657,11 +1668,14 @@ export const GalleryModal = React.memo(
       ]) {
         itemsById.set(item.id, item);
       }
-      const selectedItems = selectedItemIds
+      return selectedItemIds
         .map((id: string) => itemsById.get(id))
         .filter((item): item is GalleryItem => item !== undefined);
-      onUseSelected?.(selectedItems);
-    }, [groupedItems, folderGroupedItems, selectedItemIds, onUseSelected]);
+    }, [groupedItems, folderGroupedItems, selectedItemIds]);
+
+    const handleUseSelected = useCallback(() => {
+      onUseSelected?.(hostedSelection());
+    }, [hostedSelection, onUseSelected]);
 
     const handleItemDeleted = useCallback((id: string) => {
       // Drop from local state (functional setter — must stay pure).
@@ -1680,6 +1694,26 @@ export const GalleryModal = React.memo(
         });
       }
     }, []);
+
+    // "My pod" sends an uploaded item where the ArtCraft library's lightbox sends one, then gets out of the way.
+    const podHandlers = useMemo(
+      () => ({
+        onEditClicked,
+        onTurnIntoVideoClicked,
+        onRemoveBackgroundClicked,
+        onMake3DObjectClicked,
+        onMake3DWorldClicked,
+        ...(onAddToSceneClicked
+          ? {
+              onAddToSceneClicked: async (url: string, mediaId?: string) => {
+                await onAddToSceneClicked(url, mediaId);
+                handleCloseGallery();
+              },
+            }
+          : {}),
+      }),
+      [onEditClicked, onTurnIntoVideoClicked, onRemoveBackgroundClicked, onMake3DObjectClicked, onMake3DWorldClicked, onAddToSceneClicked, handleCloseGallery],
+    );
 
     const clearBulkSelection = useCallback(() => {
       setBulkSelectedIds(new Set());
@@ -2679,9 +2713,25 @@ export const GalleryModal = React.memo(
           ) : showPod && podAccess ? (
             (() => {
               const closePod = () => {
+                if (mode !== "view") return onClose?.();
                 clearBulkSelection();
                 galleryModalVisibleViewMode.value = false;
               };
+              const picker =
+                mode === "select"
+                  ? {
+                      kinds: podKinds,
+                      maxSelections,
+                      hosted: hostedSelection(),
+                      clearHosted: handleDeselectAll,
+                      disabledIds: disabledItemIds,
+                      busy: useSelectedLoading === true,
+                      onUse: (items: GalleryItem[]) => {
+                        onUseSelected?.(items);
+                      },
+                      onImported: noteImportedFromPod,
+                    }
+                  : undefined;
               const podSwitch = <PodSourceSwitch source={source} onChange={chooseSource} focusOnMount={switchFocus} />;
               const frame = (body: React.ReactNode) => (
                 <PodPanelFrame sourceSwitch={podSwitch} onClose={closePod}>
@@ -2703,6 +2753,8 @@ export const GalleryModal = React.memo(
                       gridColumns={gridColumns}
                       imageFit={imageFit}
                       onImported={noteImportedFromPod}
+                      handlers={podHandlers}
+                      picker={picker}
                     />
                   </Suspense>
                 </PodPanelBoundary>
@@ -2713,7 +2765,7 @@ export const GalleryModal = React.memo(
             <div className="border-b border-ui-panel-border p-4 py-3 bg-ui-panel">
               <div className="flex flex-wrap justify-between items-center gap-y-2">
                 <div className="flex items-center gap-3 flex-wrap gap-y-1">
-                  {mode === "view" && (
+                  {podOffered && (
                     <PodSourceSwitch source={source} onChange={chooseSource} focusOnMount={switchFocus} />
                   )}
                   {(mode === "view" || mode === "select") && (
@@ -2735,6 +2787,7 @@ export const GalleryModal = React.memo(
                       ))}
                     </div>
                   )}
+                  {mode === "view" && !podOffered && sourceAction}
                   {mode === "view" &&
                     galleryTab === "folders" &&
                     !activeFolder && (

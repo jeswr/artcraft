@@ -9,6 +9,7 @@ import { useMoodboardKeybinds } from "./interactions/useMoodboardKeybinds";
 import { useMoodboardImageEntry } from "./useMoodboardImageEntry";
 import { RecenterIndicator } from "./overlays/RecenterIndicator";
 import type { MoodboardAdapter } from "../adapter";
+import { PodSelectionBar } from "./overlays/PodSelectionBar";
 // import { EmptyMoodboardCTA } from "./EmptyMoodboardCTA";
 
 interface Props {
@@ -38,6 +39,7 @@ export const Moodboard = ({ adapter }: Props) => {
       <MoodboardStage containerRef={containerRef} stageRef={stageRef} />
       <TextEditOverlay containerRef={containerRef} />
       <RecenterIndicator />
+      <PodSelectionBar />
       {/* {isEmpty && (
         <EmptyMoodboardCTA
           onUploadClick={triggerUpload}

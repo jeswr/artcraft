@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BytesError } from './bytes.js';
 import { createMemoryMirrorJournal, type MirrorJournal } from './journal.js';
-import { DEFAULT_MAX_BYTES, type OpenStore, PodMirror, type PodMirrorOptions, backoffDelay } from './mirror.js';
+import { DEFAULT_MAX_BYTES } from './limits.js';
+import { type OpenStore, PodMirror, type PodMirrorOptions, backoffDelay } from './mirror.js';
 import {
   ACCOUNT,
   JOURNAL_ACCOUNT,
@@ -21,7 +22,6 @@ import {
   mp4,
   openFake,
   png,
-  wav,
 } from './testing.js';
 import type { HostedMediaFile } from './types.js';
 
@@ -161,27 +161,6 @@ describe('copying one item', () => {
 });
 
 describe('what is not copied', () => {
-  it('skips audio without downloading it, and says why', async () => {
-    const file = hostedFile(1, { media_type: 'audio', media_class: 'audio' });
-    const t = setup([file]);
-    await t.mirror.start();
-    await t.mirror.enqueue(file.token);
-    await settle(t.mirror);
-    expect(t.mirror.stateOf(file.token)).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
-    expect(t.bytes.urls).toEqual([]);
-    expect(t.store.puts).toEqual([]);
-  });
-
-  it('skips audio bytes hidden behind an image record', async () => {
-    const file = hostedFile(1);
-    const t = setup([file]);
-    t.bytes.bodies.set(file.media_links.cdn_url, wav());
-    await t.mirror.start();
-    await t.mirror.enqueue(file.token);
-    await settle(t.mirror);
-    expect(t.mirror.stateOf(file.token)).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
-  });
-
   it('skips scenes, intermediates and unsniffable bytes', async () => {
     const files = [hostedFile(1, { media_type: 'scene_json' }), hostedFile(2), hostedFile(3)];
     const t = setup(files, { isIntermediate: (f) => f.token === token(2) });
@@ -414,6 +393,160 @@ describe('failures at each point', () => {
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     await settle(t.mirror);
     expect(t.mirror.summary().counts).toMatchObject({ saved: 3, failed: 0 });
+  });
+
+  it('while the pod is down it says so and tries one item at a time, instead of downloading every waiting item again and again', async () => {
+    // Used to back off item by item: 40 waiting items were downloaded about 440 times in an hour.
+    const files = Array.from({ length: 40 }, (_, i) => hostedFile(i + 1));
+    const t = setup(files, { thumbnailDelaysMs: [] });
+    for (let i = 0; i < 5000; i++) t.store.putFailures.push(i % 2 ? { kind: 'offline', reason: 'storage' } : { kind: 'failed', reason: 'storage' });
+    await t.mirror.start();
+    for (const f of files) await t.mirror.enqueue(f.token);
+    await settle(t.mirror);
+    expect(t.mirror.summary().paused).toBe('store-unavailable');
+    for (let i = 0; i < 60; i++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(t.mirror);
+    }
+    const tried = t.store.puts.length;
+    expect(tried).toBeLessThan(25);
+    expect(t.mirror.summary()).toMatchObject({ paused: 'store-unavailable', counts: { failed: 0, pending: 40 } });
+    // The pod is back: the next try finds out, and everything follows at once.
+    t.store.putFailures.length = 0;
+    for (let i = 0; i < 25; i++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(t.mirror);
+    }
+    expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 40, pending: 0 } });
+  });
+
+  describe('the pause for a pod that is down ends', () => {
+    const down = async (hours: number, count = 3, probe: 'ok' | 'unknown' = 'unknown', overrides: Parameters<typeof setup>[1] = {}) => {
+      const files = Array.from({ length: count }, (_, i) => hostedFile(i + 1));
+      const t = setup([...files, hostedFile(9)], { thumbnailDelaysMs: [], ...overrides });
+      t.store.libraryProbe = probe;
+      for (let i = 0; i < 5000; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+      await t.mirror.start();
+      for (const f of files) await t.mirror.enqueue(f.token);
+      for (let i = 0; i < hours * 12; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await settle(t.mirror);
+      }
+      return t;
+    };
+    const wait = async (t: ReturnType<typeof setup>, minutes: number) => {
+      for (let i = 0; i < minutes; i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle(t.mirror);
+      }
+    };
+
+    it('soon after the pod is back, however long it was away, with hardly anything downloaded meanwhile', async () => {
+      const t = await down(12);
+      expect(t.mirror.summary()).toMatchObject({ paused: 'store-unavailable', waitsForPod: true });
+      // One item a quarter of an hour at most; it used to be every item.
+      expect(t.store.puts.length).toBeLessThan(55);
+      t.store.putFailures.length = 0;
+      t.store.libraryProbe = 'ok';
+      await wait(t, 20);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('for every item, also when the waits between tries are shorter than the longest one', async () => {
+      const t = await down(24, 3, 'unknown', { random: () => 0 });
+      t.store.putFailures.length = 0;
+      t.store.libraryProbe = 'ok';
+      await wait(t, 40);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('also when the pod takes files but one of its folders never lists', async () => {
+      const t = await down(2);
+      t.store.putFailures.length = 0;
+      await wait(t, 40);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('but not by the answer to a question asked before a late failure', async () => {
+      const t = setup(Array.from({ length: 12 }, (_, i) => hostedFile(i + 1)), { thumbnailDelaysMs: [], concurrency: 4 });
+      for (let i = 0; i < 500; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+      let answer: (value: 'ok') => void = () => undefined;
+      t.store.probeLibrary = () => new Promise((resolve) => (answer = resolve));
+      let late: () => void = () => undefined;
+      const put = t.store.put.bind(t.store);
+      let calls = 0;
+      t.store.put = async (input) => {
+        if (++calls === 4) await new Promise<void>((resolve) => (late = resolve));
+        return put(input);
+      };
+      await t.mirror.start();
+      for (let n = 1; n <= 12; n++) await t.mirror.enqueue(token(n));
+      await vi.advanceTimersByTimeAsync(6_000);
+      late();
+      await vi.advanceTimersByTimeAsync(0);
+      answer('ok');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(t.mirror.summary().paused).toBe('store-unavailable');
+      expect(calls).toBe(4);
+    });
+
+    it('when the items it failed on are deleted and nothing is left to try', async () => {
+      const t = await down(1);
+      for (const n of [1, 2, 3]) t.events.emit({ type: 'deleted', token: token(n) });
+      await settle(t.mirror);
+      t.store.libraryProbe = 'ok';
+      await wait(t, 20);
+      expect(t.mirror.summary().paused).toBeNull();
+    });
+
+    it('when only some items are refused: the rest are saved and the pod is not called down for ever', async () => {
+      const t = await down(12, 3, 'ok');
+      const tried = t.store.puts.length;
+      expect(tried).toBeLessThan(80);
+      expect(t.mirror.summary().paused).toBeNull();
+      t.store.putFailures.length = 0;
+      await t.mirror.enqueue(token(9));
+      await settle(t.mirror);
+      expect(t.mirror.stateOf(token(9))?.kind).toBe('saved');
+    });
+  });
+
+  it('one item the pod keeps refusing does not hold the others back', async () => {
+    const t = setup([hostedFile(1), hostedFile(2), hostedFile(3)]);
+    t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+    await t.mirror.start();
+    for (const n of [1, 2, 3]) await t.mirror.enqueue(token(n));
+    await settle(t.mirror);
+    expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 2, pending: 1 } });
+  });
+
+  it('an item worn out by a long run of server errors is copied after a restart, or once another item gets through, not a day later', async () => {
+    // Used to sleep 24 hours after 12 server errors, whatever the pod did meanwhile.
+    for (const restart of [true, false]) {
+      const files = [hostedFile(1), hostedFile(2)];
+      const t = setup(files);
+      for (let i = 0; i < 1000; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
+      await t.mirror.start();
+      await t.mirror.enqueue(token(1));
+      for (let i = 0; i < 180; i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle(t.mirror);
+      }
+      expect(t.mirror.stateOf(token(1))).toMatchObject({ kind: 'pending', attempts: 13 });
+      t.store.putFailures.length = 0;
+      if (restart) {
+        await t.mirror.stop();
+        const again = setup(files, {}, t.journal);
+        await again.mirror.start();
+        await settle(again.mirror);
+        expect(again.mirror.stateOf(token(1))?.kind).toBe('saved');
+      } else {
+        await t.mirror.enqueue(token(2));
+        await settle(t.mirror);
+        await settle(t.mirror);
+        expect(t.mirror.stateOf(token(1))?.kind).toBe('saved');
+      }
+    }
   });
 
   it('waits at most about fifteen minutes between attempts, however long the outage', async () => {
@@ -990,12 +1123,12 @@ describe('reconcile', () => {
   });
 
   it('journals what it skips so the gallery can say why', async () => {
-    const files = [hostedFile(1), hostedFile(2, { media_type: 'mp3', media_class: 'audio' })];
+    const files = [hostedFile(1), hostedFile(2, { media_type: 'scene_json', media_class: 'project' })];
     const t = setup(files);
     await empty(t);
     await t.mirror.start();
     await settle(t.mirror);
-    expect(t.mirror.stateOf(token(2))).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
+    expect(t.mirror.stateOf(token(2))).toEqual({ kind: 'skipped', reason: 'scene' });
   });
 
   it('is not run when stopped', async () => {
@@ -1052,6 +1185,44 @@ describe('delete pairing', () => {
     expect(await t.journal.get(JOURNAL_ACCOUNT, token(1))).toBeUndefined();
   });
 
+  it('leaves a file that was on the pod before the copy, because it may be the person\'s own original', async () => {
+    // Used to delete it: an item another computer imported from the pod looks like any other item here.
+    const t = setup([hostedFile(1)]);
+    t.store.existed = true;
+    await t.mirror.start();
+    await saved(t);
+    t.events.emit({ type: 'deleted', token: token(1) });
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual([]);
+    expect(t.mirror.stateOf(token(1))).toBeUndefined();
+  });
+
+  it('does not finish a removal an older build queued for a file it did not write', async () => {
+    const journal = createMemoryMirrorJournal();
+    await journal.ensureBaseline(JOURNAL_ACCOUNT, { kind: 'empty' });
+    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX' });
+    const t = setup([], {}, journal);
+    await t.mirror.start();
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual([]);
+    expect(await journal.get(JOURNAL_ACCOUNT, token(1))).toBeUndefined();
+  });
+
+  it('deletes a copy two items share with the last of them, when the first of them wrote it', async () => {
+    const t = setup([hostedFile(1), hostedFile(2)]);
+    t.store.fixedUrl = 'https://pod.example/alice/creative-assets/2026/06/shared';
+    await t.mirror.start();
+    await saved(t, 1);
+    t.store.existed = true;
+    await saved(t, 2);
+    t.events.emit({ type: 'deleted', token: token(1) });
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual([]);
+    t.events.emit({ type: 'deleted', token: token(2) });
+    await settle(t.mirror);
+    expect(t.store.removed).toEqual(['https://pod.example/alice/creative-assets/2026/06/shared']);
+  });
+
   it('keeps a failed half visible, retries it, and finishes', async () => {
     const t = setup([hostedFile(1)]);
     await t.mirror.start();
@@ -1073,7 +1244,7 @@ describe('delete pairing', () => {
   it('resumes a removal that a crash interrupted', async () => {
     const journal = createMemoryMirrorJournal();
     await journal.ensureBaseline(JOURNAL_ACCOUNT, { kind: 'empty' });
-    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX' });
+    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'removing', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: 'https://pod.example/alice/creative-assets/2026/06/descX', createdCopyAt: 'https://pod.example/alice/creative-assets/2026/06/descX' });
     const t = setup([], {}, journal);
     await t.mirror.start();
     await settle(t.mirror);
@@ -1226,7 +1397,7 @@ describe('one pod copy for several hosted items', () => {
     const journal = createMemoryMirrorJournal();
     const url = 'https://pod.example/alice/creative-assets/2026/06/shared';
     await journal.ensureBaseline(JOURNAL_ACCOUNT, { kind: 'empty' });
-    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'saved', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: url });
+    await journal.create({ ...JOURNAL_ACCOUNT, token: token(1), state: 'saved', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: url, createdCopyAt: url });
     await journal.create({ ...JOURNAL_ACCOUNT, token: token(2), state: 'remove-failed', attempts: 3, createdAt: 1, updatedAt: 1, descriptionUrl: url });
     const t = setup([], {}, journal);
     await t.mirror.start();

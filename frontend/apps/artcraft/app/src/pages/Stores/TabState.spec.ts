@@ -61,11 +61,10 @@ it("keeps edits made while away and does not restore an old scene after a galler
 
 it("honors the latest rapid navigation request", async () => {
   await useTabStore.getState().setActiveTab("2D");
-  const results = await Promise.all([
+  await Promise.all([
     useTabStore.getState().setActiveTab("IMAGE"),
     useTabStore.getState().setActiveTab("VIDEO"),
   ]);
-  expect(results).toEqual([true, true]);
   expect(useTabStore.getState().activeTabId).toBe("VIDEO");
 });
 

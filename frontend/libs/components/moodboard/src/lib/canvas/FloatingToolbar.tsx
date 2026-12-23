@@ -4,6 +4,7 @@ import {
   ToolbarIconButton,
   ToolbarDivider,
 } from "../ui/Toolbar";
+import { TOP_BAR_STYLE } from "../topBar";
 
 interface FloatingToolbarProps {
   children: ReactNode;
@@ -16,7 +17,10 @@ export const FloatingToolbar = ({
   children,
   className,
 }: FloatingToolbarProps) => (
-  <div className="pointer-events-none flex w-full justify-center pt-3">
+  <div
+    className="pointer-events-none flex w-full justify-center"
+    style={TOP_BAR_STYLE}
+  >
     <ToolbarShell className={className}>{children}</ToolbarShell>
   </div>
 );

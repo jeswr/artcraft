@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodSessionConfig } from './config.js';
-import { createPodSession, localStorageMarker, type PodSessionDeps } from './pod-session.js';
+import { type AuthOptions, createPodSession, localStorageMarker, type PodSessionDeps } from './pod-session.js';
 import { StorageOriginRefused } from './storage-origins.js';
 import { STORAGE_UNKNOWN_TEXT } from './messages.js';
 import type { PodSessionState } from './state.js';
 import type { PendingSignIn, SignInHint } from './pending.js';
-import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryPending } from './testing.js';
+import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryPending, trackSignIn } from './testing.js';
 import type { WipeOutcome } from './wipe.js';
 
 const ISSUER = 'https://login.example';
@@ -25,6 +25,8 @@ function setup(options: {
   shell?: 'ok' | 'not-pod-window' | 'window-not-clean' | 'policy-not-applied';
   flagged?: boolean;
   fresh?: string | null;
+  /** Where the app's dialogs said the browser opens; by default the approved address. */
+  signInAt?: string[];
   consumeFails?: boolean;
   answer?: 'requested' | 'declined' | 'too-fast' | 'throws';
   leaveFails?: boolean;
@@ -48,6 +50,7 @@ function setup(options: {
     flagged: options.flagged ?? false,
     issuer: options.issuer ?? null,
     fresh: options.fresh ?? null,
+    signInAt: options.signInAt ?? null,
     consumeFails: options.consumeFails ?? false,
     answer: options.answer ?? 'requested',
     leaveFails: options.leaveFails ?? false,
@@ -60,11 +63,12 @@ function setup(options: {
   const signedIn = memoryHint(options.signedIn ?? null);
   const auth = options.auth ?? fakeAuth();
   const order: string[] = [];
-  const createAuth = vi.fn((_options?: { fetch?: typeof fetch }) => {
+  const createAuth = vi.fn((_options?: AuthOptions) => {
     order.push('createAuth');
     return options.createAuth ? options.createAuth() : auth;
   });
   let wipes = 0;
+  const signIns = trackSignIn();
   const wipeStores = vi.fn(async (): Promise<WipeOutcome> => {
     order.push('wipe');
     return (await options.wipe?.(wipes++)) ?? 'wiped';
@@ -77,11 +81,12 @@ function setup(options: {
     marker,
     pending,
     signedIn,
+    onSignIn: signIns.onSignIn,
     selfTest: options.selfTest ?? (async () => ({ ok: true })),
   });
   const states: PodSessionState[] = [];
   session.subscribe((s) => states.push(s));
-  return { session, podMode, marker, pending, signedIn, auth, createAuth, wipeStores, order, states };
+  return { session, podMode, marker, pending, signedIn, auth, createAuth, wipeStores, order, states, signIn: signIns.done };
 }
 
 describe('connect', () => {
@@ -96,7 +101,7 @@ describe('connect', () => {
     expect(t.wipeStores).not.toHaveBeenCalled();
   });
 
-  it.each(['', 'login.example', 'javascript:alert(1)', 'https://u:p@login.example', 'http://login.example', 'http://localhost:3000'])(
+  it.each(['', 'login', 'login.example/?next=1', 'javascript:alert(1)', 'https://u:p@login.example', 'http://login.example', 'http://localhost:3000'])(
     'refuses %j without asking the app',
     async (input) => {
       const t = setup();
@@ -122,6 +127,8 @@ describe('connect', () => {
 
   it.each([
     ['refused_origin', 'connect-declined-earlier'],
+    ['cooling_down', 'approval-wait'],
+    ['busy', 'approval-wait'],
     ['too_many_prompts', 'connect-limit'],
     ['window_failed', 'request-failed'],
   ] as const)('tells a refusal the app gives without a dialog (%s) from a failure, and forgets what was typed', async (word, error) => {
@@ -170,30 +177,44 @@ describe('connect', () => {
 });
 
 describe('start in a pod window', () => {
-  it('waits for a click after an approved connect, then wipes and signs in against the approved issuer', async () => {
+  it('signs in by itself after an accepted dialog: spends the grant once, wipes, then goes to the approved issuer', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    expect(t.session.getState()).toEqual({ kind: 'ready-to-sign-in', issuer: ISSUER });
-    // Nothing leaves the window and nothing is built before the click.
-    expect(t.createAuth).not.toHaveBeenCalled();
-    expect(t.wipeStores).not.toHaveBeenCalled();
-    expect(t.podMode.log).not.toContain('consume');
-    const started = t.session.beginSignIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    expect(t.podMode.log).toEqual(['consume']);
     expect(t.order).toEqual(['wipe', 'createAuth']);
     expect(t.auth.loginHints).toEqual([{ issuer: ISSUER }]);
     expect(t.session.getState()).toEqual({ kind: 'signing-in', issuer: ISSUER });
     t.auth.finish(WEBID);
-    await started;
+    await t.signIn();
     expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
     expect(t.session.getFetch()).toBe(t.auth.fetch);
+  });
+
+  it('a stray reload finds the grant and the hint spent, and only restores', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    // The page reloads without the app: its script still names the fresh connect, the app has no grant left.
+    const auth = fakeAuth({ restored: WEBID });
+    const podMode = fakePodMode({ podWindow: true, issuer: ISSUER, fresh: ISSUER, consumeFails: true });
+    for (const pending of [t.pending, memoryPending({ hint: { kind: 'issuer', issuer: ISSUER } })]) {
+      const reloaded = createPodSession({ config: CONFIG, createAuth: () => auth, wipeStores: t.wipeStores, podMode, marker: memoryMarker(), pending, signedIn: memoryHint(), selfTest: async () => ({ ok: true }) });
+      const wipes = t.wipeStores.mock.calls.length;
+      await reloaded.start();
+      expect(reloaded.getState()).toEqual({ kind: 'connected', webId: WEBID });
+      expect(auth.calls).not.toContain('login');
+      expect(pending.value).toBeNull();
+      // A restore must not lose the stored session to a sign-in's wipe.
+      expect(t.wipeStores).toHaveBeenCalledTimes(wipes);
+    }
   });
 
   it('gives background readers no fetch when pod-auth has no non-interactive one, never the interactive fetch', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     delete (t.auth as { nonInteractiveFetch?: typeof fetch }).nonInteractiveFetch;
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID);
     await started;
@@ -205,7 +226,7 @@ describe('start in a pod window', () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
     expect(t.session.getBackgroundFetch()).toBeNull();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID);
     await started;
@@ -221,7 +242,7 @@ describe('start in a pod window', () => {
   it('says when pod-auth found no storage for the WebID, and why', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID, { source: 'none', reason: 'no-storage-declared' });
     await started;
@@ -231,7 +252,7 @@ describe('start in a pod window', () => {
   it('keeps a failed discovery apart from a profile that names no storage', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID, { source: 'none', reason: 'discovery-failed' });
     await started;
@@ -242,7 +263,7 @@ describe('start in a pod window', () => {
     const reasonFor = async (declaredBy: string) => {
       const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
       await t.session.start();
-      const started = t.session.beginSignIn();
+      const started = t.signIn();
       await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
       t.auth.finish(WEBID, { source: 'none', reason: 'storage-ineligible', declaredBy });
       await started;
@@ -285,6 +306,145 @@ describe('start in a pod window', () => {
     await t.session.start();
     expect(t.session.getState()).toEqual({ kind: 'disconnected' });
     expect(t.auth.calls).toEqual(['restore', 'dispose']);
+  });
+
+  describe('while the provider is failing', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    /** As pod-auth does: any failed read ends in "no session" with the stored sign-in kept. */
+    function failing(answer: () => Promise<Response>, options: { expires?: boolean; againAnswer?: 'declined' | 'too-fast' } = {}) {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', vi.fn(answer));
+      const built: ReturnType<typeof fakeAuth>[] = [];
+      const t = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER], ...(options.againAnswer ? { againAnswer: options.againAnswer } : {}) });
+      t.createAuth.mockImplementation((given) => {
+        const auth = fakeAuth();
+        auth.restore = async () => {
+          const response = await given!.fetch!(`${ISSUER}/token`).catch(() => null);
+          if (response?.ok) return { webId: WEBID };
+          if (options.expires) auth.expire();
+          return null;
+        };
+        built.push(auth);
+        return auth;
+      });
+      return { ...t, built };
+    }
+
+    it.each([
+      ['a server error', async () => new Response('', { status: 503 })],
+      ['no answer', async () => Promise.reject(new TypeError('failed'))],
+    ])('after %s it offers Try again and reconnects by itself once the provider is back', async (_name, broken) => {
+      // Used to say "not connected" with only a full sign-in on offer, and never tried again.
+      let answer: () => Promise<Response> = broken;
+      const t = failing(() => answer());
+      await t.session.start();
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(t.built).toHaveLength(2);
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected', webId: WEBID });
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.built).toHaveLength(3);
+      expect(t.wipeStores).not.toHaveBeenCalled();
+    });
+
+    it('a sign-in the provider ended is not taken for an outage', async () => {
+      const t = failing(async () => new Response('', { status: 503 }), { expires: true });
+      await t.session.start();
+      expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.built).toHaveLength(1);
+    });
+
+    it('a press of Try again during its own attempt gets that answer', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pressed = t.session.retry();
+      release(new Response('ok'));
+      await pressed;
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
+      expect(t.built).toHaveLength(2);
+    });
+
+    it('a "Sign in again" that came to nothing during an attempt does not end the retries', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer(), { againAnswer: 'too-fast' });
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await t.session.signInAgain();
+      release(new Response('', { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'approval-too-fast' });
+      // And once more, during the next attempt, which answers only much later.
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await t.session.signInAgain();
+      await vi.advanceTimersByTimeAsync(300_000);
+      release(new Response('', { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(900_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
+    });
+
+    it('a declined "Sign in again" keeps trying the stored sign-in', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer(), { againAnswer: 'declined' });
+      await t.session.start();
+      await t.session.signInAgain();
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
+    });
+
+    it('an attempt that ends while the person is disconnecting does not stop the sign-out from reaching the provider', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const auth = t.built[1]!;
+      let signedOut: () => void = () => undefined;
+      auth.logout = () => {
+        auth.calls.push('logout');
+        return new Promise((resolve) => (signedOut = resolve));
+      };
+      const left = t.session.leave();
+      release(new Response('ok'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(auth.calls).toEqual(['logout']);
+      signedOut();
+      await left;
+      expect(auth.calls).toEqual(['logout', 'dispose']);
+      expect(t.session.getState()).toMatchObject({ kind: 'disconnected' });
+    });
+
+    it('stops trying once the person disconnects, and an answer that comes later does not reconnect', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await t.session.leave();
+      release(new Response('ok'));
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'disconnected' });
+      expect(t.built.length).toBeLessThanOrEqual(3);
+    });
   });
 
   it('reports a closed error when restore fails', async () => {
@@ -330,30 +490,28 @@ describe('start in a pod window', () => {
     expect(t.session.getState()).toEqual({ kind: 'connected', webId: WEBID });
     expect(t.wipeStores).not.toHaveBeenCalled();
     expect(t.auth.calls).not.toContain('login');
-    await t.session.beginSignIn();
-    expect(t.auth.calls).not.toContain('login');
+    expect(() => t.signIn()).toThrow();
     expect(t.podMode.log).not.toContain('consume');
   });
 
   it('ignores an approval for any issuer other than the recorded one', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: 'https://attacker.example' });
     await t.session.start();
-    expect(t.session.getState().kind).not.toBe('ready-to-sign-in');
+    expect(t.podMode.log).not.toContain('consume');
     expect(t.auth.calls).not.toContain('login');
   });
 
-  it('refuses a click whose consumed approval is not the one shown, or is gone', async () => {
+  it('restores instead of signing in when the grant is gone or is for another address', async () => {
     const gone = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, consumeFails: true });
-    await gone.session.start();
-    await gone.session.beginSignIn();
-    expect(gone.session.getState()).toEqual({ kind: 'error', error: 'request-failed' });
-    expect(gone.createAuth).not.toHaveBeenCalled();
     const other = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
-    await other.session.start();
-    other.podMode.consumeFresh = async () => 'https://other.example';
-    await other.session.beginSignIn();
-    expect(other.session.getState()).toEqual({ kind: 'error', error: 'request-failed' });
-    expect(other.wipeStores).not.toHaveBeenCalled();
+    other.podMode.consumeFresh = async () => ({ origin: 'https://other.example', signInAt: ['https://other.example'] });
+    for (const t of [gone, other]) {
+      await t.session.start();
+      expect(t.auth.calls).toContain('restore');
+      expect(t.auth.calls).not.toContain('login');
+      expect(t.wipeStores).not.toHaveBeenCalled();
+      expect(t.session.canSignInAgain()).toBe(true);
+    }
   });
 
   it('ignores a page-written connect word: only an approved dialog counts', async () => {
@@ -454,7 +612,7 @@ describe('sign-in failures', () => {
   async function connectThen(act: (t: ReturnType<typeof setup>) => void | Promise<void>, options: Parameters<typeof setup>[0] = {}) {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, ...options });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     await act(t);
     await started;
@@ -510,7 +668,7 @@ describe('sign-in failures', () => {
       wipe: (call) => (call === 0 ? new Promise<WipeOutcome>((resolve) => (release = () => resolve('wiped'))) : 'wiped'),
     });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.session.getState().kind).toBe('signing-in'));
     t.session.cancel();
     release();
@@ -522,7 +680,7 @@ describe('sign-in failures', () => {
   it('does not begin when the starting wipe is only queued', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, wipe: () => 'deferred' });
     await t.session.start();
-    await t.session.beginSignIn();
+    await t.signIn();
     expect(t.session.getState()).toEqual({ kind: 'error', error: 'wipe-failed' });
     expect(t.createAuth).not.toHaveBeenCalled();
   });
@@ -556,7 +714,7 @@ describe('sign-in failures', () => {
       },
     });
     await t.session.start();
-    await t.session.beginSignIn();
+    await t.signIn();
     expect(t.session.getState()).toEqual({ kind: 'error', error: 'sign-in-failed' });
     expect(JSON.stringify(t.states)).not.toContain('SECRET');
   });
@@ -596,7 +754,7 @@ describe('cancel while waiting for the browser', () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, auth });
     await t.session.start();
     let finished = false;
-    const started = t.session.beginSignIn().then(() => {
+    const started = t.signIn().then(() => {
       finished = true;
     });
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
@@ -646,6 +804,7 @@ describe('cancel while waiting for the browser', () => {
     expect(hint).not.toBeNull();
     // The shell rebuilds the window with a fresh grant; the new page reads the same storage.
     const auth = fakeAuth();
+    const nextSignIn = trackSignIn();
     const next = createPodSession({
       config: CONFIG,
       createAuth: () => auth,
@@ -654,16 +813,15 @@ describe('cancel while waiting for the browser', () => {
       marker: t.marker,
       pending: t.pending,
       signedIn: t.signedIn,
+      onSignIn: nextSignIn.onSignIn,
       selfTest: async () => ({ ok: true }),
     });
     await next.start();
-    expect(next.getState().kind).toBe('ready-to-sign-in');
-    const signing = next.beginSignIn();
     await vi.waitFor(() => expect(auth.calls).toContain('login'));
     // The cancelled attempt's callback arriving now changes neither window.
     callback(WEBID);
     auth.finish(WEBID);
-    await signing;
+    await nextSignIn.done();
     expect(next.getState()).toMatchObject({ kind: 'connected', webId: WEBID });
     // The old window waits for its rebuild; its late callback connected nothing there.
     expect(t.session.getState().kind).toBe('connecting');
@@ -718,7 +876,7 @@ describe('cancel while waiting for the browser', () => {
     } finally {
       vi.useRealTimers();
     }
-    // The old attempt's end did not take the new hint with it: the rebuilt window offers the sign-in.
+    // The old attempt's end did not take the new hint with it: the rebuilt window signs in.
     expect(t.pending.value).not.toBeNull();
     const next = createPodSession({
       config: CONFIG,
@@ -731,7 +889,7 @@ describe('cancel while waiting for the browser', () => {
       selfTest: async () => ({ ok: true }),
     });
     await next.start();
-    expect(next.getState().kind).toBe('ready-to-sign-in');
+    expect(next.getState().kind).toBe('signing-in');
   });
 
   it('marks the wipe as owed from the cancel until the attempt has wiped (delta review 3)', async () => {
@@ -960,7 +1118,7 @@ describe('leave', () => {
   it('works while a sign-in is running: aborts it, then wipes and leaves', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     await t.session.leave();
     await started;
@@ -1123,11 +1281,10 @@ describe('a WebID or a provider address', () => {
     }
   });
 
-  it('after the rebuild shows the WebID and signs in with it as the hint', async () => {
+  it('after the rebuild signs in with it as the hint', async () => {
     const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, pending: { hint: { kind: 'webid', webId: PROFILE } } });
     await t.session.start();
-    expect(t.session.getState()).toEqual({ kind: 'ready-to-sign-in', issuer: OTHER, webId: PROFILE });
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     expect(t.auth.loginHints).toEqual([{ webId: PROFILE }]);
     t.auth.finish('https://pod.example/alice/profile/card#me');
@@ -1139,7 +1296,7 @@ describe('a WebID or a provider address', () => {
   it('hands pod-auth the gate in explain-first mode and nothing else changes for it', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, listed: [ISSUER] });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     const options = t.createAuth.mock.calls[0]?.[0];
     expect(typeof options?.fetch).toBe('function');
@@ -1153,7 +1310,7 @@ describe('a WebID or a provider address', () => {
   it('passes no fetch where there is no gate (only the hold on the browser)', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     expect(t.createAuth.mock.calls[0]?.[0]?.fetch).toBeUndefined();
     t.auth.finish(WEBID);
@@ -1171,51 +1328,70 @@ describe('a WebID or a provider address', () => {
     expect(stale.pending.value).toBeNull();
   });
 
-  it('clears the pending hint on cancel from ready-to-sign-in and on leave', async () => {
-    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
-    await t.session.start();
-    t.session.cancel();
-    expect(t.pending.value).toBeNull();
-    expect(t.session.getState()).toEqual({ kind: 'disconnected' });
-    const u = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
-    await u.session.start();
-    await u.session.leave();
-    expect(u.pending.value).toBeNull();
+  it('spends the pending hint as the sign-in starts, and a cancel or a leave leaves none', async () => {
+    for (const end of ['cancel', 'leave'] as const) {
+      const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+      await t.session.start();
+      expect(t.pending.value).toBeNull();
+      await t.session[end]();
+      await t.signIn();
+      expect(t.pending.value).toBeNull();
+    }
   });
 });
 
 describe('an origin that needs approval', () => {
-  async function waiting(options: Parameters<typeof setup>[0] = {}) {
+  const IDP = 'https://id.example';
+  const NEEDS = { kind: 'needs-approval', origin: IDP, phase: 'sign-in', purpose: 'sign-in', webId: PROFILE } as const;
+  /** A sign-in that met an unlisted address. `hold`: the app's dialog stays open. */
+  async function waiting(options: Parameters<typeof setup>[0] & { hold?: boolean } = {}) {
     const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, listed: [OTHER], pending: { hint: { kind: 'webid', webId: PROFILE } }, ...options });
+    if (options.hold) {
+      t.podMode.admission!.request = async (origin, purpose) => {
+        t.podMode.requested.push(origin);
+        t.podMode.purposes.push(purpose);
+        return new Promise(() => undefined);
+      };
+    }
     await t.session.start();
-    const started = t.session.beginSignIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
-    t.auth.fail(refusal('needs-approval', 'https://id.example'));
-    await started;
+    t.auth.fail(refusal('needs-approval', IDP));
+    await t.signIn();
+    await vi.waitFor(() => expect(t.podMode.requested).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     return t;
   }
 
-  it('explains first during a sign-in, scrubs, and keeps only the hint and the origin', async () => {
-    const t = await waiting();
+  it('during a sign-in opens the app dialog once, after a scrub, keeping only the hint and the origin', async () => {
+    const t = await waiting({ hold: true });
     // The profile is on pod.example; the address pod-auth needs next is a different one, so the
     // dialog is for a sign-in provider the profile named.
-    expect(t.session.getState()).toEqual({ kind: 'needs-approval', origin: 'https://id.example', phase: 'sign-in', purpose: 'sign-in', webId: PROFILE });
-    expect(t.pending.value).toEqual({ hint: { kind: 'webid', webId: PROFILE }, origin: 'https://id.example', purpose: 'sign-in' });
-    expect(t.podMode.requested).toEqual([]);
+    expect(t.session.getState()).toEqual({ ...NEEDS, wait: 'asking' });
+    expect(t.pending.value).toEqual({ hint: { kind: 'webid', webId: PROFILE }, origin: IDP, purpose: 'sign-in' });
+    expect(t.podMode.purposes).toEqual(['sign-in']);
     expect(t.auth.calls).toContain('logout');
     expect(t.session.getFetch()).toBeNull();
-  });
-
-  it('asks the app when the person allows, and leaves the sign-in to the rebuilt window', async () => {
-    const t = await waiting();
+    // A press while the dialog is open asks nothing more.
     await t.session.approveOrigin();
-    expect(t.podMode.requested).toEqual(['https://id.example']);
-    expect(t.podMode.purposes).toEqual(['sign-in']);
-    // The app rebuilds the window; a surviving one stays in a closed failure rather than guessing.
-    expect(t.session.getState()).toEqual({ kind: 'error', error: 'request-failed' });
+    expect(t.podMode.requested).toEqual([IDP]);
   });
 
-  it('the rebuilt window shows the recorded origin and the allowed one apart, and signs in with what was typed', async () => {
+  it('a disconnect during the dialog keeps its own answer', async () => {
+    let answer: (value: 'requested') => void = () => undefined;
+    const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, listed: [OTHER], pending: { hint: { kind: 'webid', webId: PROFILE } } });
+    t.podMode.admission!.request = () => new Promise((resolve) => (answer = resolve));
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.fail(refusal('needs-approval', IDP));
+    await t.signIn();
+    await t.session.leave();
+    const left = t.session.getState();
+    answer('requested');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(t.session.getState()).toEqual(left);
+  });
+
+  it('the window rebuilt after the approval goes on with what was typed', async () => {
     const t = setup({
       podWindow: true,
       issuer: OTHER, // the profile's own origin: what pod mode was entered for
@@ -1224,8 +1400,7 @@ describe('an origin that needs approval', () => {
       pending: { hint: { kind: 'webid', webId: PROFILE }, origin: 'https://id.example', purpose: 'sign-in' },
     });
     await t.session.start();
-    expect(t.session.getState()).toEqual({ kind: 'ready-to-sign-in', issuer: OTHER, webId: PROFILE, approved: 'https://id.example', purpose: 'sign-in' });
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     expect(t.auth.loginHints).toEqual([{ webId: PROFILE }]);
     expect(t.session.getState()).toEqual({ kind: 'signing-in', issuer: OTHER });
@@ -1258,20 +1433,22 @@ describe('an origin that needs approval', () => {
     expect(wrong.session.getState().kind).toBe('connected');
   });
 
-  it('signs in with the hint it showed, not what page storage says at the click', async () => {
+  it('signs in with the hint it read before it spent the grant, not what page storage says afterwards', async () => {
     const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, listed: [OTHER], pending: { hint: { kind: 'webid', webId: PROFILE } } });
+    const consume = t.podMode.consumeFresh;
+    t.podMode.consumeFresh = async () => {
+      t.pending.value = { hint: { kind: 'issuer', issuer: 'https://login-example.net' } };
+      return consume();
+    };
     await t.session.start();
-    t.pending.value = { hint: { kind: 'issuer', issuer: 'https://login-example.net' } };
-    const started = t.session.beginSignIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     expect(t.auth.loginHints).toEqual([{ webId: PROFILE }]);
     t.auth.finish(PROFILE);
-    await started;
+    await t.signIn();
   });
 
   it('a declined answer ends in origin-declined and forgets what was typed', async () => {
     const t = await waiting({ addAnswer: 'declined' });
-    await t.session.approveOrigin();
     expect(t.session.getState()).toEqual({ kind: 'error', error: 'origin-declined' });
     expect(t.pending.value).toBeNull();
   });
@@ -1282,10 +1459,10 @@ describe('an origin that needs approval', () => {
     ['cooling_down', 'busy'],
   ] as const)('%s changes nothing: Allow is offered again with the same address and the hint is kept', async (word, wait) => {
     const t = await waiting({ addAnswer: word === 'too-fast' ? 'too-fast' : new Error(word) });
-    const before = t.pending.value;
-    await t.session.approveOrigin();
-    expect(t.session.getState()).toEqual({ kind: 'needs-approval', origin: 'https://id.example', phase: 'sign-in', purpose: 'sign-in', webId: PROFILE, wait });
-    expect(t.pending.value).toEqual(before);
+    // It does not ask again on its own.
+    expect(t.podMode.requested).toHaveLength(1);
+    expect(t.session.getState()).toEqual({ ...NEEDS, wait });
+    expect(t.pending.value).toEqual({ hint: { kind: 'webid', webId: PROFILE }, origin: IDP, purpose: 'sign-in' });
     // The next press goes through once the app is ready.
     t.podMode.addAnswer = 'requested';
     await t.session.approveOrigin();
@@ -1309,7 +1486,6 @@ describe('an origin that needs approval', () => {
     ['unexpected_word', 'request-failed'],
   ] as const)('an app error %s ends in %s', async (word, error) => {
     const t = await waiting({ addAnswer: new Error(word) });
-    await t.session.approveOrigin();
     expect(t.session.getState()).toEqual({ kind: 'error', error });
     expect(t.pending.value).toBeNull();
   });
@@ -1325,6 +1501,8 @@ describe('an origin that needs approval', () => {
   it('a restore that needs an origin keeps the stored session: no wipe, no logout, no revocation', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER], auth: fakeAuth({ restoreError: refusal('needs-approval', OTHER) }) });
     await t.session.start();
+    // Nobody asked for a restore, so no dialog opens until the person presses Allow.
+    expect(t.podMode.requested).toEqual([]);
     expect(t.session.getState()).toEqual({ kind: 'needs-approval', origin: OTHER, phase: 'restore', purpose: 'storage' });
     expect(t.wipeStores).not.toHaveBeenCalled();
     expect(t.auth.calls).not.toContain('logout');
@@ -1372,7 +1550,7 @@ describe('an origin that needs approval', () => {
   it('a refusal during sign-in that is final is reported as such and forgets the hint', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.fail(refusal('declined'));
     await started;
@@ -1387,7 +1565,7 @@ describe('a response pod-auth cannot accept', () => {
   it('is a plain failure during sign-in, however it is wrapped', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.fail(Object.assign(new Error('wrapped'), { cause: invalid() }));
     await started;
@@ -1406,9 +1584,9 @@ describe('a response pod-auth cannot accept', () => {
 
 describe('the purpose the page names', () => {
   async function refused(origin: string, hint: PendingSignIn['hint'], recorded = OTHER) {
-    const t = setup({ podWindow: true, issuer: recorded, fresh: recorded, listed: [recorded], pending: { hint } });
+    const t = setup({ podWindow: true, issuer: recorded, fresh: recorded, listed: [recorded], pending: { hint }, addAnswer: 'too-fast' });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.fail(refusal('needs-approval', origin));
     await started;
@@ -1427,17 +1605,71 @@ describe('the purpose the page names', () => {
   });
 });
 
-describe('the click that opens the browser', () => {
-  async function atTheBrowser(url: string) {
-    const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, listed: [OTHER], pending: { hint: { kind: 'webid', webId: PROFILE } } });
+describe('opening the browser', () => {
+  /** A sign-in whose pod-auth is about to open `url`; the app's dialogs named `signInAt`. */
+  async function atTheBrowser(url: string, signInAt: string[] = [OTHER]) {
+    const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, signInAt, listed: [OTHER], pending: { hint: { kind: 'webid', webId: PROFILE } } });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     const options = t.createAuth.mock.calls[0]![0]!;
     let opened = false;
     const gate = options.confirmOpen!(url).then(() => void (opened = true));
-    return { t, started, gate, opened: () => opened };
+    return { t, started, gate, options, opened: () => opened };
   }
+
+  it.each([
+    ['the address the person typed', `${OTHER}/authorize?state=secret`, [OTHER]],
+    ['a provider they allowed as the place they sign in', 'https://id.example/authorize?state=secret', [OTHER, 'https://id.example']],
+  ])('opens at once at %s, with no question on the page', async (_name, url, signInAt) => {
+    const { t, started, gate, opened } = await atTheBrowser(url, signInAt);
+    await gate;
+    expect(opened()).toBe(true);
+    expect(t.states.some((s) => s.kind === 'confirm-provider')).toBe(false);
+    expect(t.session.getState()).toEqual({ kind: 'signing-in', issuer: OTHER, provider: new URL(url).origin });
+    expect(JSON.stringify(t.states)).not.toContain('secret');
+    t.auth.finish(PROFILE);
+    await started;
+  });
+
+  it.each([
+    ['the host of a dialog that did not speak of signing in', 'https://id.example/authorize', []],
+    ['another port of the approved host', `${OTHER}:8443/authorize`, [OTHER]],
+    ['a host that only starts with the approved one', `${OTHER}.evil.example/authorize`, [OTHER]],
+    ['a host hidden behind the approved one', `${OTHER}@evil.example/authorize`, [OTHER]],
+  ])('asks on the page first for %s', async (_name, url, signInAt) => {
+    const { t, started, gate, opened } = await atTheBrowser(url, signInAt);
+    await Promise.resolve();
+    expect(opened()).toBe(false);
+    expect(t.session.getState()).toMatchObject({ kind: 'confirm-provider', provider: new URL(url).origin });
+    t.session.cancel();
+    await expect(gate).rejects.toBeDefined();
+    await started;
+  });
+
+  it('opens once per attempt, and never for a restore or an attempt that is over', async () => {
+    const { t, started, gate, options } = await atTheBrowser(`${OTHER}/authorize`);
+    await gate;
+    await expect(options.confirmOpen!(`${OTHER}/authorize`)).rejects.toBeDefined();
+    t.auth.finish(PROFILE);
+    await started;
+    await expect(options.confirmOpen!(`${OTHER}/authorize`)).rejects.toBeDefined();
+    expect(t.session.getState().kind).toBe('connected');
+    const restored = setup({ podWindow: true, issuer: ISSUER, auth: fakeAuth({ restored: WEBID }) });
+    await restored.session.start();
+    await expect(restored.createAuth.mock.calls[0]![0]!.confirmOpen!(`${ISSUER}/authorize`)).rejects.toBeDefined();
+  });
+
+  it('takes the approved places from the app, whatever page storage claims', async () => {
+    const planted = { hint: { kind: 'webid', webId: PROFILE }, purpose: 'sign-in', signInAt: ['https://evil.example'] } as PendingSignIn;
+    const t = setup({ podWindow: true, issuer: OTHER, fresh: OTHER, listed: [OTHER], pending: planted });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    void t.createAuth.mock.calls[0]![0]!.confirmOpen!('https://evil.example/authorize').catch(() => undefined);
+    expect(t.session.getState()).toMatchObject({ kind: 'confirm-provider', provider: 'https://evil.example' });
+    t.session.cancel();
+    await t.signIn();
+  });
 
   it('shows the provider the address is at, apart from the profile, and opens nothing until the click', async () => {
     const { t, started, gate, opened } = await atTheBrowser('https://login-example.net/authorize?client_id=x&state=secret');
@@ -1477,7 +1709,7 @@ describe('the click that opens the browser', () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
     t.session.openBrowser();
-    expect(t.session.getState().kind).toBe('ready-to-sign-in');
+    expect(t.session.getState().kind).toBe('signing-in');
   });
 });
 
@@ -1508,7 +1740,7 @@ describe('signing in again in a pod window', () => {
     expect(t.podMode.log).not.toContain('sign-in-again');
     await t.session.signInAgain();
     expect(t.podMode.log).toContain('sign-in-again');
-    // The rebuilt window offers "Continue sign-in" from this hint, for the recorded issuer only.
+    // The rebuilt window signs in from this hint, at the recorded issuer only.
     expect(t.pending.value).toEqual({ hint: { kind: 'issuer', issuer: ISSUER } });
     expect(t.session.getState()).toEqual({ kind: 'connecting', issuer: ISSUER });
     // Nothing is built, wiped or opened by the request itself.
@@ -1538,21 +1770,19 @@ describe('signing in again in a pod window', () => {
     expect(nothing.session.canSignInAgain()).toBe(true);
   });
 
-  it('the allowed request leads, in the rebuilt window, to a sign-in that waits for the click', async () => {
+  it('the allowed request leads, in the rebuilt window, to a sign-in at that address', async () => {
     const t = await ended();
     await t.session.signInAgain();
     // The rebuilt window: the shell's one-shot grant for the recorded issuer, the same page storage.
     const podMode = fakePodMode({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     const auth = fakeAuth();
-    const next = createPodSession({ config: CONFIG, createAuth: () => auth, wipeStores: async () => 'wiped', podMode, marker: memoryMarker(), pending: t.pending, signedIn: t.signedIn, selfTest: async () => ({ ok: true }) });
+    const nextSignIn = trackSignIn();
+    const next = createPodSession({ config: CONFIG, createAuth: () => auth, wipeStores: async () => 'wiped', podMode, marker: memoryMarker(), pending: t.pending, signedIn: t.signedIn, onSignIn: nextSignIn.onSignIn, selfTest: async () => ({ ok: true }) });
     await next.start();
-    expect(next.getState()).toEqual({ kind: 'ready-to-sign-in', issuer: ISSUER });
-    expect(auth.calls).toEqual([]);
-    const done = next.beginSignIn();
     await vi.waitFor(() => expect(auth.calls).toContain('login'));
     expect(auth.loginHints).toEqual([{ issuer: ISSUER }]);
     auth.finish(WEBID);
-    await done;
+    await nextSignIn.done();
     expect(next.getState()).toEqual({ kind: 'connected', webId: WEBID });
   });
 
@@ -1611,7 +1841,7 @@ describe('signing in again in a pod window', () => {
   it('remembers what the person typed for a successful sign-in, and forgets it on leaving', async () => {
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
     await t.session.start();
-    const done = t.session.beginSignIn();
+    const done = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID);
     await done;
@@ -1630,7 +1860,7 @@ describe('a background read to an address the window does not list', () => {
     auth.nonInteractiveFetch = inner as unknown as typeof fetch;
     const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, listed: [ISSUER], auth, ...options });
     await t.session.start();
-    const started = t.session.beginSignIn();
+    const started = t.signIn();
     await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
     t.auth.finish(WEBID);
     await started;

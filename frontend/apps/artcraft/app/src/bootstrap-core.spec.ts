@@ -24,11 +24,13 @@ describe("runBootstrap", () => {
     expect(document.head.querySelector("meta[http-equiv]")).toBeNull();
   });
 
-  it("in pod mode inserts the policy first and loads nothing third-party", () => {
+  it("in pod mode inserts the policy first and loads only the fonts", () => {
     localStorage.setItem("artcraft.podMode", "1");
     runBootstrap(document, window);
     expect(document.head.firstElementChild?.getAttribute("http-equiv")).toBe("Content-Security-Policy");
-    expect(document.head.querySelectorAll("script, link")).toHaveLength(0);
+    expect(document.head.querySelectorAll("script")).toHaveLength(0);
+    const hosts = Array.from(document.head.querySelectorAll("link")).map((l) => new URL(l.href).host);
+    expect(new Set(hosts)).toEqual(new Set(["fonts.googleapis.com", "fonts.gstatic.com"]));
     expect((window as any).gtag).toBeUndefined();
     expect((window as any).clarity).toBeUndefined();
   });

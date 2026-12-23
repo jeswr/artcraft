@@ -28,7 +28,7 @@ export type FetchPublicBytes = (url: string, options: FetchBytesOptions) => Prom
  * Reads a response body in chunks into a `Blob` and stops as soon as it passes `maxBytes`. The
  * chunks are handed to the `Blob` without being joined, so no second full copy is made here.
  */
-export async function readBounded(response: Response, maxBytes: number): Promise<Blob> {
+export async function readBounded(response: Response, maxBytes: number, onProgress?: () => void): Promise<Blob> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     void response.body?.cancel().catch(() => undefined);
@@ -45,6 +45,7 @@ export async function readBounded(response: Response, maxBytes: number): Promise
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    onProgress?.();
     total += value.byteLength;
     if (total > maxBytes) {
       void reader.cancel().catch(() => undefined);
@@ -128,7 +129,8 @@ export function isPublicHttpsUrl(value: string): boolean {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+/** How long a download may stand still. A large file on a slow connection takes longer in all, and may. */
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 /**
  * Plain `fetch` with no credentials, referrer or cookies, for the hosted CDN's public files.
@@ -138,25 +140,34 @@ export function createPublicBytesFetcher(options: { fetch?: typeof fetch } = {})
   return async (url, { maxBytes, signal, timeoutMs = DEFAULT_TIMEOUT_MS }) => {
     if (!isPublicHttpsUrl(url)) throw new BytesError('bad-url');
     const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const failure = (): BytesError => (timeout.aborted && !signal?.aborted ? new BytesError('unavailable') : new BytesError('network'));
-    let response: Response;
+    const stalled = new AbortController();
+    let timer = setTimeout(() => stalled.abort(), timeoutMs);
+    const moving = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), timeoutMs);
+    };
+    const combined = signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal;
+    const failure = (): BytesError => (stalled.signal.aborted && !signal?.aborted ? new BytesError('unavailable') : new BytesError('network'));
     try {
-      response = await doFetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'follow', signal: combined });
-    } catch {
-      throw failure();
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      const retryable = response.status >= 500 || response.status === 429 || response.status === 408;
-      throw new BytesError(retryable ? 'unavailable' : 'gone');
-    }
-    try {
-      return await readBounded(response, maxBytes);
-    } catch (error) {
-      if (error instanceof BytesError) throw error;
-      throw failure();
+      let response: Response;
+      try {
+        response = await doFetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'follow', signal: combined });
+      } catch {
+        throw failure();
+      }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        const retryable = response.status >= 500 || response.status === 429 || response.status === 408;
+        throw new BytesError(retryable ? 'unavailable' : 'gone');
+      }
+      try {
+        return await readBounded(response, maxBytes, moving);
+      } catch (error) {
+        if (error instanceof BytesError) throw error;
+        throw failure();
+      }
+    } finally {
+      clearTimeout(timer);
     }
   };
 }

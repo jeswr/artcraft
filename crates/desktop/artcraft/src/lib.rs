@@ -442,15 +442,21 @@ pub fn register_appimage_deep_link(app: &tauri::AppHandle) {
 pub fn register_appimage_deep_link(_app: &tauri::AppHandle) {}
 
 /// Whether this run is a release build started from an AppImage file.
+#[cfg(target_os = "linux")]
 pub fn is_appimage_release(app: &tauri::AppHandle) -> bool {
-  cfg!(target_os = "linux") && app.env().appimage.is_some() && !is_dev_identifier(&app.config().identifier)
+  app.env().appimage.is_some() && !is_dev_identifier(&app.config().identifier)
+}
+
+/// An AppImage only exists on Linux, and so does the field that names it.
+#[cfg(not(target_os = "linux"))]
+pub fn is_appimage_release(_app: &tauri::AppHandle) -> bool {
+  false
 }
 
 /// What the enter-pod-mode dialog adds in an AppImage, before `register_appimage_deep_link` runs.
-pub const APPIMAGE_ENTER_NOTE: &str = "This copy of ArtCraft runs from an AppImage, which your \
-desktop does not know how to reopen. So that your browser can hand the sign-in back, entering pod \
-mode also adds a link handler for ArtCraft to your user account (a file in \
-~/.local/share/applications). Deleting that file undoes it.";
+pub const APPIMAGE_ENTER_NOTE: &str = "So your browser can hand the sign-in back, ArtCraft also \
+adds a link handler to your user account (a file in ~/.local/share/applications). Deleting that \
+file undoes it.";
 
 /// Whether the handler file the plugin wrote on Linux names the running program: the AppImage
 /// file when there is one (the plugin writes that, not the binary inside the mount), otherwise
@@ -559,7 +565,7 @@ mod deep_link_tests {
   /// must equal its identifier, and only the dev overlays may use a `.dev` one.
   #[test]
   fn every_config_registers_exactly_its_own_identifier_as_the_scheme() {
-    for conf in ["tauri.conf.json", "tauri-mac.conf.json", "tauri-dev-hot-reload.conf.json", "tauri-dev-static.conf.json"] {
+    for conf in ["tauri.conf.json", "tauri-mac.conf.json", "tauri-dev-hot-reload.conf.json", "tauri-dev-static.conf.json", "tauri-solid-preview.conf.json"] {
       let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(conf);
       let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
       let identifier = value["identifier"].as_str().unwrap_or_else(|| panic!("{conf}: no identifier"));

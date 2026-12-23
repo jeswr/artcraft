@@ -38,7 +38,7 @@ impl Dialog for TauriDialog {
         .dialog()
         .message(message)
         .title(title)
-        .kind(MessageDialogKind::Warning)
+        .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::OkCancelCustom(REFUSE_LABEL.to_string(), accept.to_string()));
       let builder = match app.get_webview_window(MAIN_WINDOW_NAME) {
         Some(window) => builder.parent(&window),
@@ -60,16 +60,16 @@ mod tests {
 
   #[test]
   fn only_the_consenting_label_consents() {
-    assert_eq!(answer_from(&MessageDialogResult::Custom("Enter pod mode".into()), "Enter pod mode"), Answer::Accepted);
+    assert_eq!(answer_from(&MessageDialogResult::Custom("Connect".into()), "Connect"), Answer::Accepted);
     for result in [
       MessageDialogResult::Custom(REFUSE_LABEL.into()),
-      MessageDialogResult::Custom("enter pod mode".into()),
+      MessageDialogResult::Custom("connect".into()),
       MessageDialogResult::Ok,
       MessageDialogResult::Yes,
       MessageDialogResult::Cancel,
       MessageDialogResult::No,
     ] {
-      assert_eq!(answer_from(&result, "Enter pod mode"), Answer::Declined, "{result:?}");
+      assert_eq!(answer_from(&result, "Connect"), Answer::Declined, "{result:?}");
     }
   }
 }

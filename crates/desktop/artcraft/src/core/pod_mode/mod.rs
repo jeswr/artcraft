@@ -36,6 +36,12 @@ pub fn new_controller(app: tauri::AppHandle, state: SharedPodModeState) -> PodMo
     MAIN_WINDOW_NAME,
     Loopback::for_this_build(),
   );
-  // An AppImage has to register the sign-in link when pod mode is entered; the dialog says so.
+  // The variable the frontend bakes its client identifier from. Without it (or with a different
+  // value) sign-in still works; ArtCraft's own identity host is then asked about separately.
+  let controller = match option_env!("VITE_SOLID_CLIENT_ID") {
+    Some(client_id) => controller.with_app_identity(client_id),
+    None => controller,
+  };
+  // An AppImage has to register the sign-in link when a pod is connected; the dialog says so.
   if appimage { controller.with_enter_note(APPIMAGE_ENTER_NOTE) } else { controller }
 }

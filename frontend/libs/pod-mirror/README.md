@@ -20,7 +20,15 @@ injected by the app.
 Rules kept here: pod requests use only the session's `fetch` (through the store); the hosted
 token is never written to the pod; the library is checked private before the first write and the
 mirror pauses (`exposed` / `exposure-unknown`) rather than write; access rules are never written;
-audio, scenes and intermediate files are skipped with a visible reason.
+scenes and intermediate files are skipped with a visible reason.
+
+Images, videos, 3D models and audio are copied. An item an older build skipped as audio is queued
+again at the next start (one from a cancelled import waits for the next import instead).
+
+When ArtCraft offers no thumbnail, or it still cannot be fetched after its retries, `makeThumbnail`
+makes one from the item's bytes, or a video's first frames, after the item is saved. It never delays
+or fails the copy, and items saved earlier without a thumbnail get one the same way. If the webview
+cannot decode the file, the item stays saved without one and is not tried again.
 
 ## Shared pod copies, delete, and the verification pass
 
@@ -84,6 +92,25 @@ person answers with "Copy again" (`copyAgain()`, shown by `PodLibraryMissingBloc
 cursor and continues after an interruption. A missing copy is requeued and written again, never
 deleted; the check costs one description read per saved item per pass, paced by `podCheckPaceMs`.
 A copy deleted elsewhere is found at the next pass, not at once.
+
+### Deleting a pod item from "My pod"
+
+`deleteFromPod(descriptionUrl)` is the person's own delete, made only after they confirmed it. The
+ArtCraft item stays. In order, under the copy's lock:
+
+1. This account's records of the copy (saved, a twin, or queued to be copied again) become `skipped` /
+   `removed-by-person` with no pod address. From then on no walk, event, import run or pod check copies
+   the item again or calls it missing, and a later hosted delete only drops the record.
+2. If a record of any other hosted account or WebID still pairs with the copy, the records are put back
+   and the answer is `shared`: nothing is deleted.
+3. The store's journalled `remove` deletes the description, the file and its thumbnail.
+4. When that fails, `withdrawPending` says what is true: nothing pending (or withdrawn) means the item is
+   still there, so the records are put back (`failed`); otherwise the delete is journalled and
+   `resumePending` completes it (`finishing`), with the records already out of its way.
+
+A copy that is being written answers `busy`. Another window of the same account learns of the delete from
+the journal before it would queue the missing copy. Another device does not: its pod check copies the item
+again from ArtCraft, as after any delete made elsewhere.
 
 ## Edits of a saved item (write-back)
 
@@ -151,11 +178,25 @@ open this window's "Saved to pod" can lag behind; nothing is lost or copied twic
   `createdCopy: true`) are left alone: a leftover copy is better than a deleted original. The stray
   list older builds kept (`strayCopies`) could hold items their put found already there and cannot be
   checked again, so it is never read or removed.
+- The same rule holds for a hosted delete: only a copy the mirror wrote (`createdCopyAt` at its present
+  address, on this row or on another live row that shares the copy) is deleted from the pod. Another
+  computer that imported the item is the only one whose journal says it is a twin, so a file this
+  computer's put found already there is left on the pod and only the pairing goes. A copy whose journal
+  was lost ("Forget", a reinstall) is therefore left too.
 - Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
   copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
   and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
   the library, an unreadable description) adopts without the check, because adopting writes nothing to
   the pod; the pod check flags the original later if it is in fact gone.
+
+
+### When the pod is down
+
+A server error or no answer is the pod's failure, not the item's. One item waits by itself; once three
+different items in a row have met it the queue pauses (`store-unavailable`, "waiting for your pod"), and
+after 5 seconds and then up to 15 minutes one item at a time tries again. Every try downloads the file
+from ArtCraft first, so without the pause each waiting item would be downloaded over and over. The first
+item that gets through ends the pause, and items that waited for the pod are due at once (also at start).
 
 ## Copy my existing library
 
@@ -180,8 +221,8 @@ Verified only in a real webview or against a real pod: CDN byte download through
 
 ## Size ceiling and memory
 
-The CDN response is read into a `Blob` (bounded; larger than `DEFAULT_MAX_BYTES`, 50 MiB, the media
-store's own default, is `skipped(too-large)`), and that same `Blob` goes to the store. Sniffing reads
+The CDN response is read into a `Blob` (bounded; larger than `DEFAULT_MAX_BYTES`, 100 MiB, the limit the
+store is opened with too, is `skipped(too-large)`), and that same `Blob` goes to the store. Sniffing reads
 only the first 4096 bytes.
 
 Memory is several times a file's size while it uploads, not one to two times. All figures below are
@@ -219,8 +260,8 @@ state, two runs each):
 So at the default `concurrency` of 2 the budget helps a little (about 5% to 11% of RSS), and the
 bound matters when `concurrency` is raised. The batch took 2.1 to 2.5 s with `concurrency` 4
 against 2.0 s without the budget (1.9 s against 1.7 to 1.8 s at `concurrency` 2). A planning figure for the
-worst case the 50 MiB ceiling admits: about 300 MiB of RSS for the item uploading (275 to 295 MiB
-measured at 48 MiB), plus the downloaded `Blob` of each other item waiting for room. Lower `maxBytes`
+worst case the 100 MiB ceiling admits: about 600 MiB of RSS for the item uploading (275 to 295 MiB
+measured at 48 MiB, about six times the file; not measured at 100 MiB), plus the downloaded `Blob` of each other item waiting for room. Lower `maxBytes`
 for a small webview. Folding the download into `Blob` segments as it streams was tried and removed:
 no difference could be measured in Node.
 
@@ -262,10 +303,18 @@ sibling, stable names, conditional updates). The local board library is the sour
   (not measured) and Canvas view. It is written with the board but left out of the copier's hash and
   of the restore's "exactly the pod copy" check (`VIEW_ONLY_CANVAS_KEYS`), and the app's board source
   does not report a change of it, so opening or resizing never rewrites a pod copy; the next real edit
-  writes the size of the moment. The hash's change means each board with a canvas is written once more
-  after this build first runs (the content is the same).
+  writes the size of the moment. `viewport` (pan and zoom) is view-only too: looking around is no edit
+  and makes no conflict on a second computer. A board opened from the pod still starts at the view it
+  was last written with. Hashes recorded while the viewport counted are recognised (`legacyHash`,
+  `isLastSaved`) and renewed in the journal at start-up without a pod request, so the change rewrites
+  no board. The exception is a board panned after its last save and before this build first ran: it is
+  written once more, conditionally, with the same content.
 - **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
-  retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
+  retried with back-off. An outage (offline, a server error, 429, a busy document) is retried at the
+  slowest pace for as long as it lasts; `failed` is for what will not pass by itself (refused access and
+  unexpected errors after `maxAttempts`, a conflict, too large, unreadable) and waits for the person
+  (`retry`). The store reports every refusal it has no reason for as `storage`, so a lasting 400 is
+  retried like an outage. Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
   says the library is exposed or cannot confirm it is private. The copier's own privacy pause
   (`summary().recheckable`) is lifted by the person's `retry`; one that could not be answered
@@ -283,6 +332,7 @@ sibling, stable names, conditional updates). The local board library is the sour
   made only to such statements cannot be seen, and the store's next put drops them.
   "Replace pod copy" authorizes a write against the two validators seen in the conflict. If either
   changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
+  "Use the pod version" is the other choice (below).
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
   progress within ten debounce intervals is left to that writer. One known case asks the person
@@ -322,17 +372,17 @@ sibling, stable names, conditional updates). The local board library is the sour
   document, conditionally on the validators read. A copy id the store does not know is written
   under the same id; one another row here holds, or a document whose JSON names another id, gets a
   new copy. An unreadable or unreachable answer waits; a second document is never made on a guess.
-  "Boards on my pod" answers "already here" for a copy that a library board records, before the
+  The restore answers "already here" for a copy that a library board records, before the
   copier has paired it again. Left as before: a board whose journal row was lost before this build first ran with
   it (the start-up walk records the copy id of every board with a row) cannot be matched (nothing
   local proves which copy is its own), so it gets a new document and its old copy stays on the pod, listed
-  under "Bring back". Bringing that one back adds a second local board.
+  under "Open from my pod…". Opening that one adds a second local board.
 
-### Boards on my pod (restore)
+### Open from my pod (restore)
 
-"Boards on my pod" on the mood board page lists the account's boards on the pod
+"Open from my pod…" in the mood board page's board menu lists the account's boards on the pod
 (`listPodBoards`, at most 200, newest first, with counts of items that are not boards, still being
-saved, or unreadable) and brings one back (`restorePodBoard`). The app opens the store read only:
+saved, or unreadable) and opens one (`restorePodBoard`). The app opens the store read only:
 every request goes through the session's background fetch for the gallery (never the system
 browser), the store's exposure probe answers "unknown", and a pod without a library gets none
 created.
@@ -385,20 +435,31 @@ created.
   copy id and the validators read at restore, before the board enters the library. The restore never
   claims authorship: the written hash is recorded only when the board projects to exactly the pod's
   JSON, name and members, so a restore followed by a copier pass makes no request; otherwise the copier
-  rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
+  rewrites the copy once. A pod copy
   that already conflicted keeps its old validators, so the first later 412 asks the person. A board
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **The pod's version over a board that is here (`takePodVersion`).** Offered on a conflict and in the
+  list, where a board whose pod copy is not the one the journal names reads "Changed on your pod". The
+  same checks as a restore, then the content goes under the same local id and journal row; the pod is
+  only read. When the board here is not what the journal last saved, the first call changes nothing and
+  answers `confirm`; the second goes on only while the board is still what the person was asked about,
+  and asks again otherwise. Under the copy lock the journal first records the pod version with the
+  conflict still open, then the board is compared and replaced in one synchronous step, then the
+  conflict is closed. A failure puts the record back; after a crash the question is still open, or the
+  copier finds the board equal to the record and closes it. Pictures the pod copy has no file for, and
+  links equal to the ones here, stay as they are here (`keepLocalMedia`). The board becomes
+  `origin: "pod"` (below). The library and the canvas are two storage keys: a crash exactly between
+  them can leave the old grid with the new canvas, with the pod copy intact and the question open.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
   the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
-  component keeps the result and, when the dialog has closed, shows it beside the button with
+  component keeps the result and, when the dialog has closed, shows it as a notice with
   "Open board" (or in the next view, when the page itself has gone).
 - **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
   text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
   Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when
-  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and as a
-  grey placeholder otherwise. Pod bytes are not fetched for a restored board.
+  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and from
+  the pod otherwise (below).
 - **What does not come back.** Pictures and videos never saved to the pod (only their places), any
-  picture not in the hosted library on this computer (a placeholder that stays on the pod), the
   hosted copy of the board, and anything outside what ArtCraft writes.
 - **Not uploaded to the hosted library.** A restored board is inserted marked `origin: "pod"` and
   lives on this computer and the pod only: the moodboard's hosted sync never saves, creates, deletes
@@ -406,6 +467,20 @@ created.
   reaches hosted code except through `HostedRelay.import`. This is a policy call (reversible): a
   later "add to my ArtCraft account" would be an explicit action. The desktop app passes no hosted
   persistence adapter today; the rule guards hosts that do.
+- **Pictures shown from the pod.** The app (`pod/BoardPodMedia.tsx`) gives the moodboard a host
+  (`ExternalMediaHost`) for every picture or video that has a pod reference and no hosted token. On
+  the grid and the canvas it hands over a canvas painted from the thumbnail, or from the picture
+  itself when there is none (`drawPodStill` in `@storyteller/pod-gallery/media`), so the moodboard
+  never holds a pod URL; a video with no thumbnail says so instead of being read whole. Item details
+  and the presentation show the whole file with `PodOriginal`. Painted pictures nothing shows are kept
+  up to 24 megapixels, and all are dropped when the pod account changes or the page goes. These items
+  cannot be used as a reference.
+- **Add to ArtCraft library.** Offered on such an item, on a selection and below the canvas. Each
+  file goes through `HostedRelay.import`, one at a time, after one question that lists the exact
+  names, types and sizes (`pod/board-add.ts`). The item then gets its hosted token and address on every
+  board, canvas and undo step (`applyLibraryTwins`) and keeps its pod reference, so the pod copy does
+  not change. When a board opens, pictures this computer has paired since become ordinary items too
+  (`findLibraryTwins`): no pod request, and ArtCraft is asked only about items paired here.
 - **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
   a member and a status reference as written, so the pod's members and media references do not change;
   the hosted document serialiser strips `podRef`, reading a hosted document drops any `podRef` it

@@ -26,9 +26,12 @@ export function createTauriPodModeRequests(call: Invoke = invoke): PodModeReques
     requestCredentialsCleared: async () => void (await outcome("pod_mode_credentials_cleared_command")),
     requestSignInAgain: () => outcome("pod_mode_sign_in_again_command", undefined, true),
     requestConsumeFresh: async () => {
-      const issuer = await call("pod_mode_consume_fresh_command");
-      if (typeof issuer !== "string" || issuer === "") throw new Error("unexpected answer from the app");
-      return issuer;
+      const grant = (await call("pod_mode_consume_fresh_command")) as { origin?: unknown; signInAt?: unknown } | null;
+      const { origin, signInAt } = grant ?? {};
+      if (typeof origin !== "string" || origin === "" || !Array.isArray(signInAt) || !signInAt.every((o) => typeof o === "string")) {
+        throw new Error("unexpected answer from the app");
+      }
+      return { origin, signInAt };
     },
   };
 }

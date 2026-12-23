@@ -126,7 +126,7 @@ function requests(over: Partial<PodModeRequests> = {}): PodModeRequests & { call
     requestLeave: async () => void calls.push('leave'),
     requestReload: async () => void calls.push('reload'),
     requestCredentialsCleared: async () => void calls.push('cleared'),
-    requestConsumeFresh: async () => (calls.push('consume'), 'https://id.example'),
+    requestConsumeFresh: async () => (calls.push('consume'), { origin: 'https://id.example', signInAt: ['https://id.example'] }),
     requestSignInAgain: async () => (calls.push('again'), 'requested'),
     ...over,
   };
@@ -204,7 +204,7 @@ describe('credentialsCleared and consumeFreshConnect', () => {
   it('ask the shell', async () => {
     const r = requests();
     await credentialsCleared({ requests: r });
-    expect(await consumeFreshConnect({ requests: r })).toBe('https://id.example');
+    expect(await consumeFreshConnect({ requests: r })).toEqual({ origin: 'https://id.example', signInAt: ['https://id.example'] });
     expect(r.calls).toEqual(['cleared', 'consume']);
   });
 

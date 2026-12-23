@@ -15,7 +15,8 @@ export function PodPanelFrame({ sourceSwitch, controls, onClose, children }: { s
         <div className="flex flex-wrap items-center justify-between gap-y-2">
           <div className="flex flex-wrap items-center gap-3 gap-y-1">
             {sourceSwitch}
-            <h2 className="relative z-[51] text-lg font-semibold">My pod</h2>
+            {/* The switch already shows "My pod"; the heading is for screen readers then. */}
+            <h2 className={sourceSwitch ? "sr-only" : "relative z-[51] text-lg font-semibold"}>My pod</h2>
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {controls}

@@ -5,7 +5,7 @@ import type { Board } from "./boards/boardTypes";
 
 describe("boardStatusFor", () => {
   const board = { id: "b1" } as unknown as Board;
-  const slot = (b: Board) => `status for ${b.id}`;
+  const slot = (b: Board | null) => `status for ${b?.id ?? "no board"}`;
 
   it("shows the host status in Grid view", () => {
     expect(boardStatusFor("grid", board, slot)).toBe("status for b1");
@@ -15,11 +15,10 @@ describe("boardStatusFor", () => {
     expect(boardStatusFor("canvas", board, slot)).toBe("status for b1");
   });
 
-  it("shows nothing without a board or a slot", () => {
-    expect(boardStatusFor("grid", null, slot)).toBeNull();
+  it("asks the host with no board too, and shows nothing without a slot", () => {
+    expect(boardStatusFor("grid", null, slot)).toBe("status for no board");
+    expect(boardStatusFor("canvas", undefined, slot)).toBe("status for no board");
     expect(boardStatusFor("grid", board, undefined)).toBeNull();
-    expect(boardStatusFor("canvas", null, slot)).toBeNull();
-    expect(boardStatusFor("canvas", board, undefined)).toBeNull();
   });
 });
 

@@ -277,7 +277,7 @@ describe('the app port', () => {
     requestLeave: async () => undefined,
     requestReload: async () => undefined,
     requestCredentialsCleared: async () => undefined,
-    requestConsumeFresh: async () => ISSUER,
+    requestConsumeFresh: async () => ({ origin: ISSUER, signInAt: [ISSUER] }),
     requestSignInAgain: async () => 'requested' as const,
   });
   const host = globalThis as Record<string, unknown>;

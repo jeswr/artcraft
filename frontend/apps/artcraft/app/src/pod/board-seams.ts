@@ -13,6 +13,8 @@ export interface MoodboardSeam {
   assign(boardId: string, ownerId: string): void;
   /** Adds a board brought back from the pod, with its canvas; false when it was not added. */
   restore?(parts: LocalBoardParts): boolean;
+  /** Puts the pod's version over the board with the same id, all or nothing; false when it was not replaced. */
+  replace?(parts: LocalBoardParts): boolean;
   /** Shows a board of the library. */
   open?(boardId: string): void;
 }
@@ -74,15 +76,15 @@ export function setRunningBoardCopier(copier: BoardDeleteRecorder | null): void 
 export async function boardDeleteNotice(boardId: string, podConnected: boolean): Promise<string> {
   const ownerId = lateBoardSource.get(boardId)?.ownerId;
   if (!ownerId) return "";
-  const notice = "ArtCraft will queue any recorded copies belonging to this board’s owner for deletion, including copies on earlier pods. It will try to delete each copy when the owner connects to that pod and copying can run. If ArtCraft detects a changed copy, it will ask before deleting it.";
+  const notice = "Its pod copy is deleted too, the next time ArtCraft can reach that pod. If the copy was changed elsewhere, ArtCraft asks first.";
   try {
     const { boardCopyStatus } = await import("./pod-runtimes");
     const status = await boardCopyStatus(boardId, ownerId);
     if (status === "none" && !podConnected) return "";
-    if (status === "damaged") return `${notice} A local record is damaged, so its pod copy may remain.`;
+    if (status === "damaged") return `${notice} One local record is damaged, so a copy may remain on your pod.`;
     return notice;
   } catch {
-    return `ArtCraft could not check the local records for this board. ${notice}`;
+    return `ArtCraft could not check whether this board has a pod copy. If it does: ${notice.charAt(0).toLowerCase()}${notice.slice(1)}`;
   }
 }
 

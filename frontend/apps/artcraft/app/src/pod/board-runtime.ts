@@ -37,7 +37,8 @@ export async function startBoardMirror({ session, webId, ownerId, mirror }: Boar
     }),
     boards: lateBoardSource,
     assets: { stateOf: (token) => mirror.stateOf(token), subscribe: (listener) => mirror.subscribe(listener) },
-    gate: { paused: () => mirror.summary().paused, subscribe: (listener) => mirror.subscribe(listener) },
+    // The assets' wait for a failing pod is theirs: boards back off by themselves.
+    gate: { paused: () => (mirror.summary().waitsForPod ? null : mirror.summary().paused), subscribe: (listener) => mirror.subscribe(listener) },
     session: sessionPortFor(session, webId),
     network: browserNetworkPort(),
   });

@@ -4,7 +4,7 @@
 
 use crate::core::pod_mode::PodModeController;
 use crate::register_appimage_deep_link;
-use pod_mode::controller::{CommandError, Purpose, Reply};
+use pod_mode::controller::{CommandError, FreshGrant, Purpose, Reply};
 use serde_derive::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 
@@ -81,8 +81,7 @@ pub async fn pod_mode_reload_command(
 }
 
 /// A pod window whose session ended asks to sign in again at its recorded issuer (native dialog).
-/// Nothing about the mode or its origins changes; on Allow the rebuilt window may offer the
-/// sign-in, which still starts from the person's click.
+/// Nothing about the mode or its origins changes; on Allow the rebuilt window starts the sign-in.
 #[tauri::command]
 pub async fn pod_mode_sign_in_again_command(
   window: WebviewWindow,
@@ -91,12 +90,11 @@ pub async fn pod_mode_sign_in_again_command(
   outcome(controller.sign_in_again(window.label()).await)
 }
 
-/// The click that starts a fresh sign-in: returns the issuer the person approved in this
-/// process, once.
+/// Starts a fresh sign-in: returns, once, what the person approved in a dialog in this process.
 #[tauri::command]
 pub async fn pod_mode_consume_fresh_command(
   window: WebviewWindow,
   controller: State<'_, PodModeController>,
-) -> Result<String, String> {
+) -> Result<FreshGrant, String> {
   controller.consume_fresh(window.label()).await.map_err(|e| e.as_str().to_string())
 }

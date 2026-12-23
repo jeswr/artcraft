@@ -24,7 +24,7 @@ describe('importing a pod item into the hosted library', () => {
         return true;
       },
     });
-    expect(result).toEqual({ ok: true, value: { mediaToken: 'm_1', url: 'https://cdn.example/m_1' } });
+    expect(result).toEqual({ ok: true, value: { mediaToken: 'm_1', url: 'https://cdn.example/m_1', kind: 'image' } });
     expect(seen).toEqual([{ kind: 'image', size: png(1).byteLength, contentType: 'image/png', name: 'Item 1', uploadsSoFar: 0 }]);
     expect(w.uploads).toHaveLength(1);
   });
@@ -43,6 +43,14 @@ describe('importing a pod item into the hosted library', () => {
     const result = await relay.import(podItem(2, { kind: 'image', declaredType: 'image/png' }), yes);
     expect(result.ok).toBe(true);
     expect(w.uploads.map((upload) => upload.kind)).toEqual(['video']);
+  });
+
+  it('sends sound kept in an MP4 as audio when the pod item is filed as audio, since the bytes cannot say', async () => {
+    const { w, relay } = setup();
+    w.files.set(2, mp4(2));
+    const result = await relay.import(podItem(2, { kind: 'audio' }), yes);
+    expect(result).toMatchObject({ ok: true, value: { kind: 'audio' } });
+    expect(w.uploads.map((upload) => upload.kind)).toEqual(['audio']);
   });
 
   it('refuses bytes that are not an accepted type, and 3D files, without asking or uploading', async () => {
@@ -96,7 +104,7 @@ describe('importing a pod item into the hosted library', () => {
       await relay.import(podItem(1), yes);
       const confirm = vi.fn(() => true);
       const again = await relay.import(podItem(2), { confirm });
-      expect(again).toEqual({ ok: true, value: { mediaToken: 'm_1', url: 'https://cdn.example/m_1' } });
+      expect(again).toEqual({ ok: true, value: { mediaToken: 'm_1', url: 'https://cdn.example/m_1', kind: 'image' } });
       expect(confirm).not.toHaveBeenCalled();
       expect(w.uploads).toHaveLength(1);
     });
@@ -106,7 +114,7 @@ describe('importing a pod item into the hosted library', () => {
       await relay.import(podItem(1), yes);
       w.hosted.clear();
       const again = await relay.import(podItem(1), yes);
-      expect(again).toEqual({ ok: true, value: { mediaToken: 'm_2', url: 'https://cdn.example/m_2' } });
+      expect(again).toEqual({ ok: true, value: { mediaToken: 'm_2', url: 'https://cdn.example/m_2', kind: 'image' } });
       expect(w.uploads).toHaveLength(2);
     });
 
@@ -495,7 +503,7 @@ describe('importing a pod item into the hosted library', () => {
     };
     const result = await relay.import(podItem(1), yes);
     expect(w.locks).toHaveLength(1);
-    expect(result).toEqual({ ok: true, value: { mediaToken: 'm_other', url: 'https://cdn.example/m_other' } });
+    expect(result).toEqual({ ok: true, value: { mediaToken: 'm_other', url: 'https://cdn.example/m_other', kind: 'image' } });
     expect(w.uploads).toHaveLength(0);
   });
 });

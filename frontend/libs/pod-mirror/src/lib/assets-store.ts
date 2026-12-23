@@ -14,6 +14,7 @@ import {
   parseAssetDocumentTtl,
   serializeAssetDocument,
 } from '@jeswr/solid-creative-assets';
+import { DEFAULT_MAX_BYTES } from './limits.js';
 import type { AssetInput } from './mapping.js';
 import type { PodStorePort } from './mirror.js';
 
@@ -31,7 +32,7 @@ export const LIBRARY_CONTAINER_NAME = 'creative-assets';
 
 export function creativeAssetStoreOptions(): AssetStoreOptions {
   return {
-    classes: [CLASSES.image, CLASSES.video, CLASSES.model3d],
+    classes: [CLASSES.image, CLASSES.video, CLASSES.model3d, CLASSES.audio],
     defaultContainerName: LIBRARY_CONTAINER_NAME,
     async parse(url, body, contentType) {
       try {
@@ -46,7 +47,7 @@ export function creativeAssetStoreOptions(): AssetStoreOptions {
         encodingFormat: context.contentType,
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.dateCreated !== undefined ? { dateCreated: input.dateCreated } : {}),
-        ...(input.kind === 'video' && input.duration !== undefined ? { duration: input.duration } : {}),
+        ...((input.kind === 'video' || input.kind === 'audio') && input.duration !== undefined ? { duration: input.duration } : {}),
       };
       const description = {
         kind: input.kind,
@@ -205,6 +206,7 @@ export interface OpenCreativeAssetStoreDeps {
 export function openCreativeAssetStore(deps: OpenCreativeAssetStoreDeps) {
   return openMediaStore<AssetDescription, AssetInput>({
     ...creativeAssetStoreOptions(),
+    maxBytes: DEFAULT_MAX_BYTES,
     storage: deps.storage,
     features: deps.features,
     typeIndex: deps.typeIndex,

@@ -1,7 +1,7 @@
 import type { GenerationData, SettingData } from '@jeswr/solid-creative-assets';
 import type { HostedMediaFile, HostedPrompt, SkipReason } from './types.js';
 
-export type AssetKind = 'image' | 'video' | 'model3d';
+export type AssetKind = 'image' | 'video' | 'audio' | 'model3d';
 
 /**
  * What the mirror hands to the store's `build` (through `AssetInput`'s `description`). It
@@ -44,7 +44,7 @@ export const CLASS_OF_TYPE: Readonly<Record<string, MediaClass>> = {
 };
 
 /** What family of bytes the hosted record says to expect; `any` lets the sniffer decide. */
-export type Expected = 'image' | 'video' | 'model' | 'any';
+export type Expected = 'image' | 'video' | 'audio' | 'model' | 'any';
 export type Classification = { copy: true; expects: Expected } | { copy: false; reason: SkipReason };
 
 const lower = (value: unknown): string => (typeof value === 'string' ? value.toLowerCase() : '');
@@ -58,7 +58,7 @@ export function classify(file: HostedMediaFile, options: { isIntermediate?: (fil
   if (options.isIntermediate?.(file)) return { copy: false, reason: 'intermediate' };
   const klass = lower(file.media_class);
   const byType = CLASS_OF_TYPE[lower(file.media_type)];
-  if (klass === 'audio' || byType === 'audio') return { copy: false, reason: 'audio-unsupported' };
+  if (klass === 'audio' || byType === 'audio') return { copy: true, expects: 'audio' };
   if (klass === 'project' || byType === 'project') return { copy: false, reason: 'scene' };
   const effective = klass === 'image' || klass === 'video' || klass === 'mesh' || klass === 'splat' ? klass : byType;
   if (effective === 'image' || effective === 'video') return { copy: true, expects: effective };
@@ -149,7 +149,7 @@ export function toAssetInput(file: HostedMediaFile, prompt: HostedPrompt | undef
   if (name !== undefined) input.name = name;
   const dateCreated = parseDate(file.created_at);
   if (dateCreated) input.dateCreated = dateCreated;
-  if (context.kind === 'video') {
+  if (context.kind === 'video' || context.kind === 'audio') {
     const duration = durationFromMillis(file.maybe_duration_millis);
     if (duration) input.duration = duration;
   }

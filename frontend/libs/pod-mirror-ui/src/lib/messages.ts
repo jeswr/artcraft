@@ -1,4 +1,4 @@
-import { type FailureReason, type ItemState, type PauseReason, type SkipReason, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
+import { type FailureReason, type ItemState, type MirrorSummary, type PauseReason, type SkipReason, UPDATE_LEFT_ALONE } from '@storyteller/pod-mirror';
 import type { MirrorUnavailableReason } from './view.js';
 
 export type Tone = 'ok' | 'busy' | 'problem' | 'muted';
@@ -42,10 +42,11 @@ const SKIPS: Record<SkipReason, string> = {
   scene: 'scene files are not copied',
   intermediate: 'it is a working file',
   'unsupported-type': 'this file type is not supported',
-  'too-large': 'the file is larger than 50 MB, the most ArtCraft copies to a pod',
+  'too-large': 'the file is larger than 100 MB, the most ArtCraft copies to a pod',
   'too-large-for-pod': 'your pod refused it for its size',
   'bad-date': 'ArtCraft could not read when it was made',
   'hosted-deleted': 'it was already deleted',
+  'removed-by-person': 'you deleted the pod copy',
 };
 
 const PAUSES: Record<PauseReason, string> = {
@@ -96,7 +97,7 @@ export function pauseReasonText(reason: PauseReason): string {
   return PAUSES[reason];
 }
 
-/** The sentence for a pause, as the settings line shows it. */
+/** The sentence for a pause, as Settings and the top bar show it. */
 export function describePause(reason: PauseReason): string {
   switch (reason) {
     case 'exposed':
@@ -104,26 +105,72 @@ export function describePause(reason: PauseReason): string {
     case 'exposure-unknown':
       return 'Paused: ArtCraft could not confirm that your pod library is private.';
     case 'storage-unsafe':
-      return "Paused: the top level of your pod can be read by others, or ArtCraft could not check it, so no library was created. Nothing more is saved or created in your pod until that is fixed. Check again once it is.";
+      return 'Paused: the top level of your pod can be read by others, or ArtCraft could not check it. Make it private, then check again.';
     case 'storage-refused':
-      return "Paused: your pod did not accept ArtCraft's requests as you, so ArtCraft could not read your pod as you or check that it is private. Nothing more is saved or created in your pod until then. If your profile does not say where your pod's storage is, add it, then close and reopen ArtCraft: ArtCraft reads your profile only when you sign in or reopen it. Otherwise your pod refused your sign-in: check again once that is fixed.";
+      return 'Paused: your pod did not accept your sign-in, so ArtCraft cannot check that it is private. Check that your profile says where your pod is, then close and reopen ArtCraft.';
     case 'journal-closed':
-      return 'Paused: another ArtCraft window updated the local record of your pod copies. Reload ArtCraft to go on.';
+      return 'Paused: another ArtCraft window took over saving. Reload ArtCraft to go on.';
     case 'stopped':
       return 'Not running.';
+    // Also the first seconds of every connection, so it must not read as something gone wrong.
+    case 'store-unavailable':
+      return 'Waiting for your pod to answer…';
     default:
       return `Paused: ${PAUSES[reason]}.`;
   }
 }
 
+/** Pauses that end by themselves. Every other pause needs the person. */
+const PASSING: ReadonlySet<PauseReason> = new Set(['offline', 'session', 'store-unavailable', 'stopped']);
+
+export interface CopyStatus {
+  tone: Tone;
+  text: string;
+  /** While work is being saved: how many of `total` are settled. `total` is null when not known yet. */
+  progress?: { done: number; total: number | null };
+}
+
+const many = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`;
+
+/** One line for how the copy to the pod is going. It says "all" only once the whole library was copied. */
+export function describeCopy({ paused, counts, mediaHostBlocked, import: run }: MirrorSummary): CopyStatus {
+  const problems = [
+    counts.failed > 0 && `${many(counts.failed, 'item', 'items')} couldn't be saved or removed.`,
+    counts.updateFailed > 0 && `${many(counts.updateFailed, 'change', 'changes')} couldn't be saved.`,
+  ].filter(Boolean);
+  const importing = run.state === 'running';
+  const waiting = counts.pending + counts.removing + counts.updating;
+  const total = importing ? run.total : counts.saved + counts.pending;
+  const done = importing ? Math.max(0, (total === null ? run.walked : Math.min(run.walked, total)) - run.pending) : counts.saved;
+  const progress = importing || counts.pending > 0 ? { progress: { done, total } } : {};
+  if (paused && paused !== 'stopped') return { tone: paused === 'store-unavailable' ? 'busy' : PASSING.has(paused) ? 'muted' : 'problem', text: describePause(paused), ...progress };
+  if (mediaHostBlocked) return { tone: 'problem', text: "Waiting: ArtCraft's media files cannot be reached from this app right now. ArtCraft keeps trying.", ...progress };
+  if (problems.length > 0) return { tone: 'problem', text: problems.join(' '), ...progress };
+  if (importing) return { tone: 'busy', text: total === null ? 'Copying your library…' : `Copying your library: ${done} of ${total} done`, ...progress };
+  if (counts.pending > 0) return { tone: 'busy', text: `Saving to your pod: ${done} of ${total} done`, ...progress };
+  if (waiting > 0) return { tone: 'busy', text: `Updating ${many(waiting, 'item', 'items')} in your pod…` };
+  if (counts.saved === 0) return { tone: 'ok', text: 'Connected. New work is saved to your pod.' };
+  const whole = run.state === 'done' && run.failed === 0 && counts.skipped === 0 && counts.updateNotCopied === 0;
+  return { tone: 'ok', text: `${whole && counts.saved > 1 ? 'All ' : ''}${many(counts.saved, 'item', 'items')} saved to your pod` };
+}
+
+/** What was deliberately left out of the copy, or null. Information, not a problem. */
+export function describeNotCopied({ counts }: MirrorSummary): string | null {
+  const parts = [
+    counts.skipped > 0 && `${many(counts.skipped, 'item', 'items')} not copied, for example because of type or size, or because you deleted the pod copy.`,
+    counts.updateNotCopied > 0 && `${many(counts.updateNotCopied, 'change', 'changes')} not copied; the copy in your pod was left as it is.`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
 /** The sentence for a pod check that found much of the library missing from the pod. */
 export function describeLibraryMissing(found: { missing: number; checked: number }): string {
-  return `ArtCraft could not find ${found.missing} of the ${found.checked} items it checked on your pod. This can mean the library was moved or removed, or that your pod is not answering properly. Nothing has been changed. Copy again saves them to your pod once more.`;
+  return `ArtCraft could not find ${found.missing} of the ${found.checked} items it checked on your pod. They may have been moved or removed, or your pod may not be answering properly. Nothing has been changed. Copy again saves them once more.`;
 }
 
 /** What Settings says when copying cannot run here, by what failed (see `PodMirrorView.unavailableReason`). */
 export const MIRROR_UNAVAILABLE_TEXT: Record<MirrorUnavailableReason, string> = {
-  load: "Copying to your pod is unavailable: the code for ArtCraft's pod features could not be loaded. Reopen ArtCraft to try again.",
-  journal: 'Copying to your pod is unavailable on this computer: the record ArtCraft keeps of what was copied could not be opened.',
-  start: 'Copying to your pod could not start: ArtCraft hit an error while starting it. New items are not copied to your pod; your ArtCraft library and what is already on your pod are not affected.',
+  load: "Nothing is being saved to your pod: ArtCraft's pod features could not be loaded. Reopen ArtCraft to try again.",
+  journal: 'Nothing is being saved to your pod: the record ArtCraft keeps on this computer of what was copied could not be opened.',
+  start: 'Nothing new is being saved to your pod: copying could not start. Your ArtCraft library and what is already in your pod are not affected.',
 };

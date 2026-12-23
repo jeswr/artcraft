@@ -34,11 +34,9 @@ function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (s
   let state = initial;
   const listeners = new Set<() => void>();
   const signInAgain = vi.fn(async () => undefined);
-  const beginSignIn = vi.fn(async () => undefined);
   const openBrowser = vi.fn();
   const session = {
     inPodMode: () => options.podWindow ?? false,
-    beginSignIn,
     openBrowser,
     getState: () => state,
     subscribe: (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener)),
@@ -54,7 +52,6 @@ function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (s
   return {
     session,
     signInAgain,
-    beginSignIn,
     openBrowser,
     set: (next: PodSessionState) =>
       act(() => {
@@ -148,12 +145,9 @@ describe("the host that offers the pod library to the gallery", () => {
       return null;
     }
     // "Sign in again" reloaded the window: this new page never saw the press.
-    const pod = fakePodSession({ kind: "ready-to-sign-in", issuer: "https://idp.example" }, { podWindow: true });
+    const pod = fakePodSession({ kind: "signing-in", issuer: "https://idp.example" }, { podWindow: true });
     render(<PodGalleryHost session={pod.session}><Probe /><SignedOutProbe /></PodGalleryHost>);
-    expect(signedOut?.step?.action?.label).toBe("Continue sign-in");
-    expect(pod.beginSignIn).not.toHaveBeenCalled();
-    signedOut!.step!.action!.press();
-    expect(pod.beginSignIn).toHaveBeenCalledTimes(1);
+    expect(signedOut?.step?.action).toBeFalsy();
     pod.set({ kind: "confirm-provider", provider: "https://idp.example" });
     expect(signedOut?.step?.action?.label).toMatch(/Sign in at/);
     expect(pod.openBrowser).not.toHaveBeenCalled();
@@ -176,11 +170,10 @@ describe("the host that offers the pod library to the gallery", () => {
       return null;
     }
     const pod = fakePodSession(
-      { kind: "ready-to-sign-in", issuer: "https://idp.example" },
+      { kind: "signing-in", issuer: "https://idp.example" },
       { podWindow: true, canSignInAgain: (state) => state.kind === "error" && state.error !== "sign-in-again-limit" },
     );
     render(<PodGalleryHost session={pod.session}><SignedOutProbe /></PodGalleryHost>);
-    signedOut!.step!.action!.press();
     for (const error of ["request-failed", "sign-in-failed", "sign-in-timed-out"] as const) {
       pod.set({ kind: "error", error });
       expect(signedOut?.step).toBeFalsy();
@@ -199,7 +192,7 @@ describe("the host that offers the pod library to the gallery", () => {
       signedOut = usePodGallerySignedOut();
       return null;
     }
-    const pod = fakePodSession({ kind: "ready-to-sign-in", issuer: "https://idp.example" });
+    const pod = fakePodSession({ kind: "signing-in", issuer: "https://idp.example" });
     render(<PodGalleryHost session={pod.session}><Probe /><SignedOutProbe /></PodGalleryHost>);
     expect(signedOut).toBeNull();
   });

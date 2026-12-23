@@ -9,7 +9,7 @@
  * The largest file saved from the pod, checked by the page after the read and again by the app before
  * it shows its dialog. The save loader's own byte limit is set to it.
  */
-export const POD_SAVE_MAX_BYTES = 50 * 1024 * 1024;
+export const POD_SAVE_MAX_BYTES = 100 * 1024 * 1024;
 
 /** What the page hands the app to save: the bytes it read itself and a suggested file name. Never a URL or a path. */
 export interface PodSaveFile {

@@ -60,7 +60,7 @@ build_metadata = { path = "crates/lib/build_metadata" }
 cloudflare_errors = { path = "crates/lib/cloudflare_errors" }
 cloudflare_mitigation = { path = "crates/lib/cloudflare_mitigation" }
 cookie_store = { path = "crates/lib/cookie_store" }
-craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "057b0e3e01aed74ecc5d18eb047ddd7328b46b1d" }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "b4b6192f70fd84f7c4941b3a3732b014f6dc18bc" }
 enums = { path = "crates/schema/public/enums" }
 errors = { path = "crates/lib/errors" }
 fal_client = { path = "crates/api_clients/fal_client" }
@@ -132,3 +132,7 @@ walkdir = "2.4.0"
 # Windows: choco install cmake strawberryperl pkgconfiglite llvm nasm
 wreq-util = "3.0.0-rc.10"
 wreq = { version = "6.0.0-rc.28", features = ["json", "query", "form", "multipart", "cookies", "ws", "stream", "gzip", "brotli", "zstd", "deflate"] }
+
+# Rodio uses the suite’s FreeBSD audio backend.
+[patch.crates-io]
+cpal = { git = "https://github.com/storytold/cpal", rev = "a75dc0d8110096ce65e925647a25bf90e7943047" }

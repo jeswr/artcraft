@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot } from './board-content.js';
 import { canonicalJson } from './board-pod-ref.js';
-import { checkCanvasTree, pairedHostedTokens, parsePodBoardContent, RESTORE_LIMITS, toLocalBoard, type TreeNode, type ValidatedPodBoard } from './board-restore-content.js';
+import { checkCanvasTree, keepLocalMedia, pairedHostedTokens, parsePodBoardContent, RESTORE_LIMITS, toLocalBoard, type TreeNode, type ValidatedPodBoard } from './board-restore-content.js';
 import type { JournalRecord } from './journal.js';
 import type { ItemState } from './types.js';
 
@@ -109,6 +109,34 @@ describe('round trip', () => {
     expect(local.board.items['a']).toMatchObject({ mediaId: 'm_twin', src: 'https://cdn.example/a.png', podRef: { asset: `${DOC('a')}#it` } });
     expect(local.board.items['v']).toMatchObject({ mediaId: null });
     expect(local.report.fromLibrary).toBe(1);
+  });
+});
+
+describe('keepLocalMedia (the pod’s version over a board that is still here)', () => {
+  it('keeps pictures the pod copy has no file for, uploads included, and links that are the same as here', async () => {
+    const [board, canvas] = fixture();
+    const { content, description } = await written(board, canvas);
+    const restored = toLocalBoard(valid(parse(content, description)), { boardId: 'b1', ownerId: 'u1', placeholderSrc: PLACEHOLDER, hosted: nothing });
+    const here: BoardSnapshot = { ...board, items: { ...board.items,
+      l2: { ...board.items['l2']!, url: 'http://example.org/another' },
+      f: { ...board.items['f']!, kind: 'video' },
+      q: { ...board.items['q']!, mediaId: null, src: PLACEHOLDER, podRef: { status: 'pending' } } } };
+    const kept = keepLocalMedia(restored, { board: here, canvas });
+    expect(kept.board.items['p']).toMatchObject({ mediaId: 'm_pending', src: 'https://cdn-2.fakeyou.com/x.png', caption: 'dusk light' });
+    expect(kept.board.items['p']).not.toHaveProperty('podRef');
+    expect(kept.board.items['u']).toMatchObject({ mediaId: null, src: 'https://cdn-2.fakeyou.com/x.png' });
+    expect(kept.canvas!.nodes['vn']).toMatchObject({ mediaId: 'm_pending' });
+    expect(kept.board.items['l']).not.toHaveProperty('inert');
+    // On the pod: the pod's own picture. Another link, another kind of item, or an empty place here too: as the pod has it.
+    for (const id of ['a', 'l2', 'f', 'q']) expect(kept.board.items[id]).toEqual(restored.board.items[id]);
+    expect(kept.report.links).toBe(restored.report.links - 1);
+    expect(kept.report.neverSaved).toBeLessThan(restored.report.neverSaved);
+    // Saved from here as that very file: the library item stays, though the library was not asked.
+    const paired = keepLocalMedia(restored, { board: here, canvas }, (mediaId) => (mediaId === 'm_a' ? `${DOC('a')}#it` : undefined));
+    expect(paired.board.items['a']).toMatchObject({ mediaId: 'm_a', src: 'https://cdn-2.fakeyou.com/x.png', podRef: { asset: `${DOC('a')}#it` } });
+    expect(paired.report).toMatchObject({ placeholders: restored.report.placeholders - 1, fromLibrary: restored.report.fromLibrary + 1 });
+    // The restored board itself is not changed.
+    expect(restored.board.items['p']).toHaveProperty('podRef');
   });
 });
 

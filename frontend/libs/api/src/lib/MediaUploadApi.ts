@@ -155,19 +155,22 @@ export class MediaUploadApi extends ApiManager {
     uuid,
     maybe_title,
     maybe_visibility = Visibility.Public,
+    signal,
   }: {
     blob: Blob;
     fileName: string;
     uuid: string;
     maybe_title?: string | undefined;
     maybe_visibility?: Visibility | undefined;
+    /** Ends the request (the server may still have received it). */
+    signal?: AbortSignal;
   }): Promise<ApiResponse<string>> {
     const endpoint = `${this.getApiSchemeAndHost()}/v1/media_files/upload/audio`;
     const options: Record<string, string | number | undefined> = {
       maybe_title,
       maybe_visibility: maybe_visibility?.toString(),
     };
-    return this.Upload({ endpoint, blob, fileName, uuid, options });
+    return this.Upload({ endpoint, blob, fileName, uuid, options, ...(signal ? { signal } : {}) });
   }
 
   public async UploadImage({

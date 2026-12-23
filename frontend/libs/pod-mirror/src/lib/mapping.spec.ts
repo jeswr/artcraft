@@ -20,7 +20,7 @@ describe('classify', () => {
   const CLASS_OF: Record<string, string> = { audio: 'audio', image: 'image', video: 'video', model: 'mesh', scene: 'project', unsupported: 'dimensional' };
   const verdict = (file: HostedMediaFile) => {
     const out = classify(file);
-    if (!out.copy) return out.reason === 'audio-unsupported' ? 'audio' : out.reason === 'scene' ? 'scene' : 'unsupported';
+    if (!out.copy) return out.reason === 'scene' ? 'scene' : 'unsupported';
     return out.expects;
   };
 
@@ -49,7 +49,7 @@ describe('classify', () => {
     expect(classify(hostedFile(1, { media_type: 'future_format', media_class: 'unknown' }))).toEqual({ copy: true, expects: 'any' });
   });
 
-  it('prefers the class over a stale type, but never copies what either side calls audio or a project', () => {
+  it('prefers the class over a stale type, but calls it audio when either side does, and never copies a project', () => {
     expect(verdict(hostedFile(1, { media_type: 'image', media_class: 'video' }))).toBe('video');
     expect(verdict(hostedFile(1, { media_type: 'image', media_class: 'Audio' }))).toBe('audio');
     expect(verdict(hostedFile(1, { media_type: 'wav', media_class: 'image' }))).toBe('audio');
@@ -117,6 +117,11 @@ describe('toAssetInput', () => {
     expect(input).toEqual({ kind: 'image', dateCreated: new Date(hostedFile(1).created_at) });
     expect(input.generation).toBeUndefined();
     expect(input).not.toHaveProperty('duration');
+  });
+
+  it('gives audio its duration', () => {
+    const file = hostedFile(1, { media_type: 'mp3', media_class: 'audio', maybe_duration_millis: 92_400 });
+    expect(toAssetInput(file, undefined, { kind: 'audio' })).toMatchObject({ kind: 'audio', duration: 'PT92.4S' });
   });
 
   it('falls back to the original filename for a name and ignores a duration on an image', () => {

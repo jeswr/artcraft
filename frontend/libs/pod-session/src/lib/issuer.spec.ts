@@ -62,9 +62,24 @@ describe('parseSignInInput', () => {
   });
 
   it.each([
+    ['solidcommunity.net', { kind: 'issuer', issuer: 'https://solidcommunity.net', origin: 'https://solidcommunity.net' }],
+    [' SolidCommunity.net/ ', { kind: 'issuer', issuer: 'https://solidcommunity.net', origin: 'https://solidcommunity.net' }],
+    ['login.example:8443', { kind: 'issuer', issuer: 'https://login.example:8443', origin: 'https://login.example:8443' }],
+    ['alice.solidcommunity.net/profile/card#me', { kind: 'webid', webId: 'https://alice.solidcommunity.net/profile/card#me', origin: 'https://alice.solidcommunity.net' }],
+  ])('reads %j, typed without a scheme, as https', (input, expected) => {
+    expect(parseSignInInput(input)).toEqual(expected);
+  });
+
+  it.each([
     '',
     '   ',
-    'pod.example/card#me',
+    'alice@pod.example',
+    'pod.example/card?x=1',
+    'pod.example@evil.example',
+    '//pod.example',
+    'pod',
+    'localhost:3000',
+    '10.0.0.1',
     'javascript:alert(1)',
     'https://u:p@pod.example/card#me',
     'https://pod.example/card?x=1',
