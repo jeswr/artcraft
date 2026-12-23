@@ -64,6 +64,8 @@ pub struct FeedView<'a> {
   /// Prompt texts by prompt token (list view and pending cards).
   pub prompts: &'a HashMap<String, String>,
   pub make_video: bool,
+  /// Whether items have a page on the web to link to.
+  pub share: bool,
   /// Play videos' animated previews instead of their still frames.
   pub autoplay: bool,
   pub bottom_padding: f32,
@@ -360,7 +362,9 @@ fn item_actions<'a>(view: &FeedView<'_>, item: &FeedItem, prompt: Option<&String
   if view.make_video && item.kind == MediaKind::Image {
     buttons.push((Icon::Video, "Make Video", FeedAction::MakeVideo(item.token.clone())));
   }
-  buttons.push((Icon::Link, "Share", FeedAction::Share(item.token.clone())));
+  if view.share {
+    buttons.push((Icon::Link, "Share", FeedAction::Share(item.token.clone())));
+  }
   buttons.push((Icon::Download, "Download", FeedAction::Download(item.token.clone())));
   buttons
 }

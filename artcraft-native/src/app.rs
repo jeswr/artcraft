@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::MediaCache;
+use crate::backend::pod::shelf::{LocalFile, is_pod};
 use crate::backend::wire::{Prompt, SessionUser};
 use crate::backend::providers::Provider;
 use crate::backend::{Backend, Event, Modality, SHARE_URL_BASE};
@@ -20,7 +21,7 @@ use crate::backend::wire::{Character, JobPhase};
 use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, settings_dialog};
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction};
-use crate::overlays::lightbox::{Lightbox, LightboxAction, fit_inside};
+use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
 use crate::overlays::pod::{PodAction, status_text};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
@@ -28,6 +29,7 @@ use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
 use crate::pages::create_image::{CreateImagePage, ImageSettings};
 use crate::pages::create_video::{CreateVideoPage, VideoSettings};
 use crate::pages::other;
+use crate::pages::pod::PodPage;
 use crate::prompt_box::refs::{RefKind, RefMedia, References};
 use crate::shell::{self, Account, FeedToggles, Page, PodBadge, ShellAction};
 use crate::theme;
@@ -88,6 +90,7 @@ pub struct ArtcraftApp {
   video: CreateVideoPage,
   audio: CreateAudioPage,
   library: FeedStore,
+  pod_page: PodPage,
   ratios: RatioCache,
   /// Prompt texts by prompt token (list view, lightbox).
   prompts: HashMap<String, String>,
@@ -129,13 +132,13 @@ impl ArtcraftApp {
       saved.page = page;
     }
     let backend = Backend::new(cc.egui_ctx.clone());
-    let cache = MediaCache::new(backend.runtime(), backend.http());
-    let player = AudioPlayer::new(backend.runtime(), backend.http());
+    let cache = MediaCache::new(backend.runtime(), backend.http()).with_pod(backend.pod().files());
+    let player = AudioPlayer::new(backend.runtime(), backend.http()).with_pod(backend.pod().files());
     for modality in MODALITIES {
       backend.load_models(modality);
     }
     backend.refresh_session();
-    let mut app = Self { cache, player, toasts: Toasts::default(), catalog: Catalog::default(), user: None, credits: None, page: saved.page, enter_to_generate: saved.enter_to_generate, view_mode: saved.view_mode, autoplay: saved.autoplay, sidebar_open: saved.sidebar_open, image: CreateImagePage::new(saved.image), video: CreateVideoPage::new(saved.video), audio: CreateAudioPage::new(saved.audio), library: FeedStore::default(), ratios: RatioCache::default(), prompts: HashMap::new(), prompt_records: HashMap::new(), requested_prompts: HashSet::new(), pending_recreate: None, batch_kinds: HashMap::new(), lightbox: None, picker: None, login: None, characters_modal: None, characters: Vec::new(), pending_characters: Vec::new(), settings_open: false, provider_setup: None, midjourney_login: None, fal_key_input: String::new(), pod_address: String::new(), preview: None, requests: Vec::new(), screenshot: ScreenshotRequest::from_env(), next_poll: 0.0, next_credits: CREDITS_INTERVAL, models_retry_at: None, backend };
+    let mut app = Self { cache, player, toasts: Toasts::default(), catalog: Catalog::default(), user: None, credits: None, page: saved.page, enter_to_generate: saved.enter_to_generate, view_mode: saved.view_mode, autoplay: saved.autoplay, sidebar_open: saved.sidebar_open, image: CreateImagePage::new(saved.image), video: CreateVideoPage::new(saved.video), audio: CreateAudioPage::new(saved.audio), library: FeedStore::default(), pod_page: PodPage::default(), ratios: RatioCache::default(), prompts: HashMap::new(), prompt_records: HashMap::new(), requested_prompts: HashSet::new(), pending_recreate: None, batch_kinds: HashMap::new(), lightbox: None, picker: None, login: None, characters_modal: None, characters: Vec::new(), pending_characters: Vec::new(), settings_open: false, provider_setup: None, midjourney_login: None, fal_key_input: String::new(), pod_address: String::new(), preview: None, requests: Vec::new(), screenshot: ScreenshotRequest::from_env(), next_poll: 0.0, next_credits: CREDITS_INTERVAL, models_retry_at: None, backend };
     app.restore_provider_jobs();
     // Diagnostics: `ARTCRAFT_OPEN=settings` or `midjourney-login` opens that dialog at launch.
     match std::env::var("ARTCRAFT_OPEN").as_deref() {
@@ -163,6 +166,7 @@ impl ArtcraftApp {
           for feed in self.feeds_mut() {
             feed.reset();
           }
+          self.pod_page.reset(None);
           self.restore_provider_jobs();
           self.next_poll = 0.0;
         }
@@ -299,6 +303,30 @@ impl ArtcraftApp {
         }
         self.toasts.error(format!("Couldn't load your library: {message}"));
       },
+      Event::PodItems { generation, items } if generation == self.pod_page.generation => {
+        for (item, prompt) in items {
+          if let Some(prompt) = prompt {
+            // The pod has the whole prompt, so ArtCraft is never asked for it.
+            self.requested_prompts.insert(prompt.token.clone());
+            self.prompts.insert(prompt.token.clone(), prompt.maybe_positive_prompt.clone().unwrap_or_default());
+            self.prompt_records.insert(prompt.token.clone(), prompt);
+          }
+          self.pod_page.feed.apply_items([item]);
+        }
+      },
+      Event::PodPage { generation, page, result } if generation == self.pod_page.generation => match result {
+        Ok(has_more) => self.pod_page.feed.finish_page(page, has_more),
+        Err(message) => {
+          if self.pod_page.feed.has_content() {
+            self.toasts.error(message.clone());
+          }
+          // Nothing more is asked for until the page is opened again.
+          self.pod_page.feed.finish_page(page, false);
+          self.pod_page.error = Some(message);
+        },
+      },
+      // Results of a pod that was disconnected, or a page that started over, meanwhile.
+      Event::PodItems { .. } | Event::PodPage { .. } => {},
       Event::Batch { job_token, items } => {
         self.backend.pod().nudge();
         let kind = self.batch_kinds.remove(&job_token).unwrap_or(MediaKind::Image);
@@ -434,6 +462,10 @@ impl ArtcraftApp {
         };
         let username = user.username.clone();
         if let Some(page) = self.feed_mut(key).next_library_page() {
+          if key == FeedKey::Pod {
+            self.backend.load_pod_page(self.pod_page.generation, page);
+            return;
+          }
           self.backend.load_library(key.name().to_owned(), username, key.media_classes(), page);
         }
       },
@@ -483,12 +515,12 @@ impl ArtcraftApp {
     self.feeds().into_iter().find_map(|f| f.find(token))
   }
 
-  fn feeds(&self) -> [&FeedStore; 4] {
-    [&self.image.feed, &self.video.feed, &self.audio.feed, &self.library]
+  fn feeds(&self) -> [&FeedStore; 5] {
+    [&self.image.feed, &self.video.feed, &self.audio.feed, &self.library, &self.pod_page.feed]
   }
 
-  fn feeds_mut(&mut self) -> [&mut FeedStore; 4] {
-    [&mut self.image.feed, &mut self.video.feed, &mut self.audio.feed, &mut self.library]
+  fn feeds_mut(&mut self) -> [&mut FeedStore; 5] {
+    [&mut self.image.feed, &mut self.video.feed, &mut self.audio.feed, &mut self.library, &mut self.pod_page.feed]
   }
 
   fn feed(&self, key: FeedKey) -> &FeedStore {
@@ -497,6 +529,7 @@ impl ArtcraftApp {
       FeedKey::Video => &self.video.feed,
       FeedKey::Audio => &self.audio.feed,
       FeedKey::Library => &self.library,
+      FeedKey::Pod => &self.pod_page.feed,
     }
   }
 
@@ -506,6 +539,7 @@ impl ArtcraftApp {
       FeedKey::Video => &mut self.video.feed,
       FeedKey::Audio => &mut self.audio.feed,
       FeedKey::Library => &mut self.library,
+      FeedKey::Pod => &mut self.pod_page.feed,
     }
   }
 
@@ -526,6 +560,12 @@ impl ArtcraftApp {
     }
     self.page = page;
     self.lightbox = None;
+    if page == Page::Pod {
+      let shows = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
+      if shows != self.pod_page.shows || self.pod_page.error.is_some() {
+        self.pod_page.reset(shows);
+      }
+    }
   }
 
   fn request_prompt(&mut self, prompt_token: Option<String>) {
@@ -549,6 +589,7 @@ impl ArtcraftApp {
       Page::CreateVideo => Some(FeedKey::Video),
       Page::CreateAudio => Some(FeedKey::Audio),
       Page::Library => Some(FeedKey::Library),
+      Page::Pod => Some(FeedKey::Pod),
       _ => None,
     }
   }
@@ -642,6 +683,7 @@ impl ArtcraftApp {
             Page::CreateVideo => self.video.ui(ui, &mut env),
             Page::CreateAudio => self.audio.ui(ui, &mut env),
             Page::Library => other::library(ui, &mut env, &mut self.library),
+            Page::Pod => self.pod_page.ui(ui, &mut env, self.backend.pod().view().connected.is_some()),
             page => other::coming_soon(ui, page),
           }
         });
@@ -671,12 +713,17 @@ impl ArtcraftApp {
 
   fn overlays(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
     if let Some((kind, token)) = self.lightbox.as_ref().map(|lb| (lb.kind, lb.token.clone())) {
-      let key = if self.page == Page::Library { FeedKey::Library } else { FeedKey::of(kind) };
+      let key = self.page_feed().filter(|key| matches!(key, FeedKey::Library | FeedKey::Pod)).unwrap_or(FeedKey::of(kind));
       let order = self.feed(key).ordered_tokens();
       match self.find_item(&token).cloned() {
         Some(item) => {
+          let place = match is_pod(&item.full_url) {
+            true if item.kind == MediaKind::Video => Place::Pod { video: self.backend.pod().files().local(&self.backend.runtime(), &item.full_url) },
+            true => Place::Pod { video: LocalFile::Loading },
+            false => Place::ArtCraft { in_pod: self.backend.pod().copy_of(&item.token).is_some() },
+          };
           let prompt = item.prompt_token.as_ref().and_then(|t| self.prompt_records.get(t));
-          let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, self.backend.pod().copy_of(&item.token).is_some(), &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();
+          let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, &place, &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();
           for action in actions {
             self.lightbox_action(ctx, action, &item);
           }
@@ -840,7 +887,10 @@ impl ArtcraftApp {
       PodAction::Connect => pod.connect(self.pod_address.trim().to_owned()),
       PodAction::CancelConnect => pod.cancel_connect(),
       PodAction::Reconnect(address) => pod.connect(address),
-      PodAction::Disconnect => pod.disconnect(),
+      PodAction::Disconnect => {
+        pod.disconnect();
+        self.pod_page.reset(None);
+      },
       PodAction::CopyWholeLibrary => pod.copy_whole_library(),
       PodAction::SetPaused(paused) => pod.set_paused(paused),
       PodAction::TryAgain => pod.try_again(),
@@ -974,5 +1024,7 @@ fn file_name_for(item: &FeedItem) -> String {
     MediaKind::Audio => "mp3",
   };
   let ext = item.full_url.rsplit('.').next().filter(|e| e.len() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(fallback);
-  format!("artcraft_{}.{ext}", item.token)
+  // A pod item's token is an address; the part after the last slash is its content's digest.
+  let name = item.token.rsplit('/').next().unwrap_or_default();
+  format!("artcraft_{}.{ext}", name.get(..24).filter(|_| is_pod(&item.token)).unwrap_or(name))
 }

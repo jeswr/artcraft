@@ -6,6 +6,7 @@
 
 mod keychain;
 mod mapping;
+pub mod shelf;
 mod state;
 mod sync;
 
@@ -116,6 +117,7 @@ struct State {
   library: Option<Library>,
   /// Whether other pod apps were told about the library in this run.
   announced: bool,
+  local: shelf::LocalFiles,
   signing_in: Option<AbortHandle>,
   syncing: Option<AbortHandle>,
 }
@@ -167,6 +169,7 @@ impl State {
     self.session = None;
     self.library = None;
     self.announced = false;
+    self.local = shelf::LocalFiles::default();
     self.view = PodView::default();
   }
 }
@@ -178,7 +181,7 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, signing_in: None, syncing: None };
+    let state = State { username: None, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
     Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), state: Mutex::new(state) }), rt }
   }
 

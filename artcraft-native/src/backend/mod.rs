@@ -102,6 +102,17 @@ pub enum Event {
     code: String,
   },
   Credits(u64),
+  /// Some of what a month in the pod holds.
+  PodItems {
+    generation: u64,
+    items: pod::shelf::ShelfItems,
+  },
+  /// That month is done: whether there are older ones, or why it couldn't be read.
+  PodPage {
+    generation: u64,
+    page: u32,
+    result: Result<bool, String>,
+  },
   Models(Modality, Result<Vec<ModelInfo>, String>),
   /// A cost estimate for the request identified by `key`.
   Cost {
@@ -719,12 +730,28 @@ impl Backend {
     });
   }
 
+  /// Reads a month of the pod's library; `generation` comes back with what is found.
+  pub fn load_pod_page(&self, generation: u64, page: u32) {
+    let files = self.pod.files();
+    self.spawn(move |tx| async move {
+      let result = files
+        .month(page as usize, |items| {
+          let _ = tx.send(Event::PodItems { generation, items });
+        })
+        .await;
+      let _ = tx.send(Event::PodPage { generation, page, result });
+    });
+  }
+
   /// Downloads `url` to `path`.
   pub fn save_url(&self, url: String, path: PathBuf) {
-    let http = self.http.clone();
+    let (http, pod) = (self.http.clone(), self.pod.files());
     self.spawn(move |tx| async move {
       let result = async {
-        let bytes = http.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
+        let bytes = match pod::shelf::is_pod(&url) {
+          true => pod.read(&url).await?,
+          false => http.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?.into(),
+        };
         tokio::fs::write(&path, &bytes).await.map_err(|e| e.to_string())
       }
       .await;

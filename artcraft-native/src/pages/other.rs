@@ -74,7 +74,14 @@ pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
     placeholder(ui, area, "Library", "Your generations will appear here.", None);
     return;
   }
-  let view = FeedView { id: Id::new("library-feed"), mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: true, autoplay: env.autoplay, bottom_padding: 24.0 };
+  media_feed(ui, env, feed, FeedKey::Library);
+}
+
+/// A page-filling feed of finished media: the library's or the pod's.
+pub(super) fn media_feed(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore, key: FeedKey) {
+  let area = ui.max_rect();
+  let in_library = key == FeedKey::Library;
+  let view = FeedView { id: Id::new((key.name(), "feed")), mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: in_library, share: in_library, autoplay: env.autoplay, bottom_padding: 24.0 };
   let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0)).with_min_y(area.top() + 2.0)));
   for action in grid::show(&mut child, &view, env.cache, env.ratios, env.audio, env.catalog) {
     match action {
@@ -88,7 +95,7 @@ pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
           feed.selected.insert(token);
         }
       },
-      FeedAction::LoadMore => env.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Library)),
+      FeedAction::LoadMore => env.requests.push(AppRequest::LoadMoreLibrary(key)),
       FeedAction::Recreate(token) => {
         let kind = feed.find(&token).map_or(MediaKind::Image, |i| i.kind);
         env.requests.push(AppRequest::Recreate { kind, token });
@@ -108,23 +115,36 @@ pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
 /// A tool that hasn't come to the native app yet.
 pub fn coming_soon(ui: &mut Ui, page: Page) {
   let area = ui.max_rect();
-  placeholder(ui, area, page.label(), "This tool is coming to the native app. You can use it in the ArtCraft web app in the meantime.", Some(format!("{WEB_APP_URL}{}", page.web_path())));
+  placeholder(ui, area, page.label(), "This tool is coming to the native app. You can use it in the ArtCraft web app in the meantime.", Some(PlaceholderButton::OpenWeb(format!("{WEB_APP_URL}{}", page.web_path()))));
 }
 
-/// The bordered, corner-marked splash used for empty and placeholder pages.
-fn placeholder(ui: &mut Ui, area: Rect, title: &str, text: &str, web_url: Option<String>) {
+pub(super) enum PlaceholderButton {
+  OpenWeb(String),
+  Retry,
+}
+
+/// The bordered, corner-marked splash used for empty and placeholder pages. Returns whether its
+/// button was clicked (the web app opens by itself).
+pub(super) fn placeholder(ui: &mut Ui, area: Rect, title: &str, text: &str, button: Option<PlaceholderButton>) -> bool {
   let width = (area.width() - 64.0).min(768.0);
-  let section = Rect::from_center_size(area.center(), vec2(width, if web_url.is_some() { 240.0 } else { 180.0 }));
+  let section = Rect::from_center_size(area.center(), vec2(width, if button.is_some() { 240.0 } else { 180.0 }));
   ui.painter().rect(section, 0.0, Color32::from_rgba_unmultiplied(242, 241, 238, 4), egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(242, 241, 238, 51)), egui::StrokeKind::Inside);
   widgets::corner_marks(ui.painter(), section);
   let mut child = ui.new_child(egui::UiBuilder::new().max_rect(section.shrink2(vec2(40.0, 44.0))));
   child.label(widgets::heading(title, 44.0));
   child.add_space(10.0);
   child.label(egui::RichText::new(text).size(15.0).color(theme::MUTED));
-  if let Some(url) = web_url {
-    child.add_space(20.0);
-    if widgets::button(&mut child, Some(Icon::ExternalLink), "Open in web app", widgets::Kind::Primary, 0.0, 40.0).clicked() {
-      child.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
+  let Some(button) = button else {
+    return false;
+  };
+  child.add_space(20.0);
+  let (icon, label) = match &button {
+    PlaceholderButton::OpenWeb(_) => (Icon::ExternalLink, "Open in web app"),
+    PlaceholderButton::Retry => (Icon::RotateCw, "Try again"),
+  };
+  let clicked = widgets::button(&mut child, Some(icon), label, widgets::Kind::Primary, 0.0, 40.0).clicked();
+  if let (true, PlaceholderButton::OpenWeb(url)) = (clicked, button) {
+    child.ctx().open_url(egui::OpenUrl::new_tab(url));
   }
+  clicked
 }

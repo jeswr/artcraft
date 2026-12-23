@@ -16,6 +16,8 @@ use log::warn;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
+use super::pod::shelf::{PodFiles, is_pod};
+
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +37,8 @@ const EVICT_ANIMATED_AFTER_FRAMES: u64 = 120;
 pub struct MediaCache {
   rt: Handle,
   http: reqwest::Client,
+  /// Opens `pod:` addresses.
+  pod: Option<PodFiles>,
   limiter: Arc<Semaphore>,
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
@@ -79,7 +83,11 @@ enum Decoded {
 impl MediaCache {
   pub fn new(rt: Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), tx, rx, entries: HashMap::new(), frame: 0 }
+    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), tx, rx, entries: HashMap::new(), frame: 0 }
+  }
+
+  pub fn with_pod(self, pod: PodFiles) -> Self {
+    Self { pod: Some(pod), ..self }
   }
 
   /// The texture for `url`, starting its download the first time it's asked for.
@@ -169,10 +177,13 @@ impl MediaCache {
   }
 
   fn spawn_download(&self, ctx: &egui::Context, key: String, url: String, animated: bool) {
-    let (http, limiter, tx, ctx) = (self.http.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone());
+    let (http, pod, limiter, tx, ctx) = (self.http.clone(), self.pod.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone());
     self.rt.spawn(async move {
       let decoded = match limiter.acquire_owned().await {
-        Ok(_permit) => download(&http, &url, animated).await,
+        Ok(_permit) => match download(&http, pod.as_ref(), &url).await {
+          Some(bytes) => tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten(),
+          None => None,
+        },
         Err(_) => None,
       };
       let _ = tx.send(Loaded { key, decoded });
@@ -181,7 +192,11 @@ impl MediaCache {
   }
 }
 
-async fn download(http: &reqwest::Client, url: &str, animated: bool) -> Option<Decoded> {
+async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str) -> Option<Vec<u8>> {
+  if is_pod(url) {
+    // The pod reports its own trouble; its addresses stay out of the log.
+    return pod?.read(url).await.ok();
+  }
   let response = match http.get(url).send().await.and_then(|r| r.error_for_status()) {
     Ok(response) => response,
     Err(err) => {
@@ -189,8 +204,7 @@ async fn download(http: &reqwest::Client, url: &str, animated: bool) -> Option<D
       return None;
     },
   };
-  let bytes = response.bytes().await.ok()?;
-  tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten()
+  response.bytes().await.ok().map(Into::into)
 }
 
 fn decode(bytes: &[u8]) -> Option<ColorImage> {

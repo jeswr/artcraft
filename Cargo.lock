@@ -540,6 +540,7 @@ dependencies = [
  "enums",
  "env_logger",
  "fal_client",
+ "futures",
  "image",
  "keyring",
  "keyring-core",

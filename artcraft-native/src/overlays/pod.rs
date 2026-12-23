@@ -69,7 +69,7 @@ fn connect(ui: &mut Ui, address: &mut String) -> Option<PodAction> {
 
 fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   let mut action = None;
-  note(ui, if connecting.page.is_some() { "Finish signing in in your browser. This window updates by itself." } else { "Finding your pod\u{2026}" });
+  note(ui, if connecting.page.is_some() { "Sign in on the page that opened in your browser, then come back here." } else { "Finding your pod\u{2026}" });
   ui.add_space(8.0);
   ui.horizontal(|ui| {
     if let Some(page) = &connecting.page {

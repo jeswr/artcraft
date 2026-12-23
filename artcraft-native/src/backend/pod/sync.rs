@@ -34,7 +34,7 @@ const PATIENT_ATTEMPTS: u8 = 3;
 
 /// Why a pass ended early.
 #[derive(Debug, PartialEq)]
-enum Halt {
+pub(super) enum Halt {
   Pod(Trouble),
   /// ArtCraft couldn't be reached; the rest of the app already says so.
   ArtCraft,
@@ -136,7 +136,7 @@ impl Inner {
   }
 
   /// The pod's library, opened once per run.
-  async fn library(&self) -> Result<Library, Halt> {
+  pub(super) async fn library(&self) -> Result<Library, Halt> {
     let (session, library, storage) = {
       let state = self.lock();
       (state.session.clone(), state.library.clone(), state.connection().map(|connection| connection.storage.clone()))

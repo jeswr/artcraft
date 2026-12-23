@@ -36,6 +36,7 @@ pub enum Page {
   RemoveBackground,
   FrameExtractor,
   Library,
+  Pod,
 }
 
 impl Page {
@@ -53,6 +54,7 @@ impl Page {
       Page::RemoveBackground => "BG Remove",
       Page::FrameExtractor => "Frame Extract",
       Page::Library => "Library",
+      Page::Pod => "My pod",
     }
   }
 
@@ -68,6 +70,7 @@ impl Page {
       Page::VideoEditor | Page::FrameExtractor => Icon::Film,
       Page::RemoveBackground => Icon::Wand,
       Page::Library => Icon::Library,
+      Page::Pod => Icon::Cloud,
     }
   }
 
@@ -76,7 +79,7 @@ impl Page {
     match self {
       Page::Home => ("ArtCraft", "Home"),
       Page::CreateImage | Page::CreateVideo | Page::CreateAudio | Page::Object3d | Page::World3d => ("Create", self.label()),
-      Page::Library => ("Assets", "Library"),
+      Page::Library | Page::Pod => ("Assets", self.label()),
       _ => ("Studio", self.label()),
     }
   }
@@ -89,13 +92,14 @@ impl Page {
       "create-video" | "video" => Page::CreateVideo,
       "create-audio" | "audio" => Page::CreateAudio,
       "library" => Page::Library,
+      "pod" => Page::Pod,
       _ => return None,
     })
   }
 
   /// Pages the native app has; the rest open a "coming soon" page.
   pub fn is_ready(self) -> bool {
-    matches!(self, Page::Home | Page::CreateImage | Page::CreateVideo | Page::CreateAudio | Page::Library)
+    matches!(self, Page::Home | Page::CreateImage | Page::CreateVideo | Page::CreateAudio | Page::Library | Page::Pod)
   }
 
   /// The same tool in the web app.
@@ -116,7 +120,7 @@ impl Page {
   }
 }
 
-const SECTIONS: [(&str, &[Page]); 3] = [("Create", &[Page::CreateImage, Page::CreateVideo, Page::CreateAudio, Page::Object3d, Page::World3d]), ("Studio", &[Page::EditImage, Page::Stage3d, Page::VideoEditor, Page::RemoveBackground, Page::FrameExtractor]), ("Assets", &[Page::Library])];
+const SECTIONS: [(&str, &[Page]); 3] = [("Create", &[Page::CreateImage, Page::CreateVideo, Page::CreateAudio, Page::Object3d, Page::World3d]), ("Studio", &[Page::EditImage, Page::Stage3d, Page::VideoEditor, Page::RemoveBackground, Page::FrameExtractor]), ("Assets", &[Page::Library, Page::Pod])];
 
 /// Who's signed in, for the sidebar and top bar.
 pub struct Account<'a> {
@@ -220,7 +224,8 @@ pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAc
   for (title, pages) in SECTIONS {
     ui.add_space(10.0);
     widgets::section_label(ui, title, theme::SIDEBAR_INK);
-    for &p in pages {
+    // The pod's page appears once there is a pod.
+    for &p in pages.iter().filter(|p| **p != Page::Pod || account.pod.is_some()) {
       if nav_row(ui, p, page == p) {
         action = Some(ShellAction::Navigate(p));
       }

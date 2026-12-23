@@ -40,6 +40,7 @@ rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
 serde.workspace = true
 serde_json.workspace = true
+futures.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }
 sha2.workspace = true

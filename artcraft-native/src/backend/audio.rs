@@ -13,6 +13,8 @@ use log::warn;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use tokio::sync::Semaphore;
 
+use super::pod::shelf::{PodFiles, is_pod};
+
 /// The webapp's reference preview volume.
 const PREVIEW_VOLUME: f32 = 0.2;
 /// Peaks kept per waveform (resampled to however many bars are drawn).
@@ -25,6 +27,8 @@ const MAX_CONCURRENT_WAVEFORMS: usize = 2;
 pub struct AudioPlayer {
   rt: tokio::runtime::Handle,
   http: reqwest::Client,
+  /// Opens `pod:` addresses.
+  pod: Option<PodFiles>,
   /// Opened on first play (and kept: closing it would stop the sound).
   output: Option<MixerDeviceSink>,
   sink: Option<Player>,
@@ -79,7 +83,11 @@ enum Loaded {
 impl AudioPlayer {
   pub fn new(rt: tokio::runtime::Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, output: None, sink: None, current: None, tx, rx, waveforms: HashMap::new(), limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_WAVEFORMS)), track_volume: 1.0 }
+    Self { rt, http, pod: None, output: None, sink: None, current: None, tx, rx, waveforms: HashMap::new(), limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_WAVEFORMS)), track_volume: 1.0 }
+  }
+
+  pub fn with_pod(self, pod: PodFiles) -> Self {
+    Self { pod: Some(pod), ..self }
   }
 
   /// Starts a reference clip under `key`, or stops it if it's what's playing.
@@ -164,13 +172,14 @@ impl AudioPlayer {
       return lookup.clone();
     }
     self.waveforms.insert(url.to_owned(), WaveformLookup::Loading);
-    let (http, limiter, tx, ctx, url) = (self.http.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone(), url.to_owned());
+    let (http, pod, limiter, tx, ctx, url) = (self.http.clone(), self.pod.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone(), url.to_owned());
     self.rt.spawn(async move {
       let waveform = match limiter.acquire_owned().await {
-        Ok(_permit) => match download(&http, &url).await {
+        Ok(_permit) => match download(&http, pod.as_ref(), &url).await {
           Ok(bytes) => tokio::task::spawn_blocking(move || decode_waveform(bytes)).await.ok().flatten(),
           Err(err) => {
-            warn!("Waveform download failed for {url}: {err}");
+            let of = if is_pod(&url) { "a pod file" } else { url.as_str() };
+            warn!("Waveform download failed for {of}: {err}");
             None
           },
         },
@@ -215,9 +224,9 @@ impl AudioPlayer {
   fn start(&mut self, ctx: &egui::Context, key: &str, url: &str, track: bool, start_at: f32) {
     self.stop();
     self.current = Some(Clip { key: key.to_owned(), track, start_at });
-    let (http, tx, ctx, key, url) = (self.http.clone(), self.tx.clone(), ctx.clone(), key.to_owned(), url.to_owned());
+    let (http, pod, tx, ctx, key, url) = (self.http.clone(), self.pod.clone(), self.tx.clone(), ctx.clone(), key.to_owned(), url.to_owned());
     self.rt.spawn(async move {
-      let bytes = download(&http, &url).await;
+      let bytes = download(&http, pod.as_ref(), &url).await;
       let _ = tx.send(Loaded::Clip { key, bytes });
       ctx.request_repaint();
     });
@@ -244,7 +253,11 @@ impl AudioPlayer {
   }
 }
 
-async fn download(http: &reqwest::Client, url: &str) -> Result<Arc<[u8]>, String> {
+async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str) -> Result<Arc<[u8]>, String> {
+  if is_pod(url) {
+    let pod = pod.ok_or("no pod is connected")?;
+    return pod.read(url).await.map(Arc::from);
+  }
   let response = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
   response.bytes().await.map(|b| Arc::from(b.as_ref())).map_err(|e| e.to_string())
 }

@@ -128,7 +128,8 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
     });
     ui.add_space(14.0);
     // Taller than a small window, so the sections scroll under the heading.
-    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 140.0).show(ui, |ui| {
+    let height = ctx.content_rect().height() - 140.0;
+    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
       widgets::hud(ui, "General", theme::FAINT);
       ui.add_space(6.0);
       ui.horizontal(|ui| {
