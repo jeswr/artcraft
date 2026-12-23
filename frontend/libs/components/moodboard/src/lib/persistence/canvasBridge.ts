@@ -102,6 +102,22 @@ export function stashLiveCanvas(boardId: string): void {
   setCanvasForBoard(boardId, captureCanvasDocument());
 }
 
+// Rewrites the nodes of every stored canvas; `map` returns the same record when
+// there is nothing to change.
+export function mapStoredCanvases(
+  map: (nodes: MoodboardCanvasDocument["nodes"]) => MoodboardCanvasDocument["nodes"],
+): void {
+  ensureLoaded();
+  let changed = false;
+  for (const [boardId, doc] of canvasByBoard.entries()) {
+    const nodes = map(doc.nodes);
+    if (nodes === doc.nodes) continue;
+    canvasByBoard.set(boardId, { ...doc, nodes });
+    changed = true;
+  }
+  if (changed) schedulePersist();
+}
+
 // Restore the live canvas from the replica on page load. Applied once by
 // the workspace mount; a no-op when the board has no stored canvas.
 export function restoreLiveCanvasForBoard(boardId: string | null): void {

@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The canvas engine needs a real canvas; the line and the stores do not.
@@ -40,6 +40,12 @@ function activeBoard() {
   return id;
 }
 
+/** The count in the icon's popover, opened once. */
+const shown = () => {
+  if (!screen.queryByTestId("board-pod-detail")) fireEvent.click(screen.getByTestId("board-pod-state"));
+  return /\d+ of \d+/.exec(screen.getByTestId("board-pod-media").textContent ?? "")?.[0];
+};
+
 const Line = ({ id }: { id: string }) => {
   const board = useBoardLibraryStore((s) => s.boards[id]);
   return board ? <ActiveBoardPodState board={board} /> : null;
@@ -50,24 +56,23 @@ describe("ActiveBoardPodState (D4)", () => {
     const id = activeBoard();
     const fake = fakeView({ m_grid: saved("g") });
     render(<PodMirrorViewProvider view={fake.view}><Line id={id} /></PodMirrorViewProvider>);
-    const shown = () => screen.getByTestId("board-pod-state").textContent;
-    expect(shown()).toBe("Pictures and videos on pod: 1/1");
+    expect(shown()).toBe("1 of 1");
 
     let nodeId = "";
     act(() => {
       nodeId = useMoodboardStore.getState().addImage("blob:n", { x: 0, y: 0 }, 1, 1, null);
     });
-    expect(shown()).toBe("Pictures and videos on pod: 1/2");
+    expect(shown()).toBe("1 of 2");
     act(() => useMoodboardStore.getState().updateNode(nodeId, { mediaId: "m_canvas" }));
     act(() => fake.set("m_canvas", saved("c")));
-    expect(shown()).toBe("Pictures and videos on pod: 2/2");
+    expect(shown()).toBe("2 of 2");
     // The same picture on the canvas again counts once.
     act(() => {
       useMoodboardStore.getState().addImage("blob:g", { x: 5, y: 5 }, 1, 1, "m_grid");
     });
-    expect(shown()).toBe("Pictures and videos on pod: 2/2");
+    expect(shown()).toBe("2 of 2");
     act(() => useMoodboardStore.setState({ nodes: {}, rootOrder: [] }));
-    expect(shown()).toBe("Pictures and videos on pod: 1/1");
+    expect(shown()).toBe("1 of 1");
   });
 
   it("counts the snapshot the copier writes for the active board", async () => {
@@ -86,7 +91,7 @@ describe("ActiveBoardPodState (D4)", () => {
     if (!built.ok) throw new Error("refused");
     const { plan } = partitionBoardMedia({ grid: boardGridEntries(board), nodes: canvasEntries(canvas) }, (t) => states[t], ROOT);
     expect(new Set(plan.members)).toEqual(new Set(built.hasPart));
-    expect(screen.getByTestId("board-pod-state").textContent).toBe(`Pictures and videos on pod: ${plan.mediaSaved}/${plan.mediaTotal}`);
+    expect(shown()).toBe(`${plan.mediaSaved} of ${plan.mediaTotal}`);
     expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 3]);
   });
 });

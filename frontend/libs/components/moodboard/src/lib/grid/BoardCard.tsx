@@ -1,10 +1,11 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { CheckIcon, Maximize2Icon, StarIcon, Trash2Icon, WandSparklesIcon } from "lucide-react";
+import { CheckIcon, ImageDownIcon, Maximize2Icon, StarIcon, Trash2Icon, WandSparklesIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { BoardItem } from "../boards/boardTypes";
 import { hostnameOf, shownAddress } from "../boards/linkMeta";
 import { PositionedItem } from "./gridLayout";
 import { Favicon } from "./Favicon";
+import { addableTargets, ExternalPictureView, externalTargetOf, useExternalMediaHost, useExternalPicture } from "../externalMedia";
 
 interface Props {
   item: BoardItem;
@@ -81,6 +82,11 @@ const BoardCardInner = ({
       rootRef.current.focus();
     }
   }, [focused]);
+
+  // A picture or video on the person's pod, not in the ArtCraft library.
+  const host = useExternalMediaHost();
+  const onPod = externalTargetOf(item) !== null;
+  const addable = addableTargets(host, [item]);
 
   const caption = "caption" in item ? item.caption : undefined;
   const label = `${KIND_NOUN[item.kind]}${caption ? `: ${caption}` : ""}${
@@ -178,7 +184,14 @@ const BoardCardInner = ({
               icon={Maximize2Icon}
               onClick={() => onOpen(item.id)}
             />
-            {item.kind === "image" && (
+            {addable.length > 0 && host?.add && (
+              <RailButton
+                label={host.add.label}
+                icon={ImageDownIcon}
+                onClick={() => host.add?.run(addable)}
+              />
+            )}
+            {item.kind === "image" && !onPod && (
               <RailButton
                 label="Use as reference"
                 icon={WandSparklesIcon}
@@ -230,6 +243,16 @@ const CardContent = ({
   editing?: boolean;
   onCommitText?: (id: string, text: string) => void;
 }) => {
+  const external = useExternalPicture(item);
+  if (external) {
+    return (
+      <ExternalPictureView
+        picture={external}
+        label={item.kind === "image" ? item.caption : ""}
+        className="h-full w-full select-none object-cover"
+      />
+    );
+  }
   switch (item.kind) {
     case "image":
       return (

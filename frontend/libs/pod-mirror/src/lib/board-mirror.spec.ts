@@ -1216,6 +1216,64 @@ describe('BoardMirror: a privacy check that could not be answered (webview round
     expect(await podBoards(h)).toHaveLength(0);
   });
 
+  // Closing review at 7b9389a, finding 6: the re-check of an unanswered privacy check ends with its
+  // first answer. The next three tests each fail when one of the lines that end it is removed.
+  it('ends the re-check with the first write: a later board the pod does not answer for is only waiting', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    h.source.set(board('b2'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    // The check answers for the first board; the pod is gone again for the second, in the same pass.
+    pod.down = false;
+    const before = h.puts();
+    h.onPut = () => {
+      if (h.puts() === before + 2) h.failPuts = { kind: 'offline', reason: 'storage' };
+    };
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.puts()).toBe(before + 2);
+    expect(await podBoards(h)).toHaveLength(1);
+    expect(['b1', 'b2'].map((id) => h.mirror.stateOf(id)?.kind).sort()).toEqual(['saved', 'waiting']);
+    expect(h.mirror.summary().paused).toBeNull();
+  });
+
+  it('ends the re-check when nothing is left to save', async () => {
+    const { pod, exposure } = outage();
+    const h = await harness(exposure);
+    h.source.set(board('b1'));
+    pod.down = true;
+    await h.start();
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    // The person deletes the only board, so no write will answer the check. (The library's own change
+    // event, which would queue the board once more, has not come yet.)
+    await h.mirror.recordDelete('b1');
+    const before = h.puts();
+    await h.settle(60 * 60_000);
+    expect(h.puts()).toBe(before);
+    expect(h.mirror.summary().paused).toBeNull();
+  });
+
+  it('ends the re-check with an exposed answer: a later Retry that cannot reach the pod is only waiting', async () => {
+    const pod: { answer: 'unknown' | 'exposed' | 'private' } = { answer: 'private' };
+    const h = await harness(async () => pod.answer);
+    h.source.set(board('b1'));
+    pod.answer = 'unknown';
+    await h.start();
+    expect(h.mirror.summary().paused).toBe('exposure-unknown');
+    pod.answer = 'exposed';
+    await h.settle(10 * 60_000);
+    expect(h.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true });
+    pod.answer = 'private';
+    h.failPuts = { kind: 'offline', reason: 'storage' };
+    await h.mirror.retry('b1');
+    await h.settle(0);
+    expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting' });
+    expect(h.mirror.summary().paused).toBeNull();
+  });
+
   it('does not offer its own retry for the asset mirror\'s pause', async () => {
     const h = await harness();
     h.source.set(board('b1'));

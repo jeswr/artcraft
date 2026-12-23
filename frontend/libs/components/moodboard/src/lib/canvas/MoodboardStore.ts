@@ -35,7 +35,7 @@ const naturalSize = (value: number): number =>
 
 // The most parents a canvas node may have (groups and cards inside groups and
 // cards). Grouping or carding that would nest deeper is not done. It is the
-// bound the pod copy's reader accepts ("Boards on my pod", RESTORE_LIMITS.depth
+// bound the pod copy's reader accepts ("Open from my pod", RESTORE_LIMITS.depth
 // in @storyteller/pod-mirror), so a canvas this store holds can come back.
 export const MAX_CANVAS_NESTING = 64;
 

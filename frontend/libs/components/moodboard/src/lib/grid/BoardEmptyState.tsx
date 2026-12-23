@@ -1,9 +1,11 @@
 import { ImagesIcon, UploadIcon } from "lucide-react";
 import { Button } from "@storyteller/ui-button";
+import type { BoardSourceAction } from "../boardSource";
 
 interface Props {
   onUpload: () => void;
   onLibrary: () => void;
+  source?: BoardSourceAction;
 }
 
 // Shared sizing so both CTAs match the webapp create pages' empty-state buttons
@@ -12,7 +14,7 @@ const CTA_CLASS = "h-12 px-6 text-base font-semibold rounded-full";
 
 // Editorial empty state — the board's first impression. Doubles as the
 // drop / paste affordance (the whole grid accepts drops; this just says so).
-export const BoardEmptyState = ({ onUpload, onLibrary }: Props) => {
+export const BoardEmptyState = ({ onUpload, onLibrary, source }: Props) => {
   return (
     <div className="flex h-full w-full items-center justify-center px-6">
       <div className="flex max-w-md flex-col items-center text-center">
@@ -45,6 +47,16 @@ export const BoardEmptyState = ({ onUpload, onLibrary }: Props) => {
             From library
           </Button>
         </div>
+        {source && (
+          <Button
+            variant="ghost"
+            onClick={source.onSelect}
+            icon={source.icon}
+            className="mt-3"
+          >
+            {source.label}
+          </Button>
+        )}
       </div>
     </div>
   );
