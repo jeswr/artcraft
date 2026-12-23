@@ -1,0 +1,21 @@
+{
+  "productName": "ArtCraft Solid",
+  "identifier": "io.github.jeswr.artcraft-solid",
+  "build": {
+    "beforeBuildCommand": ""
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "io.github.jeswr.artcraft-solid"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "macOS": {
+      "signingIdentity": "-"
+    }
+  }
+}

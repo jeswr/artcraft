@@ -558,7 +558,7 @@ mod deep_link_tests {
   /// must equal its identifier, and only the dev overlays may use a `.dev` one.
   #[test]
   fn every_config_registers_exactly_its_own_identifier_as_the_scheme() {
-    for conf in ["tauri.conf.json", "tauri-mac.conf.json", "tauri-dev-hot-reload.conf.json", "tauri-dev-static.conf.json"] {
+    for conf in ["tauri.conf.json", "tauri-mac.conf.json", "tauri-dev-hot-reload.conf.json", "tauri-dev-static.conf.json", "tauri-solid-preview.conf.json"] {
       let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(conf);
       let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
       let identifier = value["identifier"].as_str().unwrap_or_else(|| panic!("{conf}: no identifier"));

@@ -2,7 +2,7 @@ import type { PodMediaAddress } from './address.js';
 import type { PodFolder, PodFolderRef } from './folder.js';
 import type { PodAssetRef } from './ref.js';
 
-/** `audio` is listed once the store's catalogue describes sound files; until then no item has it. */
+/** What an item is, as its description says. */
 export type PodAssetKind = 'image' | 'video' | 'model3d' | 'audio';
 
 /**
