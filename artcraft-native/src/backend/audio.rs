@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::warn;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use tokio::sync::Semaphore;
 
-use super::pod::shelf::{PodFiles, is_pod};
+use super::pod::shelf::{PodFiles, RETRY_AFTER, is_pod};
 
 /// The webapp's reference preview volume.
 const PREVIEW_VOLUME: f32 = 0.2;
@@ -37,6 +37,8 @@ pub struct AudioPlayer {
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
   waveforms: HashMap<String, WaveformLookup>,
+  /// When to ask again for a waveform whose pod didn't answer.
+  retry_at: HashMap<String, Instant>,
   limiter: Arc<Semaphore>,
   /// The tracks' volume slider, 0–1.
   track_volume: f32,
@@ -77,13 +79,13 @@ struct Clip {
 
 enum Loaded {
   Clip { key: String, bytes: Result<Arc<[u8]>, String> },
-  Waveform { url: String, waveform: Option<Waveform> },
+  Waveform { url: String, waveform: Option<Waveform>, retry: bool },
 }
 
 impl AudioPlayer {
   pub fn new(rt: tokio::runtime::Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, pod: None, output: None, sink: None, current: None, tx, rx, waveforms: HashMap::new(), limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_WAVEFORMS)), track_volume: 1.0 }
+    Self { rt, http, pod: None, output: None, sink: None, current: None, tx, rx, waveforms: HashMap::new(), retry_at: HashMap::new(), limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_WAVEFORMS)), track_volume: 1.0 }
   }
 
   pub fn with_pod(self, pod: PodFiles) -> Self {
@@ -168,16 +170,22 @@ impl AudioPlayer {
   /// The waveform of the track at `url`, downloading and decoding it the first time it's asked
   /// for.
   pub fn waveform(&mut self, ctx: &egui::Context, url: &str) -> WaveformLookup {
+    if self.retry_at.get(url).is_some_and(|at| *at <= Instant::now()) {
+      self.retry_at.remove(url);
+      self.waveforms.remove(url);
+    }
     if let Some(lookup) = self.waveforms.get(url) {
       return lookup.clone();
     }
     self.waveforms.insert(url.to_owned(), WaveformLookup::Loading);
     let (http, pod, limiter, tx, ctx, url) = (self.http.clone(), self.pod.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone(), url.to_owned());
     self.rt.spawn(async move {
+      let mut retry = false;
       let waveform = match limiter.acquire_owned().await {
         Ok(_permit) => match download(&http, pod.as_ref(), &url).await {
           Ok(bytes) => tokio::task::spawn_blocking(move || decode_waveform(bytes)).await.ok().flatten(),
           Err(err) => {
+            retry = is_pod(&url);
             let of = if is_pod(&url) { "a pod file" } else { url.as_str() };
             warn!("Waveform download failed for {of}: {err}");
             None
@@ -185,8 +193,11 @@ impl AudioPlayer {
         },
         Err(_) => None,
       };
-      let _ = tx.send(Loaded::Waveform { url, waveform });
+      let _ = tx.send(Loaded::Waveform { url, waveform, retry });
       ctx.request_repaint();
+      if retry {
+        ctx.request_repaint_after(RETRY_AFTER);
+      }
     });
     WaveformLookup::Loading
   }
@@ -197,7 +208,10 @@ impl AudioPlayer {
     let mut error = None;
     while let Ok(loaded) = self.rx.try_recv() {
       match loaded {
-        Loaded::Waveform { url, waveform } => {
+        Loaded::Waveform { url, waveform, retry } => {
+          if retry {
+            self.retry_at.insert(url.clone(), Instant::now() + RETRY_AFTER);
+          }
           self.waveforms.insert(url, waveform.map_or(WaveformLookup::Failed, |w| WaveformLookup::Ready(Arc::new(w))));
         },
         Loaded::Clip { key, bytes } => {

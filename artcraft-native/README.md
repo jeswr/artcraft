@@ -70,14 +70,14 @@ before; without a pod nothing changes.
 - **Signing in** happens in the browser. The session is kept in the system keychain only. Where there
   is no keychain, the pod has to be connected again after a restart.
 - **Copying** runs in the background, one item at a time: new items as they finish, and older ones if
-  asked. A pod that is down, full or signed out puts copying on hold; nothing is lost. What was
-  copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
+  asked. A pod that is down, full or signed out puts copying on hold; nothing is lost. An item that
+  fails is tried again after a minute, then less and less often. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
 - **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
   can see what. Logs name no pod address.
-- **Deleting** an item in ArtCraft deletes its copy if this app made it, never a file that was
-  already there. Disconnecting leaves the copies in the pod.
+- **Deleting** an item in ArtCraft deletes the files this app made for it, never one that was already
+  there or that another app described. Disconnecting leaves the copies in the pod.
 - **My pod** shows what the pod holds. Pictures, video and audio open there, and Recreate works from
   the saved prompt and settings.
 

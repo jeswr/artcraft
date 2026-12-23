@@ -243,6 +243,12 @@ impl Library {
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
   }
 
+  /// Whether a file made at `created` may be saved, without needing the file. The error is the one
+  /// [`Library::save`] would give.
+  pub async fn check_private(&self, created: DateTime<Utc>, accept_unknown: bool) -> Result<()> {
+    self.require_private(&self.month_folder(created)?, accept_unknown).await
+  }
+
   async fn require_private(&self, month: &Url, accept_unknown: bool) -> Result<()> {
     let mut visibility = self.visibility_of(&self.folder).await?;
     if visibility != Visibility::Shared {

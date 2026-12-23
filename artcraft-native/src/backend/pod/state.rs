@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use log::warn;
 use serde::{Deserialize, Serialize};
 use solid_pod::auth::Account;
-use solid_pod::library::{Saved, Wrote};
+use solid_pod::library::{Made, Saved};
 use url::Url;
 
 const CONNECTIONS: &str = "native_pod.json";
@@ -78,11 +78,23 @@ pub struct Copy {
   /// Where it is, once it is known.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub saved: Option<Saved>,
-  /// The files this app made, which are the only ones it may delete.
+  /// The files this app made, which are the only ones it may delete. Written down before each
+  /// upload, so it also holds after a crash or a sign-out halfway.
   #[serde(default)]
-  pub wrote: Wrote,
+  pub made: Made,
   #[serde(default)]
   pub attempts: u8,
+}
+
+impl Copy {
+  pub fn new(storage: &Url, token: &str, state: CopyState) -> Self {
+    Self { storage: storage.clone(), token: token.to_owned(), state, saved: None, made: Made::default(), attempts: 0 }
+  }
+
+  /// Whether any of the files in `made` is part of this copy.
+  fn needs(&self, made: &Made) -> bool {
+    self.saved.as_ref().is_some_and(|saved| [Some(&saved.description), Some(&saved.file), saved.thumbnail.as_ref()].into_iter().flatten().any(|url| made.contains(url)))
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,14 +103,14 @@ pub enum CopyState {
   Saved,
   /// Not a kind of file a pod library holds, or too large.
   Skipped,
-  /// Didn't work; tried again until [`MAX_ATTEMPTS`].
+  /// Not copied, or not completely; tried again until [`MAX_ATTEMPTS`].
   Failed,
   /// Deleted in ArtCraft; the pod's copy still has to go.
   Deleting,
   Deleted,
 }
 
-/// After this many tries an item waits for "Try again".
+/// After this many tries an item waits for "Try again". Deletes are never given up.
 pub const MAX_ATTEMPTS: u8 = 5;
 
 /// Every copy, kept as a list of changes so that recording one is a single short write.
@@ -156,32 +168,59 @@ impl Copies {
     self.copies.insert((copy.storage.clone(), copy.token.clone()), copy);
   }
 
-  /// Another item with the same content, which shares the file in the pod.
+  /// Another item with the same content, which needs the files `copy` made.
   fn twin<'a>(&'a self, copy: &'a Copy) -> Option<&'a Copy> {
-    let saved = copy.saved.as_ref()?;
-    self.of(&copy.storage).find(|other| other.token != copy.token && other.state == CopyState::Saved && other.saved.as_ref().is_some_and(|theirs| theirs.description == saved.description))
+    self.of(&copy.storage).find(|other| other.token != copy.token && other.state == CopyState::Saved && other.needs(&copy.made))
   }
 
   pub fn has_twin(&self, copy: &Copy) -> bool {
     self.twin(copy).is_some()
   }
 
+  /// Notes what this app has made for an item so far.
+  pub fn note_made(&mut self, storage: &Url, token: &str, made: &Made) {
+    let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Failed));
+    if copy.state == CopyState::Deleted {
+      // Deleted while it was being copied, so this has to go again.
+      copy.state = CopyState::Deleting;
+    }
+    copy.made = made.clone();
+    self.put(copy);
+  }
+
+  /// Records how copying an item ended. An item that was deleted in ArtCraft meanwhile stays
+  /// deleted, along with what was made for it.
+  pub fn finish(&mut self, copy: Copy) {
+    let (storage, token) = (copy.storage.clone(), copy.token.clone());
+    let deleted_meanwhile = self.get(&storage, &token).is_some_and(|old| matches!(old.state, CopyState::Deleting | CopyState::Deleted));
+    self.adopt(copy);
+    if deleted_meanwhile {
+      self.deleted(&storage, &token);
+    }
+  }
+
+  /// Stores a copy. A saved one takes over files it needs from an item that is being deleted.
+  fn adopt(&mut self, mut copy: Copy) {
+    if copy.state == CopyState::Saved {
+      let leaving: Vec<Copy> = self.of(&copy.storage).filter(|other| other.token != copy.token && other.state == CopyState::Deleting && copy.needs(&other.made)).cloned().collect();
+      for mut other in leaving {
+        copy.made.absorb(std::mem::take(&mut other.made));
+        self.put(Copy { state: CopyState::Deleted, ..other });
+      }
+    }
+    self.put(copy);
+  }
+
   /// Records that `token` was deleted in ArtCraft. When another item has the same content, the
   /// file stays for it, and that item becomes the one that may delete it later.
   pub fn deleted(&mut self, storage: &Url, token: &str) {
-    let old = self.get(storage, token).cloned();
-    let mut copy = old.unwrap_or(Copy { storage: storage.clone(), token: token.to_owned(), state: CopyState::Deleted, saved: None, wrote: Wrote::default(), attempts: 0 });
-    if matches!(copy.state, CopyState::Deleting | CopyState::Deleted) && copy.saved.is_none() {
-      return self.put(copy);
-    }
-    let twin = self.twin(&copy).cloned();
-    if let Some(mut twin) = twin {
-      twin.wrote = Wrote { file: twin.wrote.file || copy.wrote.file, thumbnail: twin.wrote.thumbnail || copy.wrote.thumbnail, description: twin.wrote.description || copy.wrote.description };
+    let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Deleted));
+    if let Some(mut twin) = self.twin(&copy).cloned() {
+      twin.made.absorb(std::mem::take(&mut copy.made));
       self.put(twin);
-      copy.wrote = Wrote::default();
     }
     copy.attempts = 0;
-    copy.state = if copy.saved.is_some() && copy.wrote != Wrote::default() { CopyState::Deleting } else { CopyState::Deleted };
+    copy.state = if copy.made.is_empty() { CopyState::Deleted } else { CopyState::Deleting };
     self.put(copy);
   }
 }
@@ -209,9 +248,11 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
   use super::*;
 
-  fn copy(token: &str, content: &str, wrote: bool) -> Copy {
+  fn copy(token: &str, content: &str, ours: bool) -> Copy {
     let at = |suffix: &str| Url::parse(&format!("https://pod.example/creative-assets/2026/12/{content}{suffix}")).unwrap();
-    Copy { storage: storage(), token: token.into(), state: CopyState::Saved, saved: Some(Saved { description: at(""), file: at(".png"), thumbnail: None }), wrote: Wrote { file: wrote, thumbnail: false, description: wrote }, attempts: 0 }
+let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
+    let made = if ours { serde_json::from_value(serde_json::json!([saved.description, saved.file])).unwrap() } else { Made::default() };
+    Copy { saved: Some(saved), made, ..Copy::new(&storage(), token, CopyState::Saved) }
   }
 
   fn storage() -> Url {
@@ -255,9 +296,34 @@ mod tests {
     copies.put(copy("two", "same", false));
     copies.deleted(&storage(), "one");
     assert_eq!(copies.get(&storage(), "one").unwrap().state, CopyState::Deleted);
-    assert!(copies.get(&storage(), "two").unwrap().wrote.file, "the other item takes over");
+    assert!(copies.get(&storage(), "two").unwrap().made.contains(&copy("", "same", false).saved.unwrap().file), "the other item takes over");
     copies.deleted(&storage(), "two");
     assert_eq!(copies.get(&storage(), "two").unwrap().state, CopyState::Deleting);
+  }
+
+  #[test]
+  fn an_item_saved_while_its_twin_is_being_deleted_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut copies = Copies::load(dir.path());
+    copies.put(copy("one", "same", true));
+    copies.deleted(&storage(), "one");
+    copies.finish(copy("two", "same", false));
+    let get = |token: &str| copies.get(&storage(), token).unwrap();
+    assert_eq!((get("one").state, get("one").made.is_empty()), (CopyState::Deleted, true));
+    assert_eq!(get("two").made, copy("", "same", true).made);
+  }
+
+  #[test]
+  fn an_item_deleted_while_it_was_copied_stays_deleted_whatever_became_of_it() {
+    for state in [CopyState::Saved, CopyState::Failed] {
+      let dir = tempfile::tempdir().unwrap();
+      let mut copies = Copies::load(dir.path());
+      copies.deleted(&storage(), "one");
+      let ours = copy("one", "a", true);
+      copies.note_made(&storage(), "one", &ours.made);
+      copies.finish(Copy { state, ..ours });
+      assert_eq!(copies.get(&storage(), "one").unwrap().state, CopyState::Deleting);
+    }
   }
 
   #[test]

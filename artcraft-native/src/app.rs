@@ -619,7 +619,7 @@ impl ArtcraftApp {
 
   /// The title bar and the sidebar (both on the window chrome).
   fn shell(&mut self, ui: &mut Ui) {
-    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_text(&pod), trouble: pod.trouble.is_some() || pod.failed > 0 }) };
+    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_text(&pod), trouble: pod.trouble.is_some() || pod.failed + pod.undeleted > 0 }) };
     let mark = creator_icons::texture(ui.ctx(), "artcraft");
     let mut actions = Vec::new();
     let chrome = egui::Frame::NONE.fill(theme::CHROME);
@@ -683,7 +683,14 @@ impl ArtcraftApp {
             Page::CreateVideo => self.video.ui(ui, &mut env),
             Page::CreateAudio => self.audio.ui(ui, &mut env),
             Page::Library => other::library(ui, &mut env, &mut self.library),
-            Page::Pod => self.pod_page.ui(ui, &mut env, self.backend.pod().view().connected.is_some()),
+            Page::Pod => {
+              let connected = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
+              // Another pod can take over while the page is open.
+              if connected.as_ref().map(|(address, _)| address) != self.pod_page.shows.as_ref().map(|(address, _)| address) {
+                self.pod_page.reset(connected.clone());
+              }
+              self.pod_page.ui(ui, &mut env, connected.is_some())
+            },
             page => other::coming_soon(ui, page),
           }
         });
@@ -1023,7 +1030,7 @@ fn file_name_for(item: &FeedItem) -> String {
     MediaKind::Video => "mp4",
     MediaKind::Audio => "mp3",
   };
-  let ext = item.full_url.rsplit('.').next().filter(|e| e.len() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(fallback);
+  let ext = item.full_url.rsplit('.').next().filter(|e| !is_pod(&item.full_url) || ["png", "jpg", "webp", "gif", "avif", "heic", "mp4", "mov", "webm", "wav", "m4a", "ogg", "flac"].contains(e)).filter(|e| e.len() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(fallback);
   // A pod item's token is an address; the part after the last slash is its content's digest.
   let name = item.token.rsplit('/').next().unwrap_or_default();
   format!("artcraft_{}.{ext}", name.get(..24).filter(|_| is_pod(&item.token)).unwrap_or(name))

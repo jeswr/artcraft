@@ -748,15 +748,26 @@ impl Backend {
     let (http, pod) = (self.http.clone(), self.pod.files());
     self.spawn(move |tx| async move {
       let result = async {
+        let mut path = path;
         let bytes = match pod::shelf::is_pod(&url) {
-          true => pod.read(&url).await?,
+          true => {
+            let (bytes, extension) = pod.read_media(&url).await?;
+            // Named for what it is, since any app can have written the address.
+            if !path.extension().is_some_and(|given| given.eq_ignore_ascii_case(extension)) {
+              path.set_extension(extension);
+              if path.exists() {
+                return Err(format!("{} already exists", path.display()));
+              }
+            }
+            bytes
+          },
           false => http.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?.into(),
         };
-        tokio::fs::write(&path, &bytes).await.map_err(|e| e.to_string())
+        tokio::fs::write(&path, &bytes).await.map(|()| path).map_err(|e| e.to_string())
       }
       .await;
       match result {
-        Ok(()) => {
+        Ok(path) => {
           let _ = tx.send(Event::Saved(path));
         },
         Err(err) => {
@@ -840,6 +851,15 @@ impl Api {
 
   /// Any JSON call with the desktop app's identity headers and cookies, decoded leniently.
   async fn request_json<T: DeserializeOwned>(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<T, String> {
+    let (status, body) = self.request_text(method, path, body).await?;
+    if !status.is_success() {
+      return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
+    }
+    serde_json::from_str(&body).map_err(|e| format!("Unexpected response from {path}: {e}"))
+  }
+
+  /// The same call, for callers that tell one failure from another.
+  async fn request_text(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<(reqwest::StatusCode, String), String> {
     let url = format!("{}{path}", self.host.to_api_hostname_and_scheme());
     let mut request = self.http.request(method, &url).header("Accept", "application/json").header("Origin", self.host.request_origin());
     if let Some(body) = body {
@@ -850,11 +870,7 @@ impl Api {
     }
     let response = request.send().await.map_err(|e| e.to_string())?;
     let status = response.status();
-    let body = response.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-      return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
-    }
-    serde_json::from_str(&body).map_err(|e| format!("Unexpected response from {path}: {e}"))
+    Ok((status, response.text().await.map_err(|e| e.to_string())?))
   }
 
   async fn send_credits(&self, tx: &Sender<Event>) {

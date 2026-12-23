@@ -1,0 +1,458 @@
+//! The copier against an in-process ArtCraft and a pod, both on one local server.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use solid_pod::auth::{Account, Secrets};
+use url::Url;
+
+use super::shelf::LocalFile;
+use super::*;
+use crate::overlays::pod::status_text;
+
+#[test]
+fn a_new_item_is_copied_with_its_prompt_and_deleted_again() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  assert_eq!(rig.pod.copy_of("a"), Some(true), "deleting it takes the copy along");
+  assert!(rig.world.lock().unwrap().files.values().any(|body| String::from_utf8_lossy(body).contains("a prompt")));
+
+  rig.delete("a");
+  rig.until("gone", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn a_full_pod_does_not_make_the_app_download_again() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.fail("PUT", ".png", 507);
+  rig.sign_in("alice");
+  rig.until("full", |rig| rig.trouble() == Some(Trouble::Full));
+  for _ in 0..3 {
+    let tries = rig.hits("PUT /creative-assets");
+    rig.pod.nudge();
+    rig.until("tried again", |rig| rig.hits("PUT /creative-assets") > tries);
+  }
+  assert_eq!(rig.hits("/cdn/a.png"), 1);
+  assert_eq!(rig.view().waiting, 1);
+
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+}
+
+#[test]
+fn deleting_an_item_keeps_the_file_an_identical_one_uses() {
+  let rig = Rig::start();
+  rig.add("a", "same");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  // `a` goes while `b` is still waiting its turn behind a slow item.
+  rig.slow("GET", "/cdn/slow", 500);
+  rig.add("slow", "other");
+  rig.add("b", "same");
+  rig.pod.nudge();
+  rig.until("busy", |rig| rig.hits("/cdn/slow.png") > 0);
+  rig.delete("a");
+  rig.until("both done", |rig| rig.state("a") == Some(CopyState::Deleted) && rig.state("b") == Some(CopyState::Saved));
+  let file = rig.copy("b").unwrap().saved.unwrap().file;
+  assert!(rig.has(file.path()));
+
+  rig.delete("b");
+  rig.until("gone", |rig| rig.state("b") == Some(CopyState::Deleted));
+  assert!(!rig.has(file.path()), "the last one takes the file along");
+}
+
+#[test]
+fn an_artcraft_outage_costs_nothing() {
+  let rig = Rig::start();
+  for token in ["a", "b", "c"] {
+    rig.add(token, token);
+  }
+  rig.fail("GET", "/v1/prompts", 503);
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::ArtCraft));
+  assert_eq!(rig.view().waiting, 3);
+  assert!(rig.copy("a").is_none_or(|copy| copy.attempts == 0));
+
+  rig.recover();
+  rig.pod.nudge();
+  rig.until("copied", |rig| rig.view().saved == 3);
+  let described = rig.world.lock().unwrap().files.values().filter(|body| String::from_utf8_lossy(body).contains("a prompt")).count();
+  assert_eq!(described, 3, "no item lost its prompt");
+}
+
+#[test]
+fn a_broken_item_holds_up_nobody_and_is_not_called_done() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.add("b", "two");
+  rig.fail("GET", "/cdn/a.png", 500);
+  rig.sign_in("alice");
+  rig.until("moved on", |rig| rig.state("b") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.state("a"), rig.view().waiting), (Some(CopyState::Failed), 1));
+  assert!(!status_text(&rig.view()).contains("Up to date"));
+}
+
+#[test]
+fn a_delete_during_a_copy_that_halts_is_remembered() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.slow("PUT", "-description", 400);
+  rig.sign_in("alice");
+  rig.until("half copied", |rig| rig.pictures() > 0 && rig.hits("PUT /creative-assets/2026/12/") == 2);
+  rig.fail("PUT", "-description", 507);
+  rig.delete("a");
+  rig.until("full", |rig| rig.trouble() == Some(Trouble::Full));
+  rig.recover();
+  rig.pod.nudge();
+  rig.until("gone", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn an_interrupted_copy_is_still_this_apps() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.slow("PUT", "-description", 300);
+  rig.sign_in("alice");
+  rig.until("half copied", |rig| rig.pictures() > 0);
+  rig.pod.set_user(None);
+  rig.recover();
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  rig.delete("a");
+  rig.until("gone", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn a_delete_the_pod_refuses_is_not_forgotten() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  rig.fail("DELETE", "", 500);
+  rig.delete("a");
+  rig.until("said so", |rig| rig.view().undeleted == 1);
+  for _ in 0..8 {
+    let tries = rig.hits("DELETE");
+    rig.pod.try_again();
+    rig.until("tried again", |rig| rig.hits("DELETE") > tries);
+  }
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("gone", |rig| rig.state("a") == Some(CopyState::Deleted) && rig.view().undeleted == 0);
+  assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn an_item_deleted_elsewhere_is_not_a_failure() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.fail("GET", "/cdn/a.png", 500);
+  rig.sign_in("alice");
+  rig.until("failed", |rig| rig.state("a") == Some(CopyState::Failed));
+  rig.world.lock().unwrap().items.clear();
+  rig.pod.try_again();
+  rig.until("dropped", |rig| rig.state("a") == Some(CopyState::Deleted));
+}
+
+#[test]
+fn one_accounts_items_never_go_to_anothers_pod() {
+  let rig = Rig::start();
+  rig.connect_too("bob");
+  // Alice's pod is still being opened when Bob signs in.
+  rig.slow("GET", "/alice/card", 600);
+  rig.sign_in("alice");
+  let files = rig.pod.files();
+  rig.rt.spawn(async move { files.month(0, |_| {}).await });
+  rig.until("opening", |rig| rig.hits("GET /alice/card") > 0);
+  rig.recover();
+  rig.sign_in("bob");
+  std::thread::sleep(Duration::from_millis(900));
+  rig.add("bobs", "private");
+  rig.pod.nudge();
+  let storage = rig.storage("bob");
+  rig.until("copied", |rig| rig.pod.inner.lock().copies.get(&storage, "bobs").is_some_and(|copy| copy.state == CopyState::Saved));
+  let files = rig.world.lock().unwrap().files.keys().cloned().collect::<Vec<_>>();
+  assert!(files.iter().filter(|path| path.ends_with(".png")).all(|path| path.starts_with("/bob/")), "{files:?}");
+}
+
+#[test]
+fn my_pod_waits_for_the_keychain() {
+  let rig = Rig::with_keychain_delay(Duration::from_millis(200));
+  rig.sign_in("alice");
+  let files = rig.pod.files();
+  assert_eq!(rig.rt.block_on(files.month(0, |_| {})), Ok(false));
+}
+
+#[test]
+fn a_program_posing_as_a_video_is_never_handed_to_the_computer() {
+  let rig = Rig::start();
+  rig.put("/alice/evil.exe", b"MZ\x90\0");
+  rig.put("/alice/evil.mp4", b"MZ\x90\0");
+  rig.put("/alice/holiday.exe", b"\0\0\0\x18ftypisom\0\0\0\0isommp42");
+  rig.sign_in("alice");
+  assert_eq!(rig.local("evil.exe"), LocalFile::Failed);
+  assert_eq!(rig.local("evil.mp4"), LocalFile::Failed);
+  let LocalFile::Ready(path) = rig.local("holiday.exe") else { panic!("a real video opens") };
+  assert_eq!(path.extension().unwrap(), "mp4", "whatever it was called");
+}
+
+/// ArtCraft and the pods. Pods are `/alice/` and `/bob/`.
+#[derive(Default)]
+struct World {
+  port: u16,
+  /// What is in the pods.
+  files: BTreeMap<String, Vec<u8>>,
+  cdn: BTreeMap<String, Vec<u8>>,
+  items: Vec<Value>,
+  requests: Vec<String>,
+  /// Method, part of the path, and the status or the milliseconds.
+  failing: Vec<(String, String, u16)>,
+  slow: Vec<(String, String, u64)>,
+}
+
+impl World {
+  fn answer(&mut self, method: &str, path: &str, body: Vec<u8>) -> (u16, &'static str, Vec<u8>) {
+    const TURTLE: &str = "text/turtle";
+    let json = |value: Value| (200, "application/json", value.to_string().into_bytes());
+    if let Some((_, _, status)) = self.failing.iter().find(|(on, part, _)| on == method && matches(path, part)) {
+      return (*status, "text/plain", Vec::new());
+    }
+    if path == "/token" {
+      return json(json!({ "access_token": "a", "expires_in": 3600 }));
+    }
+    if path.starts_with("/v1/media_files/list") {
+      return json(json!({ "success": true, "results": self.items, "pagination": { "current": 0, "total_page_count": 1 } }));
+    }
+    if path.starts_with("/v1/prompts/") {
+      return json(json!({ "success": true, "prompt": { "token": "p", "maybe_positive_prompt": "a prompt" } }));
+    }
+    if let Some(token) = path.strip_prefix("/v1/media_files/file/") {
+      let item = self.items.iter().find(|item| item["token"] == token);
+      return item.map_or((404, "text/plain", Vec::new()), |item| json(json!({ "success": true, "media_file": item })));
+    }
+    if let Some(bytes) = self.cdn.get(path) {
+      return (200, "image/png", bytes.clone());
+    }
+    let owner = path.split('/').nth(1).unwrap_or_default();
+    if path == format!("/{owner}/card") {
+      return (200, TURTLE, format!("<#me> <http://www.w3.org/ns/pim/space#storage> </{owner}/>.").into_bytes());
+    }
+    if path == format!("/{owner}/.acl") {
+      return (200, TURTLE, format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#o> a acl:Authorization; acl:agent </{owner}/card#me>; acl:accessTo </{owner}/>; acl:default </{owner}/>; acl:mode acl:Read, acl:Write.").into_bytes());
+    }
+    match method {
+      "PUT" if self.files.contains_key(path) => (412, TURTLE, Vec::new()),
+      "PUT" => {
+        self.files.insert(path.into(), body);
+        (201, TURTLE, Vec::new())
+      },
+      "DELETE" => (if self.files.remove(path).is_some() { 200 } else { 404 }, TURTLE, Vec::new()),
+      "PATCH" => (200, TURTLE, Vec::new()),
+      _ if path == format!("/{owner}/") => (200, TURTLE, Vec::new()),
+      _ => match self.files.get(path) {
+        Some(bytes) => (200, TURTLE, bytes.clone()),
+        None if path.ends_with('/') && self.files.keys().any(|file| file.starts_with(path)) => (200, TURTLE, Vec::new()),
+        None => (404, TURTLE, Vec::new()),
+      },
+    }
+  }
+}
+
+/// `-description` stands for any item's description, whose name is only its digest.
+fn matches(path: &str, part: &str) -> bool {
+  match part {
+    "-description" => path.rsplit('/').next().is_some_and(|name| name.len() == 64),
+    _ => path.contains(part),
+  }
+}
+
+fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
+  let mut reader = BufReader::new(stream.try_clone()?);
+  let mut line = String::new();
+  reader.read_line(&mut line)?;
+  let mut words = line.split(' ');
+  let (method, path) = (words.next().unwrap_or_default().to_owned(), words.next().unwrap_or_default().to_owned());
+  let mut length = 0;
+  loop {
+    let mut header = String::new();
+    reader.read_line(&mut header)?;
+    if header.trim().is_empty() {
+      break;
+    }
+    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+      length = value.trim().parse().unwrap();
+    }
+  }
+  let mut body = vec![0; length];
+  reader.read_exact(&mut body)?;
+  let wait = {
+    let mut world = world.lock().unwrap();
+    world.requests.push(format!("{method} {}", path.replace("/alice/creative-assets", "/creative-assets")));
+    world.slow.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis)
+  };
+  if let Some(millis) = wait {
+    std::thread::sleep(Duration::from_millis(millis));
+  }
+  let (status, kind, answer) = world.lock().unwrap().answer(&method, &path, body);
+  write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len())?;
+  if method != "HEAD" {
+    stream.write_all(&answer)?;
+  }
+  Ok(())
+}
+
+/// A keychain that holds a session for everybody, and takes its time.
+struct SlowKeychain(Duration);
+
+impl SecretStore for SlowKeychain {
+  fn get(&self, _: &str) -> Result<Option<Secrets>, String> {
+    std::thread::sleep(self.0);
+    Ok(Some(Secrets { refresh_token: Some("r".into()), key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(), client_secret: None }))
+  }
+
+  fn put(&self, _: &str, _: &Secrets) -> Result<(), String> {
+    Ok(())
+  }
+
+  fn remove(&self, _: &str) -> Result<(), String> {
+    Ok(())
+  }
+}
+
+struct Rig {
+  pod: Pod,
+  world: Arc<Mutex<World>>,
+  rt: tokio::runtime::Runtime,
+  _dir: tempfile::TempDir,
+}
+
+impl Rig {
+  fn start() -> Self {
+    Self::with_keychain_delay(Duration::ZERO)
+  }
+
+  /// The app with Alice's pod connected, before she signs in to ArtCraft.
+  fn with_keychain_delay(delay: Duration) -> Self {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let world = Arc::new(Mutex::new(World { port, ..Default::default() }));
+    let served = world.clone();
+    std::thread::spawn(move || {
+      for stream in listener.incoming().flatten() {
+        let world = served.clone();
+        std::thread::spawn(move || serve(&world, stream));
+      }
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pod = Pod::with_secrets(rt.handle().clone(), egui::Context::default(), ApiHost::Localhost { port: port.into() }, Arc::default(), reqwest::Client::new(), dir.path(), Arc::new(SlowKeychain(delay)));
+    let rig = Self { pod, world, rt, _dir: dir };
+    rig.connect_too("alice");
+    rig
+  }
+
+  fn storage(&self, owner: &str) -> Url {
+    Url::parse(&format!("http://localhost:{}/{owner}/", self.world.lock().unwrap().port)).unwrap()
+  }
+
+  fn connect_too(&self, owner: &str) {
+    let storage = self.storage(owner);
+    let at = |path: &str| storage.join(path).unwrap().to_string();
+    let account = Account { web_id: at("card#me"), issuer: at("/"), token_endpoint: at("/token"), revocation_endpoint: None, client_id: "c".into(), client_auth: Default::default() };
+    self.pod.inner.lock().connections.set(owner, Some(Connection { account, storage, name: None, start: None, done_until: None, accept_unknown: false, paused: false }));
+  }
+
+  fn sign_in(&self, username: &str) {
+    self.pod.set_user(Some(username));
+  }
+
+  /// Adds an item to ArtCraft's library. Items with the same `content` are the same file.
+  fn add(&self, token: &str, content: &str) {
+    let mut world = self.world.lock().unwrap();
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend(content.bytes());
+    world.cdn.insert(format!("/cdn/{token}.png"), bytes);
+    let item = json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": format!("2026-12-20T00:00:{:02}Z", world.items.len()), "maybe_prompt_token": "p", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", world.port) } });
+    world.items.push(item);
+  }
+
+  /// Deletes an item in ArtCraft, as the Library page does.
+  fn delete(&self, token: &str) {
+    self.world.lock().unwrap().items.retain(|item| item["token"] != token);
+    self.pod.deleted(token);
+  }
+
+  fn put(&self, path: &str, body: &[u8]) {
+    self.world.lock().unwrap().files.insert(path.into(), body.into());
+  }
+
+  fn has(&self, path: &str) -> bool {
+    self.world.lock().unwrap().files.contains_key(path)
+  }
+
+  fn pictures(&self) -> usize {
+    self.world.lock().unwrap().files.keys().filter(|path| path.ends_with(".png")).count()
+  }
+
+  fn fail(&self, method: &str, part: &str, status: u16) {
+    self.world.lock().unwrap().failing.push((method.into(), part.into(), status));
+  }
+
+  fn slow(&self, method: &str, part: &str, millis: u64) {
+    self.world.lock().unwrap().slow.push((method.into(), part.into(), millis));
+  }
+
+  fn recover(&self) {
+    let mut world = self.world.lock().unwrap();
+    world.failing.clear();
+    world.slow.clear();
+  }
+
+  /// How many requests so far contain `part`.
+  fn hits(&self, part: &str) -> usize {
+    self.world.lock().unwrap().requests.iter().filter(|request| request.contains(part)).count()
+  }
+
+  fn copy(&self, token: &str) -> Option<state::Copy> {
+    let storage = self.storage("alice");
+    self.pod.inner.lock().copies.get(&storage, token).cloned()
+  }
+
+  fn state(&self, token: &str) -> Option<CopyState> {
+    self.copy(token).map(|copy| copy.state)
+  }
+
+  fn view(&self) -> Connected {
+    self.pod.view().connected.unwrap()
+  }
+
+  fn trouble(&self) -> Option<Trouble> {
+    self.view().trouble
+  }
+
+  /// Fetches a file in Alice's pod for playing.
+  fn local(&self, name: &str) -> LocalFile {
+    let (files, address) = (self.pod.files(), format!("pod:{}{name}", self.storage("alice")));
+    self.until("fetched", |rig| files.local(rig.rt.handle(), &address) != LocalFile::Loading);
+    files.local(self.rt.handle(), &address)
+  }
+
+  #[track_caller]
+  fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+    let start = Instant::now();
+    while !done(self) {
+      assert!(start.elapsed() < Duration::from_secs(20), "never {what}: {:?}\n{:#?}", self.pod.view(), self.world.lock().unwrap().requests);
+      std::thread::sleep(Duration::from_millis(10));
+    }
+  }
+}

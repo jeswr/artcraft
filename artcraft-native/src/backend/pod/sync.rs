@@ -4,17 +4,20 @@
 //! A pod that is down, full or shared puts the whole queue on hold; ArtCraft's servers are not
 //! asked for files that have nowhere to go. A problem with one item only delays that item.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use log::{info, warn};
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
 use solid_pod::PodError;
-use solid_pod::library::{Library, MAX_FILE, NewFile, Saved, Visibility, Wrote};
+use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, Saved, Visibility};
 use url::Url;
 
 use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
-use super::{Activity, Inner, Trouble, mapping};
+use super::{Activity, Inner, State, Trouble, mapping};
 use crate::backend::Api;
 use crate::backend::wire::{MediaFile, MediaFileResponse, Prompt, PromptResponse, UserMediaList};
 
@@ -29,6 +32,9 @@ const OVERLAP: chrono::Duration = chrono::Duration::hours(24);
 const THUMBNAIL_WIDTH: u32 = 512;
 const MAX_THUMBNAIL: usize = 5 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long an item that failed rests before the next try; four times longer each time.
+const REST_FIRST: Duration = Duration::from_secs(60);
+const REST_MOST: Duration = Duration::from_secs(60 * 60);
 /// After this many tries an item is copied without a prompt or thumbnail that can't be fetched.
 const PATIENT_ATTEMPTS: u8 = 3;
 
@@ -36,8 +42,9 @@ const PATIENT_ATTEMPTS: u8 = 3;
 #[derive(Debug, PartialEq)]
 pub(super) enum Halt {
   Pod(Trouble),
-  /// ArtCraft couldn't be reached; the rest of the app already says so.
   ArtCraft,
+  /// Another account or pod took over.
+  Over,
 }
 
 /// Why one item wasn't copied.
@@ -61,128 +68,48 @@ impl From<PodError> for Halt {
   }
 }
 
+impl From<Halt> for Miss {
+  fn from(halt: Halt) -> Self {
+    Miss::Halt(halt)
+  }
+}
+
 impl Inner {
-  /// Runs until the connection ends or the session does.
-  pub(super) async fn sync(self: Arc<Self>) {
-    let mut retry = RETRY_FIRST;
-    loop {
-      let result = self.pass().await;
-      let trouble = match &result {
-        Err(Halt::Pod(trouble)) => Some(*trouble),
-        _ => None,
-      };
-      self.update_connected(|connected| (connected.activity, connected.trouble) = (Activity::Idle, trouble));
-      let wait = match result {
-        Ok(()) => {
-          retry = RETRY_FIRST;
-          CHECK_EVERY
-        },
-        Err(Halt::Pod(Trouble::SignedOut)) => {
-          info!("The pod session has ended");
-          self.lock().session = None;
-          return;
-        },
-        Err(Halt::Pod(Trouble::Offline) | Halt::ArtCraft) => {
-          let wait = retry;
-          retry = (retry * 2).min(RETRY_MOST);
-          wait
-        },
-        Err(Halt::Pod(_)) => RECHECK,
-      };
-      let _ = tokio::time::timeout(wait, self.wake.notified()).await;
-    }
-  }
-
-  async fn pass(&self) -> Result<(), Halt> {
-    let library = self.library().await?;
-    let connection = self.connection().ok_or(Halt::Pod(Trouble::SignedOut))?;
-    self.finish_deletes(&library).await?;
-    if connection.paused {
-      return Ok(());
-    }
-    match library.visibility().await? {
-      Visibility::Shared => return Err(Halt::Pod(Trouble::Shared)),
-      Visibility::Unknown if !connection.accept_unknown => return Err(Halt::Pod(Trouble::MaybeShared)),
-      _ => {},
-    }
-
-    let api = self.api();
-    let (waiting, newest) = self.waiting(&api, &connection).await?;
-    let total = waiting.len();
-    for (done, file) in waiting.iter().enumerate() {
-      self.update_connected(|connected| (connected.activity, connected.trouble) = (Activity::Copying { done, total }, None));
-      self.copy(&api, &library, &connection, file).await?;
-      // The person can change their mind, or delete something, halfway through.
-      match self.connection() {
-        Some(now) if now.paused || now.start != connection.start => return Ok(()),
-        Some(_) => {},
-        None => return Err(Halt::Pod(Trouble::SignedOut)),
+  /// The pod's library, opened once per connection. Waits for a stored session to be picked up.
+  pub(super) async fn library(&self, epoch: u64) -> Result<Library, Halt> {
+    let (session, library, storage) = loop {
+      let resumed = self.resumed.notified();
+      {
+        let state = self.at(epoch).ok_or(Halt::Over)?;
+        if !state.resuming {
+          break (state.session.clone(), state.library.clone(), state.connection().map(|connection| connection.storage.clone()));
+        }
       }
-    }
-    if total > 0 {
-      info!("Copied new items to the pod ({total} looked at)");
-    }
-    // Everything listed in this pass has an entry of its own now, even if it failed.
-    self.lock().update_connection(|now| {
-      if now.start == connection.start {
-        now.done_until = newest.or(now.done_until);
-      }
-    });
-    Ok(())
-  }
-
-  fn connection(&self) -> Option<Connection> {
-    self.lock().connection().cloned()
-  }
-
-  /// The pod's library, opened once per run.
-  pub(super) async fn library(&self) -> Result<Library, Halt> {
-    let (session, library, storage) = {
-      let state = self.lock();
-      (state.session.clone(), state.library.clone(), state.connection().map(|connection| connection.storage.clone()))
+      resumed.await;
     };
     let library = match library {
       Some(library) => library,
       None => {
-        self.update_connected(|connected| connected.activity = Activity::Opening);
+        self.update_connected(epoch, |connected| connected.activity = Activity::Opening);
         let library = Library::open(&session.ok_or(Halt::Pod(Trouble::SignedOut))?, storage.as_ref()).await?;
         if storage.as_ref() != Some(library.storage()) {
           // The account's storage moved: its copies can't be found by the old addresses.
           return Err(Halt::Pod(Trouble::Refused));
         }
-        let mut state = self.lock();
+        let mut state = self.at(epoch).ok_or(Halt::Over)?;
         state.library = Some(library.clone());
         state.refresh_view();
         library
       },
     };
     // Cheap when the library is already listed.
-    if !std::mem::replace(&mut self.lock().announced, true) {
+    let announced = std::mem::replace(&mut self.at(epoch).ok_or(Halt::Over)?.announced, true);
+    if !announced {
       if let Err(err) = library.announce().await {
         warn!("Couldn't list the library for other pod apps: {err}");
       }
     }
     Ok(library)
-  }
-
-  async fn finish_deletes(&self, library: &Library) -> Result<(), Halt> {
-    let deletes: Vec<Copy> = self.lock().copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && copy.attempts < MAX_ATTEMPTS).cloned().collect();
-    for mut copy in deletes {
-      let Some(saved) = copy.saved.clone() else {
-        continue;
-      };
-      match library.delete(&saved, copy.wrote).await {
-        Ok(()) => (copy.state, copy.wrote) = (CopyState::Deleted, Wrote::default()),
-        Err(PodError::Offline) if library.ping().await.is_err() => return Err(Halt::Pod(Trouble::Offline)),
-        Err(PodError::SignedOut) => return Err(Halt::Pod(Trouble::SignedOut)),
-        Err(err) => {
-          warn!("Couldn't delete an item from the pod: {err}");
-          copy.attempts += 1;
-        },
-      }
-      self.lock().copies.put(copy);
-    }
-    Ok(())
   }
 
   /// When the newest item in the library was made, so that only later ones are copied. `None`
@@ -193,90 +120,281 @@ impl Inner {
       Err(_) => Some(Utc::now()),
     }
   }
+}
 
-  /// The items to copy now, oldest first, and when the newest item in the library was made.
-  async fn waiting(&self, api: &Api, connection: &Connection) -> Result<(Vec<MediaFile>, Option<DateTime<Utc>>), Halt> {
-    let username = self.lock().username.clone().ok_or(Halt::ArtCraft)?;
+/// Copies one account's items to one pod.
+pub(super) struct Worker {
+  inner: Arc<Inner>,
+  epoch: u64,
+  /// The item a pod turned away, so that it isn't downloaded again for the next try.
+  held: Option<(String, NewFile)>,
+  /// When items that failed are tried again. A restart or "Try again" tries them at once.
+  resting: HashMap<String, Instant>,
+  /// The presses of "Try again" that `resting` takes into account.
+  asked: u64,
+}
+
+/// What a look at ArtCraft's library found.
+struct Found {
+  /// The items to copy now, oldest first.
+  waiting: Vec<MediaFile>,
+  /// When the newest item was made.
+  newest: Option<DateTime<Utc>>,
+  /// Whether nothing can have been missed. A deletion while the pages are read moves the items
+  /// after it, so a look at several pages only counts when it finds nothing new.
+  complete: bool,
+}
+
+impl Worker {
+  pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
+    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0 }
+  }
+
+  /// Runs until the connection ends or the session does.
+  pub async fn run(mut self) {
+    let mut retry = RETRY_FIRST;
+    loop {
+      let result = self.pass().await;
+      let trouble = match &result {
+        Ok(()) => None,
+        Err(Halt::Pod(trouble)) => Some(*trouble),
+        Err(Halt::ArtCraft) => Some(Trouble::ArtCraft),
+        Err(Halt::Over) => return,
+      };
+      self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble) = (Activity::Idle, trouble));
+      let wait = match trouble {
+        None => {
+          retry = RETRY_FIRST;
+          CHECK_EVERY
+        },
+        Some(Trouble::SignedOut) => {
+          info!("The pod session has ended");
+          if let Some(mut state) = self.inner.at(self.epoch) {
+            state.session = None;
+          }
+          return;
+        },
+        Some(Trouble::Offline | Trouble::ArtCraft) => {
+          let wait = retry;
+          retry = (retry * 2).min(RETRY_MOST);
+          wait
+        },
+        Some(_) => RECHECK,
+      };
+      let _ = tokio::time::timeout(wait, self.inner.wake.notified()).await;
+    }
+  }
+
+  async fn pass(&mut self) -> Result<(), Halt> {
+    let library = self.inner.library(self.epoch).await?;
+    let asked = self.state()?.asked;
+    if std::mem::replace(&mut self.asked, asked) != asked {
+      self.resting.clear();
+    }
+    let connection = self.connection()?;
+    self.finish_deletes(&library).await?;
+    if connection.paused {
+      return Ok(());
+    }
+    match library.visibility().await? {
+      Visibility::Shared => return Err(Halt::Pod(Trouble::Shared)),
+      Visibility::Unknown if !connection.accept_unknown => return Err(Halt::Pod(Trouble::MaybeShared)),
+      _ => {},
+    }
+
+    let api = self.inner.api();
+    let found = self.look(&api, &connection).await?;
+    let total = found.waiting.len();
+    for (done, file) in found.waiting.iter().enumerate() {
+      self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
+      self.copy(&api, &library, &connection, file).await?;
+      // The person can change their mind halfway through.
+      let now = self.connection()?;
+      if now.paused || now.start != connection.start {
+        return Ok(());
+      }
+    }
+    if total > 0 {
+      info!("Copied new items to the pod ({total} looked at)");
+    }
+    self.held = None;
+    let mut state = self.state()?;
+    if found.complete {
+      // Everything listed has an entry of its own now, even if it failed.
+      state.update_connection(|now| {
+        if now.start == connection.start {
+          now.done_until = found.newest.or(now.done_until);
+        }
+      });
+    } else {
+      self.inner.wake.notify_one();
+    }
+    let again = state.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts < MAX_ATTEMPTS).count();
+    if let Some(connected) = &mut state.view.connected {
+      connected.waiting = again;
+    }
+    Ok(())
+  }
+
+  fn state(&self) -> Result<std::sync::MutexGuard<'_, State>, Halt> {
+    self.inner.at(self.epoch).ok_or(Halt::Over)
+  }
+
+  fn connection(&self) -> Result<Connection, Halt> {
+    self.state()?.connection().cloned().ok_or(Halt::Over)
+  }
+
+  fn is_resting(&self, copy: &Copy) -> bool {
+    self.resting.get(&copy.token).is_some_and(|until| *until > Instant::now())
+  }
+
+  fn rest(&mut self, token: &str, attempts: u8) {
+    let rest = REST_FIRST.saturating_mul(4u32.saturating_pow(u32::from(attempts.saturating_sub(1)))).min(REST_MOST);
+    self.resting.insert(token.to_owned(), Instant::now() + rest);
+  }
+
+  async fn finish_deletes(&mut self, library: &Library) -> Result<(), Halt> {
+    let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !self.is_resting(copy)).cloned().collect();
+    for mut copy in deletes {
+      match library.delete(&copy.made).await {
+        Ok(removed) => {
+          if removed == Removed::Kept {
+            info!("Left an item in the pod that another app or computer described");
+          }
+          (copy.state, copy.made) = (CopyState::Deleted, Made::default());
+        },
+        Err(PodError::Offline) if library.ping().await.is_err() => return Err(Halt::Pod(Trouble::Offline)),
+        Err(PodError::SignedOut) => return Err(Halt::Pod(Trouble::SignedOut)),
+        Err(err) => {
+          warn!("Couldn't delete an item from the pod: {err}");
+          copy.attempts = copy.attempts.saturating_add(1);
+          self.rest(&copy.token, copy.attempts);
+        },
+      }
+      let mut state = self.inner.lock();
+      state.copies.put(copy);
+      state.refresh_view();
+    }
+    Ok(())
+  }
+
+  async fn look(&self, api: &Api, connection: &Connection) -> Result<Found, Halt> {
+    let username = self.state()?.username.clone().ok_or(Halt::Over)?;
     let floor = connection.done_until.map(|done| done - OVERLAP).max(connection.start);
     let mut found: Vec<MediaFile> = Vec::new();
-    let mut newest = None;
+    let (mut newest, mut pages) = (None, 0);
     for page in 0.. {
       let list = list_page(api, &username, page).await?;
+      pages = page + 1;
       newest = newest.max(list.results.iter().filter_map(mapping::created_at).max());
       let reached_floor = floor.is_some_and(|floor| list.results.iter().filter_map(mapping::created_at).any(|created| created <= floor));
-      let last = list.results.is_empty() || reached_floor || page + 1 >= list.pagination.map_or(0, |p| p.total_page_count);
+      let last = list.results.is_empty() || reached_floor || pages >= list.pagination.map_or(0, |p| p.total_page_count);
       found.extend(list.results.into_iter().filter(|file| connection.start.is_none_or(|start| mapping::created_at(file).is_some_and(|created| created > start))));
       if last {
         break;
       }
     }
     let retries: Vec<String> = {
-      let state = self.lock();
-      let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS);
+      let state = self.state()?;
+      let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
       found.retain(|file| !file.token.is_empty() && !settled(&file.token));
       state.copies.of(&connection.storage).filter(|copy| !settled(&copy.token) && !found.iter().any(|file| file.token == copy.token)).map(|copy| copy.token.clone()).collect()
     };
+    let complete = pages == 1 || found.is_empty();
     for token in retries {
-      match api.get_json::<MediaFileResponse>(&format!("/v1/media_files/file/{token}")).await {
-        Ok(response) if response.media_file.token == token => found.push(response.media_file),
-        _ => self.record(&connection.storage, &token, CopyState::Failed, None, Wrote::default()),
+      match fetch::<MediaFileResponse>(api, &format!("/v1/media_files/file/{token}")).await {
+        Ok(Some(response)) if response.media_file.token == token => found.push(response.media_file),
+        // Deleted somewhere else before it was copied.
+        Ok(None) => self.inner.lock().copies.deleted(&connection.storage, &token),
+        Err(Miss::Halt(halt)) => return Err(halt),
+        _ => warn!("An item to copy couldn't be looked up"),
       }
     }
     found.sort_by(|a, b| (&a.created_at, &a.token).cmp(&(&b.created_at, &b.token)));
     found.dedup_by(|a, b| a.token == b.token);
-    Ok((found, newest))
+    Ok(Found { waiting: found, newest, complete })
   }
 
   /// Copies one item and records what became of it.
-  async fn copy(&self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile) -> Result<(), Halt> {
-    let (mut wrote, attempts) = {
-      let state = self.lock();
-      let known = state.copies.get(&connection.storage, &file.token);
-      if known.is_some_and(|copy| copy.state != CopyState::Failed) {
-        return Ok(());
-      }
-      known.map(|copy| (copy.wrote, copy.attempts)).unwrap_or_default()
+  async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile) -> Result<(), Halt> {
+    let (storage, token) = (&connection.storage, &file.token);
+    let mut copy = match self.state()?.copies.get(storage, token) {
+      Some(known) if known.state != CopyState::Failed => return Ok(()),
+      Some(known) => known.clone(),
+      None => Copy::new(storage, token, CopyState::Failed),
     };
-    let result = self.try_copy(api, library, connection, file, attempts, &mut wrote).await;
-    let (state, saved) = match result {
-      Ok(saved) => (CopyState::Saved, Some(saved)),
-      Err(Miss::Skip) => (CopyState::Skipped, None),
-      Err(Miss::Failed) => (CopyState::Failed, None),
-      Err(Miss::Halt(halt)) => {
-        // Not the item's fault, but what it already left in the pod has to be remembered.
-        if wrote != Wrote::default() {
-          self.lock().copies.put(Copy { storage: connection.storage.clone(), token: file.token.clone(), state: CopyState::Failed, saved: None, wrote, attempts });
-        }
-        return Err(halt);
+    let result = self.try_copy(api, library, connection, file, &mut copy).await;
+    let halt = match result {
+      Ok(saved) => {
+        (copy.state, copy.saved) = (CopyState::Saved, Some(saved));
+        None
       },
+      Err(Miss::Skip) => {
+        copy.state = CopyState::Skipped;
+        None
+      },
+      Err(Miss::Failed) => {
+        copy.attempts += 1;
+        self.rest(token, copy.attempts);
+        None
+      },
+      // Not the item's fault, so it doesn't count as a try.
+      Err(Miss::Halt(halt)) => Some(halt),
     };
-    self.record(&connection.storage, &file.token, state, saved, wrote);
-    Ok(())
-  }
-
-  fn record(&self, storage: &Url, token: &str, new: CopyState, saved: Option<Saved>, wrote: Wrote) {
-    let mut state = self.lock();
-    let old = state.copies.get(storage, token).cloned();
-    let attempts = old.as_ref().map_or(0, |old| old.attempts) + u8::from(new == CopyState::Failed);
-    let deleted_meanwhile = old.is_some_and(|old| matches!(old.state, CopyState::Deleting | CopyState::Deleted));
-    state.copies.put(Copy { storage: storage.clone(), token: token.to_owned(), state: new, saved, wrote, attempts });
-    if deleted_meanwhile {
-      state.copies.deleted(storage, token);
-      self.wake.notify_one();
+    let mut state = self.inner.lock();
+    // What happened in the pod is a fact, also when another account took over meanwhile.
+    if halt.is_none() || state.copies.get(storage, token).is_some() {
+      state.copies.finish(copy);
     }
-    state.refresh_view();
+    if state.epoch == self.epoch {
+      state.refresh_view();
+    }
     drop(state);
-    self.ctx.request_repaint();
+    self.inner.ctx.request_repaint();
+    halt.map_or(Ok(()), Err)
   }
 
-  async fn try_copy(&self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, attempts: u8, wrote: &mut Wrote) -> Result<Saved, Miss> {
+  async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy) -> Result<Saved, Miss> {
     if !mapping::is_media(file) {
       return Err(Miss::Skip);
     }
+    // Asked first, so that nothing is downloaded that has nowhere to go.
+    library.check_private(mapping::created_at(file).unwrap_or_else(Utc::now), connection.accept_unknown).await.map_err(Halt::from)?;
+    let new = match self.held.take().filter(|(token, _)| *token == file.token) {
+      Some((_, new)) => new,
+      None => self.download_item(api, connection, file, copy.attempts).await?,
+    };
+    let record = |made: &Made| self.inner.lock().copies.note_made(&connection.storage, &file.token, made);
+    let result = library.save(&new, connection.accept_unknown, &mut copy.made, &record).await;
+    match result {
+      Ok(saved) => Ok(saved),
+      Err(PodError::Unsupported | PodError::TooLarge) => Err(Miss::Skip),
+      Err(err @ (PodError::SignedOut | PodError::Forbidden | PodError::Full | PodError::Shared | PodError::MaybeShared)) => {
+        self.held = Some((file.token.clone(), new));
+        Err(Miss::Halt(err.into()))
+      },
+      // One failing upload to a pod that answers is about the item, not the pod.
+      Err(PodError::Offline) => match library.ping().await {
+        Ok(()) => Err(Miss::Failed),
+        Err(err) => {
+          self.held = Some((file.token.clone(), new));
+          Err(Miss::Halt(err.into()))
+        },
+      },
+      Err(err) => {
+        warn!("Couldn't copy an item to the pod: {err}");
+        Err(Miss::Failed)
+      },
+    }
+  }
+
+  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, attempts: u8) -> Result<NewFile, Miss> {
     let patient = attempts < PATIENT_ATTEMPTS;
     let prompt = match &file.maybe_prompt_token {
-      Some(token) => match api.get_json::<PromptResponse>(&format!("/v1/prompts/{token}")).await {
-        Ok(response) if response.success => Some(response.prompt),
+      Some(token) => match fetch::<PromptResponse>(api, &format!("/v1/prompts/{token}")).await {
+        Ok(Some(response)) if response.success => Some(response.prompt),
+        Ok(None) => None,
+        Err(Miss::Halt(halt)) => return Err(Miss::Halt(halt)),
         _ if patient => return Err(Miss::Failed),
         _ => None,
       },
@@ -292,26 +410,13 @@ impl Inner {
       },
       None => None,
     };
-    let new = NewFile { bytes: bytes.into(), declared_extension: extension(&file.media_links.cdn_url), thumbnail: thumbnail.map(Into::into), details: mapping::details(file, prompt.as_ref(), self.sources(connection, prompt.as_ref())) };
-    match library.save(&new, connection.accept_unknown, wrote).await {
-      Ok(saved) => Ok(saved),
-      Err(PodError::Unsupported | PodError::TooLarge) => Err(Miss::Skip),
-      Err(err @ (PodError::SignedOut | PodError::Forbidden | PodError::Full | PodError::Shared | PodError::MaybeShared)) => Err(Miss::Halt(err.into())),
-      // One failing upload to a pod that answers is about the item, not the pod.
-      Err(PodError::Offline) => match library.ping().await {
-        Ok(()) => Err(Miss::Failed),
-        Err(err) => Err(Miss::Halt(err.into())),
-      },
-      Err(err) => {
-        warn!("Couldn't copy an item to the pod: {err}");
-        Err(Miss::Failed)
-      },
-    }
+    let details = mapping::details(file, prompt.as_ref(), self.sources(connection, prompt.as_ref()));
+    Ok(NewFile { bytes: bytes.into(), declared_extension: extension(&file.media_links.cdn_url), thumbnail: thumbnail.map(Into::into), details })
   }
 
   /// The pod copies of the images a prompt used.
   fn sources(&self, connection: &Connection, prompt: Option<&Prompt>) -> Vec<String> {
-    let state = self.lock();
+    let state = self.inner.lock();
     let copies = prompt.map(mapping::reference_tokens).unwrap_or_default();
     copies.iter().filter_map(|token| state.copies.get(&connection.storage, token)).filter(|copy| copy.state == CopyState::Saved).filter_map(|copy| copy.saved.as_ref()).map(|saved| format!("{}#it", saved.description)).collect()
   }
@@ -323,7 +428,7 @@ impl Inner {
       warn!("Downloading an item for the pod failed: {}", err.without_url());
       if unreachable { Miss::Halt(Halt::ArtCraft) } else { Miss::Failed }
     };
-    let mut response = self.http.get(url).timeout(DOWNLOAD_TIMEOUT).send().await.and_then(|response| response.error_for_status()).map_err(failed)?;
+    let mut response = self.inner.http.get(url).timeout(DOWNLOAD_TIMEOUT).send().await.and_then(|response| response.error_for_status()).map_err(failed)?;
     if response.content_length().is_some_and(|length| length > limit as u64) {
       return Err(Miss::Skip);
     }
@@ -341,6 +446,18 @@ impl Inner {
 async fn list_page(api: &Api, username: &str, page: u32) -> Result<UserMediaList, Halt> {
   let list = api.get_json::<UserMediaList>(&format!("/v1/media_files/list/user/{username}?include_user_uploads=true&page_size={PAGE_SIZE}&page_index={page}")).await;
   list.map_err(|_| Halt::ArtCraft)
+}
+
+/// Something from ArtCraft, or `None` when it isn't there. An answer that says nothing about the
+/// item itself holds up the whole queue.
+async fn fetch<T: DeserializeOwned>(api: &Api, path: &str) -> Result<Option<T>, Miss> {
+  let (status, body) = api.request_text(Method::GET, path, None).await.map_err(|_| Miss::Halt(Halt::ArtCraft))?;
+  match status {
+    StatusCode::NOT_FOUND | StatusCode::GONE => Ok(None),
+    StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => Err(Miss::Halt(Halt::ArtCraft)),
+    status if status.is_success() => serde_json::from_str(&body).map(Some).map_err(|_| Miss::Failed),
+    _ => Err(Miss::Failed),
+  }
 }
 
 /// The extension in a download address.

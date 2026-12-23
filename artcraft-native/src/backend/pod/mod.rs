@@ -50,8 +50,14 @@ pub struct Connected {
   /// The account's address, to sign in again with.
   pub address: String,
   pub saved: usize,
+  /// Items made since that aren't in the pod yet.
+  pub waiting: usize,
   /// Items that didn't copy after several tries.
   pub failed: usize,
+  /// Items that never will be copied: too large, or not a kind a pod library holds.
+  pub skipped: usize,
+  /// Copies of deleted items that the pod hasn't let go of yet.
+  pub undeleted: usize,
   pub activity: Activity,
   pub trouble: Option<Trouble>,
   /// Whether the library made before connecting is copied too.
@@ -84,6 +90,8 @@ pub enum Trouble {
   Shared,
   /// It can't be told whether other people can see the folder.
   MaybeShared,
+  /// ArtCraft's own servers can't be reached.
+  ArtCraft,
 }
 
 /// The UI's handle on the pod. Nothing here blocks.
@@ -101,12 +109,21 @@ struct Inner {
   secrets: Arc<dyn SecretStore>,
   /// Rings when there may be something to copy or delete.
   wake: Notify,
+  /// Rings when [`State::resuming`] ends.
+  resumed: Notify,
   state: Mutex<State>,
 }
 
 struct State {
   /// The signed-in ArtCraft account.
   username: Option<String>,
+  /// Counts the times the account or its pod changed. Work that started in an earlier epoch must
+  /// not touch this state any more, or one account's items could end up in another's pod.
+  epoch: u64,
+  /// Counts the presses of "Try again".
+  asked: u64,
+  /// The stored session is still being read from the keychain.
+  resuming: bool,
   connections: Connections,
   copies: Copies,
   view: PodView,
@@ -141,14 +158,18 @@ impl State {
       self.view.connected = None;
       return;
     };
-    let (saved, failed) = (self.copies.count(&connection.storage, CopyState::Saved), self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts >= state::MAX_ATTEMPTS).count());
+    let count = |state: CopyState, attempts: u8| self.copies.of(&connection.storage).filter(|copy| copy.state == state && copy.attempts >= attempts).count();
+    let (saved, skipped, undeleted, failed) = (count(CopyState::Saved, 0), count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
     self.view.connected = Some(Connected {
       label,
       address: connection.account.web_id,
       saved,
+      waiting: old.as_ref().map_or(0, |old| old.waiting),
       failed,
+      skipped,
+      undeleted,
       activity: old.as_ref().map(|old| old.activity).unwrap_or_default(),
       trouble: old.as_ref().and_then(|old| old.trouble),
       whole_library: connection.start.is_none(),
@@ -159,6 +180,8 @@ impl State {
 
   /// Stops this account's work and forgets its session (not its connection).
   fn stop(&mut self) {
+    self.epoch += 1;
+    self.resuming = false;
     for task in [self.signing_in.take(), self.syncing.take()].into_iter().flatten() {
       task.abort();
     }
@@ -177,8 +200,9 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
-    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), state: Mutex::new(state) }), rt }
+    let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
+    rt.spawn_blocking(shelf::clean_up);
+    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), state: Mutex::new(state) }), rt }
   }
 
   pub fn view(&self) -> PodView {
@@ -194,13 +218,19 @@ impl Pod {
     state.stop();
     state.username = username.map(str::to_owned);
     state.refresh_view();
+    self.inner.resumed.notify_waiters();
     let Some(connection) = state.connection().cloned() else {
       return;
     };
+    state.resuming = true;
+    if let Some(connected) = &mut state.view.connected {
+      connected.activity = Activity::Opening;
+    }
+    let epoch = state.epoch;
     drop(state);
     let (inner, username) = (self.inner.clone(), username.unwrap_or_default().to_owned());
     // The keychain can stop to ask the person for its password.
-    self.rt.spawn_blocking(move || inner.resume(&username, connection));
+    self.rt.spawn_blocking(move || inner.resume(epoch, &username, connection));
   }
 
   /// Signs in to a pod through the browser and starts copying. `address` is the person's
@@ -216,7 +246,8 @@ impl Pod {
     state.view.connecting = Some(Connecting::default());
     state.view.error = None;
     let inner = self.inner.clone();
-    state.signing_in = Some(self.rt.spawn(async move { inner.connect(username, address).await }).abort_handle());
+    let epoch = state.epoch;
+    state.signing_in = Some(self.rt.spawn(async move { inner.connect(epoch, username, address).await }).abort_handle());
   }
 
   pub fn cancel_connect(&self) {
@@ -235,6 +266,7 @@ impl Pod {
     };
     let session = state.session.take();
     state.stop();
+    self.inner.resumed.notify_waiters();
     state.connections.set(&username, None);
     drop(state);
     let inner = self.inner.clone();
@@ -265,11 +297,12 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// Gives items that didn't copy another chance, and checks the pod now rather than later.
+  /// Gives items that didn't copy, and copies that didn't go, another chance, and checks the pod now rather than later.
   pub fn try_again(&self) {
     let mut state = self.inner.lock();
+    state.asked += 1;
     if let Some(storage) = state.connection().map(|connection| connection.storage.clone()) {
-      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| copy.state == CopyState::Failed).cloned().collect();
+      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
       for copy in failed {
         state.copies.put(state::Copy { attempts: 0, ..copy });
       }
@@ -301,7 +334,7 @@ impl Pod {
     let state = self.inner.lock();
     let storage = &state.connection()?.storage;
     let copy = state.copies.get(storage, token).filter(|copy| copy.state == CopyState::Saved)?;
-    Some(copy.wrote.file && !state.copies.has_twin(copy))
+    Some(copy.saved.as_ref().is_some_and(|saved| copy.made.contains(&saved.file)) && !state.copies.has_twin(copy))
   }
 }
 
@@ -310,13 +343,20 @@ impl Inner {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  fn update_view(&self, change: impl FnOnce(&mut PodView)) {
-    change(&mut self.lock().view);
+  /// The state, if it is still the one that work began with.
+  fn at(&self, epoch: u64) -> Option<MutexGuard<'_, State>> {
+    Some(self.lock()).filter(|state| state.epoch == epoch)
+  }
+
+  fn update_view(&self, epoch: u64, change: impl FnOnce(&mut PodView)) {
+    if let Some(mut state) = self.at(epoch) {
+      change(&mut state.view);
+    }
     self.ctx.request_repaint();
   }
 
-  fn update_connected(&self, change: impl FnOnce(&mut Connected)) {
-    self.update_view(|view| {
+  fn update_connected(&self, epoch: u64, change: impl FnOnce(&mut Connected)) {
+    self.update_view(epoch, |view| {
       if let Some(connected) = &mut view.connected {
         change(connected);
       }
@@ -345,7 +385,7 @@ impl Inner {
   }
 
   /// Picks up a stored connection when the app starts.
-  fn resume(self: &Arc<Self>, username: &str, connection: Connection) {
+  fn resume(self: &Arc<Self>, epoch: u64, username: &str, connection: Connection) {
     let handle = handle(username, &connection.account);
     let stored = self.secrets.get(&handle);
     let keep = self.keep(move || Some(handle.clone()));
@@ -357,11 +397,12 @@ impl Inner {
         None
       },
     };
-    let mut state = self.lock();
     // The person may have signed out, or connected again, meanwhile.
-    if state.username.as_deref() != Some(username) || state.session.is_some() || state.connection().is_none() {
+    let Some(mut state) = self.at(epoch) else {
       return;
-    }
+    };
+    state.resuming = false;
+    self.resumed.notify_waiters();
     match session {
       Some(session) => {
         state.session = Some(session);
@@ -369,7 +410,7 @@ impl Inner {
       },
       None => {
         if let Some(connected) = &mut state.view.connected {
-          connected.trouble = Some(Trouble::SignedOut);
+          (connected.activity, connected.trouble) = (Activity::Idle, Some(Trouble::SignedOut));
         }
       },
     }
@@ -377,12 +418,12 @@ impl Inner {
     self.ctx.request_repaint();
   }
 
-  async fn connect(self: Arc<Self>, username: String, address: String) {
-    match self.sign_in(&username, &address).await {
+  async fn connect(self: Arc<Self>, epoch: u64, username: String, address: String) {
+    match self.sign_in(epoch, &username, &address).await {
       Ok(()) => info!("Connected a Solid pod"),
       Err(err) => {
         warn!("Connecting a pod failed: {err}");
-        self.update_view(|view| {
+        self.update_view(epoch, |view| {
           view.connecting = None;
           view.error = connect_message(&err).map(str::to_owned);
         });
@@ -390,27 +431,29 @@ impl Inner {
     }
   }
 
-  async fn sign_in(self: &Arc<Self>, username: &str, address: &str) -> Result<(), PodError> {
+  async fn sign_in(self: &Arc<Self>, epoch: u64, username: &str, address: &str) -> Result<(), PodError> {
     let account_handle: Arc<Mutex<Option<String>>> = Arc::default();
     let slot = account_handle.clone();
     let keep = self.keep(move || slot.lock().unwrap_or_else(PoisonError::into_inner).clone());
     let open_page = |page: &str| {
-      self.update_view(|view| view.connecting = Some(Connecting { page: Some(page.to_owned()) }));
+      self.update_view(epoch, |view| view.connecting = Some(Connecting { page: Some(page.to_owned()) }));
       if open::that(page).is_err() {
         warn!("Couldn't open the browser");
       }
     };
     let session = sign_in(&self.app, address, open_page, keep).await?;
-    let previous = self.lock().connection().cloned().filter(|old| old.account.web_id == session.web_id());
+    let replaced = self.at(epoch).ok_or(PodError::Declined)?.connection().cloned();
+    let previous = replaced.clone().filter(|old| old.account.web_id == session.web_id());
     let library = Library::open(&session, previous.as_ref().map(|old| &old.storage)).await?;
 
+    let old_handle = replaced.map(|old| handle(username, &old.account));
     let handle = handle(username, session.account());
     let (secrets, store, name) = (session.secrets().await, self.secrets.clone(), handle.clone());
     let stored = tokio::task::spawn_blocking(move || store.put(&name, &secrets)).await.map_err(|err| err.to_string()).and_then(|stored| stored);
     if let Err(err) = &stored {
       warn!("Couldn't store the pod session in the keychain: {err}");
     }
-    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.is_ok().then_some(handle);
+    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.is_ok().then(|| handle.clone());
     let lasting = stored.is_ok() && session.is_lasting().await;
 
     let connection = match previous.filter(|old| old.storage == *library.storage()) {
@@ -418,15 +461,11 @@ impl Inner {
       Some(old) => Connection { account: session.account().clone(), name: library.owner_name().map(str::to_owned), ..old },
       None => Connection { account: session.account().clone(), storage: library.storage().clone(), name: library.owner_name().map(str::to_owned), start: self.newest_item(username).await, done_until: None, accept_unknown: false, paused: false },
     };
-    let mut state = self.lock();
-    if state.username.as_deref() != Some(username) {
-      return Err(PodError::Declined);
-    }
-    if let Some(old) = state.syncing.take() {
-      old.abort();
-    }
+    let mut state = self.at(epoch).ok_or(PodError::Declined)?;
+    // This task itself is `signing_in`, which has to outlive the reset.
     state.signing_in = None;
-    state.view = PodView::default();
+    state.stop();
+    self.resumed.notify_waiters();
     state.connections.set(username, Some(connection));
     state.session = Some(session);
     state.library = Some(library);
@@ -437,6 +476,10 @@ impl Inner {
     self.start_sync(&mut state);
     drop(state);
     self.ctx.request_repaint();
+    if let Some(old) = old_handle.filter(|old| *old != handle) {
+      let secrets = self.secrets.clone();
+      tokio::task::spawn_blocking(move || secrets.remove(&old));
+    }
     Ok(())
   }
 
@@ -444,8 +487,8 @@ impl Inner {
     if let Some(old) = state.syncing.take() {
       old.abort();
     }
-    let inner = self.clone();
-    state.syncing = Some(tokio::runtime::Handle::current().spawn(async move { inner.sync().await }).abort_handle());
+    let worker = sync::Worker::new(self.clone(), state.epoch);
+    state.syncing = Some(tokio::runtime::Handle::current().spawn(worker.run()).abort_handle());
   }
 }
 
@@ -462,3 +505,6 @@ fn connect_message(err: &PodError) -> Option<&'static str> {
     _ => "Something went wrong while connecting. Please try again.",
   })
 }
+
+#[cfg(test)]
+mod tests;

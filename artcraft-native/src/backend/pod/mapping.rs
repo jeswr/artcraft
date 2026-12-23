@@ -67,6 +67,16 @@ fn settings(prompt: &Prompt, provider_is_address: bool) -> Vec<(String, String)>
   entries.into_iter().filter_map(|(name, value)| Some((name.to_owned(), clean(value.as_deref(), MAX_SETTING)?))).collect()
 }
 
+/// A prompt read from a pod, where any app can write, cut to a length the UI can show.
+pub fn prompt_text(text: Option<&str>) -> Option<String> {
+  clean(text, MAX_PROMPT)
+}
+
+/// The same for a name or a setting.
+pub fn short_text(text: Option<&str>) -> Option<String> {
+  clean(text, MAX_NAME)
+}
+
 /// `text` without control characters or surrounding space, or `None` when nothing is left.
 fn clean(text: Option<&str>, max: usize) -> Option<String> {
   let text: String = text?.chars().filter(|c| !c.is_ascii_control() || matches!(c, '\n' | '\r' | '\t')).collect();

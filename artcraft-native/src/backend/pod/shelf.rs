@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt;
 use log::warn;
@@ -17,7 +18,7 @@ use tempfile::TempPath;
 use url::Url;
 
 use super::sync::Halt;
-use super::{Inner, Pod, Trouble};
+use super::{Inner, Pod, Trouble, mapping};
 use crate::backend::wire::Prompt;
 use crate::feed::types::{FeedItem, MediaKind};
 
@@ -25,6 +26,13 @@ const SCHEME: &str = "pod:";
 const READS_AT_ONCE: usize = 6;
 /// How many items to hand over at a time while a month is loading.
 const CHUNK: usize = 24;
+/// How many fetched videos stay on this computer; each can be 100 MB.
+const LOCAL_FILES: usize = 3;
+const LOCAL_PREFIX: &str = "artcraft-pod-";
+/// Fetched files older than this were left by a crash.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long until a pod file that couldn't be opened is asked for again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(20);
 
 /// Whether an address is a file in the pod, which only [`PodFiles`] can open.
 pub fn is_pod(address: &str) -> bool {
@@ -49,49 +57,99 @@ pub enum LocalFile {
 
 /// The files fetched for playing; removed when the pod is disconnected or the app closes.
 #[derive(Default)]
-pub(super) struct LocalFiles(HashMap<String, Option<Result<TempPath, ()>>>);
+pub(super) struct LocalFiles(HashMap<String, Fetched>);
+
+enum Fetched {
+  Coming,
+  /// Deleted from disk when dropped.
+  Here { path: TempPath, since: Instant },
+  Failed(Instant),
+}
+
+impl LocalFiles {
+  /// Makes room by dropping the videos opened longest ago.
+  fn make_room(&mut self) {
+    let mut here: Vec<(Instant, String)> = self.0.iter().filter_map(|(address, fetched)| if let Fetched::Here { since, .. } = fetched { Some((*since, address.clone())) } else { None }).collect();
+    here.sort();
+    let extra = (here.len() + 1).saturating_sub(LOCAL_FILES);
+    for (_, address) in here.into_iter().take(extra) {
+      self.0.remove(&address);
+    }
+  }
+}
 
 impl PodFiles {
   /// The bytes at a `pod:` address. The error is fit to show and names no address.
   pub async fn read(&self, address: &str) -> Result<Vec<u8>, String> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or("not a pod file")?;
-    let library = self.0.library().await.map_err(|halt| trouble_text(&halt).to_owned())?;
+    let library = self.library().await.map_err(|halt| trouble_text(&halt).to_owned())?;
     library.open_file(&url).await.map_err(|err| trouble_text(&err.into()).to_owned())
   }
 
-  /// The file at a `pod:` address as a file on this computer, fetching it the first time.
+  /// The same, with the extension (no dot) that belongs to the bytes. Any app can write to a pod,
+  /// so a file that isn't what the library holds is refused: it could be a program.
+  pub async fn read_media(&self, address: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let bytes = self.read(address).await?;
+    let extension = solid_pod::identify(&bytes, None).ok_or("it isn't a picture, video or sound")?.extension;
+    Ok((bytes, extension.trim_start_matches('.')))
+  }
+
+  /// The pod's library, as long as the same pod is connected.
+  async fn library(&self) -> Result<Library, Halt> {
+    let epoch = self.0.lock().epoch;
+    self.0.library(epoch).await
+  }
+
+  /// The video at a `pod:` address as a file on this computer, fetching it the first time.
   pub fn local(&self, rt: &tokio::runtime::Handle, address: &str) -> LocalFile {
     let mut state = self.0.lock();
     match state.local.0.get(address) {
-      Some(None) => return LocalFile::Loading,
-      Some(Some(Ok(path))) => return LocalFile::Ready(path.to_path_buf()),
-      Some(Some(Err(()))) => return LocalFile::Failed,
-      None => {},
+      Some(Fetched::Coming) => return LocalFile::Loading,
+      Some(Fetched::Here { path, .. }) => return LocalFile::Ready(path.to_path_buf()),
+      Some(Fetched::Failed(at)) if at.elapsed() < RETRY_AFTER => return LocalFile::Failed,
+      _ => {},
     }
-    state.local.0.insert(address.to_owned(), None);
+    state.local.make_room();
+    state.local.0.insert(address.to_owned(), Fetched::Coming);
     drop(state);
     let (files, address) = (self.clone(), address.to_owned());
     rt.spawn(async move {
       let stored = match files.read(&address).await {
-        Ok(bytes) => {
-          let suffix = address.rsplit_once('.').map(|(_, ext)| format!(".{ext}")).filter(|ext| ext.len() <= 5).unwrap_or_default();
-          tokio::task::spawn_blocking(move || write_temp(&bytes, &suffix)).await.ok().and_then(Result::ok)
+        // The computer opens this file by its extension, so that has to come from the bytes.
+        Ok(bytes) => match solid_pod::identify(&bytes, None).filter(|found| found.kind == Kind::Video) {
+          Some(found) => tokio::task::spawn_blocking(move || write_temp(&bytes, found.extension)).await.ok().and_then(Result::ok),
+          None => None,
         },
         Err(_) => None,
       };
       if let Some(slot) = files.0.lock().local.0.get_mut(&address) {
-        *slot = Some(stored.ok_or(()));
+        let now = Instant::now();
+        *slot = stored.map_or(Fetched::Failed(now), |path| Fetched::Here { path, since: now });
       }
       files.0.ctx.request_repaint();
+      files.0.ctx.request_repaint_after(RETRY_AFTER);
     });
     LocalFile::Loading
   }
 }
 
 fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
-  let mut file = tempfile::Builder::new().prefix("artcraft-").suffix(suffix).tempfile()?;
+  let mut file = tempfile::Builder::new().prefix(LOCAL_PREFIX).suffix(suffix).tempfile()?;
   file.write_all(bytes)?;
   Ok(file.into_temp_path())
+}
+
+/// Removes files that a crash left behind.
+pub(super) fn clean_up() {
+  let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+    return;
+  };
+  for entry in entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(LOCAL_PREFIX)) {
+    let age = entry.metadata().and_then(|data| data.modified()).ok().and_then(|at| SystemTime::now().duration_since(at).ok());
+    if age.is_some_and(|age| age > LEFT_BEHIND) {
+      let _ = std::fs::remove_file(entry.path());
+    }
+  }
 }
 
 impl Pod {
@@ -108,7 +166,7 @@ impl PodFiles {
   }
 
   async fn read_month(&self, page: usize, on_items: &mut impl FnMut(ShelfItems)) -> Result<bool, Halt> {
-    let library = self.0.library().await?;
+    let library = self.library().await?;
     let months = match library.months().await {
       // Nothing has been saved yet.
       Err(PodError::NotFound) => return Ok(false),
@@ -162,12 +220,12 @@ fn shelf_item(description: &Description) -> Option<(FeedItem, Option<Prompt>)> {
   let token = address(&description.url);
   let details = &description.details;
   let thumbnail = description.thumbnail.as_ref().map(|thumbnail| &thumbnail.url).or((kind == MediaKind::Image).then_some(&description.file.url));
-  let model = details.generation.as_ref().and_then(|generation| generation.model.as_ref()).and_then(|model| model.identifier.clone().or_else(|| model.name.clone()));
+  let model = details.generation.as_ref().and_then(|generation| generation.model.as_ref()).and_then(|model| mapping::short_text(model.identifier.as_deref().or(model.name.as_deref())));
   let prompt = details.generation.as_ref().map(|generation| {
-    let setting = |name: &str| generation.settings.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+    let setting = |name: &str| generation.settings.iter().find(|(key, _)| key == name).and_then(|(_, value)| mapping::short_text(Some(value)));
     Prompt {
       token: token.clone(),
-      maybe_positive_prompt: generation.prompt.clone(),
+      maybe_positive_prompt: mapping::prompt_text(generation.prompt.as_deref()),
       maybe_negative_prompt: setting("negative_prompt"),
       maybe_model_type: model.clone(),
       maybe_aspect_ratio: setting("aspect_ratio"),
@@ -181,7 +239,7 @@ fn shelf_item(description: &Description) -> Option<(FeedItem, Option<Prompt>)> {
   let prompt = prompt.filter(|prompt| prompt.maybe_positive_prompt.is_some());
   let item = FeedItem {
     kind,
-    title: details.name.clone(),
+    title: mapping::short_text(details.name.as_deref()),
     thumbnail: thumbnail.map(address),
     full_url: address(&description.file.url),
     created_at: details.created.map_or(0, |created| created.timestamp()),
