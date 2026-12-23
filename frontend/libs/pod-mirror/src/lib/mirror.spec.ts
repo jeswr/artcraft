@@ -421,9 +421,9 @@ describe('failures at each point', () => {
   });
 
   describe('the pause for a pod that is down ends', () => {
-    const down = async (hours: number, count = 3, probe: 'ok' | 'unknown' = 'unknown') => {
+    const down = async (hours: number, count = 3, probe: 'ok' | 'unknown' = 'unknown', overrides: Parameters<typeof setup>[1] = {}) => {
       const files = Array.from({ length: count }, (_, i) => hostedFile(i + 1));
-      const t = setup([...files, hostedFile(9)], { thumbnailDelaysMs: [] });
+      const t = setup([...files, hostedFile(9)], { thumbnailDelaysMs: [], ...overrides });
       t.store.libraryProbe = probe;
       for (let i = 0; i < 5000; i++) t.store.putFailures.push({ kind: 'failed', reason: 'storage' });
       await t.mirror.start();
@@ -449,6 +449,14 @@ describe('failures at each point', () => {
       t.store.putFailures.length = 0;
       t.store.libraryProbe = 'ok';
       await wait(t, 20);
+      expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
+    });
+
+    it('for every item, also when the waits between tries are shorter than the longest one', async () => {
+      const t = await down(24, 3, 'unknown', { random: () => 0 });
+      t.store.putFailures.length = 0;
+      t.store.libraryProbe = 'ok';
+      await wait(t, 40);
       expect(t.mirror.summary()).toMatchObject({ paused: null, counts: { saved: 3, pending: 0 } });
     });
 

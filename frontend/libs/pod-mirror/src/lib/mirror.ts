@@ -2514,8 +2514,9 @@ export class PodMirror {
   /** Backoff, capped at a quarter of an hour; an item that has failed many times waits a day. */
   private retryDelay(attempts: number, reason?: FailureReason): number {
     // An outage can be long and is waited out at the usual pace; an item that keeps failing for
-    // some other reason is not worth a download every quarter of an hour.
-    if (attempts > LONG_WAIT_AFTER && (reason === 'store' || reason === 'unexpected' || reason === 'invalid-description')) return LONG_WAIT_MS;
+    // some other reason is not worth a download every quarter of an hour. (Tries while the pod is
+    // away say nothing about the item.)
+    if (attempts > LONG_WAIT_AFTER && !this.podWasGone && (reason === 'store' || reason === 'unexpected' || reason === 'invalid-description')) return LONG_WAIT_MS;
     return backoffDelay(attempts, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random);
   }
 

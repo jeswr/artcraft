@@ -439,7 +439,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             {searchHeld && items.length > 0 && (
               <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70">
                 <span>{checked} items checked so far.</span>
-                <KeepSearching onClick={() => { if (statusRef.current) statusRef.current.focus(); else focusTile(null); search.current.from = checked; keepSearching(); }} />
+                <KeepSearching onClick={() => { if (statusRef.current) statusRef.current.focus(); else scrollRef.current?.querySelector<HTMLElement>("[data-pod-tile] button")?.focus({ preventScroll: true }); search.current.from = checked; keepSearching(); }} />
               </div>
             )}
             {ready.loadMoreFailed && (

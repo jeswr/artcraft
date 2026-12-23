@@ -682,6 +682,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   function restoreAgain(): void {
     stopRestoringAgain();
+    // An attempt that has not answered yet: asked again later rather than given up.
+    if (restoring) return scheduleRestore();
     // Also from what a "Sign in again" that did not happen left behind: the stored sign-in is still there.
     if (state.kind === 'error' && SIGN_IN_AGAIN_FROM.has(state.error) && podMode.isPodMode()) void restore();
   }
@@ -741,6 +743,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
 
   async function runLeave(): Promise<void> {
     stopRestoringAgain();
+    restoreAgainTries = 0;
     pending.set(null);
     signedIn.set(null);
     abort?.abort();
@@ -953,7 +956,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       const hint: SignInHint =
         remembered !== null && originOfHint(remembered, deps.config.allowLoopbackHttp) === recorded ? remembered : { kind: 'issuer', issuer: recorded };
       // A stored sign-in that only could not be checked is still there when this one does not happen.
-      const stillStored = state.kind === 'error' && state.error === 'restore-failed' && restoreAgainTries > 0;
+      const stillStored = state.kind === 'error' && restoreAgainTries > 0;
       pending.set({ hint });
       set({ kind: 'connecting', issuer: recorded });
       let answer: Awaited<ReturnType<typeof request>>;
@@ -961,18 +964,20 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         answer = await request();
       } catch (error) {
         pending.set(null);
+        // A disconnect, or an automatic attempt, has taken over since.
+        if (state.kind !== 'connecting') return;
         if (stillStored) scheduleRestore();
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
         if (word === 'busy' || word === 'cooling_down') return fail('sign-in-again-wait');
         if (word === 'too_many_prompts') return fail('sign-in-again-limit');
         return fail('request-failed');
       }
+      if (answer !== 'requested') pending.set(null);
+      if (state.kind !== 'connecting') return;
       if (answer === 'declined') {
-        pending.set(null);
         if (stillStored) return restoreAgainLater();
         set({ kind: 'disconnected', outcome: 'declined' });
       } else if (answer === 'too-fast') {
-        pending.set(null);
         if (stillStored) scheduleRestore();
         fail('approval-too-fast');
       }

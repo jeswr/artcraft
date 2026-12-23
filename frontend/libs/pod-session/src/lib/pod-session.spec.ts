@@ -386,8 +386,15 @@ describe('start in a pod window', () => {
       release(new Response('', { status: 503 }));
       await vi.advanceTimersByTimeAsync(0);
       expect(t.session.getState()).toEqual({ kind: 'error', error: 'approval-too-fast' });
-      answer = async () => new Response('ok');
+      // And once more, during the next attempt, which answers only much later.
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await t.session.signInAgain();
       await vi.advanceTimersByTimeAsync(300_000);
+      release(new Response('', { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(900_000);
       expect(t.session.getState()).toMatchObject({ kind: 'connected' });
     });
 
