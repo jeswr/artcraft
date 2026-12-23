@@ -18,6 +18,7 @@ import { type EditDescription, type NameEditOutcome, nameMutation, type Thumbnai
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
 import { type Baseline, canonicalUrl, type EditMarker, forgetStrayCopy, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, noteStrayCopy, type RecordPatch } from './journal.js';
 import { type AssetInput, type AssetKind, classify, type Expected, nameOf, parseDate, referenceTokens, thumbnailTemplateOf, thumbnailUrl, toAssetInput } from './mapping.js';
+import type { MakeThumbnail, ThumbnailSource } from './make-thumbnail.js';
 import type {
   FailureReason,
   HostedClient,
@@ -131,6 +132,12 @@ export interface PodMirrorOptions {
    * "update failed" (`unsupported`) instead of being written some lossy way.
    */
   editDescription?: EditDescription;
+  /**
+   * Makes a small picture from an item's own bytes, for images and videos the hosted side has no
+   * thumbnail for. It runs after the item is saved and never affects it. Without one, such an item
+   * has no thumbnail.
+   */
+  makeThumbnail?: MakeThumbnail;
   concurrency?: number;
   /**
    * Bytes the upload step may hold at once, across items. The step (hash, then PUT) costs several
@@ -163,12 +170,17 @@ export interface PodMirrorOptions {
   random?: () => number;
 }
 
+interface Thumbnail {
+  bytes: Blob;
+  contentType: string;
+}
+
 type WorkKind = 'copy' | 'remove' | 'thumb' | 'edit';
 interface Work {
   kind: WorkKind;
   due: number;
   seq: number;
-  /** 0 for live items, 1 for the import's: live work is always taken first. */
+  /** 0 for live items, 1 for the import's, 2 for making a missing thumbnail: lower is always taken first. */
   priority: number;
 }
 
@@ -328,8 +340,8 @@ export class PodMirror {
   private readonly hostedUser: string;
   private readonly hostedHost: string;
   private readonly budget: ByteBudget;
-  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'sniff' | 'editDescription'>> &
-    Pick<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'editDescription'> & { sniff: Sniffer };
+  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'sniff' | 'editDescription' | 'makeThumbnail'>> &
+    Pick<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'editDescription' | 'makeThumbnail'> & { sniff: Sniffer };
   private readonly records = new Map<string, JournalRecord>();
   private readonly states = new Map<string, ItemState>();
   /** Tokens per pod description: several hosted items can share one copy. */
@@ -438,6 +450,20 @@ export class PodMirror {
         void this.o.journal.update(this.o.account, record.token, { edit: fresh.edit }, this.o.now()).catch(() => undefined);
         record = fresh;
       }
+      const renewed = this.renewed(record);
+      if (renewed === 'forget') {
+        this.unindex(record);
+        this.records.delete(record.token);
+        this.states.delete(record.token);
+        void this.o.journal.remove(this.o.account, record.token).catch(() => undefined);
+        continue;
+      }
+      if (renewed) {
+        record = { ...record, ...renewed };
+        this.records.set(record.token, record);
+        this.states.set(record.token, stateFromRecord(record));
+        void this.o.journal.update(this.o.account, record.token, renewed, this.o.now()).catch(() => undefined);
+      }
       // A restart tries again at once: waiting out a backoff from a previous run helps nobody.
       this.schedule(record, true);
     }
@@ -456,6 +482,23 @@ export class PodMirror {
     this.armVerify();
     // A run that was going when the app closed goes on; one that was not never starts by itself.
     this.launchImport();
+  }
+
+  /**
+   * What an earlier build ended for good and this one can do: audio is copied, and a saved item with
+   * no thumbnail gets one tried. `forget`: audio of an import the person cancelled is left for the
+   * next import, like that run's other items that had not been copied.
+   */
+  private renewed(record: JournalRecord): RecordPatch | 'forget' | undefined {
+    if (record.state === 'skipped' && record.lastError === 'audio-unsupported') {
+      if (record.source === 'import' && this.importRun.state === 'cancelled') return 'forget';
+      return { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined };
+    }
+    // Never for an item that came from the pod: its pod original is not this app's to change.
+    if (this.o.makeThumbnail && record.state === 'saved' && !record.twin && (record.thumbnail ?? 'none') === 'none' && !record.thumbnailNone) {
+      return { thumbnail: 'waiting', thumbnailTemplate: undefined, thumbnailAttempts: 0, thumbnailNextAt: undefined };
+    }
+    return undefined;
   }
 
   /** Stops copying and aborts what is in flight. The journal keeps every item's state. */
@@ -1526,9 +1569,9 @@ export class PodMirror {
       // An edit goes before a thumbnail backfill; the backfill is scheduled again when it is done.
       const at = restart && record.edit.attempts < 3 ? 0 : record.edit.nextAt ?? 0;
       // An edit that is backing off does not hold a thumbnail backfill that is due sooner.
-      if (record.thumbnail === 'waiting' && (record.thumbnailNextAt ?? 0) < at) this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
+      if (record.thumbnail === 'waiting' && (record.thumbnailNextAt ?? 0) < at) this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority: record.thumbnailTemplate ? priority : 2 });
       else this.work.set(record.token, { kind: 'edit', due: at, seq: this.seq++, priority });
-    } else if (record.state === 'saved' && record.thumbnail === 'waiting') this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority });
+    } else if (record.state === 'saved' && record.thumbnail === 'waiting') this.work.set(record.token, { kind: 'thumb', due: record.thumbnailNextAt ?? 0, seq: this.seq++, priority: record.thumbnailTemplate ? priority : 2 });
   }
 
   private pauseReason(): PauseReason | null {
@@ -1553,8 +1596,8 @@ export class PodMirror {
     if (this.pauseReason() !== null) return;
     const now = this.o.now();
     const importHeld = this.importRun.state === 'paused';
-    // A paused import's items wait: priority 1 is import work (copies and thumbnail backfills).
-    const waiting = [...this.work.entries()].filter(([token, work]) => !this.inflight.has(token) && !(importHeld && work.priority === 1)).sort((a, b) => a[1].priority - b[1].priority || a[1].due - b[1].due || a[1].seq - b[1].seq);
+    // A paused import's items wait, copies and thumbnails alike.
+    const waiting = [...this.work.entries()].filter(([token, work]) => !this.inflight.has(token) && !(importHeld && work.priority > 0 && this.records.get(token)?.source === 'import')).sort((a, b) => a[1].priority - b[1].priority || a[1].due - b[1].due || a[1].seq - b[1].seq);
     let earliest = Number.POSITIVE_INFINITY;
     for (const [token, work] of waiting) {
       if (work.due > now) {
@@ -1658,18 +1701,18 @@ export class PodMirror {
     if (late === 'adopted') return;
     const sniffed = this.o.sniff(await blobHead(bytes), { extension: declaredExtension(file) });
     if (!sniffed) return this.skip(token, 'unsupported-type');
-    if (sniffed.contentType.startsWith('audio/')) return this.skip(token, 'audio-unsupported');
-    const kind = kindOf(sniffed.contentType, sniffed.extension);
+    const kind = kindOf(sniffed.contentType, sniffed.extension, verdict.expects);
     if (!kind || !agrees(verdict.expects, kind)) return this.skip(token, 'unsupported-type');
 
     const template = thumbnailTemplateOf(file, kind);
-    let thumb: { bytes: Blob; contentType: string } | undefined;
+    let thumb: Thumbnail | undefined;
     if (kind !== 'model3d') thumb = await this.fetchThumbnail(template, signal);
 
     const description: AssetInput = {
       ...toAssetInput(file, prompt, { kind, referencedAssets }),
       ...(thumb ? { thumbnailEncodingFormat: thumb.contentType } : {}),
     };
+    let saved = false;
     // The upload step (hash, then PUT) costs several times the file's size in the store, so it
     // is admitted by bytes in flight, not only by item count. The item holds its downloaded
     // `Blob` (one copy) while it waits.
@@ -1733,7 +1776,10 @@ export class PodMirror {
           if (left > 0) this.unrecorded.set(url, left);
           else this.unrecorded.delete(url);
         }
-        if (settled === 'saved') return;
+        if (settled === 'saved') {
+          saved = true;
+          break;
+        }
         if (settled === 'twin' || settled === 'twin-unsure') {
           // A copy this put created is discarded through the removal path (pairing-checked, listed in the
           // journal until it is gone); one it found already there belongs to whoever made it.
@@ -1745,6 +1791,11 @@ export class PodMirror {
       }
     } finally {
       release();
+    }
+    // The item is saved: from here on only its thumbnail is at stake.
+    const record = this.records.get(token);
+    if (saved && record?.thumbnail === 'waiting' && !record.thumbnailTemplate) {
+      await this.settleThumbnail(token, await this.thumbnailFrom(bytes, kind, signal), signal);
     }
   }
 
@@ -1895,12 +1946,14 @@ export class PodMirror {
   private async recordSaved(
     token: string,
     value: PutOutcome,
-    context: { kind: AssetKind; template: string | null | undefined; thumb: { bytes: Blob; contentType: string } | undefined; name: string },
+    context: { kind: AssetKind; template: string | null | undefined; thumb: Thumbnail | undefined; name: string },
     store: PodStorePort,
     signal: AbortSignal,
   ): Promise<void> {
-    const { kind, template, thumb, name } = context;
-    let thumbnail: 'attached' | 'waiting' | 'none' = kind === 'model3d' || !thumbnailUrl(template) ? 'none' : 'waiting';
+    const { kind, thumb, name } = context;
+    const template = thumbnailUrl(context.template) ? context.template : undefined;
+    const awaited = kind !== 'model3d' && (template !== undefined || (this.o.makeThumbnail !== undefined && hasPicture(kind)));
+    let thumbnail: 'attached' | 'waiting' | 'none' = awaited ? 'waiting' : 'none';
     if (value.thumbnailUrl !== undefined) thumbnail = 'attached';
     else if (thumb && value.thumbnailMissing) {
       const attached = await this.attachThumb(store, value.descriptionUrl, thumb, signal);
@@ -1925,6 +1978,7 @@ export class PodMirror {
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
       thumbnailAttempts: 0,
+      thumbnailNone: undefined,
       thumbnailNextAt: thumbnail === 'waiting' ? this.o.now() + (this.o.thumbnailDelaysMs[0] ?? 0) : undefined,
       // What this copy was written with; an `edit` marker made while it was in flight is kept.
       writtenName: name,
@@ -1942,7 +1996,7 @@ export class PodMirror {
     return this.importRun.state === 'paused' && this.records.get(token)?.source === 'import';
   }
 
-  private async fetchThumbnail(template: string | null | undefined, signal: AbortSignal): Promise<{ bytes: Blob; contentType: string } | undefined> {
+  private async fetchThumbnail(template: string | null | undefined, signal: AbortSignal): Promise<Thumbnail | undefined> {
     const url = thumbnailUrl(template);
     if (!url) return undefined;
     try {
@@ -1964,7 +2018,7 @@ export class PodMirror {
   private async attachThumb(
     store: PodStorePort,
     descriptionUrl: string,
-    thumb: { bytes: Blob; contentType: string },
+    thumb: Thumbnail,
     signal: AbortSignal,
   ): Promise<{ ok: true } | { ok: false; refused: boolean; error: MediaStoreError }> {
     const { editDescription } = this.o;
@@ -1979,22 +2033,77 @@ export class PodMirror {
     return attached.ok ? { ok: true } : { ok: false, refused: outcome.problem !== undefined, error: attached.error };
   }
 
+  /**
+   * A thumbnail that was not there when the item was copied. The hosted one is asked for on the
+   * retry schedule; when there is none, or the schedule has run out, one is made from the item's
+   * own bytes, downloaded again (the same schedule covers a download that fails).
+   */
   private async backfillThumbnail(token: string, signal: AbortSignal): Promise<void> {
+    const record = this.records.get(token);
+    if (!record?.descriptionUrl || record.thumbnail !== 'waiting') return;
+    if (!record.thumbnailTemplate) return this.settleThumbnail(token, await this.missingThumbnail(token, signal), signal);
+    const thumb = await this.fetchThumbnail(record.thumbnailTemplate, signal);
+    const last = this.o.thumbnailDelaysMs[(record.thumbnailAttempts ?? 0) + 1] === undefined;
+    if (!thumb && last && this.o.makeThumbnail && !signal.aborted) {
+      return this.patch(token, { thumbnailTemplate: undefined, thumbnailAttempts: 0, thumbnailNextAt: undefined });
+    }
+    return this.settleThumbnail(token, thumb ?? 'later', signal);
+  }
+
+  /** Attaches a thumbnail, records that there is none to have, or schedules the next try. */
+  private async settleThumbnail(token: string, thumb: Thumbnail | 'none' | 'later', signal: AbortSignal): Promise<void> {
     const store = this.store;
     const record = this.records.get(token);
-    if (!store || !record?.descriptionUrl || record.thumbnail !== 'waiting') return;
-    const thumb = await this.fetchThumbnail(record.thumbnailTemplate, signal);
-    if (thumb) {
+    if (!store || !record?.descriptionUrl || record.thumbnail !== 'waiting' || signal.aborted) return;
+    const settle = (thumbnail: 'attached' | 'none') =>
+      this.patch(token, {
+        thumbnail,
+        thumbnailTemplate: undefined,
+        thumbnailNextAt: undefined,
+        ...(thumbnail === 'none' && this.o.makeThumbnail ? { thumbnailNone: true as const } : {}),
+      });
+    if (thumb === 'none') return settle('none');
+    if (thumb !== 'later') {
       const attached = await this.attachThumb(store, record.descriptionUrl, thumb, signal);
-      if (attached.ok) return this.patch(token, { thumbnail: 'attached', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
-      if (attached.refused || attached.error.kind === 'not-found') return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined });
+      if (attached.ok) return settle('attached');
+      if (attached.refused || attached.error.kind === 'not-found') return settle('none');
       if (attached.error.kind === 'exposed') return this.storeFailure(token, 'thumb', attached.error, signal);
     }
     if (signal.aborted) return;
     const attempts = (record.thumbnailAttempts ?? 0) + 1;
     const delay = this.o.thumbnailDelaysMs[attempts];
-    if (delay === undefined) return this.patch(token, { thumbnail: 'none', thumbnailTemplate: undefined, thumbnailNextAt: undefined, thumbnailAttempts: attempts });
+    if (delay === undefined) return settle('none');
     await this.patch(token, { thumbnailAttempts: attempts, thumbnailNextAt: this.o.now() + delay });
+  }
+
+  /** The thumbnail of a saved item whose bytes are no longer at hand, for the last resort: the item's own picture. */
+  private async missingThumbnail(token: string, signal: AbortSignal): Promise<Thumbnail | 'none' | 'later'> {
+    const got = await this.o.hosted.getMediaFile(token, signal);
+    if (!got.ok) return got.kind === 'not-found' ? 'none' : 'later';
+    const file = got.value;
+    const verdict = classify(file, { isIntermediate: this.o.isIntermediate });
+    if (!verdict.copy || verdict.expects === 'model' || verdict.expects === 'audio') return 'none';
+    // An item from before thumbnails were retried may have a hosted one by now: far less to download.
+    const hosted = await this.fetchThumbnail(thumbnailTemplateOf(file, verdict.expects === 'video' ? 'video' : 'image'), signal);
+    if (hosted) return hosted;
+    let bytes: Blob;
+    try {
+      bytes = await this.o.fetchPublicBytes(file.media_links.cdn_url, { maxBytes: this.o.maxBytes, signal });
+    } catch (error) {
+      return error instanceof BytesError && ['too-large', 'bad-url', 'gone'].includes(error.kind) ? 'none' : 'later';
+    }
+    const sniffed = this.o.sniff(await blobHead(bytes), { extension: declaredExtension(file) });
+    const kind = sniffed && kindOf(sniffed.contentType, sniffed.extension, verdict.expects);
+    return kind ? this.thumbnailFrom(bytes, kind, signal) : 'none';
+  }
+
+  /** Makes a thumbnail from an item's bytes. `none`: this webview cannot show them, so asking again would not help. */
+  private async thumbnailFrom(bytes: Blob, kind: AssetKind, signal: AbortSignal): Promise<Thumbnail | 'none'> {
+    if (!this.o.makeThumbnail || !hasPicture(kind)) return 'none';
+    const made = await this.o.makeThumbnail(bytes, kind, signal).catch(() => undefined);
+    if (!made || made.size > this.o.maxThumbnailBytes) return 'none';
+    const sniffed = this.o.sniff(await blobHead(made));
+    return sniffed?.contentType.startsWith('image/') ? { bytes: made, contentType: sniffed.contentType } : 'none';
   }
 
   // ---- removal -------------------------------------------------------------------------
@@ -2488,13 +2597,17 @@ function stateFromRecord(record: JournalRecord): ItemState {
 /** What the store's sniffer reports for splats: a generic type, told apart by its extension. */
 const SPLAT_EXTENSIONS = new Set(['.ply', '.spz']);
 
-function kindOf(contentType: string, extension: string): AssetKind | undefined {
+function kindOf(contentType: string, extension: string, expects: Expected): AssetKind | undefined {
   if (contentType.startsWith('image/')) return 'image';
-  if (contentType.startsWith('video/')) return 'video';
+  if (contentType.startsWith('audio/')) return 'audio';
+  // MP4 and WebM hold sound on its own too, and their first bytes do not say which: the record does.
+  if (contentType.startsWith('video/')) return expects === 'audio' ? 'audio' : 'video';
   if (contentType.startsWith('model/')) return 'model3d';
   if (contentType === 'application/octet-stream' && SPLAT_EXTENSIONS.has(extension)) return 'model3d';
   return undefined;
 }
+
+const hasPicture = (kind: AssetKind): kind is ThumbnailSource => kind === 'image' || kind === 'video';
 
 /**
  * The extension the hosted record declares, which the sniffer needs only to accept SPZ (a

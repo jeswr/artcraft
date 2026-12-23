@@ -20,7 +20,15 @@ injected by the app.
 Rules kept here: pod requests use only the session's `fetch` (through the store); the hosted
 token is never written to the pod; the library is checked private before the first write and the
 mirror pauses (`exposed` / `exposure-unknown`) rather than write; access rules are never written;
-audio, scenes and intermediate files are skipped with a visible reason.
+scenes and intermediate files are skipped with a visible reason.
+
+Images, videos, 3D models and audio are copied. An item an older build skipped as audio is queued
+again at the next start (one from a cancelled import waits for the next import instead).
+
+When ArtCraft offers no thumbnail, or it still cannot be fetched after its retries, `makeThumbnail`
+makes one from the item's bytes, or a video's first frames, after the item is saved. It never delays
+or fails the copy, and items saved earlier without a thumbnail get one the same way. If the webview
+cannot decode the file, the item stays saved without one and is not tried again.
 
 ## Shared pod copies, delete, and the verification pass
 
