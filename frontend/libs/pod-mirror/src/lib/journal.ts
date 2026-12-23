@@ -61,6 +61,8 @@ export interface JournalRecord {
   thumbnailNextAt?: number;
   /** Making a thumbnail here was tried and this item gets none: not tried again at the next start. */
   thumbnailNone?: true;
+  /** The size limit an item skipped as `too-large` was over: tried again by a build that allows more. */
+  skippedOver?: number;
   /**
    * The name (`nameOf`) the pod description was last written with, or confirmed to carry; `''` is
    * "no name". Absent on records saved before write-back existed: the next check adopts the hosted

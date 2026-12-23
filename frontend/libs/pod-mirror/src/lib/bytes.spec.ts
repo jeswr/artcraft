@@ -57,6 +57,23 @@ describe('createPublicBytesFetcher', () => {
     await expect(pending).rejects.toMatchObject({ kind: 'network' });
   });
 
+  it('lets a slow download take longer than the timeout while it keeps moving, and ends one that stands still', async () => {
+    const slow = (chunks: number, thenHang: boolean) => (async (_url: string, init: RequestInit) =>
+      new Response(new ReadableStream({
+        async pull(controller) {
+          if (chunks-- > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return controller.enqueue(new Uint8Array(1));
+          }
+          if (!thenHang) return controller.close();
+          await new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('x', 'AbortError'))));
+        },
+      }))) as unknown as typeof fetch;
+    const bytes = await createPublicBytesFetcher({ fetch: slow(6, false) })('https://cdn.example/a', { maxBytes: 10, timeoutMs: 120 });
+    expect(bytes.size).toBe(6);
+    await expect(createPublicBytesFetcher({ fetch: slow(1, true) })('https://cdn.example/a', { maxBytes: 10, timeoutMs: 120 })).rejects.toMatchObject({ kind: 'unavailable' });
+  });
+
   it('turns network failures, bad statuses and unsafe addresses into closed kinds', async () => {
     const failing = createPublicBytesFetcher({ fetch: (async () => { throw new TypeError('secret detail'); }) as typeof fetch });
     await expect(failing('https://cdn.example/a', { maxBytes: 5 })).rejects.toMatchObject({ kind: 'network' });

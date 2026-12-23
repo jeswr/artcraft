@@ -51,6 +51,9 @@ export const ORIGINAL_TILE_LIMITS = {
   allow: TILE_LIMITS.allow,
 } as const;
 
+/** For a whole file of up to 100 MB: enough on a connection of about 1.5 Mbit/s. */
+const LARGE_READ_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * Limits for the originals the viewer opens: one item at a time, so very few entries and reads.
  * `maxBytes` is the mirror's own ceiling, so everything ArtCraft copied to the pod can be opened.
@@ -63,6 +66,7 @@ export const VIEWER_LIMITS = {
   maxPixels: 64_000_000,
   maxConcurrent: 2,
   budgetWaitMs: 30_000,
+  readTimeoutMs: LARGE_READ_TIMEOUT_MS,
 } as const;
 
 /**
@@ -77,6 +81,7 @@ export const IMPORT_LIMITS = {
   maxPixels: 64_000_000,
   maxConcurrent: 1,
   budgetWaitMs: 30_000,
+  readTimeoutMs: LARGE_READ_TIMEOUT_MS,
 } as const;
 
 /**
@@ -91,6 +96,7 @@ export const SAVE_LIMITS = {
   maxPixels: 64_000_000,
   maxConcurrent: 1,
   budgetWaitMs: 30_000,
+  readTimeoutMs: LARGE_READ_TIMEOUT_MS,
 } as const;
 
 type ClientParts = Awaited<ReturnType<typeof createPodClient>>;

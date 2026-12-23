@@ -68,6 +68,32 @@ describe("createBoardStills", () => {
     expect(video).toHaveBeenLastCalledWith({ drawable: null, note: STILL_TEXT.video });
   });
 
+  it("reads originals through the loader for pictures drawn small, and only a larger one through the viewer's", async () => {
+    const originalTileLoader = { name: "original" };
+    open.mockResolvedValue({ source: { get }, tileLoader, originalTileLoader, viewerLoader, sessionEnded: () => ended } as unknown as PodLibrary);
+    get.mockResolvedValue({ ok: true, value: asset(1, { thumbnail: null }) });
+    make().watch(target(1), vi.fn());
+    await settle();
+    expect(draw.mock.calls.map(([loader]) => loader)).toEqual([originalTileLoader]);
+
+    draw.mockClear();
+    draw.mockImplementation(async (loader: unknown) => (loader === originalTileLoader ? { ok: false, error: "too-large" } : { ok: true, value: canvas() }));
+    const seen = vi.fn();
+    make().watch(target(1), seen);
+    await settle();
+    expect(draw.mock.calls.map(([loader]) => loader)).toEqual([originalTileLoader, viewerLoader]);
+    expect(seen.mock.lastCall![0].drawable).not.toBeNull();
+  });
+
+  it("reads again when closing the gallery emptied the loaders they share", async () => {
+    draw.mockResolvedValueOnce({ ok: false, error: "aborted" });
+    const seen = vi.fn();
+    make().watch(target(1), seen);
+    await settle();
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(seen.mock.lastCall![0].drawable).not.toBeNull();
+  });
+
   it("asks the pod nothing about a picture that was never on it", () => {
     const seen = vi.fn();
     make().watch({ kind: "image", podRef: toBoardPodRef({ status: "not-copied", reason: "deleted" })! }, seen);

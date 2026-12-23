@@ -313,6 +313,9 @@ This window reloads, so finish anything unsaved. Only continue if you just chose
       ),
       accept: "Connect",
     };
+    if let Some(identity) = self.app_identity.as_ref().filter(|identity| **identity != origin) {
+      prompt.message.push_str(&format!("\n\nIt may also read {identity}, the page that tells your provider what ArtCraft is."));
+    }
     if let Some(note) = self.enter_note {
       prompt.message.push_str("\n\n");
       prompt.message.push_str(note);
@@ -512,7 +515,8 @@ chose to sign in again."
 
   /// Starts a fresh sign-in: hands out the approval of a dialog accepted in this process, once.
   /// The person's accept is the click that lets the browser open, so a window that merely loads
-  /// (a restart, a stray reload, a record read from disk) gets `NotFresh` and may not open it.
+  /// (a restart, a stray reload, a record read from disk) gets `NotFresh`, and the app's page does not
+  /// open it. This is the page's own rule: nothing here stops a page from opening a link.
   pub async fn consume_fresh(&self, caller: &str) -> Result<FreshGrant, CommandError> {
     self.only_main(caller)?;
     let _turn = self.in_flight.try_lock().map_err(|_| CommandError::Busy)?;

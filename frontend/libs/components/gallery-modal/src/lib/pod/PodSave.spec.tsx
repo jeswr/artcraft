@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { POD_SAVE_MAX_BYTES, type PodDiskSaver } from "@storyteller/pod-gallery";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeSaveError } from "./podMessages";
 import { mount } from "./podMount";
@@ -124,4 +124,18 @@ describe("hosted-only actions on a pod item", () => {
     // No anchor at all: nothing in the viewer points at a hosted page.
     expect(dialog.querySelector("a")).toBeNull();
   });
+});
+
+it("goes on saving while the list is read again", async () => {
+  // The library is null during a refresh, and that used to abort the save without a word.
+  const pod = setup();
+  let answer!: (outcome: "saved") => void;
+  const save = vi.fn(() => new Promise<"saved">((resolve) => (answer = resolve)));
+  mount(pod, { diskSaver: { save } as unknown as PodDiskSaver });
+  fireEvent.click(await screen.findByRole("button", { name: "More actions: Sunset.jpg" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: SAVE }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  await act(async () => answer("saved"));
+  expect(screen.getByTestId("pod-job").textContent).toMatch(/^Saved to your computer\./);
 });

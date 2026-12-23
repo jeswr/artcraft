@@ -5,7 +5,7 @@ import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authentication } from "~/signals";
-import { setRunningBoardCopier } from "./board-seams";
+import { moodboardSeamNow, setRunningBoardCopier } from "./board-seams";
 
 /**
  * Copies the hosted library to the pod while a pod is connected and its storage is known. Everything under it can read
@@ -57,7 +57,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       let started: Awaited<ReturnType<typeof startPodMirror>>;
       try {
-        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null });
+        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, boards: moodBoards });
       } catch (error) {
         // The journal's own error type, by name: importing the class would load the mirror's code here.
         throw new MirrorStartError(error instanceof Error && error.name === "JournalError" ? "journal" : "start", error);
@@ -157,6 +157,9 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     </PodMirrorViewProvider>
   );
 }
+
+/** The boards of this computer, also when the mood board page has not been opened yet. */
+const moodBoards = async () => moodboardSeamNow()?.source ?? (await import("../pages/PageMoodboard/moodboardBoardSource")).moodboardSource();
 
 /** A failed start, with which step failed. */
 class MirrorStartError extends Error {

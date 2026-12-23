@@ -1,5 +1,5 @@
 import { Button } from "@storyteller/ui-button";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 /**
  * A button that asks before it acts, in place. Focus goes to the question when it opens, never to
@@ -32,6 +32,7 @@ export const ConfirmAction = ({
   const question = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
+  const detail = useId();
 
   useEffect(() => {
     if (open) question.current?.focus();
@@ -70,9 +71,10 @@ export const ConfirmAction = ({
       role="alertdialog"
       aria-modal="false"
       aria-label={title}
+      aria-describedby={detail}
       className="flex w-full flex-col gap-2 rounded-[3px] border border-ui-panel-border p-3 outline-none"
     >
-      <p className="text-xs text-base-fg/70">{children}</p>
+      <p id={detail} className="text-xs text-base-fg/70">{children}</p>
       <div className="flex gap-2">
         <Button variant={danger ? "destructive" : "primary"} disabled={busy} onClick={() => void act()}>
           {confirm}

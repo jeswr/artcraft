@@ -30,11 +30,14 @@ export const UPLOAD_AND_USE = "Upload and use";
 /** The pod items picked, in the order they were picked, within the picker's own limit. */
 export function usePodSelection(picker: PodPicker | undefined) {
   const [picked, setPicked] = useState<readonly PodAsset[]>([]);
+  // While the choice is uploading it cannot change: what is handed over is what is shown as picked.
+  const [locked, setLocked] = useState(false);
   const max = picker?.maxSelections ?? 0;
   const hostedCount = picker?.hosted.length ?? 0;
   const clearHosted = picker?.clearHosted;
   const toggle = useCallback(
     (asset: PodAsset) => {
+      if (locked) return;
       const key = podAssetKey(asset.ref);
       const has = picked.some((one) => podAssetKey(one.ref) === key);
       if (has) return setPicked(picked.filter((one) => podAssetKey(one.ref) !== key));
@@ -45,11 +48,11 @@ export function usePodSelection(picker: PodPicker | undefined) {
       }
       if (picked.length + hostedCount < max) setPicked([...picked, asset]);
     },
-    [picked, max, hostedCount, clearHosted],
+    [picked, max, hostedCount, clearHosted, locked],
   );
   const keys = useMemo(() => new Set(picked.map((one) => podAssetKey(one.ref))), [picked]);
   const clear = useCallback(() => setPicked([]), []);
-  return { picked, keys, toggle, clear, full: max > 1 && picked.length + hostedCount >= max };
+  return { picked, keys, toggle, clear, locked, setLocked, full: max > 1 && picked.length + hostedCount >= max };
 }
 
 /** Items the relay delivered that this picker can take, each once; `rejected` says why others were left out. */
@@ -77,7 +80,7 @@ function deliver(outcome: UploadOutcome, picker: PodPicker): { items: GalleryIte
  * that press is the consent, so no question follows. When some items could not be used, the person sees
  * why and chooses to go on with the rest or to try again; nothing is handed over silently short.
  */
-export function PodPickerFooter({ picker, picked, clear, announce }: { picker: PodPicker; picked: readonly PodAsset[]; clear: () => void; announce: (text: string) => void }) {
+export function PodPickerFooter({ picker, picked, clear, setLocked, announce }: { picker: PodPicker; picked: readonly PodAsset[]; clear: () => void; setLocked: (locked: boolean) => void; announce: (text: string) => void }) {
   const uploads = usePodUploads((outcome) => {
     const text = describeAway(outcome);
     if (text) speakOutside(text);
@@ -99,7 +102,8 @@ export function PodPickerFooter({ picker, picked, clear, announce }: { picker: P
   const start = async () => {
     if (picked.length === 0) return hand([]);
     setPartial(null);
-    const outcome = await uploads.run(picked);
+    setLocked(true);
+    const outcome = await uploads.run(picked).finally(() => setLocked(false));
     if (!outcome) return;
     if (outcome.sent > 0) picker.onImported?.();
     const { items, rejected } = deliver(outcome, picker);

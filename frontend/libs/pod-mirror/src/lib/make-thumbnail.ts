@@ -1,8 +1,11 @@
 /** What a thumbnail can be made from. */
 export type ThumbnailSource = 'image' | 'video';
 
-/** Makes a small WebP, JPEG or PNG of an item from its own bytes, or `undefined` when this webview cannot. */
-export type MakeThumbnail = (bytes: Blob, kind: ThumbnailSource, signal: AbortSignal) => Promise<Blob | undefined>;
+/**
+ * Makes a small WebP, JPEG or PNG of an item from its own bytes, or `undefined` when this webview cannot.
+ * `slow`: it gave up waiting, which a busy computer can cause, so another try may work.
+ */
+export type MakeThumbnail = (bytes: Blob, kind: ThumbnailSource, signal: AbortSignal) => Promise<Blob | 'slow' | undefined>;
 
 /** The longest side of a made thumbnail; the same as the width asked of the hosted ones. */
 export const THUMBNAIL_SIDE = 512;
@@ -48,11 +51,11 @@ export const makeThumbnail: MakeThumbnail = async (bytes, kind, signal) => {
       if (!frame || !seeThrough(frame)) return await encodeSmall(frame);
       element.currentTime = 0.1 * (look + 1);
       await new Promise((resolve) => setTimeout(resolve, 150));
-      if (giveUp.aborted) return undefined;
+      if (giveUp.aborted) return 'slow';
     }
     return undefined;
   } catch {
-    return undefined;
+    return giveUp.aborted ? 'slow' : undefined;
   } finally {
     if (video) {
       video.removeAttribute('src');

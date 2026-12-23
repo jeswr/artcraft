@@ -4,7 +4,8 @@ import { CheckForUpdates, InstallUpdate, OpenUrl, type UpdateInfo } from "@story
 import { Button } from "@storyteller/ui-button";
 import { Modal } from "@storyteller/ui-modal";
 
-const RELEASES = "https://github.com/storytold/artcraft/releases";
+// A build that is not an official release names where it is downloaded instead.
+const RELEASES: string = import.meta.env?.VITE_RELEASES_URL || "https://github.com/storytold/artcraft/releases";
 
 export function UpdateDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const [info, setInfo] = useState<UpdateInfo | null>(null);

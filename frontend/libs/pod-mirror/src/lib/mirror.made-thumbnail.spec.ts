@@ -88,6 +88,18 @@ describe('a thumbnail made here when the hosted side has none', () => {
     expect(t.makeThumbnail).toHaveBeenCalledTimes(1);
   });
 
+  it('is tried again later when it took too long, which says nothing about the file', async () => {
+    const file = bare(1);
+    let slow = true;
+    const t = setup([file], async (...args) => (slow ? 'slow' : small(...args)));
+    await copy(t, file.token);
+    expect(t.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved', thumbnail: 'waiting' });
+    slow = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved', thumbnail: 'attached' });
+  });
+
   it('comes after the hosted one has been retried', async () => {
     const file = hostedFile(1);
     const t = setup([file], small);

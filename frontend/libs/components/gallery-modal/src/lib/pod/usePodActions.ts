@@ -8,7 +8,10 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import { speakOutside } from "./podAnnounce";
 import { USABLE_KINDS } from "./podHosted";
 import { assetLabel } from "./podKinds";
-import { DELETE_DETAIL, DELETE_LABEL, DELETE_TITLE, DELETING_TEXT, describeDelete, describeSaveError, SAVE_LABEL, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
+import { BOARDS_UNKNOWN, DELETE_DETAIL, DELETE_LABEL, DELETE_TITLE, DELETING_TEXT, describeBoardsLosing, describeDelete, describeSaveError, SAVE_LABEL, SAVE_STOPPED, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
+
+/** Why a save was stopped when nobody cancelled it: the gallery shows another account's pod now. */
+const ANOTHER_LIBRARY = "another library";
 
 type HostedHandler = (url: string, mediaId?: string) => Promise<void> | void;
 
@@ -71,13 +74,12 @@ export function usePodActions({
   const saver = usePodDiskSaver();
   const deleter = usePodDeleter();
   const saving = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      saving.current?.abort();
-      saving.current = null;
-    },
-    [library],
-  );
+  // A save belongs to its library. `library` is null while the list is read again, which stops nothing.
+  const savingFrom = useRef<PodLibrary | null>(null);
+  useEffect(() => {
+    if (library && savingFrom.current && savingFrom.current !== library) saving.current?.abort(ANOTHER_LIBRARY);
+  }, [library]);
+  useEffect(() => () => saving.current?.abort(), []);
   const uploads = usePodUploads((outcome) => {
     busy.current = false;
     setJob(null);
@@ -87,10 +89,9 @@ export function usePodActions({
   });
   const { progress } = uploads;
   const shown = useMemo<PodJob | null>(() => (job?.status === "working" && progress ? { ...job, text: describeProgress(progress) } : job), [job, progress]);
-  const spoken = shown?.text;
-  useEffect(() => {
-    if (spoken) announce(spoken);
-  }, [spoken, announce]);
+  const spoken = shown?.text ?? "";
+  // Also when there is nothing left to say: what the list says is heard again then.
+  useEffect(() => announce(spoken), [spoken, announce]);
 
   const begin = (asset: PodAsset, text: string, cancellable = true): string | null => {
     if (busy.current) return null;
@@ -125,11 +126,12 @@ export function usePodActions({
     if (key === null) return;
     const abort = new AbortController();
     saving.current = abort;
+    savingFrom.current = library;
     const result = await savePodOriginal(library, asset, saver, { signal: abort.signal });
     if (saving.current === abort) saving.current = null;
     // Closing the save dialog, or cancelling here, is not a failure.
     if (result.ok) return end(key, "done", result.outcome === "saved" ? SAVED_TEXT : "");
-    end(key, "error", result.error === "aborted" ? "" : describeSaveError(result.error, POD_SAVE_MAX_BYTES));
+    end(key, "error", result.error === "aborted" ? (abort.signal.reason === ANOTHER_LIBRARY ? SAVE_STOPPED : "") : describeSaveError(result.error, POD_SAVE_MAX_BYTES));
   };
 
   const remove = async (asset: PodAsset) => {
@@ -142,13 +144,15 @@ export function usePodActions({
     end(key, gone ? "done" : "error", describeDelete(outcome, assetLabel(asset)));
   };
 
-  const askToDelete = (asset: PodAsset) => {
+  const askToDelete = async (asset: PodAsset) => {
+    if (busy.current || !deleter) return;
+    const boards = await (deleter.boardsShowing?.(asset) ?? Promise.resolve([])).then(describeBoardsLosing, () => BOARDS_UNKNOWN);
     if (busy.current) return;
     showActionReminder({
       reminderType: "default",
       title: DELETE_TITLE,
       // The name is pod text: a text node, never markup.
-      message: createElement("p", { className: "break-words text-sm text-white/70" }, `${assetLabel(asset)}. ${DELETE_DETAIL}`),
+      message: createElement("p", { className: "break-words text-sm text-white/70" }, [`${assetLabel(asset)}.`, boards, DELETE_DETAIL].filter(Boolean).join(" ")),
       primaryActionText: "Delete",
       primaryActionIcon: Trash2Icon,
       secondaryActionText: "Cancel",
@@ -178,7 +182,7 @@ export function usePodActions({
       actions.push({ id: "add", label: ADD_LABEL, icon: ImagePlusIcon, group: "use", uploads: true, run: () => void upload(asset) });
     }
     if (saver && library?.saveLoader) actions.push({ id: "save", label: SAVE_LABEL, icon: ArrowDownToLineIcon, group: "keep", uploads: false, run: () => void save(asset) });
-    if (deleter) actions.push({ id: "delete", label: DELETE_LABEL, icon: Trash2Icon, group: "delete", uploads: false, run: () => askToDelete(asset) });
+    if (deleter) actions.push({ id: "delete", label: DELETE_LABEL, icon: Trash2Icon, group: "delete", uploads: false, run: () => void askToDelete(asset) });
     return actions;
   };
 

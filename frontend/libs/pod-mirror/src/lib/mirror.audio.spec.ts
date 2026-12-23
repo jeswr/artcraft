@@ -3,6 +3,7 @@ import { CLASSES } from '@jeswr/solid-creative-assets';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asPodStorePort, type CreativeAssetStore, openCreativeAssetStore } from './assets-store.js';
+import { BytesError } from './bytes.js';
 import { createMemoryMirrorJournal, type JournalRecord } from './journal.js';
 import { PodMirror } from './mirror.js';
 import { ACCOUNT, fakeBytes, fakeHosted, fakeNetwork, fakeSession, HOSTED_TOKEN_PREFIX, hostedFile, hostedPrompt, JOURNAL_ACCOUNT, mp4, png, wav } from './testing.js';
@@ -114,6 +115,25 @@ describe('music and sound effects', () => {
     await settle(h.mirror);
     expect(h.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved' });
     expect(h.mirror.stateOf(`${HOSTED_TOKEN_PREFIX}2`)).toEqual({ kind: 'skipped', reason: 'scene' });
+  });
+
+  it('skipped as too large by a version with a lower limit are copied; over this limit too, they are not asked for again', async () => {
+    const file = sound(1);
+    const huge = sound(2);
+    const h = await harness([file, huge]);
+    h.bytes.bodies.set(file.media_links.cdn_url, wav());
+    h.bytes.bodies.set(huge.media_links.cdn_url, new BytesError('too-large'));
+    await h.skippedEarlier(file.token, {}, 'too-large');
+    await h.skippedEarlier(huge.token, {}, 'too-large');
+    await h.mirror.start();
+    await settle(h.mirror);
+    expect(h.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved' });
+    expect(h.mirror.stateOf(huge.token)).toEqual({ kind: 'skipped', reason: 'too-large' });
+    const asked = h.bytes.urls.length;
+    await h.mirror.stop();
+    await h.mirror.start();
+    await settle(h.mirror);
+    expect(h.bytes.urls).toHaveLength(asked);
   });
 
   it('skipped in an import the person cancelled wait for the next import', async () => {

@@ -64,8 +64,8 @@ const HowThisWorks = () => (
       <li>New generations, uploads and edits are copied to your pod, with their prompt and settings.</li>
       <li>ArtCraft's servers still receive your work, as they do without a pod.</li>
       <li>Deleting an item in ArtCraft while connected also deletes its pod copy. Items deleted at other times stay in your pod until you remove them here.</li>
-      <li>Audio, scene files and files over 50 MB are not copied.</li>
-      <li>While connected, usage analytics are off, and ArtCraft can reach only its own services, your provider and your pod.</li>
+      <li>3D scenes, files over 100 MB and a few less common formats are not copied.</li>
+      <li>While connected, usage analytics are off, and ArtCraft can reach only its own services, Google Fonts, your provider and your pod.</li>
       <li>Connecting and disconnecting reload ArtCraft, so save your work first.</li>
     </ul>
   </details>
@@ -186,8 +186,13 @@ const Value = () => <>Keep your own copy of everything you make, in storage you 
 /** Errors that left the stored sign-in alone, so reconnecting can simply run again. */
 const RETRYABLE: ReadonlySet<PodSessionErrorKind> = new Set(["origin-declined", "restore-failed"]);
 
+/** The address typed in the form, and its setter. */
+type Typed = readonly [string, (address: string) => void];
+
 /** What can be pressed. Nothing here takes focus by itself: a stray Enter must not open the browser. */
 const PodControls = ({ session, state, finishing }: { session: PodSession; state: PodSessionState; finishing: boolean }) => {
+  // Kept here, not in the form: the form goes while the app asks, and comes back when nothing changed.
+  const typed = useState("");
   const error = state.kind === "error" ? state.error : undefined;
   if (finishing) {
     return (
@@ -220,7 +225,7 @@ const PodControls = ({ session, state, finishing }: { session: PodSession; state
     case "connected":
       return <ConnectedActions session={session} approval={state.approval} />;
   }
-  if (!session.inPodMode()) return state.kind === "unsupported" ? null : <ConnectForm session={session} error={error} />;
+  if (!session.inPodMode()) return state.kind === "unsupported" ? null : <ConnectForm session={session} error={error} typed={typed} />;
   return (
     <>
       {error && <ErrorText error={error} />}
@@ -308,8 +313,8 @@ const ErrorText = ({ error }: { error: PodSessionErrorKind }) => (
   </p>
 );
 
-const ConnectForm = ({ session, error }: { session: PodSession; error?: PodSessionErrorKind }) => {
-  const [address, setAddress] = useState("");
+const ConnectForm = ({ session, error, typed }: { session: PodSession; error?: PodSessionErrorKind; typed: Typed }) => {
+  const [address, setAddress] = typed;
   const check = session.configCheck();
   const unavailable = check !== "ok";
   const invalid = error === "invalid-issuer";

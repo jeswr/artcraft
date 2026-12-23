@@ -124,7 +124,7 @@ describe("a background read through the session's fetch", () => {
     expect(session.getState()).toEqual({ kind: "error", error: "session-ended" });
     expect(session.getFetch()).toBeNull();
     expect(session.getBackgroundFetch()).toBeNull();
-    expect(sessionPortFor(session, op.webId).isConnected()).toBe(false);
+    expect(sessionPortFor(session, op.webId!).isConnected()).toBe(false);
   });
 
   it("after a refresh the provider could not answer for now, stays connected, opens nothing, and the next read works", async () => {

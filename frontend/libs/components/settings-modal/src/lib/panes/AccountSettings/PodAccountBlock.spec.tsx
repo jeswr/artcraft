@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import {
@@ -132,7 +132,8 @@ it.each([
   // Only a delete the running mirror sees removes the pod copy: it runs while the pod is connected.
   expect(text).toMatch(/Deleting an item in ArtCraft while connected also deletes its pod copy/);
   expect(text).toMatch(/Items deleted at other times stay in your pod until you remove them here/);
-  expect(text).toMatch(/Audio, scene files and files over 50 MB are not copied/);
+  expect(text).toMatch(/3D scenes, files over 100 MB and a few less common formats are not copied/);
+  expect(text).toMatch(/Google Fonts/);
   expect(text).toMatch(/usage analytics are off/);
   expect(text).toMatch(/reload ArtCraft, so save your work first/);
 });
@@ -866,4 +867,14 @@ it("offers nothing to press while the app's dialog about an address is open", ()
   renderBlock({ kind: "needs-approval", origin: "https://login-example.net", phase: "sign-in", purpose: "sign-in", wait: "asking" }, { podWindow: true });
   expect(screen.getByRole("status").textContent).toMatch(/Answer ArtCraft's dialog/);
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("keeps the typed address when the app could not ask yet", () => {
+  const fake = renderBlock({ kind: "disconnected" });
+  fireEvent.change(screen.getByLabelText(ADDRESS), { target: { value: "pod.example" } });
+  act(() => fake.set({ kind: "connecting", issuer: "https://pod.example" }));
+  expect(screen.queryByLabelText(ADDRESS)).toBeNull();
+  act(() => fake.set({ kind: "error", error: "approval-wait" }));
+  expect((screen.getByLabelText(ADDRESS) as HTMLInputElement).value).toBe("pod.example");
+  expect(screen.getByRole("alert").textContent).toMatch(/Wait a few seconds/);
 });

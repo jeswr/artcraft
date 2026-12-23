@@ -484,14 +484,18 @@ export class PodMirror {
   }
 
   /**
-   * What an earlier build ended for good and this one can do: audio is copied, and a saved item with
-   * no thumbnail gets one tried. `forget`: audio of an import the person cancelled is left for the
+   * What an earlier build ended for good and this one can do: audio is copied, larger files
+   * are, and a saved item with no thumbnail gets one tried. `forget`: an item of an import the person cancelled is left for the
    * next import, like that run's other items that had not been copied.
    */
   private renewed(record: JournalRecord): RecordPatch | 'forget' | undefined {
     if (record.state === 'skipped' && record.lastError === 'audio-unsupported') {
       if (record.source === 'import' && this.importRun.state === 'cancelled') return 'forget';
       return { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined };
+    }
+    if (record.state === 'skipped' && record.lastError === 'too-large' && (record.skippedOver ?? 0) < this.o.maxBytes) {
+      if (record.source === 'import' && this.importRun.state === 'cancelled') return 'forget';
+      return { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined, skippedOver: undefined };
     }
     // Never for an item that came from the pod: its pod original is not this app's to change.
     if (this.o.makeThumbnail && record.state === 'saved' && !record.twin && (record.thumbnail ?? 'none') === 'none' && !record.thumbnailNone) {
@@ -2102,10 +2106,11 @@ export class PodMirror {
     return kind ? this.thumbnailFrom(bytes, kind, signal) : 'none';
   }
 
-  /** Makes a thumbnail from an item's bytes. `none`: this webview cannot show them, so asking again would not help. */
-  private async thumbnailFrom(bytes: Blob, kind: AssetKind, signal: AbortSignal): Promise<Thumbnail | 'none'> {
+  /** Makes a thumbnail from an item's bytes. `none`: this webview cannot show them, so asking again would not help. `later`: it took too long. */
+  private async thumbnailFrom(bytes: Blob, kind: AssetKind, signal: AbortSignal): Promise<Thumbnail | 'none' | 'later'> {
     if (!this.o.makeThumbnail || !hasPicture(kind)) return 'none';
     const made = await this.o.makeThumbnail(bytes, kind, signal).catch(() => undefined);
+    if (made === 'slow') return 'later';
     if (!made || made.size > this.o.maxThumbnailBytes) return 'none';
     const sniffed = this.o.sniff(await blobHead(made));
     return sniffed?.contentType.startsWith('image/') ? { bytes: made, contentType: sniffed.contentType } : 'none';
@@ -2267,7 +2272,7 @@ export class PodMirror {
   // ---- failures ------------------------------------------------------------------------
 
   private async skip(token: string, reason: SkipReason): Promise<void> {
-    await this.patch(token, { state: 'skipped', lastError: reason, nextAttemptAt: undefined });
+    await this.patch(token, { state: 'skipped', lastError: reason, nextAttemptAt: undefined, skippedOver: reason === 'too-large' ? this.o.maxBytes : undefined });
   }
 
   private async retryOne(token: string): Promise<boolean> {

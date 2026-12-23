@@ -147,6 +147,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
 
   // What an action says (progress, the result), spoken through the one live region below.
   const [importNotice, setImportNotice] = useState("");
+  // Old news once the person looks elsewhere: from then on the list speaks for itself again. (Before
+  // `usePodActions` below, so a result that arrives in the same update is kept.)
+  useEffect(() => setImportNotice(""), [state.status, path, kind, text]);
   // An outcome that arrives after the gallery closed finds this panel's region gone: it goes to one on the page.
   const mounted = useRef(false);
   useEffect(() => {
@@ -175,6 +178,14 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   if (open) lastOpen.current = open;
   const orderedRef = useRef(ordered);
   orderedRef.current = ordered;
+  // The tile that had focus is gone with its item: focus goes to its neighbour, unless it is somewhere else.
+  const refocus = useRef<{ to: PodAsset | null } | null>(null);
+  useEffect(() => {
+    if (!refocus.current) return;
+    const { to } = refocus.current;
+    refocus.current = null;
+    if (!document.activeElement || document.activeElement === document.body) focusTile(to);
+  }, [ordered, focusTile]);
   const deleted = useCallback(
     (asset: PodAsset) => {
       const key = podAssetKey(asset.ref);
@@ -183,6 +194,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       const neighbour = list[index + 1] ?? list[index - 1] ?? null;
       setOpen((current) => (current && podAssetKey(current.ref) === key ? neighbour : current));
       if (lastOpen.current && podAssetKey(lastOpen.current.ref) === key) lastOpen.current = neighbour;
+      refocus.current = { to: neighbour };
       remove(asset);
     },
     [remove],
@@ -381,7 +393,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                     {...(picker
                       ? {
                           selected: selection.keys.has(podAssetKey(asset.ref)),
-                          unavailable: selection.full && !selection.keys.has(podAssetKey(asset.ref)),
+                          unavailable: selection.locked || (selection.full && !selection.keys.has(podAssetKey(asset.ref))),
                         }
                       : { onMenu: (item: PodAsset, at: { x: number; y: number }, opener: HTMLElement) => setMenu({ asset: item, at, opener }) })}
                     style={{ top: row.top, left: GRID_PADDING + column * (layout.tileSize + layout.gap), width: layout.tileSize, height: layout.tileSize }}
@@ -430,7 +442,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
         </div>
       )}
-      {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} announce={announceImport} />}
+      {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} setLocked={selection.setLocked} announce={announceImport} />}
       {menu && (
         <PodItemMenu
           asset={menu.asset}

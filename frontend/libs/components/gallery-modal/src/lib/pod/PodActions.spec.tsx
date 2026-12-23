@@ -207,10 +207,10 @@ describe("deleting a pod item", () => {
 
   it("asks first, says what goes and what stays, and does nothing on Cancel", async () => {
     const deleter = await start("deleted");
-    const text = await screen.findByText(/removed from your pod for good\. If your ArtCraft library has a copy, that copy stays/);
+    const text = await screen.findByText(/removed from your pod\. If your ArtCraft library has a copy, that copy stays/);
     expect(text.textContent).toMatch(/^Item 2\./);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByText(/removed from your pod for good/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/removed from your pod\./)).toBeNull());
     expect(deleter).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Item 2" })).toBeTruthy();
   });
@@ -233,5 +233,50 @@ describe("deleting a pod item", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(line()).toMatch(words));
     expect(screen.getByRole("dialog", { name: "Item 2" })).toBeTruthy();
+  });
+});
+
+describe("deleting a pod item that mood boards show", () => {
+  // The board's picture may be only on the pod: deleting it there used to say nothing of the board.
+  const ask = async (boardsShowing: () => Promise<string[]>) => {
+    mount(pod(), { deleter: Object.assign(vi.fn(async () => "deleted" as const), { boardsShowing }) });
+    render(<Reminder />);
+    fireEvent.click(within(await openItem("Item 1")).getByRole("button", { name: "Delete from pod" }));
+    return (await screen.findByText(/removed from your pod\./)).textContent;
+  };
+
+  it("names the board in the question", async () => {
+    expect(await ask(async () => ["Autumn"])).toMatch(/It is on your mood board "Autumn"\. A board opened from your pod can no longer show it\./);
+  });
+
+  it("says so when the boards could not be looked through", async () => {
+    expect(await ask(async () => Promise.reject(new Error("x")))).toMatch(/could not check whether a mood board uses it/);
+  });
+});
+
+describe("after an action from a tile's menu", () => {
+  const remove = async (name: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: `More actions: ${name}` }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete from pod" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
+  };
+
+  it("moves focus to the next item when the one that had it is deleted", async () => {
+    mount(pod(2), { deleter: vi.fn(async () => "deleted" as const) });
+    render(<Reminder />);
+    await remove("Item 2");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 1" })));
+  });
+
+  it("lets the list speak again once the person looks elsewhere", async () => {
+    // The last result used to stay in the live region, so searches and folders were never announced.
+    mount(pod(2), { deleter: vi.fn(async () => "deleted" as const) });
+    render(<Reminder />);
+    await remove("Item 2");
+    expect(announced()).toMatch(/Deleted "Item 2"/);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nothing like it" } });
+    expect(announced()).not.toMatch(/Deleted/);
+    expect(announced()).toMatch(/Nothing matches|0 /);
   });
 });

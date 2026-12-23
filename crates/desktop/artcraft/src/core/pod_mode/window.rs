@@ -19,8 +19,13 @@ struct Placement {
 
 impl Placement {
   fn of(window: &WebviewWindow) -> Option<Self> {
+    let size = window.inner_size().ok()?;
+    // Windows reports a minimised window as nothing, far off the screen.
+    if window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
+      return None;
+    }
     Some(Self {
-      size: window.inner_size().ok()?,
+      size,
       // Wayland does not tell.
       position: window.outer_position().ok(),
       maximized: window.is_maximized().unwrap_or(false),

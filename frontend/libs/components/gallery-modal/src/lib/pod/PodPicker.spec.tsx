@@ -114,3 +114,20 @@ describe("My pod in a picker", () => {
     expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();
   });
 });
+
+it("keeps the choice as it was while it uploads: what is handed over is what is shown", async () => {
+  const gives: (() => void)[] = [];
+  const fake = fakeRelay({ answer: (item) => new Promise((resolve) => gives.push(() => resolve({ ok: true, value: { mediaToken: `m_${item.name!.slice(-1)}`, url: "https://cdn.example/x", kind: "image" } }))) });
+  const { onUse, picker: props } = picker();
+  mount(three(), { relay: fake.relay, picker: props });
+  fireEvent.click(await tile("Item 1"));
+  fireEvent.click(use());
+  await waitFor(() => expect(gives).toHaveLength(1));
+  fireEvent.click(await tile("Item 1"));
+  fireEvent.click(await tile("Item 3"));
+  expect((await tile("Item 1")).getAttribute("aria-pressed")).toBe("true");
+  expect((await tile("Item 3")).getAttribute("aria-pressed")).toBe("false");
+  expect((await tile("Item 3")).getAttribute("aria-disabled")).toBe("true");
+  await act(async () => gives[0]!());
+  expect(ids(onUse)).toEqual(["m_1"]);
+});

@@ -144,6 +144,10 @@ pub fn finish_helper() -> Option<Result<(), String>> {
 }
 
 pub fn show_previous_outcome(app: &AppHandle) {
+  // The record is the official app's, which can be installed next to this build.
+  if official_build(&app.config().identifier).is_err() {
+    return;
+  }
   let Ok(paths) = Paths::for_app(&APP) else {
     return;
   };

@@ -64,6 +64,7 @@ jobs:
       # Both the page and the Rust shell read this at build time.
       VITE_SOLID_CLIENT_ID: https://jeswr.github.io/artcraft/artcraft-client-id.jsonld
       VITE_ENVIRONMENT_TYPE: production
+      VITE_RELEASES_URL: https://jeswr.github.io/artcraft/
     defaults:
       run:
         shell: bash
@@ -111,7 +112,7 @@ jobs:
         run: |
           if ! npx -y @tauri-apps/cli@2.11.5 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config tauri-solid-preview.conf.json 2>&1 | tee "$RUNNER_TEMP/build.log"; then
             # One annotation: the compiler's own errors, or the end of the log when it is something else.
-            text="$(grep -E '^error' -A6 "$RUNNER_TEMP/build.log" | head -60)"
+            text="$(grep -E '^error' -A6 "$RUNNER_TEMP/build.log" | head -60 || true)"
             [ -n "$text" ] || text="$(tail -40 "$RUNNER_TEMP/build.log")"
             echo "::error::$(printf '%s' "$text" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
@@ -124,7 +125,7 @@ jobs:
             macOS)
               app="$dir/bundle/macos/ArtCraft Solid.app"
               codesign --verify --deep --strict "$app"
-              plutil -p "$app/Contents/Info.plist" | grep -q 'io.github.jeswr.artcraft-solid' || { echo '::error::link scheme missing'; exit 1; }
+              plutil -extract CFBundleURLTypes json -o - "$app/Contents/Info.plist" | grep -q 'io.github.jeswr.artcraft-solid' || { echo '::error::link scheme missing'; exit 1; }
               bin="$(find "$app/Contents/MacOS" -type f | head -1)"; "$bin" > start.log 2>&1 & ;;
             Windows) "./$(find "$dir" -maxdepth 1 -iname '*artcraft*.exe' | head -1)" > start.log 2>&1 & ;;
             *) sudo apt-get install -y xvfb > /dev/null; xvfb-run -a "$(find "$dir/bundle/appimage" -name '*.AppImage' | head -1)" --appimage-extract-and-run > start.log 2>&1 & ;;
@@ -165,5 +166,8 @@ jobs:
 
           Install and first-run help: https://jeswr.github.io/artcraft/
           NOTES
+          # Uploaded in full as a draft first, so a failed upload leaves the previous downloads up.
+          gh release delete "$TAG-next" --yes || true
+          gh release create "$TAG-next" ./* --draft --prerelease --target "$GITHUB_SHA" --title "ArtCraft Solid preview" --notes-file ../notes.md
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" ./* --prerelease --target "$GITHUB_SHA" --title "ArtCraft Solid preview" --notes-file ../notes.md
+          gh release edit "$TAG-next" --tag "$TAG" --target "$GITHUB_SHA" --draft=false --prerelease

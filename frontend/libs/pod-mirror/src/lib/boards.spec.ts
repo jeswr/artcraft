@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from 'vitest';
-import { type BoardItemRef, planBoardPodCopy } from './boards.js';
+import { type BoardItemRef, boardsShowing, planBoardPodCopy } from './boards.js';
 import type { ItemState } from './types.js';
 
 const POD = 'https://pod.example/creative-assets/2026/12/';
@@ -131,5 +131,21 @@ describe('planBoardPodCopy with a restored pod reference (restore rule 1)', () =
     const plan = one({ id: 'p', kind: 'image', mediaId: null, podRef: { asset: `${POD}x`, extra: true } });
     expect(plan.notCopied).toEqual([{ id: 'p', reason: 'not-uploaded' }]);
     expect(plan.members).toEqual([]);
+  });
+});
+
+describe('boardsShowing', () => {
+  it('names the boards that show an item, on the grid or the canvas, by its ArtCraft item or by a restored reference', () => {
+    const image = (over: Partial<BoardItemRef>): BoardItemRef => ({ id: 'i', kind: 'image', ...over });
+    const boards = [
+      { id: 'b1', name: 'By token', items: { i: image({ mediaId: 'm_1' }) } },
+      { id: 'b2', name: 'Restored', items: { i: image({ podRef: { asset: `${POD}a#it` } }) } },
+      { id: 'b3', name: 'On the canvas', items: {} },
+      { id: 'b4', name: 'Another picture', items: { i: image({ mediaId: 'm_2' }) } },
+    ];
+    const source = { list: () => boards, canvasFor: (id: string) => (id === 'b3' ? { nodes: { n: image({ id: 'n', mediaId: 'm_1' }) } } : null) };
+    const stateOf = (token: string) => saved(token === 'm_1' ? 'a' : 'b');
+    expect(boardsShowing(source, stateOf, `${POD}a`)).toEqual(['By token', 'Restored', 'On the canvas']);
+    expect(boardsShowing(source, stateOf, `${POD}c`)).toEqual([]);
   });
 });

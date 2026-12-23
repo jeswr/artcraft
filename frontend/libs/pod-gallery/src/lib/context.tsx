@@ -113,8 +113,12 @@ export function usePodDiskSaver(): PodDiskSaver | null {
  */
 export type PodDeleteOutcome = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
 
-/** Deletes one item from the pod, for good. Called only after the person confirmed it. */
-export type PodDeleter = (asset: PodAsset) => Promise<PodDeleteOutcome>;
+/** Deletes one item from the pod. Called only after the person confirmed it. */
+export interface PodDeleter {
+  (asset: PodAsset): Promise<PodDeleteOutcome>;
+  /** The names of the mood boards on this computer that show the item, for the question asked first. */
+  boardsShowing?(asset: PodAsset): Promise<readonly string[]>;
+}
 
 const PodDeleterContext = createContext<PodDeleter | null>(null);
 

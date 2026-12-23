@@ -77,9 +77,14 @@ export function cleanTitle(name: string | null): string | null {
   return clip(plain, PREVIEW_NAME_LENGTH);
 }
 
-/** What can be uploaded, from the sniffed type; `null` for a type with no hosted upload (3D files). */
-function hostedKindOf(contentType: string): HostedKind | null {
+/**
+ * What can be uploaded, from the sniffed type; `null` for a type with no hosted upload (3D files).
+ * MP4 and WebM hold sound on its own too, and their first bytes do not say which: only there does the
+ * pod entry decide, as the hosted record does when the mirror copies such a file.
+ */
+function hostedKindOf(contentType: string, filedAs: PodAsset['kind']): HostedKind | null {
   const family = contentType.split('/')[0];
+  if (family === 'video' && filedAs === 'audio') return 'audio';
   return family === 'image' || family === 'video' || family === 'audio' ? family : null;
 }
 
@@ -166,10 +171,10 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     if (bytes.size > ports.maxBytes) return fail('too-large');
 
     stage('checking');
-    // The type is found in the bytes. What the pod's description says never picks the endpoint.
+    // The type is found in the bytes, never taken from the pod's description (but see `hostedKindOf`).
     const sniffed = ports.sniff(new Uint8Array(await bytes.slice(0, SNIFF_BYTES).arrayBuffer()));
     if (!sniffed) return fail('unsupported-type');
-    const kind = hostedKindOf(sniffed.contentType);
+    const kind = hostedKindOf(sniffed.contentType, asset.kind);
     if (!kind) return fail('no-hosted-path');
     const hash = await sha256(bytes);
     const afterHash = stop();

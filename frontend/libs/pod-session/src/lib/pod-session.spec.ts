@@ -127,6 +127,8 @@ describe('connect', () => {
 
   it.each([
     ['refused_origin', 'connect-declined-earlier'],
+    ['cooling_down', 'approval-wait'],
+    ['busy', 'approval-wait'],
     ['too_many_prompts', 'connect-limit'],
     ['window_failed', 'request-failed'],
   ] as const)('tells a refusal the app gives without a dialog (%s) from a failure, and forgets what was typed', async (word, error) => {

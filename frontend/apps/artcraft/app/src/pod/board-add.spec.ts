@@ -18,7 +18,7 @@ function world(options: { known?: string[]; previews?: Record<string, Partial<Im
   const relay = {
     import: vi.fn(async (asset: PodAsset, { confirm, onStage, signal }: ImportOptions): Promise<RelayResult<HostedItem>> => {
       const name = asset.name!;
-      const value = { mediaToken: `m_${name}`, url: `https://cdn.example/${name}` };
+      const value: HostedItem = { mediaToken: `m_${name}`, url: `https://cdn.example/${name}`, kind: "image" };
       if (options.known?.includes(name)) return { ok: true, value };
       if (!(await confirm(preview(name, options.previews?.[name])))) return { ok: false, error: signal?.aborted ? "aborted" : "declined" };
       onStage?.("uploading");

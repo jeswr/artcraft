@@ -47,6 +47,7 @@ export type PodSessionErrorKind =
   | 'origin-limit'
   /** Allow was pressed too fast to be a considered answer; nothing was approved. */
   | 'approval-too-fast'
+  | 'approval-wait'
   /** A profile or provider document could not be read as expected. */
   | 'invalid-response'
   /** The stored sign-in data could not be deleted, or its deletion is still pending. */

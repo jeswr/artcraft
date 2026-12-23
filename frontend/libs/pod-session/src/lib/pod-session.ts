@@ -806,6 +806,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         // earlier in this run, and once its dialogs for this run are used up: neither is a
         // failure a retry fixes, so neither says "try again".
         const word = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+        if (word === 'busy' || word === 'cooling_down') return fail('approval-wait');
         if (word === 'refused_origin') return fail('connect-declined-earlier');
         if (word === 'too_many_prompts') return fail('connect-limit');
         fail('request-failed');

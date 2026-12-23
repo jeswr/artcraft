@@ -96,6 +96,13 @@ describe("the host that runs the mirror", () => {
     expect(world.loads).toBe(0);
   });
 
+  // The tests above check that nothing loads the lazy chunk. From here on it is loaded: its first import
+  // is transformed on demand, and under load that took longer than a test waits, so its late start was
+  // then counted in the next test.
+  it("loads the lazy chunk", async () => {
+    expect((await import("./pod-runtimes")).startPodMirror).toBeTypeOf("function");
+  }, 60_000);
+
   it("starts no mirror while the pod's storage is unknown, and starts one once a reopen finds it", async () => {
     // Every request would go out anonymous and be refused; Settings says why instead.
     const pod = fakePodSession({ kind: "connected", webId: ALICE, storageUnknown: "no-storage-declared" } as PodSessionState);

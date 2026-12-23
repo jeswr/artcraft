@@ -27,7 +27,8 @@ export const ERROR_TEXT: Record<PodSessionErrorKind, string> = {
   'sign-in-again-wait': 'ArtCraft cannot ask again just yet. Wait a few seconds, then sign in again.',
   'sign-in-again-limit': 'Too many sign-in attempts. Quit and reopen ArtCraft to continue.',
   'origin-declined': 'Your pod is not connected: you did not allow an address it needs. To be asked again, disconnect and connect again.',
-  'origin-limit': 'Your pod needs more addresses than ArtCraft may ask about at once. Disconnect and connect again to start over.',
+  'origin-limit': 'Your pod needs more addresses than ArtCraft may ask about at once. Disconnect, quit and reopen ArtCraft, then connect again.',
+  'approval-wait': 'ArtCraft cannot ask just yet. Wait a few seconds, then connect again.',
   'approval-too-fast': 'That answer came too quickly to count, so nothing changed. Wait a few seconds and try again.',
   'invalid-response': "ArtCraft could not read your profile or your provider's details, so it did not sign in.",
   'wipe-failed': 'ArtCraft could not finish removing your sign-in from this computer. Try again; if it keeps failing, quit and reopen ArtCraft.',
@@ -61,7 +62,7 @@ export function originApprovalText(approval: OriginApproval): string {
     case 'declined':
       return `${intro}, which you did not allow, so they are not read. To be asked again, disconnect and connect again.`;
     case 'limit':
-      return `${intro}, but ArtCraft has asked about as many addresses as it may. Disconnect and connect again to start over.`;
+      return `${intro}, but ArtCraft has asked about as many addresses as it may. To be asked again, quit and reopen ArtCraft.`;
     case 'asking':
       return `Answer ArtCraft's question about ${origin}.`;
     default:

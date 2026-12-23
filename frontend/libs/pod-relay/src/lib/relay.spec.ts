@@ -45,6 +45,14 @@ describe('importing a pod item into the hosted library', () => {
     expect(w.uploads.map((upload) => upload.kind)).toEqual(['video']);
   });
 
+  it('sends sound kept in an MP4 as audio when the pod item is filed as audio, since the bytes cannot say', async () => {
+    const { w, relay } = setup();
+    w.files.set(2, mp4(2));
+    const result = await relay.import(podItem(2, { kind: 'audio' }), yes);
+    expect(result).toMatchObject({ ok: true, value: { kind: 'audio' } });
+    expect(w.uploads.map((upload) => upload.kind)).toEqual(['audio']);
+  });
+
   it('refuses bytes that are not an accepted type, and 3D files, without asking or uploading', async () => {
     const { w, relay } = setup();
     const confirm = vi.fn(() => true);

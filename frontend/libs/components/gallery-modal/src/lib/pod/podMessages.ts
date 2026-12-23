@@ -121,6 +121,7 @@ export function dayHeading(createdAt: string | null, now: Date = new Date()): st
 export const SAVE_LABEL = "Save to computer";
 export const SAVING_TEXT = "Reading the file from your pod";
 export const SAVED_TEXT = "Saved to your computer.";
+export const SAVE_STOPPED = "The save was stopped because another pod or account is shown now.";
 
 /** What a failed save says, per closed kind. `maxBytes` is the cap the file was measured against. */
 export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): string {
@@ -152,7 +153,15 @@ export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): str
 /** Deleting from the pod. Whether ArtCraft holds a copy is not known here, so it is not claimed. */
 export const DELETE_LABEL = "Delete from pod";
 export const DELETE_TITLE = "Delete this from your pod?";
-export const DELETE_DETAIL = "The file and its details are removed from your pod for good. If your ArtCraft library has a copy, that copy stays.";
+export const DELETE_DETAIL = "The file and its details are removed from your pod. If your ArtCraft library has a copy, that copy stays, and ArtCraft on another computer may copy it to your pod again.";
+export const BOARDS_UNKNOWN = "ArtCraft could not check whether a mood board uses it.";
+
+/** What the person's mood boards lose. Board names are the person's own words: shown as text only. */
+export function describeBoardsLosing(names: readonly string[]): string {
+  if (names.length === 0) return "";
+  const which = names.length === 1 ? `your mood board "${names[0]}"` : `${names.length} of your mood boards, including "${names[0]}"`;
+  return `It is on ${which}. A board opened from your pod can no longer show it.`;
+}
 export const DELETING_TEXT = "Deleting from your pod";
 
 /** The viewer has moved on to another item by the time a deletion is reported, so the text names the one that went. */
