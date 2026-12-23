@@ -17,7 +17,7 @@ is the one a file was last re-packed from: a package that did not change keeps i
 | `jeswr-pod-access-0.1.0-398313c.tgz` | read-only owner-only check for the exposure probe | `398313c` | `d8aa5edadefc003badbd18c6da97b13ad72a3e0bc23fb622894d79419efcc7e2` |
 | `jeswr-pod-auth-0.1.0-398313c.tgz` | session, DPoP-bound `fetch`, restore, logout | `398313c` | `b88153cea85ab475b90ae60826cc5686c18703513133bcb04b599c18ac5546f6` |
 | `jeswr-pod-media-loader-0.1.0-bcb2029.tgz` | session-bound loading of pod media as `blob:` URLs | `bcb2029` | `a7697c0ca7086eedef61142f9e738330f0ad65efaeeeab6d25d33a8cdbb6fefe` |
-| `jeswr-pod-media-store-0.1.0-bcb2029.tgz` | content-addressed binary plus description store | `bcb2029` | `13f781819a2384bd600fcf21043f994c7562d9cc9bcaba845a9c1160c580e1e9` |
+| `jeswr-pod-media-store-0.1.0-34d30ef.tgz` | content-addressed binary plus description store | `34d30ef` | `c10d881f88d8213ebadcaf42bbf3ea2cb7fa6972900980fc7a2b08ca9767b296` |
 | `jeswr-pod-type-index-0.1.0-398313c.tgz` | Type Index discovery and registration | `398313c` | `a25ac0b2f974b3fb55cf22ea60413d4a9dbf68e5d2e9e434fd5b5eeba2c6e280` |
 | `jeswr-rdf-serialize-0.1.0.tgz` | `n3.Writer` serialisation helper | `398313c` | `f99e60e4b33c8bd66232680f1782f305a3af6a623b7451fd88c00a637e2f3a74` |
 | `jeswr-reactive-authentication-0.1.5-398313c.tgz` | OIDC protocol engine under pod-auth | `398313c` | `9ebd30527ee6cf3b8b784595b1b0bf6e74882289aea701aa74eb55ba3715168b` |
