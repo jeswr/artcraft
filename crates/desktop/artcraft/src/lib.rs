@@ -442,8 +442,15 @@ pub fn register_appimage_deep_link(app: &tauri::AppHandle) {
 pub fn register_appimage_deep_link(_app: &tauri::AppHandle) {}
 
 /// Whether this run is a release build started from an AppImage file.
+#[cfg(target_os = "linux")]
 pub fn is_appimage_release(app: &tauri::AppHandle) -> bool {
-  cfg!(target_os = "linux") && app.env().appimage.is_some() && !is_dev_identifier(&app.config().identifier)
+  app.env().appimage.is_some() && !is_dev_identifier(&app.config().identifier)
+}
+
+/// An AppImage only exists on Linux, and so does the field that names it.
+#[cfg(not(target_os = "linux"))]
+pub fn is_appimage_release(_app: &tauri::AppHandle) -> bool {
+  false
 }
 
 /// What the enter-pod-mode dialog adds in an AppImage, before `register_appimage_deep_link` runs.

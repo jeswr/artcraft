@@ -15,7 +15,7 @@ ammo.js (frontend/apps/artcraft/app/public/jsm/libs/ammo.wasm.*) — zlib Licens
 tauri-plugin-http (crates/vendor/tauri-plugin-http/) — MIT or Apache-2.0. Copyright (c) 2017 -
   Present Tauri Apps Contributors; Copyright 2019-2023 Tauri Programme within The Commons
   Conservancy. Modified fork; see that directory's LICENSE_MIT and LICENSE_APACHE-2.0.
-@jeswr/* and @solid/agent-notify packages (frontend/vendor/solid/) — MIT License. Packed from the
+@jeswr/* and solid-agent-notify packages (frontend/vendor/solid/) — MIT License. Packed from the
   Solid SDK (https://github.com/jeswr/solid-sdk) at the commits listed in
   frontend/vendor/solid/README.md. Their npm dependencies keep their own licenses, listed below.
 Rust crates added for Solid sign-in (Cargo.lock) — const-random, const-random-macro, dlv-list
