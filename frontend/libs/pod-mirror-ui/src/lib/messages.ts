@@ -105,7 +105,7 @@ export function describePause(reason: PauseReason): string {
     case 'exposure-unknown':
       return 'Paused: ArtCraft could not confirm that your pod library is private.';
     case 'storage-unsafe':
-      return 'Paused: the top level of your pod can be read by others, or ArtCraft could not check it. Make it private, then check again.';
+      return 'Paused: a new folder in your pod would be open to others, or ArtCraft could not check. Make new folders private in your pod, then check again.';
     case 'storage-refused':
       return 'Paused: your pod did not accept your sign-in, so ArtCraft cannot check that it is private. Check that your profile says where your pod is, then close and reopen ArtCraft.';
     case 'journal-closed':

@@ -588,10 +588,10 @@ it("says so when ArtCraft's media host cannot be reached", () => {
   expect(copyLine()).toMatch(/media files cannot be reached.*keeps trying/);
 });
 
-it("explains a pod root that is readable by others or cannot be checked, offers only Check again, and never offers to confirm it", async () => {
+it("explains a pod where a new folder would be open to others or cannot be checked, offers only Check again, and never offers to confirm it", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "storage-unsafe", exposureTarget: "https://pod.example/alice/" });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/top level of your pod can be read by others, or ArtCraft could not check it/);
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/a new folder in your pod would be open to others, or ArtCraft could not check/);
   expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
   expect(screen.queryByTestId("pod-mirror-unverified")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
