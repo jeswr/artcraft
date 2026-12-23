@@ -1,5 +1,6 @@
 import { useSignals } from "@preact/signals-react/runtime";
 import type { BoardMirror, PodMirror } from "@storyteller/pod-mirror";
+import { PodDeleterProvider, type PodDeleter } from "@storyteller/pod-gallery";
 import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +24,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   // The ArtCraft account's stable id: the board copier copies the boards it owns (design phase 3, D1).
   const ownerId = authentication.userInfo.value?.user_token ?? null;
   const [mirror, setMirror] = useState<PodMirror | null>(null);
+  // How "My pod" deletes an item; offered only while the mirror runs.
+  const [deleter, setDeleter] = useState<PodDeleter | null>(null);
   const [boardCopier, setBoardCopier] = useState<{ boards: BoardMirror; assign(boardId: string): void } | null>(null);
   // Why copying cannot run here, once a start failed; null while it runs or has not been tried.
   const [unavailable, setUnavailable] = useState<MirrorUnavailableReason | null>(null);
@@ -65,6 +68,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       running = started;
       setMirror(started.mirror);
+      const { deleteItem } = started;
+      setDeleter(() => deleteItem);
       // The board copier runs next to the mirror, from the same chunk. If it cannot start, boards are
       // not copied and the board line says the board itself is not copied; the asset mirror runs on.
       if (!ownerId) return;
@@ -95,6 +100,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     return () => {
       cancelled = true;
       setMirror(null);
+      setDeleter(null);
       setBoardCopier(null);
       // A start still in flight disposes its own mirror when it finishes (above); either way this
       // run counts as stopped only after its mirror's dispose has settled.
@@ -145,7 +151,11 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     return unavailable ? { ...UNAVAILABLE_VIEW, unavailableReason: unavailable } : null;
   }, [mirror, boardCopier, unavailable, forgetAccount]);
 
-  return <PodMirrorViewProvider view={view}>{children}</PodMirrorViewProvider>;
+  return (
+    <PodMirrorViewProvider view={view}>
+      <PodDeleterProvider deleter={deleter}>{children}</PodDeleterProvider>
+    </PodMirrorViewProvider>
+  );
 }
 
 /** A failed start, with which step failed. */

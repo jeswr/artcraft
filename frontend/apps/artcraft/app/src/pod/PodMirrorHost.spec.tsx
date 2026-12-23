@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { usePodDeleter } from "@storyteller/pod-gallery";
 import { usePodMirrorSummary, usePodMirrorView } from "@storyteller/pod-mirror-ui";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ const world = vi.hoisted(() => {
     startFails: false,
     startError: null as Error | null,
     gate: null as Promise<void> | null,
+    deleteItem: vi.fn(async () => "deleted" as const),
     // How the next mirror to start will stop (used once); null for at once.
     disposeImpl: null as (() => Promise<void>) | null,
   };
@@ -37,7 +39,7 @@ vi.mock("./mirror-runtime", () => {
       const entry = { webId: deps.webId, username: deps.username, mirror, dispose: vi.fn(world.disposeImpl ?? (async () => undefined)) };
       world.disposeImpl = null;
       world.started.push(entry);
-      return { mirror, dispose: entry.dispose };
+      return { mirror, deleteItem: world.deleteItem, dispose: entry.dispose };
     },
   };
 });
@@ -124,6 +126,17 @@ describe("the host that runs the mirror", () => {
     expect(world.started[0].mirror.startImport).toHaveBeenCalledWith(7);
     await controls!.import!.cancel();
     expect(world.started[0].mirror.cancelImport).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers deleting a pod item only while the mirror runs", async () => {
+    const pod = fakePodSession(connected(ALICE));
+    let deleter: ReturnType<typeof usePodDeleter> = null;
+    const Grab = () => { deleter = usePodDeleter(); return null; };
+    render(<PodMirrorHost session={pod.session}><Grab /></PodMirrorHost>);
+    expect(deleter).toBeNull();
+    await waitFor(() => expect(deleter).toBe(world.deleteItem));
+    pod.set({ kind: "disconnected" } as PodSessionState);
+    expect(deleter).toBeNull();
   });
 
   it("stops the mirror and removes the view when the pod disconnects", async () => {

@@ -46,6 +46,7 @@ const SKIPS: Record<SkipReason, string> = {
   'too-large-for-pod': 'your pod refused it for its size',
   'bad-date': 'ArtCraft could not read when it was made',
   'hosted-deleted': 'it was already deleted',
+  'removed-by-person': 'you deleted the pod copy',
 };
 
 const PAUSES: Record<PauseReason, string> = {

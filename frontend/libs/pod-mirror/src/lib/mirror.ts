@@ -34,6 +34,7 @@ import type {
   PauseReason,
   ReconcileResult,
   SessionPort,
+  PodDeleteResult,
   SkipReason,
   VerifyResult,
 } from './types.js';
@@ -1310,6 +1311,12 @@ export class PodMirror {
   private async requeueMissing(token: string, signal: AbortSignal | undefined): Promise<boolean> {
     const url = this.records.get(token)?.descriptionUrl;
     if (!url || this.records.get(token)?.state !== 'saved') return false;
+    // Another window may have carried out the person's delete: the journal says so, this window's memory does not.
+    const row = await this.o.journal.get(this.o.account, token).catch(() => undefined);
+    if (row?.lastError === 'removed-by-person') {
+      await this.patch(token, REMOVED_BY_PERSON);
+      return false;
+    }
     // Only an item the hosted side still has is copied again; one it no longer lists is left to the hosted pass's mark.
     const own = await this.o.hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: 'unavailable' as const }));
     if (!own.ok || !this.sameIdentity()) return false;
@@ -2047,6 +2054,62 @@ export class PodMirror {
     for (const other of repair) await this.requeueMissing(other, signal);
   }
 
+  /**
+   * The person's own delete of one pod item, from "My pod" (never called without their confirmation).
+   * The hosted item, if there is one, stays, so its records are first marked `removed-by-person`: from
+   * then on no walk, event or pod check copies it again or reports it missing, whatever happens to the
+   * delete. The file goes through the store's journalled delete, so a cut connection is completed later.
+   * The same rules as `removeCopy`: under the copy's lock, never on a journal that cannot be trusted,
+   * and never while a record of another account still uses the copy.
+   */
+  async deleteFromPod(descriptionUrl: string): Promise<PodDeleteResult> {
+    const url = canonicalUrl(descriptionUrl);
+    return withCopyLock(url, async () => {
+      const store = this.store;
+      const { journal, account } = this.o;
+      if (!store || !this.canTalk() || this.journalFailing || this.journalClosed) return 'failed';
+      const mine = (await journal.list(account).catch(() => undefined))?.filter((record) => record.descriptionUrl === url || record.lastDescriptionUrl === url);
+      if (!mine) return 'failed';
+      if (this.unrecorded.has(url) || mine.some((record) => this.inflight.has(record.token))) return 'busy';
+      // A row on its way out finds the file gone and finishes by itself.
+      const marked = mine.filter((record) => record.state !== 'removing' && record.state !== 'remove-failed');
+      const write = async (record: JournalRecord, patch: RecordPatch) => {
+        // A row another window or the relay wrote is not in memory here: only the journal is changed.
+        if (this.records.has(record.token)) await this.patch(record.token, patch, true);
+        else await journal.update(account, record.token, patch, this.o.now());
+      };
+      const restore = async () => {
+        for (const record of marked) {
+          const before = Object.fromEntries(Object.keys(REMOVED_BY_PERSON).map((key) => [key, record[key as keyof JournalRecord]])) as RecordPatch;
+          await write(record, before).catch(() => undefined);
+        }
+        this.pump();
+      };
+      try {
+        for (const record of marked) await write(record, REMOVED_BY_PERSON);
+        if (await journal.isPairedElsewhere(url)) {
+          await restore();
+          return 'shared';
+        }
+      } catch {
+        await restore();
+        return 'failed';
+      }
+      const removed = await store.remove(url, this.lifecycle?.signal).catch(() => undefined);
+      noteRemoved(url);
+      if (removed?.ok || (removed?.error.kind === 'not-found' && removed.error.reason === 'storage')) return 'deleted';
+      // Did the delete take hold? `none` and `withdrawn` say the item is still there and nothing is pending.
+      const left = await store.withdrawPending(url).catch(() => undefined);
+      if (left?.ok && left.value !== 'incomplete') {
+        await restore();
+        return 'failed';
+      }
+      this.resumed = false;
+      this.retryPrepareLater('failed');
+      return 'finishing';
+    });
+  }
+
   /** The records of this account, other than `except`, that are saved on the copy. */
   private pairedTokens(url: string, except: string): string[] {
     return [...(this.pairings.get(canonicalUrl(url)) ?? [])].filter((other) => other !== except && this.records.get(other)?.state === 'saved');
@@ -2450,6 +2513,26 @@ export class PodMirror {
     }
   }
 }
+
+/** What `deleteFromPod` makes of a record: nothing left to copy, check, rename or remove for it. A twin stays a twin. */
+const REMOVED_BY_PERSON: RecordPatch = {
+  state: 'skipped',
+  lastError: 'removed-by-person',
+  descriptionUrl: undefined,
+  lastDescriptionUrl: undefined,
+  createdCopyAt: undefined,
+  createdCopy: undefined,
+  thumbnail: undefined,
+  thumbnailTemplate: undefined,
+  thumbnailAttempts: undefined,
+  thumbnailNextAt: undefined,
+  twinOriginalMissing: undefined,
+  goneFromArtcraft: undefined,
+  edit: undefined,
+  attempts: 0,
+  repeats: undefined,
+  nextAttemptAt: undefined,
+};
 
 /** A journal write that had to succeed did not. */
 class JournalWriteError extends Error {}
