@@ -277,6 +277,8 @@ interface GroupedItems {
 type ModalMode = "select" | "view";
 
 interface GalleryModalProps {
+  /** Shown where the library's source is chosen, while there is no pod to choose. */
+  sourceAction?: React.ReactNode;
   onClose?: () => void;
   mode: ModalMode;
   selectedItemIds?: string[];
@@ -608,6 +610,7 @@ export const GalleryModal = React.memo(
     onRecreateClicked,
     hideFilter,
     onDeleteMedia,
+    sourceAction,
     subscribeToMediaEvents,
   }: GalleryModalProps) => {
     const [loading, setLoading] = useState(false);
@@ -2716,6 +2719,7 @@ export const GalleryModal = React.memo(
                   {mode === "view" && (
                     <PodSourceSwitch source={source} onChange={chooseSource} focusOnMount={switchFocus} />
                   )}
+                  {mode === "view" && !podOffered && sourceAction}
                   {(mode === "view" || mode === "select") && (
                     <div className="flex items-center gap-0.5 rounded-[3px] bg-ui-controls/40 p-0.5 relative z-[51]">
                       {(["unsorted", "folders"] as const).map((t) => (

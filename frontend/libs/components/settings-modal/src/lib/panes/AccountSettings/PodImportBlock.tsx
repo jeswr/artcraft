@@ -1,46 +1,54 @@
-import type { ImportStatus, PauseReason } from "@storyteller/pod-mirror";
-import { describePause, type PodImportControls } from "@storyteller/pod-mirror-ui";
+import type { ImportStatus } from "@storyteller/pod-mirror";
+import type { PodImportControls } from "@storyteller/pod-mirror-ui";
 import { Button } from "@storyteller/ui-button";
 import { useEffect, useRef, useState } from "react";
+import { ConfirmAction } from "./ConfirmAction";
 
 /**
- * "Copy my existing library to my pod": an explicit, pausable, cancellable copy of everything
- * already in ArtCraft. It says what will happen before it starts; nothing begins on its own.
+ * Offers to copy what is already in ArtCraft to the pod. Nothing begins without the person
+ * confirming it.
  */
-export const PodImportBlock = ({ controls, status, engineStatus }: { controls: PodImportControls; status: ImportStatus; engineStatus: PauseReason | null }) => {
-  const [asking, setAsking] = useState<{ total: number | null } | "loading" | null>(null);
+export const CopyLibraryAction = ({ controls, again = false }: { controls: PodImportControls; again?: boolean }) => {
+  const [total, setTotal] = useState<number | null>(null);
+  return (
+    <ConfirmAction
+      label={again ? "Copy my library again" : "Copy my library to my pod"}
+      confirm="Start copying"
+      cancel="Not now"
+      title="Confirm copying your existing library"
+      primary={!again}
+      onOpen={() =>
+        void controls.estimate().then(
+          (found) => setTotal(found.total),
+          () => setTotal(null),
+        )
+      }
+      run={() => controls.start(total)}
+    >
+      <span data-testid="pod-import-disclosure">
+        Copies {total === null ? "everything" : total === 1 ? "the 1 item" : `the ${total} items`} in your ArtCraft library to your pod. It can take a while and
+        uses your pod's storage. Everything stays in ArtCraft, and you can pause or stop at any time.
+      </span>
+    </ConfirmAction>
+  );
+};
+
+/** The copy of the existing library: the offer, then pause and stop. `PodCopyStatus` shows its progress. */
+export const PodImportBlock = ({ controls, status }: { controls: PodImportControls; status: ImportStatus }) => {
   const [busy, setBusy] = useState(false);
   const active = status.state === "running" || status.state === "paused";
-  const dialog = useRef<HTMLDivElement>(null);
-  const stateLine = useRef<HTMLDivElement>(null);
-  const opened = useRef(false);
+  // A copy that finished before Settings was opened is not news.
+  const [watched, setWatched] = useState(active);
+  const line = useRef<HTMLDivElement>(null);
 
-  // Focus follows the confirmation: into it when it opens, to the status line when it closes.
   useEffect(() => {
-    if (asking !== null && asking !== "loading") {
-      opened.current = true;
-      dialog.current?.focus();
-    } else if (asking === null && opened.current) {
-      opened.current = false;
-      stateLine.current?.focus();
-    }
-  }, [asking]);
+    if (!active) return;
+    setWatched(true);
+    // The question that had focus is gone: keep the person's place.
+    if (document.activeElement === document.body) line.current?.focus();
+  }, [active]);
 
-  const ask = async () => {
-    setAsking("loading");
-    const { total } = await controls.estimate().catch(() => ({ total: null }));
-    setAsking({ total });
-  };
-  const begin = async (total: number | null) => {
-    setBusy(true);
-    try {
-      await controls.start(total);
-    } finally {
-      setBusy(false);
-      setAsking(null);
-    }
-  };
-  const run = async (action: () => Promise<unknown>) => {
+  const press = (action: () => Promise<unknown>) => async () => {
     setBusy(true);
     try {
       await action();
@@ -50,118 +58,47 @@ export const PodImportBlock = ({ controls, status, engineStatus }: { controls: P
   };
 
   return (
-    <div className="flex flex-col gap-2" role="group" aria-labelledby="pod-import-heading" data-testid="pod-import">
-      <h4 id="pod-import-heading" className="text-sm font-semibold">
-        Copy my existing library to my pod
-      </h4>
+    <div className="flex flex-col gap-2" data-testid="pod-import">
       {/* Announces what changed in kind (started, paused, finished), never each item. */}
-      <div ref={stateLine} tabIndex={-1} role="status" aria-live="polite" className="text-sm text-base-fg/80" data-testid="pod-import-state">
-        {stateText(status, engineStatus)}
+      <div ref={line} tabIndex={-1} role="status" aria-live="polite" className="text-sm text-base-fg/80 outline-none" data-testid="pod-import-state">
+        {status.state === "done" && !watched ? "" : stateText(status)}
       </div>
-      {active && <Progress status={status} />}
-      {!active && status.state !== "idle" && !nothingNeeded(status) && <Counts status={status} />}
-      {asking === null && !active && (
-        <div>
-          <Button variant="secondary" onClick={() => void ask()}>
-            {status.state === "done" ? "Copy my existing library again" : "Copy my existing library"}
-          </Button>
-        </div>
-      )}
-      {asking === "loading" && <p className="text-xs text-base-fg/70">Checking how many items you have.</p>}
-      {asking !== null && asking !== "loading" && (
-        <div
-          ref={dialog}
-          tabIndex={-1}
-          role="alertdialog"
-          aria-modal="false"
-          aria-label="Confirm copying your existing library"
-          aria-describedby="pod-import-disclosure"
-          className="flex flex-col gap-2"
-        >
-          <p id="pod-import-disclosure" className="text-xs text-base-fg/70" data-testid="pod-import-disclosure">
-            This copies {asking.total === null ? "all items in your ArtCraft library" : `the ${asking.total} items in your ArtCraft library`} to your
-            pod. It can take a long time and uses storage on your pod. You can pause or cancel at any time, and every item stays in ArtCraft.
-            Items already copied are not copied again.
-          </p>
-          <div className="flex gap-2">
-            <Button disabled={busy} onClick={() => void begin(asking.total)}>
-              Start copying
-            </Button>
-            <Button variant="secondary" disabled={busy} onClick={() => setAsking(null)}>
-              Not now
-            </Button>
-          </div>
-        </div>
-      )}
       {active && (
         <div className="flex gap-2">
           {status.state === "running" ? (
-            <Button variant="secondary" disabled={busy} onClick={() => void run(() => controls.pause())}>
-              Pause copying
+            <Button variant="secondary" disabled={busy} onClick={press(() => controls.pause())}>
+              Pause
             </Button>
           ) : (
-            <Button variant="secondary" disabled={busy} onClick={() => void run(() => controls.resume())}>
-              Resume copying
+            <Button variant="secondary" disabled={busy} onClick={press(() => controls.resume())}>
+              Resume
             </Button>
           )}
-          <Button variant="secondary" disabled={busy} onClick={() => void run(() => controls.cancel())}>
-            Cancel copying
+          <Button variant="secondary" disabled={busy} onClick={press(() => controls.cancel())}>
+            Stop copying
           </Button>
         </div>
       )}
+      {!active && status.state !== "done" && <CopyLibraryAction controls={controls} />}
     </div>
   );
 };
 
-function stateText(status: ImportStatus, engine: PauseReason | null): string {
+function stateText(status: ImportStatus): string {
   switch (status.state) {
-    case "running": {
-      if (engine && engine !== "stopped") return `Copying your existing library is waiting. ${describePause(engine)}`;
-      const waiting = status.pending;
-      return status.pending > 0 && status.walked > 0 && status.total !== null && status.walked >= status.total
-        ? `Finishing: ${waiting} ${waiting === 1 ? "item is" : "items are"} still being copied or waiting to try again.`
-        : "Copying your existing library. You can keep using ArtCraft.";
-    }
+    case "running":
+      return "You can keep using ArtCraft while your library is copied.";
     case "paused":
       return status.pausedBy === "quota"
-        ? "Paused: your pod says its storage is full. Free up space on your pod, then resume. Nothing was marked as failed."
-        : "Paused. Resume when you are ready.";
+        ? "Your pod is full. Free up some space there, then resume."
+        : "Copying your library is paused.";
     case "cancelled":
-      return "Cancelled. Items already copied stay on your pod.";
+      return "Copying stopped. Items already copied stay in your pod.";
     case "done":
-      if (nothingNeeded(status)) {
-        // Items the live copy queued before the run are not the run's: they may still be waiting
-        // (delta review 9), so this does not say nothing needed copying.
-        return "Finished. ArtCraft was already copying or had copied every item in your library. “Saved to pod” above shows how many of them are on your pod.";
-      }
-      return `Finished. Saved ${status.saved}, not copied ${status.skipped}, not saved ${status.failed}. Items that were not saved are still only in ArtCraft.`;
+      if (status.failed > 0) return `Finished, but ${status.failed} ${status.failed === 1 ? "item is" : "items are"} still only in ArtCraft.`;
+      // A run that queued nothing met only items the live copy already has, some perhaps still waiting.
+      return status.queued === 0 ? "Finished. Every item was already copied or on its way." : "Finished copying your library.";
     default:
-      return "";
+      return "Only new work is saved so far. Copy your existing library too?";
   }
 }
-
-/** A finished run that queued nothing: every item it looked at was already in the copy to the pod. */
-const nothingNeeded = (status: ImportStatus): boolean => status.state === "done" && status.queued === 0;
-
-const Progress = ({ status }: { status: ImportStatus }) => (
-  <div className="flex flex-col gap-1">
-    {status.total !== null ? (
-      <progress
-        className="w-full"
-        aria-label="Items looked at in your existing library"
-        value={Math.min(status.walked, status.total)}
-        max={status.total}
-      />
-    ) : (
-      <progress className="w-full" aria-label="Items looked at in your existing library" />
-    )}
-    <Counts status={status} />
-  </div>
-);
-
-const Counts = ({ status }: { status: ImportStatus }) => (
-  <p className="text-xs text-base-fg/70" data-testid="pod-import-counts">
-    {status.total !== null ? `Looked at ${Math.min(status.walked, status.total)} of ${status.total}. ` : `Looked at ${status.walked}. `}
-    Saved: {status.saved}. Waiting: {status.pending}. Not saved: {status.failed}. Not copied: {status.skipped}.
-  </p>
-);

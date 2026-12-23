@@ -41,7 +41,7 @@ import {
 } from "@storyteller/ui-generation-list";
 import { SettingsModal } from "@storyteller/ui-settings-modal";
 import { Tooltip } from "@storyteller/ui-tooltip";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { APP_DESCRIPTORS, goToApp } from "~/config/appMenu";
 import {
   applyMakeVideoFromImage,
@@ -63,6 +63,7 @@ import {
   galleryModalDeleteMedia,
   galleryModalSubscribeToMediaEvents,
 } from "~/Helpers/galleryModalTauriBindings";
+import { ConnectPodLink, PodStatusButton } from "~/pod/PodStatus";
 import { AppsQuickMenu } from "./AppsQuickMenu";
 import { SceneTitleInput } from "./SceneTitleInput";
 import { TaskQueue } from "./TaskQueue";
@@ -205,6 +206,14 @@ export const TopBar = ({ pageName }: Props) => {
       gtagEvent("open_billing_settings");
     }, 50);
   };
+
+  // Settings opens in place of the library, never on top of it.
+  const openPodSettings = useCallback(() => {
+    galleryModalVisibleViewMode.value = false;
+    galleryModalVisibleDuringDrag.value = false;
+    setSettingsSection("accounts");
+    setIsSettingsModalOpen(true);
+  }, []);
 
   const tabStore = useTabStore();
 
@@ -635,6 +644,8 @@ export const TopBar = ({ pageName }: Props) => {
 
               <UploadImagesButton />
 
+              <PodStatusButton onOpen={openPodSettings} />
+
               <Tooltip content="Settings" position="bottom" delay={300}>
                 <Button
                   aria-label="Settings"
@@ -705,6 +716,7 @@ export const TopBar = ({ pageName }: Props) => {
 
       <GalleryModal
         mode="view"
+        sourceAction={<ConnectPodLink onOpen={openPodSettings} />}
         onDownloadClicked={downloadFile}
         onEditClicked={handleEditFromGallery}
         onTurnIntoVideoClicked={handleTurnIntoVideoFromGallery}
