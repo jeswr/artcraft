@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>ArtCraft with Solid pods (test build)</title>
+<title>ArtCraft with Solid pods (unofficial preview)</title>
 <style>
   :root { color-scheme: light dark; --fg:#1b1b1f; --bg:#fbfbfd; --muted:#5b5b66; --accent:#3b5bdb; --card:#ffffff; --line:#e3e3ea; }
   @media (prefers-color-scheme: dark) { :root { --fg:#ececf1; --bg:#121216; --muted:#a3a3b2; --accent:#8ea2ff; --card:#1b1b21; --line:#2c2c35; } }
@@ -19,41 +19,59 @@
   ul { padding-left:1.2rem; margin:.25rem 0; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:.92em; overflow-wrap:anywhere; }
   a { color: var(--accent); }
+  .downloads { display:flex; flex-wrap:wrap; gap:.6rem; margin:0 0 .75rem; padding:0; list-style:none; }
+  ol { padding-left:1.3rem; margin:.25rem 0; }
   .small { color:var(--muted); font-size:.9rem; }
 </style>
 </head>
 <body>
 <main>
   <h1>ArtCraft with Solid pods</h1>
-  <p class="lede">An unofficial test build of the ArtCraft desktop app that keeps a copy of your creations in your own Solid pod.</p>
+  <p class="lede">An unofficial preview of the ArtCraft desktop app that keeps your own copy of everything you make in your Solid pod. It is not made or endorsed by the ArtCraft team.</p>
 
-  <p><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-test-2026-12-10/ArtCraft-Solid-0.42.1-2d38f5b-x86_64.AppImage">Download for Linux (x86_64, AppImage)</a></p>
-  <p class="small">All files and notes: <a href="https://github.com/jeswr/artcraft/releases/tag/solid-test-2026-12-10">release page</a>, <a href="https://github.com/jeswr/artcraft/releases/download/solid-test-2026-12-10/ArtCraft-Solid-0.42.1-2d38f5b-x86_64.AppImage.sha256">SHA-256 checksum</a></p>
+  <ul class="downloads">
+    <li><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-preview/ArtCraft-Solid-macos-apple-silicon.dmg">Download for Mac (Apple silicon)</a></li>
+    <li><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-preview/ArtCraft-Solid-macos-intel.dmg">Download for Mac (Intel)</a></li>
+    <li><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-preview/ArtCraft-Solid-windows-x86_64.exe">Download for Windows</a></li>
+    <li><a class="download" href="https://github.com/jeswr/artcraft/releases/download/solid-preview/ArtCraft-Solid-linux-x86_64.AppImage">Download for Linux</a></li>
+  </ul>
+  <p class="small"><a href="https://github.com/jeswr/artcraft/releases/tag/solid-preview">All files</a> and <a href="https://github.com/jeswr/artcraft/releases/download/solid-preview/SHA256SUMS.txt">SHA-256 checksums</a>. It installs next to the official ArtCraft app and does not replace it, but both use the same settings and task folder.</p>
 
   <div class="card">
-    <h2>What it does</h2>
+    <h2>What it adds</h2>
     <ul>
-      <li>Sign in to your Solid pod from the app, through your system browser.</li>
-      <li>Copy every image, video and 3D item in your ArtCraft library to your pod.</li>
-      <li>Browse "My pod" by year and month, including animations and 3D files.</li>
-      <li>Save a pod item to disk, or add it to your ArtCraft library.</li>
-      <li>Copy mood boards to your pod.</li>
+      <li>Connect a pod in Settings, or from the pod icon in the top bar. You sign in with your provider in your own browser.</li>
+      <li>New images, videos, sounds and 3D files are copied to your pod with their prompt and settings. You can copy your existing library too.</li>
+      <li>"My pod" sits beside the ArtCraft library, also when you pick a picture for a prompt, an edit or a mood board.</li>
+      <li>Mood boards are saved to your pod and open on another computer with their pictures.</li>
+      <li>Nothing changes for people who do not connect a pod.</li>
     </ul>
   </div>
 
   <div class="card">
-    <h2>Run it</h2>
+    <h2>First run</h2>
+    <p>The preview is not signed with a paid developer certificate, so your computer asks before it opens it.</p>
     <ul>
-      <li>Download the AppImage, then run <code>chmod +x ArtCraft-Solid-*.AppImage</code> and open it.</li>
-      <li>Choose "Enter Solid pod mode" to connect a pod. That also registers the sign-in link handler.</li>
-      <li>You still need an ArtCraft account for the hosted library.</li>
+      <li><strong>Mac:</strong> drag the app to Applications and open it. When macOS refuses, go to System Settings, Privacy &amp; Security, and choose Open Anyway.</li>
+      <li><strong>Windows:</strong> if SmartScreen appears, choose More info, then Run anyway.</li>
+      <li><strong>Linux:</strong> run <code>chmod +x ArtCraft-Solid-*.AppImage</code>, then open it.</li>
     </ul>
+    <ol>
+      <li>Sign in to your ArtCraft account. It is still needed: ArtCraft's own library stays the main one.</li>
+      <li>Open Settings and, under Solid pod, choose your provider or enter your pod's address.</li>
+      <li>Confirm the address, then sign in on the page that opens in your browser.</li>
+    </ol>
   </div>
 
   <div class="card">
-    <h2>Status</h2>
-    <p>This is a test build. It has only had a launch test so far, and there are no macOS or Windows builds yet. Source: <a href="https://github.com/jeswr/artcraft/tree/solid/integration">jeswr/artcraft, branch solid/integration</a>.</p>
-    <p class="small">Solid sign-in identity document: <a href="artcraft-client-id.jsonld">artcraft-client-id.jsonld</a></p>
+    <h2>What to know</h2>
+    <ul>
+      <li>ArtCraft's servers still receive your work, as they do without a pod.</li>
+      <li>3D scenes and files over 100 MB are not copied to the pod.</li>
+      <li>The full flow has been tried on Linux against a local test pod. The Mac and Windows builds are only checked to build; the Apple silicon, Windows and Linux ones also to start.</li>
+      <li>The preview does not update itself. Come back here for a newer one.</li>
+    </ul>
+    <p class="small">Source: <a href="https://github.com/jeswr/artcraft/tree/solid/integration">jeswr/artcraft, branch solid/integration</a>. Sign-in identity document: <a href="artcraft-client-id.jsonld">artcraft-client-id.jsonld</a>.</p>
   </div>
 </main>
 </body>
