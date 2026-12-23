@@ -22,11 +22,15 @@ struct Pod {
   base: String,
   files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
   requests: Arc<Mutex<Vec<String>>>,
+  /// Writes that didn't ask to leave alone what is there.
+  careless: Arc<Mutex<Vec<String>>>,
   fault: Arc<Mutex<Option<Fault>>>,
   /// Whether `If-None-Match` is respected.
   conditional: Arc<AtomicBool>,
   /// Extra parts of the `WAC-Allow` header.
   public: Arc<Mutex<&'static str>>,
+  /// Whether answers have a `WAC-Allow` header at all.
+  says_allow: Arc<AtomicBool>,
   /// Whether answers name an access rules document.
   rules: Arc<AtomicBool>,
 }
@@ -35,7 +39,7 @@ impl Pod {
   async fn start() -> Pod {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), rules: Arc::new(AtomicBool::new(true)) };
+    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)) };
     pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/>.", pod.base));
     pod.put("/", "");
     pod.put("/.acl", pod.rules_with(""));
@@ -95,6 +99,9 @@ impl Pod {
     let mut line = head.split(' ');
     let (method, path) = (line.next().unwrap(), line.next().unwrap());
     self.requests.lock().unwrap().push(format!("{method} {path}"));
+    if method == "PUT" && !head.to_ascii_lowercase().contains("if-none-match: *") {
+      self.careless.lock().unwrap().push(path.to_string());
+    }
     let fault = self.fault.lock().unwrap().as_ref().and_then(|fault| fault(method, path));
     let there = self.has(path);
     let (status, body) = match (method, fault) {
@@ -105,6 +112,7 @@ impl Pod {
         (status, Vec::new())
       },
       ("POST", _) => (OK, br#"{"access_token":"a","expires_in":3600}"#.to_vec()),
+      ("PATCH", _) if there => (OK, Vec::new()),
       ("PUT", _) if there && self.conditional.load(Ordering::SeqCst) && head.to_ascii_lowercase().contains("if-none-match: *") => ("HTTP/1.1 412 Precondition Failed", Vec::new()),
       ("PUT", _) => {
         for (at, _) in path.match_indices('/').filter(|(at, _)| at + 1 < path.len()) {
@@ -124,7 +132,8 @@ impl Pod {
       return;
     }
     let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.acl>; rel=\"acl\"\r\n") } else { String::new() };
-    let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\nWAC-Allow: user=\"read write control\",public=\"{}\"\r\n{link}\r\n", body.len(), self.public.lock().unwrap());
+    let allow = if self.says_allow.load(Ordering::SeqCst) { format!("WAC-Allow: user=\"read write control\",public=\"{}\"\r\n", self.public.lock().unwrap()) } else { String::new() };
+    let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\n{allow}{link}\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).await;
     if method != "HEAD" {
       let _ = stream.write_all(&body).await;
@@ -169,6 +178,8 @@ async fn a_saved_file_can_be_removed_again() {
   let saved = save(&library, &mut made).await.unwrap();
   let all = [saved.file.path(), saved.description.path(), saved.thumbnail.as_ref().unwrap().path()];
   assert!(all.iter().all(|path| pod.has(path)));
+  library.announce().await.unwrap();
+  assert_eq!(*pod.careless.lock().unwrap(), Vec::<String>::new(), "a server that can keep a write from replacing is asked to");
 
   assert_eq!(library.delete(&Made::default()).await.unwrap(), Removed::All);
   assert!(all.iter().all(|path| pod.has(path)), "nothing this app made, nothing to delete");
@@ -294,14 +305,54 @@ async fn a_file_that_another_computer_described_stays() {
 }
 
 #[tokio::test]
+async fn a_file_under_the_right_name_with_other_content_is_not_relied_on() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_file, false, "HTTP/1.1 503 Busy");
+  let library = pod.library().await;
+  let mut made = Made::default();
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let path = pod.requests.lock().unwrap().iter().filter_map(|line| line.strip_prefix("PUT ")).find(|path| is_file(path)).unwrap().to_string();
+  pod.put(&path, "something else");
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Conflict));
+  assert!(made.is_empty());
+}
+
+#[tokio::test]
+async fn a_description_somebody_else_wrote_after_a_failed_try_is_theirs() {
+  // Whether the pod said that nothing was written, or nothing at all.
+  for status in ["HTTP/1.1 503 Busy", LOST] {
+    let pod = Pod::start().await;
+    pod.fail_once(is_description, false, status);
+    let library = pod.library().await;
+    let (mut here, mut there) = (Made::default(), Made::default());
+    assert_eq!(save(&library, &mut here).await, Err(PodError::Offline));
+    let theirs = NewFile { details: Details { name: Some("Theirs".into()), ..picture().details }, ..picture() };
+    library.save(&theirs, false, &mut there, &|_| {}).await.unwrap();
+    let saved = save(&library, &mut here).await.unwrap();
+    assert_eq!(library.delete(&here).await.unwrap(), Removed::Kept, "{status}");
+    assert!(pod.has(saved.file.path()) && pod.has(saved.description.path()));
+  }
+}
+
+#[tokio::test]
+async fn rules_that_the_server_does_not_say_it_enforces_prove_nothing() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  pod.says_allow.store(false, Ordering::SeqCst);
+  assert_eq!(library.visibility().await.unwrap(), Visibility::Unknown);
+}
+
+#[tokio::test]
 async fn nothing_outside_the_pod_is_opened_and_nothing_else_deleted() {
   let (pod, other) = (Pod::start().await, Pod::start().await);
+  other.put(&format!("/creative-assets/2026/12/{}.png", "a".repeat(64)), "theirs");
   let library = pod.library().await;
   let name = "a".repeat(64);
   for url in [format!("{}/creative-assets/2026/12/{name}.png", other.base), format!("{}/card", pod.base)] {
     let url = Url::parse(&url).unwrap();
     let before = (pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len());
     assert!(library.delete(&Made(BTreeSet::from([url.clone()]))).await.is_err());
+    assert!(library.read(&url).await.is_err());
     if !url.as_str().starts_with(&pod.base) {
       assert!(library.open_file(&url).await.is_err());
     }

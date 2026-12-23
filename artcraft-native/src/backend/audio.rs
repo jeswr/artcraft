@@ -184,8 +184,8 @@ impl AudioPlayer {
       let waveform = match limiter.acquire_owned().await {
         Ok(_permit) => match download(&http, pod.as_ref(), &url).await {
           Ok(bytes) => tokio::task::spawn_blocking(move || decode_waveform(bytes)).await.ok().flatten(),
-          Err(err) => {
-            retry = is_pod(&url);
+          Err((err, again)) => {
+            retry = again;
             let of = if is_pod(&url) { "a pod file" } else { url.as_str() };
             warn!("Waveform download failed for {of}: {err}");
             None
@@ -240,7 +240,7 @@ impl AudioPlayer {
     self.current = Some(Clip { key: key.to_owned(), track, start_at });
     let (http, pod, tx, ctx, key, url) = (self.http.clone(), self.pod.clone(), self.tx.clone(), ctx.clone(), key.to_owned(), url.to_owned());
     self.rt.spawn(async move {
-      let bytes = download(&http, pod.as_ref(), &url).await;
+      let bytes = download(&http, pod.as_ref(), &url).await.map_err(|(err, _)| err);
       let _ = tx.send(Loaded::Clip { key, bytes });
       ctx.request_repaint();
     });
@@ -267,13 +267,13 @@ impl AudioPlayer {
   }
 }
 
-async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str) -> Result<Arc<[u8]>, String> {
+async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str) -> Result<Arc<[u8]>, (String, bool)> {
   if is_pod(url) {
-    let pod = pod.ok_or("no pod is connected")?;
-    return pod.read(url).await.map(Arc::from);
+    let pod = pod.ok_or(("no pod is connected".to_owned(), false))?;
+    return pod.read(url).await.map(Arc::from).map_err(|err| (err.message.to_owned(), err.retry));
   }
-  let response = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
-  response.bytes().await.map(|b| Arc::from(b.as_ref())).map_err(|e| e.to_string())
+  let response = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| (e.to_string(), false))?;
+  response.bytes().await.map(|b| Arc::from(b.as_ref())).map_err(|e| (e.to_string(), false))
 }
 
 /// Decodes a whole file into its waveform: the loudest sample of each window, folded down to

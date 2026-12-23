@@ -57,7 +57,8 @@ pub struct NewFile {
 /// The addresses of the files this app made for one item, as opposed to finding them already there.
 ///
 /// An address is added before its file is sent, because an answer can get lost on the way back, and
-/// taken out again when the pod says the file wasn't made after all.
+/// taken out again when it turns out that the file wasn't made, or that somebody else made it. When
+/// two computers of the same person write the very same description, both count it as theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Made(BTreeSet<Url>);
@@ -198,8 +199,23 @@ impl Library {
     let (description_url, file_url) = (place(hash.clone())?, place(format!("{hash}{}", file_type.extension))?);
     let mut maker = Maker { session: &self.session, made, record };
 
+    let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
+    let small = match small {
+      Some((bytes, found)) => Some((bytes, FileLink { url: place(format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
+      None => None,
+    };
+    let mut details = new.details.clone();
+    if !matches!(file_type.kind, Kind::Video | Kind::Audio) {
+      details.duration = None;
+    }
+    let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail: small.as_ref().map(|(_, link, _)| link.clone()), details };
+
     if let Some(existing) = self.existing(&description_url).await? {
-      // Somebody, perhaps this app on another computer, already described this file.
+      // Somebody, perhaps this app on another computer, already described this file. It is only this
+      // app's doing when it was about to write exactly this.
+      if existing != description {
+        maker.disown(&description_url);
+      }
       if existing.file.url == file_url {
         if !self.session.exists(&file_url).await? {
           maker.make(&file_url, file_type.mime, new.bytes.clone()).await?;
@@ -216,28 +232,14 @@ impl Library {
       maker.disown(&file_url);
       return Err(PodError::Conflict);
     }
-    let thumbnail = match &new.thumbnail {
-      Some(bytes) if bytes.len() <= MAX_THUMBNAIL => match filetype::identify(bytes, None).filter(|thumbnail| thumbnail.kind == Kind::Image) {
-        Some(thumbnail) => {
-          let url = place(format!("{hash}-thumb{}", thumbnail.extension))?;
-          if maker.make(&url, thumbnail.mime, bytes.clone()).await? == Making::Found && maker.made.contains(&url) && self.session.read_bytes(&url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes) {
-            maker.disown(&url);
-          }
-          Some(FileLink { url, mime: Some(thumbnail.mime.to_string()) })
-        },
-        None => None,
-      },
-      _ => None,
-    };
-
-    let mut details = new.details.clone();
-    if !matches!(file_type.kind, Kind::Video | Kind::Audio) {
-      details.duration = None;
+    if let Some((bytes, link, mime)) = small
+      && maker.make(&link.url, mime, bytes.clone()).await? == Making::Found
+      && maker.made.contains(&link.url)
+      && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes)
+    {
+      maker.disown(&link.url);
     }
-    let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail, details };
-    // An earlier try that lost its answer was found above, as `existing`, so finding one now means
-    // that another computer was faster.
-    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found {
+    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found && maker.made.contains(&description_url) && self.existing(&description_url).await?.as_ref() != Some(&description) {
       maker.disown(&description_url);
     }
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
@@ -376,22 +378,37 @@ impl Maker<'_> {
     if self.session.exists(url).await? {
       return Ok(Making::Found);
     }
-    if self.made.0.insert(url.clone()) {
+    // From an earlier try that never got an answer, and that can still arrive.
+    let claimed = !self.made.0.insert(url.clone());
+    if !claimed {
       (self.record)(self.made);
     }
-    match self.session.create(url, mime, bytes).await {
-      Ok(()) => Ok(Making::New),
-      Err(PodError::Conflict) => {
-        self.disown(url);
-        // Some servers also say this when they refuse for another reason.
-        if self.session.exists(url).await? { Ok(Making::Found) } else { Err(PodError::Conflict) }
-      },
-      // No clear answer: the file may be there.
-      Err(PodError::Offline) => Err(PodError::Offline),
+    let status = match self.session.put_new(url, mime, bytes).await {
+      Ok(status) => status,
+      // No answer: the file may be there.
+      Err(PodError::Offline) => return Err(PodError::Offline),
       Err(error) => {
-        self.disown(url);
-        Err(error)
+        self.disown_unless(url, claimed);
+        return Err(error);
       },
+    };
+    if status.is_success() {
+      return Ok(Making::New);
+    }
+    let error = http::failure(status);
+    if !http::may_have_happened(status) {
+      self.disown_unless(url, claimed);
+    }
+    // Some servers also say this when they refuse for another reason.
+    if error == PodError::Conflict && self.session.exists(url).await? {
+      return Ok(Making::Found);
+    }
+    Err(error)
+  }
+
+  fn disown_unless(&mut self, url: &Url, claimed: bool) {
+    if !claimed {
+      self.disown(url);
     }
   }
 

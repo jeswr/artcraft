@@ -74,6 +74,9 @@ pub struct Copy {
   pub storage: Url,
   /// The media file's token.
   pub token: String,
+  /// The ArtCraft account it belongs to. Two accounts can use one pod.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub owner: Option<String>,
   pub state: CopyState,
   /// Where it is, once it is known.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,7 +91,7 @@ pub struct Copy {
 
 impl Copy {
   pub fn new(storage: &Url, token: &str, state: CopyState) -> Self {
-    Self { storage: storage.clone(), token: token.to_owned(), state, saved: None, made: Made::default(), attempts: 0 }
+    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0 }
   }
 
   /// Whether any of the files in `made` is part of this copy.
@@ -177,9 +180,9 @@ impl Copies {
     self.twin(copy).is_some()
   }
 
-  /// Notes what this app has made for an item so far.
-  pub fn note_made(&mut self, storage: &Url, token: &str, made: &Made) {
-    let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Failed));
+  /// Notes what this app has made for `item` so far.
+  pub fn note_made(&mut self, item: &Copy, made: &Made) {
+    let mut copy = self.get(&item.storage, &item.token).unwrap_or(item).clone();
     if copy.state == CopyState::Deleted {
       // Deleted while it was being copied, so this has to go again.
       copy.state = CopyState::Deleting;
@@ -320,7 +323,7 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
       let mut copies = Copies::load(dir.path());
       copies.deleted(&storage(), "one");
       let ours = copy("one", "a", true);
-      copies.note_made(&storage(), "one", &ours.made);
+      copies.note_made(&ours, &ours.made);
       copies.finish(Copy { state, ..ours });
       assert_eq!(copies.get(&storage(), "one").unwrap().state, CopyState::Deleting);
     }

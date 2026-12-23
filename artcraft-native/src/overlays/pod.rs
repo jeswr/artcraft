@@ -100,7 +100,7 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
     ui.label(egui::RichText::new(format!("{} you deleted couldn't be removed from your pod yet. ArtCraft keeps trying.", items(pod.undeleted))).size(12.5).color(theme::BADGE_BETA));
   }
   if pod.skipped > 0 {
-    note(ui, &format!("{} not copied: larger than 100 MB, or not a kind of file that goes in a pod library.", items(pod.skipped)));
+    note(ui, &format!("{} not copied: too large, or not a kind of file that goes in a pod library.", items(pod.skipped)));
   }
   if !pod.lasting && pod.trouble != Some(Trouble::SignedOut) {
     note(ui, "This sign-in ends when you close ArtCraft, so you'll need to connect again next time.");
@@ -117,7 +117,7 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
     match pod.trouble {
       Some(Trouble::SignedOut | Trouble::Refused) => offer(ui, Some(Icon::LogIn), "Sign in again", Primary, PodAction::Reconnect(pod.address.clone())),
       Some(Trouble::MaybeShared) => offer(ui, None, "Copy anyway", Primary, PodAction::AcceptUnknown),
-      Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::ArtCraft) => offer(ui, Some(Icon::RotateCw), "Try again", Primary, PodAction::TryAgain),
+      Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::ArtCraft) => offer(ui, Some(Icon::RotateCw), "Try again", Primary, PodAction::TryAgain),
       None if pod.failed + pod.undeleted > 0 => offer(ui, Some(Icon::RotateCw), "Try again", Primary, PodAction::TryAgain),
       None => {},
     }
@@ -154,12 +154,13 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::Refused), ..) => "Your pod won't let ArtCraft save there.",
     (Some(Trouble::Shared), ..) => "Other people can see the creative-assets folder in your pod, so copying is on hold. Make the folder private to carry on.",
     (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see the creative-assets folder in your pod. Copy only if you know it's private.",
+    (Some(Trouble::Failing), ..) => "Your pod answers but isn't storing anything right now. Copying carries on when it does.",
     (Some(Trouble::ArtCraft), ..) => "ArtCraft can't be reached right now. Copying carries on when it's back.",
     (None, true, _) => "Copying is paused.",
     (None, false, Activity::Opening) => "Opening your pod\u{2026}",
     (None, false, Activity::Copying { done, total }) => return format!("{}Copying {} of {total}\u{2026}", if pod.saved == 0 { String::new() } else { format!("{} saved. ", items(pod.saved)) }, done + 1),
     (None, false, Activity::Idle) if pod.waiting > 0 => "ArtCraft tries again in a while.",
-    (None, false, Activity::Idle) if pod.failed > 0 => "",
+    (None, false, Activity::Idle) if pod.failed + pod.undeleted > 0 => "",
     (None, false, Activity::Idle) if pod.saved == 0 => "New creations will be copied here.",
     (None, false, Activity::Idle) => "Up to date.",
   };
@@ -240,7 +241,7 @@ mod tests {
     assert_eq!(status_text(&connected()), "3 items saved. Up to date.");
     assert_eq!(status_text(&Connected { saved: 1, activity: Activity::Copying { done: 1, total: 4 }, ..connected() }), "1 item saved. Copying 2 of 4\u{2026}");
     assert_eq!(status_text(&Connected { saved: 0, ..connected() }), "New creations will be copied here.");
-    for unfinished in [Connected { waiting: 2, ..connected() }, Connected { failed: 1, ..connected() }, Connected { trouble: Some(Trouble::ArtCraft), ..connected() }] {
+    for unfinished in [Connected { waiting: 2, ..connected() }, Connected { failed: 1, ..connected() }, Connected { undeleted: 1, ..connected() }, Connected { trouble: Some(Trouble::ArtCraft), ..connected() }] {
       assert!(!status_text(&unfinished).contains("Up to date"), "{unfinished:?}");
     }
     assert!(status_text(&Connected { trouble: Some(Trouble::Offline), paused: true, ..connected() }).contains("can't be reached"));

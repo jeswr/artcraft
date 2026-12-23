@@ -90,6 +90,8 @@ pub enum Trouble {
   Shared,
   /// It can't be told whether other people can see the folder.
   MaybeShared,
+  /// The pod answers, but nothing can be stored in it.
+  Failing,
   /// ArtCraft's own servers can't be reached.
   ArtCraft,
 }
@@ -334,7 +336,7 @@ impl Pod {
     let state = self.inner.lock();
     let storage = &state.connection()?.storage;
     let copy = state.copies.get(storage, token).filter(|copy| copy.state == CopyState::Saved)?;
-    Some(copy.saved.as_ref().is_some_and(|saved| copy.made.contains(&saved.file)) && !state.copies.has_twin(copy))
+    Some(copy.saved.as_ref().is_some_and(|saved| copy.made.contains(&saved.file) && copy.made.contains(&saved.description)) && !state.copies.has_twin(copy))
   }
 }
 

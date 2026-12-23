@@ -192,12 +192,9 @@ impl MediaCache {
     self.rt.spawn(async move {
       let mut retry = false;
       let decoded = match limiter.acquire_owned().await {
-        Ok(_permit) => match download(&http, pod.as_ref(), &url).await {
+        Ok(_permit) => match download(&http, pod.as_ref(), &url, &mut retry).await {
           Some(bytes) => tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten(),
-          None => {
-            retry = is_pod(&url);
-            None
-          },
+          None => None,
         },
         Err(_) => None,
       };
@@ -207,10 +204,11 @@ impl MediaCache {
   }
 }
 
-async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str) -> Option<Vec<u8>> {
+/// Sets `retry` when a pod may have the file later.
+async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str, retry: &mut bool) -> Option<Vec<u8>> {
   if is_pod(url) {
     // The pod reports its own trouble; its addresses stay out of the log.
-    return pod?.read(url).await.ok();
+    return pod?.read(url).await.map_err(|err| *retry = err.retry).ok();
   }
   let response = match http.get(url).send().await.and_then(|r| r.error_for_status()) {
     Ok(response) => response,

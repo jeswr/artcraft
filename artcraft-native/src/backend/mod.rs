@@ -753,8 +753,11 @@ impl Backend {
           true => {
             let (bytes, extension) = pod.read_media(&url).await?;
             // Named for what it is, since any app can have written the address.
-            if !path.extension().is_some_and(|given| given.eq_ignore_ascii_case(extension)) {
-              path.set_extension(extension);
+            let given = path.extension().map(|given| given.to_string_lossy().to_ascii_lowercase());
+            let given = given.as_deref().map(|given| if given == "jpeg" { "jpg" } else { given });
+            if given != Some(extension) {
+              // Added rather than swapped: a dot in the name needn't start an extension.
+              path.as_mut_os_string().push(format!(".{extension}"));
               if path.exists() {
                 return Err(format!("{} already exists", path.display()));
               }

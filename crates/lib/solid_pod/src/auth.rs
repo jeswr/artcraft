@@ -239,9 +239,9 @@ impl Session {
       return Err(PodError::unexpected("an address that isn't secure"));
     }
     let origin = ask.url.origin().ascii_serialization();
-    let (sent, writes) = (ask.body.as_ref().map_or(0, |body| body.len()), !matches!(ask.method, Method::GET | Method::HEAD));
+    let (sent, status_only) = (ask.body.as_ref().map_or(0, |body| body.len()), ask.method != Method::GET);
     if !lock(&self.inner.trusted).contains(&origin) {
-      return http::exchange(self.plain(&ask), sent, ask.limit, writes).await;
+      return http::exchange(self.plain(&ask), sent, ask.limit, status_only).await;
     }
     let mut token = self.access_token(None).await?.ok_or(PodError::SignedOut)?;
     let (mut renewed, mut nonced) = (false, false);
@@ -249,7 +249,7 @@ impl Session {
       let nonce = lock(&self.inner.nonces).get(&origin).cloned();
       let proof = self.inner.key.proof(ask.method.as_str(), ask.url, Some(&token), nonce.as_deref());
       let request = self.plain(&ask).header(AUTHORIZATION, secret_header(&format!("DPoP {token}"))?).header("DPoP", proof);
-      let reply = http::exchange(request, sent, ask.limit, writes).await?;
+      let reply = http::exchange(request, sent, ask.limit, status_only).await?;
       let fresh = reply.headers.get(NONCE_HEADER).and_then(|value| value.to_str().ok()).map(str::to_string);
       let new_nonce = fresh.is_some() && fresh != nonce;
       if let Some(fresh) = fresh {

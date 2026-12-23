@@ -46,6 +46,20 @@ pub type ShelfItems = Vec<(FeedItem, Option<Prompt>)>;
 #[derive(Clone)]
 pub struct PodFiles(Arc<Inner>);
 
+/// Why a pod file didn't open. Fit to show: it names no address.
+#[derive(Debug)]
+pub struct ReadError {
+  pub message: &'static str,
+  /// Whether asking again later can help.
+  pub retry: bool,
+}
+
+impl ReadError {
+  fn new(message: &'static str, retry: bool) -> Self {
+    Self { message, retry }
+  }
+}
+
 /// A pod file's copy on this computer, for players that can't sign in to a pod.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum LocalFile {
@@ -63,7 +77,8 @@ enum Fetched {
   Coming,
   /// Deleted from disk when dropped.
   Here { path: TempPath, since: Instant },
-  Failed(Instant),
+  /// When to ask again, if that can help.
+  Failed(Option<Instant>),
 }
 
 impl LocalFiles {
@@ -79,17 +94,21 @@ impl LocalFiles {
 }
 
 impl PodFiles {
-  /// The bytes at a `pod:` address. The error is fit to show and names no address.
-  pub async fn read(&self, address: &str) -> Result<Vec<u8>, String> {
-    let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or("not a pod file")?;
-    let library = self.library().await.map_err(|halt| trouble_text(&halt).to_owned())?;
-    library.open_file(&url).await.map_err(|err| trouble_text(&err.into()).to_owned())
+  /// The bytes at a `pod:` address.
+  pub async fn read(&self, address: &str) -> Result<Vec<u8>, ReadError> {
+    let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or(ReadError::new("not a pod file", false))?;
+    let library = self.library().await.map_err(|halt| ReadError::new(trouble_text(&halt), true))?;
+    library.open_file(&url).await.map_err(|err| match err {
+      PodError::TooLarge => ReadError::new("The file is too large to open here.", false),
+      PodError::NotFound => ReadError::new("The file isn't in your pod any more.", false),
+      err => ReadError { message: trouble_text(&err.clone().into()), retry: matches!(err, PodError::Offline | PodError::SignedOut) },
+    })
   }
 
   /// The same, with the extension (no dot) that belongs to the bytes. Any app can write to a pod,
   /// so a file that isn't what the library holds is refused: it could be a program.
   pub async fn read_media(&self, address: &str) -> Result<(Vec<u8>, &'static str), String> {
-    let bytes = self.read(address).await?;
+    let bytes = self.read(address).await.map_err(|err| err.message)?;
     let extension = solid_pod::identify(&bytes, None).ok_or("it isn't a picture, video or sound")?.extension;
     Ok((bytes, extension.trim_start_matches('.')))
   }
@@ -106,7 +125,7 @@ impl PodFiles {
     match state.local.0.get(address) {
       Some(Fetched::Coming) => return LocalFile::Loading,
       Some(Fetched::Here { path, .. }) => return LocalFile::Ready(path.to_path_buf()),
-      Some(Fetched::Failed(at)) if at.elapsed() < RETRY_AFTER => return LocalFile::Failed,
+      Some(Fetched::Failed(again)) if again.is_none_or(|again| again > Instant::now()) => return LocalFile::Failed,
       _ => {},
     }
     state.local.make_room();
@@ -114,20 +133,25 @@ impl PodFiles {
     drop(state);
     let (files, address) = (self.clone(), address.to_owned());
     rt.spawn(async move {
+      let mut again = None;
       let stored = match files.read(&address).await {
         // The computer opens this file by its extension, so that has to come from the bytes.
         Ok(bytes) => match solid_pod::identify(&bytes, None).filter(|found| found.kind == Kind::Video) {
           Some(found) => tokio::task::spawn_blocking(move || write_temp(&bytes, found.extension)).await.ok().and_then(Result::ok),
           None => None,
         },
-        Err(_) => None,
+        Err(err) => {
+          again = err.retry.then(|| Instant::now() + RETRY_AFTER);
+          None
+        },
       };
       if let Some(slot) = files.0.lock().local.0.get_mut(&address) {
-        let now = Instant::now();
-        *slot = stored.map_or(Fetched::Failed(now), |path| Fetched::Here { path, since: now });
+        *slot = stored.map_or(Fetched::Failed(again), |path| Fetched::Here { path, since: Instant::now() });
       }
       files.0.ctx.request_repaint();
-      files.0.ctx.request_repaint_after(RETRY_AFTER);
+      if again.is_some() {
+        files.0.ctx.request_repaint_after(RETRY_AFTER);
+      }
     });
     LocalFile::Loading
   }

@@ -36,9 +36,13 @@ fn a_full_pod_does_not_make_the_app_download_again() {
   rig.until("full", |rig| rig.trouble() == Some(Trouble::Full));
   for _ in 0..3 {
     let tries = rig.hits("PUT /creative-assets");
-    rig.pod.nudge();
+    rig.pod.try_again();
     rig.until("tried again", |rig| rig.hits("PUT /creative-assets") > tries);
   }
+  let uploads = rig.hits("PUT /creative-assets");
+  rig.pod.nudge();
+  std::thread::sleep(Duration::from_millis(300));
+  assert_eq!(rig.hits("PUT /creative-assets"), uploads, "another new item is no reason to upload this one again");
   assert_eq!(rig.hits("/cdn/a.png"), 1);
   assert_eq!(rig.view().waiting, 1);
 
@@ -101,6 +105,73 @@ fn a_broken_item_holds_up_nobody_and_is_not_called_done() {
 }
 
 #[test]
+fn an_item_on_a_dead_server_holds_up_nobody() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.add("b", "two");
+  rig.world.lock().unwrap().items[0]["media_links"]["cdn_url"] = json!("http://localhost:1/a.png");
+  rig.sign_in("alice");
+  rig.until("moved on", |rig| rig.state("b") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.state("a"), rig.trouble()), (Some(CopyState::Failed), None));
+}
+
+#[test]
+fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  {
+    let mut world = rig.world.lock().unwrap();
+    let port = world.port;
+    world.items[0]["media_links"]["maybe_thumbnail_template"] = json!(format!("http://localhost:{port}/cdn/small-{{WIDTH}}.png"));
+  }
+  rig.fail("GET", "/cdn/small", 500);
+  rig.sign_in("alice");
+  rig.until("failed", |rig| rig.copy("a").is_some_and(|copy| copy.attempts == 1));
+  assert_eq!((rig.hits("/cdn/small") > 0, rig.hits("/cdn/a.png")), (true, 0));
+  // Not there at all: the item goes without.
+  rig.recover();
+  rig.fail("GET", "/cdn/small", 404);
+  rig.pod.try_again();
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("/cdn/a.png"), 1);
+}
+
+#[test]
+fn a_pod_that_stores_nothing_stops_the_queue_and_costs_no_item_its_tries() {
+  let rig = Rig::start();
+  let tokens: Vec<String> = (0..8).map(|n| format!("i{n}")).collect();
+  for token in &tokens {
+    rig.add(token, token);
+  }
+  rig.fail("PUT", ".png", 500);
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::Failing));
+  for _ in 0..3 {
+    rig.pod.nudge();
+    std::thread::sleep(Duration::from_millis(100));
+  }
+  assert!(rig.hits("/cdn/i") <= 2, "the rest isn't downloaded for nothing");
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("copied", |rig| rig.view().saved == tokens.len());
+}
+
+#[test]
+fn another_account_on_the_same_pod_leaves_unfinished_items_alone() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.fail("GET", "/cdn/a.png", 500);
+  rig.sign_in("alice");
+  rig.until("failed", |rig| rig.state("a") == Some(CopyState::Failed));
+  let connection = rig.pod.inner.lock().connections.get("alice").cloned();
+  rig.pod.inner.lock().connections.set("carol", connection);
+  rig.world.lock().unwrap().items.clear();
+  rig.sign_in("carol");
+  rig.until("looked", |rig| rig.hits("/v1/media_files/list/user/carol") > 0 && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.state("a"), Some(CopyState::Failed));
+}
+
+#[test]
 fn a_delete_during_a_copy_that_halts_is_remembered() {
   let rig = Rig::start();
   rig.add("a", "one");
@@ -109,7 +180,7 @@ fn a_delete_during_a_copy_that_halts_is_remembered() {
   rig.until("half copied", |rig| rig.pictures() > 0 && rig.hits("PUT /creative-assets/2026/12/") == 2);
   rig.fail("PUT", "-description", 507);
   rig.delete("a");
-  rig.until("full", |rig| rig.trouble() == Some(Trouble::Full));
+  rig.until("full", |rig| rig.trouble() == Some(Trouble::Full) || rig.state("a") == Some(CopyState::Deleted));
   rig.recover();
   rig.pod.nudge();
   rig.until("gone", |rig| rig.state("a") == Some(CopyState::Deleted));

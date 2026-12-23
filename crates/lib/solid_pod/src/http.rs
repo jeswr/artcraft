@@ -64,6 +64,11 @@ pub(crate) fn failure(status: StatusCode) -> PodError {
   }
 }
 
+/// Whether a write answered like this may have gone through all the same.
+pub(crate) fn may_have_happened(status: StatusCode) -> bool {
+  failure(status) == PodError::Offline && !matches!(status.as_u16(), 425 | 429 | 503)
+}
+
 /// Sends a request and reads at most `limit` bytes of the answer.
 pub(crate) async fn send(request: reqwest::RequestBuilder, sent: usize, limit: usize) -> Result<Reply> {
   exchange(request, sent, limit, false).await
@@ -79,6 +84,9 @@ pub(crate) async fn exchange(request: reqwest::RequestBuilder, sent: usize, limi
   let mut body = Vec::new();
   if status_only {
     return Ok(Reply { status, headers, body });
+  }
+  if response.content_length().is_some_and(|length| length > limit as u64) {
+    return Err(PodError::TooLarge);
   }
   while let Some(chunk) = tokio::time::timeout(PATIENCE, response.chunk()).await.map_err(silent)?? {
     if body.len() + chunk.len() > limit {
@@ -131,8 +139,14 @@ impl Session {
 
   /// Creates something new. `Conflict` when anything is already there; nothing is ever replaced.
   pub(crate) async fn create(&self, url: &Url, content_type: &'static str, body: impl Into<Bytes>) -> Result<()> {
+    let status = self.put_new(url, content_type, body.into()).await?;
+    if status.is_success() { Ok(()) } else { Err(failure(status)) }
+  }
+
+  /// The same, for callers that need to know what the server said.
+  pub(crate) async fn put_new(&self, url: &Url, content_type: &'static str, body: Bytes) -> Result<StatusCode> {
     let headers = vec![(CONTENT_TYPE, HeaderValue::from_static(content_type)), (IF_NONE_MATCH, HeaderValue::from_static("*"))];
-    self.ask(Ask { method: Method::PUT, url, headers, body: Some(body.into()), limit: MAX_DOCUMENT }).await?.ok().map(|_| ())
+    Ok(self.ask(Ask { method: Method::PUT, url, headers, body: Some(body), limit: MAX_DOCUMENT }).await?.status)
   }
 
   /// Deletes; already gone is success.
