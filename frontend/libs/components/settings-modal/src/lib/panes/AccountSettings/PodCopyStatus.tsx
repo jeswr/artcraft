@@ -54,7 +54,7 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
         )}
         {copy.progress && (
           <progress
-            className="h-1.5 w-full accent-white"
+            className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-white/15 accent-white [&::-moz-progress-bar]:bg-white [&::-webkit-progress-bar]:bg-white/15 [&::-webkit-progress-value]:bg-white"
             aria-label="Saving to your pod"
             {...(copy.progress.total === null ? {} : { value: copy.progress.done, max: Math.max(1, copy.progress.total) })}
           />

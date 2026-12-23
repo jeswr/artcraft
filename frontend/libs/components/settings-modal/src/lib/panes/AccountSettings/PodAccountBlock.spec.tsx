@@ -362,7 +362,7 @@ it.each<[string, Partial<MirrorSummary["counts"]>, Partial<MirrorSummary["import
 
 it("says what was left out, quietly", () => {
   renderWithMirror(SUMMARY);
-  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items not copied, for example for its type or size/);
+  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items not copied, for example because of type or size/);
 });
 
 it("announces what needs attention, not a count that ticks", () => {
@@ -493,6 +493,8 @@ it("names the whole library when the number is not known, and Not now starts not
 it("shows a determinate bar with an accessible name while copying, and pauses or stops from separate buttons", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, counts: { ...NONE, saved: 20, pending: 8 }, import: RUNNING });
+  // Opening Settings during a copy does not move focus.
+  expect(document.activeElement).toBe(document.body);
   const bar = screen.getByRole("progressbar", { name: "Saving to your pod" });
   expect(bar.getAttribute("max")).toBe("120");
   // Looked at 30, of which 8 still wait: 22 are settled.

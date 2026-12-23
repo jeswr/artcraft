@@ -40,12 +40,13 @@ export const PodImportBlock = ({ controls, status }: { controls: PodImportContro
   // A copy that finished before Settings was opened is not news.
   const [watched, setWatched] = useState(active);
   const line = useRef<HTMLDivElement>(null);
+  const wasActive = useRef(active);
 
   useEffect(() => {
-    if (!active) return;
-    setWatched(true);
-    // The question that had focus is gone: keep the person's place.
-    if (document.activeElement === document.body) line.current?.focus();
+    if (active) setWatched(true);
+    // It started here and the question that had focus is gone: keep the person's place.
+    if (active && !wasActive.current && document.activeElement === document.body) line.current?.focus();
+    wasActive.current = active;
   }, [active]);
 
   const press = (action: () => Promise<unknown>) => async () => {
