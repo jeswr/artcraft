@@ -20,7 +20,7 @@ import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
 import { ActiveBoardPodState } from "./ActiveBoardPodState";
 import { useBoardPodMedia } from "../../pod/BoardPodMedia";
-import { BoardsOnPodHost, useBoardsOnPodOffered } from "../../pod/BoardsOnPodHost";
+import { BoardsOnPodHost, useBoardsOnPodOffered, useTakePodVersionOfBoard } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
 // with the signed-in ArtCraft account, and a delete first records that the
@@ -45,6 +45,13 @@ export const PageMoodboard = () => {
     [offered, openPodBoards],
   );
   const podMedia = useBoardPodMedia();
+  const takePodVersion = useTakePodVersionOfBoard();
+  // The pod state of the active board, its pictures and videos included, in Grid
+  // and Canvas view (D4), and any question about a changed or deleted board's pod copy.
+  const renderBoardPodState = useCallback(
+    (board: Board | null) => <ActiveBoardPodState board={board} takePodVersion={takePodVersion} />,
+    [takePodVersion],
+  );
   return (
     <>
       <MoodboardWorkspace
@@ -58,10 +65,6 @@ export const PageMoodboard = () => {
     </>
   );
 };
-
-// The pod state of the active board, its pictures and videos included, in Grid
-// and Canvas view (D4), and any question about a deleted board's pod copy.
-const renderBoardPodState = (board: Board | null) => <ActiveBoardPodState board={board} />;
 
 // Bridges gallery-modal's onImageDrop into the moodboard's board-drop event, so
 // dragging a library image onto the grid/canvas adds it. Mounted only while the

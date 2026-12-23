@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { describe, expect, it } from 'vitest';
-import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, partitionBoardMedia, sameAsPodCopy } from './board-content.js';
+import { boardGridEntries, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, canvasEntries, containsHostedMediaUrl, isLastSaved, partitionBoardMedia, sameAsPodCopy } from './board-content.js';
 import type { ItemState } from './types.js';
 
 const ROOT = 'https://pod.example/alice/';
@@ -78,6 +78,27 @@ describe('the pod-side board document', () => {
     expect(a.hash).toBe(b.hash);
     expect(renamed.hash).not.toBe(a.hash);
     expect(saved.hash).not.toBe(a.hash);
+  });
+
+  it('does not count where the person looks at the canvas as content; earlier builds did (finding 2)', async () => {
+    const seen = canvas('');
+    const moved: CanvasSnapshot = { ...seen, viewport: { zoom: 3, pan: { x: 40, y: -9 } } };
+    const a = await buildPodBoardContent(board(), seen, stateOf, ROOT, 'copy-1');
+    const b = await buildPodBoardContent(board(), moved, stateOf, ROOT, 'copy-1');
+    const edited = await buildPodBoardContent(board(), { ...seen, gridSpacing: 99 }, stateOf, ROOT, 'copy-1');
+    if (!a.ok || !b.ok || !edited.ok) throw new Error('refused');
+    expect(b.hash).toBe(a.hash);
+    expect(edited.hash).not.toBe(a.hash);
+    // The view is still written, so a copy opens where it was last saved.
+    expect(JSON.parse(b.json).canvas.viewport).toEqual(moved.viewport);
+    // A record of an earlier build is recognised for the view it was written with, and only that one.
+    expect(isLastSaved(a, a.legacyHash)).toBe(true);
+    expect(isLastSaved(b, a.legacyHash)).toBe(false);
+    expect(isLastSaved(a, undefined)).toBe(false);
+    // "Exactly the pod copy" (restore) does not count it either.
+    const doc = { content: JSON.parse(a.json), description: { name: a.name, hasPart: a.hasPart } } as never;
+    expect(sameAsPodCopy(b, doc)).toBe(true);
+    expect(sameAsPodCopy(edited, doc)).toBe(false);
   });
 });
 

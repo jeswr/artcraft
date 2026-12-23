@@ -13,6 +13,8 @@ export interface MoodboardSeam {
   assign(boardId: string, ownerId: string): void;
   /** Adds a board brought back from the pod, with its canvas; false when it was not added. */
   restore?(parts: LocalBoardParts): boolean;
+  /** Puts the pod's version over the board with the same id, all or nothing; false when it was not replaced. */
+  replace?(parts: LocalBoardParts): boolean;
   /** Shows a board of the library. */
   open?(boardId: string): void;
 }

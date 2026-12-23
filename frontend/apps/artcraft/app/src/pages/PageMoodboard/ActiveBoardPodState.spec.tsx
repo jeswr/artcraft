@@ -94,4 +94,20 @@ describe("ActiveBoardPodState (D4)", () => {
     expect(shown()).toBe(`${plan.mediaSaved} of ${plan.mediaTotal}`);
     expect([plan.mediaSaved, plan.mediaTotal]).toEqual([2, 3]);
   });
+
+  it("offers the pod's version of this board on a conflict", () => {
+    const id = activeBoard();
+    const conflict = { kind: "failed", reason: "conflict" };
+    const summary = { version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [] };
+    const boards = { stateOf: () => conflict, summary: () => summary, subscribe: () => () => undefined };
+    const take = vi.fn(() => new Promise<never>(() => undefined));
+    render(
+      <PodMirrorViewProvider view={{ ...fakeView({}).view, boards } as unknown as PodMirrorView}>
+        <ActiveBoardPodState board={useBoardLibraryStore.getState().boards[id]!} takePodVersion={take} />
+      </PodMirrorViewProvider>,
+    );
+    fireEvent.click(screen.getByTestId("board-pod-state"));
+    fireEvent.click(screen.getByRole("button", { name: "Use the pod version" }));
+    expect(take).toHaveBeenCalledWith({ boardId: id }, undefined, expect.any(AbortSignal));
+  });
 });

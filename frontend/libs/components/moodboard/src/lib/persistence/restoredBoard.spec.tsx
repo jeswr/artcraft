@@ -7,7 +7,8 @@ import { type Board, type BoardImageItem, type BoardLinkItem, type BoardPodRef, 
 import { BoardCard } from "../grid/BoardCard";
 import { ItemInspector } from "../grid/ItemInspector";
 import { PresentationView } from "../grid/PresentationView";
-import { importBoard } from "./canvasBridge";
+import { useMoodboardStore } from "../canvas/MoodboardStore";
+import { getCanvasSnapshotForBoard, importBoard, persistCanvasReplicaNow, replaceBoard, switchActiveBoard } from "./canvasBridge";
 import { carryPodRefs, EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC, type MoodboardCanvasDocument, serializeMoodboardDocument } from "./documents";
 
 const ASSET = "https://pod.example/alice/creative-assets/2026/12/a#it";
@@ -37,6 +38,92 @@ beforeEach(() => {
   useBoardLibraryStore.setState({ boards: {}, boardOrder: [], activeBoardId: null, selectedItemIds: new Set() });
 });
 afterEach(cleanup);
+
+describe("the pod's version put over a board that is here", () => {
+  const library = () => useBoardLibraryStore.getState();
+  /** Two boards; the first has a note, an upload, a hosted token and a canvas note, and is on screen. */
+  function boardsHere() {
+    const id = library().createBoard("Here");
+    const other = library().createBoard("Other");
+    library().addTextItem(id, "mine");
+    library().addImageItem(id, { src: "blob:mine", mediaId: null, naturalW: 1, naturalH: 1 });
+    useBoardLibraryStore.setState((s) => ({ boards: { ...s.boards, [id]: { ...s.boards[id], remoteToken: "hosted-1" } } }));
+    switchActiveBoard(id);
+    useMoodboardStore.getState().addText({ x: 0, y: 0 });
+    return { id, other };
+  }
+  const now = (id: string) => ({ board: library().boards[id], order: library().boardOrder, canvas: getCanvasSnapshotForBoard(id), other: library().boards });
+
+  it("swaps grid and canvas in place, on screen and in storage, and lets go of what belonged to the old content", () => {
+    const { id } = boardsHere();
+    const before = now(id);
+    const revoke = vi.fn();
+    const hadRevoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = revoke;
+    const heldNode = useMoodboardStore.getState().rootOrder[0];
+    useMoodboardStore.getState().setSelection([heldNode]);
+    useBoardLibraryStore.setState({ selectedItemIds: new Set([before.board.itemOrder[0]]) });
+    expect(replaceBoard({ board: { ...restored(id), podCopyId: "copy-1" }, canvas })).toBe(true);
+    const after = library().boards[id];
+    expect(after).toMatchObject({ name: "From the pod", itemOrder: ["p", "s", "l"], podCopyId: "copy-1", origin: "pod", remoteToken: "hosted-1", createdAt: before.board.createdAt });
+    expect(library().boardOrder).toEqual(before.order);
+    expect(library().selectedItemIds.size).toBe(0);
+    expect(revoke).toHaveBeenCalledWith("blob:mine");
+    URL.revokeObjectURL = hadRevoke;
+    // On screen: the pod's canvas, with no way back to the old one.
+    const live = useMoodboardStore.getState();
+    expect(live.rootOrder).toEqual(["n"]);
+    expect(live.selectedIds.size).toBe(0);
+    live.undo();
+    expect(useMoodboardStore.getState().rootOrder).toEqual(["n"]);
+    // And in this computer's storage.
+    expect(JSON.parse(localStorage.getItem("artcraft_moodboard_library")!).state.boards[id].name).toBe("From the pod");
+    persistCanvasReplicaNow();
+    expect(getCanvasSnapshotForBoard(id)?.rootOrder).toEqual(["n"]);
+  });
+
+  it("does not touch the canvas on screen when another board is open", () => {
+    const { id, other } = boardsHere();
+    switchActiveBoard(other);
+    useMoodboardStore.getState().addText({ x: 0, y: 0 });
+    const shown = useMoodboardStore.getState().nodes;
+    expect(replaceBoard({ board: restored(id), canvas })).toBe(true);
+    expect(useMoodboardStore.getState().nodes).toBe(shown);
+    switchActiveBoard(id);
+    expect(useMoodboardStore.getState().rootOrder).toEqual(["n"]);
+  });
+
+  it.each([["canvas", true], ["library", true], ["canvas", false], ["library", false]])("leaves the board as it was when this computer cannot store the %s (on screen: %s)", (part, onScreen) => {
+    const { id, other } = boardsHere();
+    if (!onScreen) switchActiveBoard(other);
+    persistCanvasReplicaNow();
+    const before = now(id);
+    const nodes = useMoodboardStore.getState().nodes;
+    const storedCanvas = localStorage.getItem("artcraft_moodboard_canvas_v1");
+    const real = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if ((key === "artcraft_moodboard_library") === (part === "library")) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, key, value);
+    });
+    try {
+      expect(replaceBoard({ board: restored(id), canvas })).toBe(false);
+    } finally {
+      setItem.mockRestore();
+    }
+    expect(library().boards[id]).toEqual(before.board);
+    expect(useMoodboardStore.getState().nodes).toBe(nodes);
+    // The pod canvas is not left in storage either, for the next start to pick up.
+    expect(localStorage.getItem("artcraft_moodboard_canvas_v1")).toBe(storedCanvas);
+    if (onScreen) switchActiveBoard(other);
+    expect(before.canvas?.nodes).not.toEqual({});
+    expect(getCanvasSnapshotForBoard(id)?.nodes).toEqual(before.canvas?.nodes);
+  });
+
+  it("refuses a board that is not in the library", () => {
+    expect(replaceBoard({ board: restored("gone"), canvas })).toBe(false);
+    expect(library().boards.gone).toBeUndefined();
+  });
+});
 
 describe("a board brought back from the pod", () => {
   it("survives a save and reload of both stores with its pod references", async () => {

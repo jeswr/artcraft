@@ -213,6 +213,11 @@ const BLOCKED_AFTER_FAILURES = 6;
 const LONG_WAIT_AFTER = 12;
 const LONG_WAIT_MS = 24 * 60 * 60_000;
 
+/** This many different items in a row that the pod could not take mean the pod is down, not the items. */
+const POD_DOWN_ITEMS = 3;
+/** Failures of the pod rather than of the item: no longer a reason to wait once the pod works. */
+const POD_FAILURES: ReadonlySet<string> = new Set(['store', 'offline']);
+
 /** The same deterministic store failure this many times in a row ends an item until it is retried. */
 const DETERMINISTIC_REPEATS = 3;
 const DETERMINISTIC_REASONS: ReadonlySet<string> = new Set([
@@ -370,6 +375,11 @@ export class PodMirror {
   private libraryUrl: string | null = null;
   private target: string | null = null;
   private storeAttempts = 0;
+  /** Items the pod failed on since it last answered (`notePodDown`), and the pause that follows when they are several. */
+  private readonly podFailed = new Set<string>();
+  private podDown = false;
+  private podDownWaits = 0;
+  private podDownTimer: ReturnType<typeof setTimeout> | null = null;
   private resumed = false;
   /** Pod copies a put has returned for and that are not recorded yet: a pending delete of one is not carried out. */
   private readonly unrecorded = new Map<string, number>();
@@ -513,6 +523,7 @@ export class PodMirror {
     for (const { controller } of this.inflight.values()) controller.abort();
     for (const timer of [this.pumpTimer, this.prepareTimer, this.changedTimer, this.intervalTimer, this.verifyTimer]) if (timer) clearTimeout(timer);
     this.pumpTimer = this.prepareTimer = this.changedTimer = this.intervalTimer = this.verifyTimer = null;
+    this.endPodDown();
     this.wakeImport();
     await Promise.allSettled([...this.inflight.values()].map((entry) => entry.done));
     await Promise.allSettled([this.preparing, this.reconciling, this.verifying, this.importWalker]);
@@ -1148,6 +1159,11 @@ export class PodMirror {
   private async beginRemoval(record: JournalRecord): Promise<void> {
     // An import twin points at the person's own pod item, which was never this mirror's to delete.
     if (record.twin) return this.dropTwin(record);
+    // Neither was a file the mirror's put found already on the pod: it may be the person's own original,
+    // imported on another computer (whose journal alone says so) or saved by another app. Only a copy
+    // the mirror wrote itself is deleted; a leftover copy is better than a deleted original.
+    const address = record.descriptionUrl ?? record.lastDescriptionUrl;
+    if (address && record.createdCopyAt !== canonicalUrl(address)) return this.dropRecord(record.token);
     // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
     const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
     if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
@@ -1376,7 +1392,7 @@ export class PodMirror {
         lastDescriptionUrl: url,
         descriptionUrl: undefined,
         sha256: undefined,
-        createdCopyAt: undefined,
+        // `createdCopyAt` stays: it names the old address, the one a delete before the new copy goes to.
         createdCopy: undefined,
         thumbnail: undefined,
         thumbnailTemplate: undefined,
@@ -1515,6 +1531,7 @@ export class PodMirror {
     const outcome: NameEditOutcome = {};
     const done = await store.update(url, nameMutation(editDescription, name === '' ? null : name, outcome), { signal });
     if (!done.ok) return this.storeFailure(token, 'edit', done.error, signal);
+    this.notePodUp();
     // All of these are final until the person retries: asking the same editor again answers the same.
     if (outcome.problem === 'refused') return this.failEdit(token, 'edit-refused', signal, 'terminal');
     if (outcome.problem === 'error') return this.failEdit(token, 'unexpected', signal, 'terminal');
@@ -1570,7 +1587,7 @@ export class PodMirror {
 
   private schedule(record: JournalRecord, restart = false): void {
     this.work.delete(record.token);
-    const due = restart && record.attempts < 3 ? 0 : record.nextAttemptAt ?? 0;
+    const due = restart && (record.attempts < 3 || this.waitsForPod(record, this.o.now())) ? 0 : record.nextAttemptAt ?? 0;
     const priority = record.source === 'import' ? 1 : 0;
     if (record.state === 'pending') this.work.set(record.token, { kind: 'copy', due, seq: this.seq++, priority });
     else if (record.state === 'removing') this.work.set(record.token, { kind: 'remove', due, seq: this.seq++, priority: 0 });
@@ -1584,6 +1601,10 @@ export class PodMirror {
   }
 
   private pauseReason(): PauseReason | null {
+    return this.stopReason() ?? (this.podDown ? 'store-unavailable' : null);
+  }
+
+  private stopReason(): PauseReason | null {
     if (!this.running) return 'stopped';
     if (this.journalClosed) return 'journal-closed';
     if (!this.o.session.isConnected()) return 'session';
@@ -1602,7 +1623,9 @@ export class PodMirror {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = null;
     }
-    if (this.pauseReason() !== null) return;
+    // While the pod is down one item at a time goes out, once per wait, to see whether it is back.
+    if (this.stopReason() !== null || this.podDownTimer) return;
+    const concurrency = this.podDown ? 1 : this.o.concurrency;
     const now = this.o.now();
     const importHeld = this.importRun.state === 'paused';
     // A paused import's items wait, copies and thumbnails alike.
@@ -1613,7 +1636,7 @@ export class PodMirror {
         earliest = Math.min(earliest, work.due);
         continue;
       }
-      if (this.inflight.size >= this.o.concurrency) break;
+      if (this.inflight.size >= concurrency) break;
       this.work.delete(token);
       this.launch(token, work.kind);
     }
@@ -1750,6 +1773,7 @@ export class PodMirror {
           signal,
         });
         if (!put.ok) return this.storeFailure(token, 'copy', put.error, signal);
+        this.notePodUp();
         this.refusedItems.clear();
         // Under the copy's lock, so a delete deciding about the same pod copy sees this record or
         // runs wholly before it; one that took the copy while this put was writing it means
@@ -1969,6 +1993,8 @@ export class PodMirror {
       if (attached.ok) thumbnail = 'attached';
       else if (attached.refused) thumbnail = 'none';
     }
+    // A copy found already there is still the mirror's when another item's record says it wrote it.
+    const own = !value.existed || (await this.o.journal.isMirrorsOwn(value.descriptionUrl, { ...this.o.account, token }).catch(() => false));
     // A delete of this copy that was interrupted earlier was withdrawn by the store's put; if it
     // could not be (a journal that was down), the veto of the next `resumePending` stops it.
     await this.patch(
@@ -1982,7 +2008,7 @@ export class PodMirror {
       sha256: value.sha256,
       // Where this put wrote the copy, if it did; one it found already there may be the person's own
       // (review R1). The address, not a flag, so a later move of the row by any build cannot carry it (F2).
-      createdCopyAt: value.existed ? undefined : canonicalUrl(value.descriptionUrl),
+      createdCopyAt: own ? canonicalUrl(value.descriptionUrl) : undefined,
       createdCopy: undefined,
       thumbnail,
       thumbnailTemplate: thumbnail === 'waiting' ? template ?? undefined : undefined,
@@ -2160,7 +2186,10 @@ export class PodMirror {
       }
       // Only the pod's own "not there" (reason `storage`) says the copy is gone. `out-of-scope` and
       // `no-library` are also `not-found`, and say nothing about the copy: it is kept, and tried again.
-      if (removed.ok || (removed.error.kind === 'not-found' && removed.error.reason === 'storage')) return this.dropRecord(token);
+      if (removed.ok || (removed.error.kind === 'not-found' && removed.error.reason === 'storage')) {
+        this.notePodUp();
+        return this.dropRecord(token);
+      }
       return this.storeFailure(token, 'remove', removed.error, signal);
     });
     for (const other of repair) await this.requeueMissing(other, signal);
@@ -2293,11 +2322,61 @@ export class PodMirror {
     if (this.blocked === 'storage-refused') this.store = null;
     this.blocked = null;
     this.exposureOk = false;
+    this.endPodDown();
     this.changed();
     void this.prepare();
   }
 
+  /**
+   * The pod could not be reached or answered with a server error. Every try costs a download from
+   * ArtCraft, so once several items in a row have met it the whole queue waits, and then one item
+   * at a time tries again, further and further apart.
+   */
+  private notePodDown(token: string): void {
+    this.podFailed.add(token);
+    if (!this.podDown && this.podFailed.size < POD_DOWN_ITEMS) return;
+    this.podDown = true;
+    if (this.podDownTimer) return;
+    this.podDownWaits++;
+    this.podDownTimer = setTimeout(() => {
+      this.podDownTimer = null;
+      this.pump();
+    }, backoffDelay(this.podDownWaits, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random));
+    this.changed();
+  }
+
+  /** The pod answered: the queue goes on, and items that waited for the pod alone do not wait any longer. */
+  private notePodUp(): void {
+    const wasDown = this.podDown;
+    this.endPodDown();
+    const now = this.o.now();
+    for (const record of this.records.values()) {
+      if (this.inflight.has(record.token) || !this.waitsForPod(record, now)) continue;
+      const work = this.work.get(record.token);
+      if (work && work.due > now) work.due = 0;
+    }
+    if (wasDown) {
+      this.changed();
+      this.pump();
+    }
+  }
+
+  private endPodDown(): void {
+    this.podFailed.clear();
+    this.podDown = false;
+    this.podDownWaits = 0;
+    if (this.podDownTimer) clearTimeout(this.podDownTimer);
+    this.podDownTimer = null;
+  }
+
+  /** Backing off for the pod's failure, and not tried for the usual longest wait (one that always fails keeps that pace). */
+  private waitsForPod(record: JournalRecord, now: number): boolean {
+    return (record.state === 'pending' || record.state === 'removing') && POD_FAILURES.has(record.lastError ?? '') && now - record.updatedAt >= this.o.maxDelayMs;
+  }
+
   private async storeFailure(token: string, kind: WorkKind, error: MediaStoreError, signal: AbortSignal): Promise<void> {
+    const down = error.reason === 'storage' && (error.kind === 'offline' || error.kind === 'failed');
+    if (down && !signal.aborted && this.canTalk()) this.notePodDown(token);
     if (error.kind === 'exposed') {
       this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
       this.target = this.store?.exposureTarget() ?? this.target;
@@ -2532,6 +2611,7 @@ export class PodMirror {
   private onSessionChange(): void {
     if (!this.running) return;
     this.generation++;
+    this.endPodDown();
     if (this.o.session.isConnected()) {
       this.store = null;
       this.exposureOk = false;
@@ -2556,6 +2636,7 @@ export class PodMirror {
 
   private onNetworkChange(): void {
     if (!this.running) return;
+    this.endPodDown();
     if (this.o.network?.isOnline()) {
       void this.prepare().then(() => this.reconcile().catch(() => undefined));
     } else {

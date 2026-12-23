@@ -4,7 +4,7 @@ import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodAssetKind, type PodFolder, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
 import { ChevronRightIcon, FolderIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { PodItemMenu } from "./PodItemMenu";
 import { PodJobLine } from "./PodJobLine";
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
@@ -44,6 +44,8 @@ const showing = new WeakMap<PodLibrary, number>();
 
 /** How close to the end of the list (in pixels) the next page is asked for. */
 const LOAD_MORE_DISTANCE = 100;
+/** Items a search goes through without a new match before it asks whether to go on. */
+const SEARCH_STRETCH = 500;
 /** Sizes assumed before the view has been measured (and where nothing can be measured). */
 const FALLBACK_WIDTH = 1000;
 const FALLBACK_HEIGHT = 600;
@@ -140,10 +142,20 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const layout = useMemo(() => layoutGrid(groups, gridColumns, view.width), [groups, gridColumns, view.width]);
   const rows = useMemo(() => visibleRows(layout, view.scrollTop, view.height), [layout, view.scrollTop, view.height]);
 
+  // Every page read is one request per item, so a search that finds nothing for a long stretch waits
+  // for the person instead of reading the whole library.
+  const checked = ready?.items.length ?? 0;
+  const search = useRef({ key: "", found: 0, from: 0 });
+  const searchKey = JSON.stringify([kind, text.trim(), path.map((one) => one.name)]);
+  if (search.current.key !== searchKey || search.current.found !== items.length || checked < search.current.from) search.current = { key: searchKey, found: items.length, from: checked };
+  const [, keepSearching] = useReducer((count: number) => count + 1, 0);
+  const searchHeld = Boolean(ready?.hasMore) && !ready?.loadingMore && !ready?.loadMoreFailed && (filtering || kinds !== null) && checked - search.current.from >= SEARCH_STRETCH;
+
   // A list that does not fill the view has no scrolling to ask for the next page.
   useEffect(() => {
+    if (searchHeld) return;
     if (ready?.hasMore && !ready.loadingMore && !ready.loadMoreFailed && (items.length === 0 || layout.total - view.height < LOAD_MORE_DISTANCE)) loadMore();
-  }, [ready, items.length, layout.total, view.height, loadMore]);
+  }, [ready, items.length, layout.total, view.height, loadMore, searchHeld]);
 
   // What an action says (progress, the result), spoken through the one live region below.
   const [importNotice, setImportNotice] = useState("");
@@ -365,7 +377,13 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
         {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
-        {ready && items.length === 0 && ready.hasMore && !ready.loadMoreFailed && (
+        {ready && searchHeld && items.length === 0 && (
+          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-base-fg/70 outline-none" tabIndex={-1} data-pod-focus-target>
+            <span>Nothing found in the {checked} items checked so far.</span>
+            <KeepSearching onClick={(event) => { focusPending.current = event.currentTarget; search.current.from = checked; keepSearching(); }} />
+          </div>
+        )}
+        {ready && items.length === 0 && ready.hasMore && !ready.loadMoreFailed && !searchHeld && (
           <div className="flex justify-center py-12 outline-none" tabIndex={-1} data-pod-focus-target data-pod-focus-provisional>
             <LoadingSpinner className="h-8 w-8" />
             <span className="sr-only">Loading more items</span>
@@ -415,6 +433,12 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             {ready.loadingMore && (
               <div className="flex justify-center py-4">
                 <LoadingSpinner className="h-8 w-8" />
+              </div>
+            )}
+            {searchHeld && items.length > 0 && (
+              <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70">
+                <span>{checked} items checked so far.</span>
+                <KeepSearching onClick={() => { search.current.from = checked; keepSearching(); }} />
               </div>
             )}
             {ready.loadMoreFailed && (
@@ -515,6 +539,14 @@ function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describ
 }
 
 /** What the live region says about a loaded list: folders and items, or that it is empty. */
+function KeepSearching({ onClick }: { onClick: (event: MouseEvent<HTMLButtonElement>) => void }) {
+  return (
+    <button type="button" className="text-blue-400 underline hover:text-blue-300" onClick={onClick}>
+      Keep searching
+    </button>
+  );
+}
+
 function describeListed(folders: number, items: number, hasMore: boolean, emptyTitle: string, inFolder: boolean): string {
   if (folders === 0 && items === 0) return hasMore ? "0 items loaded" : emptyTitle;
   const parts: string[] = [];

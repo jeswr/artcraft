@@ -5,6 +5,7 @@ import type { BoardCopyState, ItemState, MirrorSummary, PauseReason } from '@sto
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardPodState, describeBoardCopy, describeBoardMedia } from './BoardPodState.js';
 import { partitionBoardMedia, planBoardPodCopy } from '@storyteller/pod-mirror';
+import { type TakePodVersion, USE_POD_VERSION_TEXT, usePodVersionConsequence } from './UsePodVersion.js';
 import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
@@ -227,7 +228,7 @@ describe('BoardPodState with the board copier', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save to my pod' }));
     expect(boards.assigned).toEqual(['b1']);
     act(() => boards.set({ kind: 'failed', reason: 'conflict' }));
-    expect(detail().textContent).toMatch(/did not save over it\. Replace it with this board, or leave it as it is/);
+    expect(detail().textContent).toMatch(/did not save over it\. Replace it with this board, or use the version on your pod/);
     fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy' }));
     expect(boards.retried).toEqual(['b1']);
     act(() => boards.set({ kind: 'not-owned', owner: 'other' }));
@@ -487,6 +488,105 @@ describe('BoardPodState with the board copier', () => {
     act(() => boards.set({ kind: 'waiting', attempts: 0 }));
     expect(screen.queryByTestId('board-pod-action')).toBeNull();
     expect(detail().textContent).toMatch(/is private\./);
+  });
+});
+
+type Taken = Awaited<ReturnType<TakePodVersion<{ boardId: string }>>>;
+const REPLACED: Taken = { ok: true, outcome: 'replaced', boardId: 'b1', name: 'Colours', report: { texts: 0, links: 0, colours: 0, media: 0, fromLibrary: 0, placeholders: 0, neverSaved: 0 } };
+const question = (name = 'Colours') => ({ ok: true, outcome: 'confirm', name, edits: Object.freeze({}) }) as unknown as Extract<Taken, { outcome: 'confirm' }>;
+
+describe('"Use the pod version" on a conflict (finding 2)', () => {
+  function show(take?: TakePodVersion<{ boardId: string }>) {
+    const fake = fakeView({});
+    const boards = fakeBoards({ kind: 'failed', reason: 'conflict' });
+    fake.view.boards = boards.view;
+    render(<PodMirrorViewProvider view={fake.view}><BoardPodState items={ITEMS} boardId="b1" takePodVersion={take} /></PodMirrorViewProvider>);
+    openDetail();
+    return boards;
+  }
+  const useIt = () => within(detail()).queryByRole('button', { name: USE_POD_VERSION_TEXT.action, hidden: true });
+  const press = (button: HTMLElement) => act(async () => { fireEvent.click(button); });
+  const asked = () => screen.getByRole('dialog', { name: USE_POD_VERSION_TEXT.title });
+
+  it('stands next to Replace on a conflict only, and only where the app can do it', () => {
+    show();
+    expect(useIt()).toBeNull();
+    cleanup();
+    const boards = show(vi.fn());
+    expect(screen.getByRole('button', { name: 'Replace pod copy' })).toBeTruthy();
+    expect(useIt()).toBeTruthy();
+    act(() => boards.set({ kind: 'failed', reason: 'forbidden' }));
+    expect(useIt()).toBeNull();
+  });
+
+  it('names what is lost before anything is replaced, then says it is done and gives focus back to the line', async () => {
+    const first = question('Colours');
+    const take = vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValueOnce(first);
+    const boards = show(take);
+    take.mockImplementationOnce(async () => {
+      boards.set({ kind: 'saved' });
+      return REPLACED;
+    });
+    await press(useIt()!);
+    expect(take.mock.calls[0]!.slice(0, 2)).toEqual([{ boardId: 'b1' }, undefined]);
+    expect(asked().textContent).toContain(usePodVersionConsequence('Colours'));
+    expect(asked().textContent).toMatch(/on this computer.*will be lost/);
+    // Working with the question does not close what it is about.
+    fireEvent.pointerDown(asked());
+    expect(detail()).toBeTruthy();
+    await press(within(asked()).getByRole('button', { name: USE_POD_VERSION_TEXT.action }));
+    expect(take.mock.calls[1]!.slice(0, 2)).toEqual([{ boardId: 'b1' }, first.edits]);
+    expect(boards.retried).toEqual([]);
+    expect(within(detail()).getByRole('status', { hidden: true }).textContent).toBe(USE_POD_VERSION_TEXT.done);
+    await vi.waitFor(() => expect(document.activeElement).toBe(icon()));
+  });
+
+  it('asks again, and says why, when the board was edited while the question was open', async () => {
+    const [first, second] = [question(), question()];
+    const take = vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(REPLACED);
+    show(take);
+    await press(useIt()!);
+    await press(within(asked()).getByRole('button', { name: USE_POD_VERSION_TEXT.action }));
+    expect(within(asked()).getByRole('alert').textContent).toBe(USE_POD_VERSION_TEXT.again);
+    await press(within(asked()).getByRole('button', { name: USE_POD_VERSION_TEXT.action }));
+    expect(take.mock.calls[2]![1]).toBe(second.edits);
+  });
+
+  it('replaces at once when no edit here would be lost', async () => {
+    const take = vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValue(REPLACED);
+    show(take);
+    await press(useIt()!);
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: USE_POD_VERSION_TEXT.title })).toBeNull();
+  });
+
+  it('Cancel changes nothing and leaves both choices', async () => {
+    const take = vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValue(question());
+    show(take);
+    await press(useIt()!);
+    await press(within(asked()).getByRole('button', { name: USE_POD_VERSION_TEXT.cancel }));
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(take.mock.calls[0]![2].aborted).toBe(true);
+    expect(useIt()).toBeTruthy();
+  });
+
+  it('says why it could not be done, where it was pressed, and keeps both choices', async () => {
+    const take = vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValueOnce({ ok: false, reason: 'gone' }).mockResolvedValueOnce(question()).mockResolvedValueOnce({ ok: false, reason: 'local' });
+    show(take);
+    await press(useIt()!);
+    expect(within(detail()).getByRole('alert').textContent).toBe('This board is no longer on your pod. Your version is still here.');
+    await press(useIt()!);
+    expect(within(detail()).queryByRole('alert', { hidden: true })).toBeNull();
+    await press(within(asked()).getByRole('button', { name: USE_POD_VERSION_TEXT.action }));
+    expect(within(asked()).getByRole('alert').textContent).not.toBe('');
+    expect(useIt()).toBeTruthy();
+  });
+
+  it('shows the name of the board as text', async () => {
+    show(vi.fn<TakePodVersion<{ boardId: string }>>().mockResolvedValue(question('<img src=x onerror=alert(1)>')));
+    await press(useIt()!);
+    expect(asked().textContent).toContain('<img src=x');
+    expect(asked().querySelector('img')).toBeNull();
   });
 });
 

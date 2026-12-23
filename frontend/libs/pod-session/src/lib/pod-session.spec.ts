@@ -308,6 +308,88 @@ describe('start in a pod window', () => {
     expect(t.auth.calls).toEqual(['restore', 'dispose']);
   });
 
+  describe('while the provider is failing', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    /** As pod-auth does: any failed read ends in "no session" with the stored sign-in kept. */
+    function failing(answer: () => Promise<Response>, options: { expires?: boolean } = {}) {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', vi.fn(answer));
+      const built: ReturnType<typeof fakeAuth>[] = [];
+      const t = setup({ podWindow: true, issuer: ISSUER, listed: [ISSUER] });
+      t.createAuth.mockImplementation((given) => {
+        const auth = fakeAuth();
+        auth.restore = async () => {
+          const response = await given!.fetch!(`${ISSUER}/token`).catch(() => null);
+          if (response?.ok) return { webId: WEBID };
+          if (options.expires) auth.expire();
+          return null;
+        };
+        built.push(auth);
+        return auth;
+      });
+      return { ...t, built };
+    }
+
+    it.each([
+      ['a server error', async () => new Response('', { status: 503 })],
+      ['no answer', async () => Promise.reject(new TypeError('failed'))],
+    ])('after %s it offers Try again and reconnects by itself once the provider is back', async (_name, broken) => {
+      // Used to say "not connected" with only a full sign-in on offer, and never tried again.
+      let answer: () => Promise<Response> = broken;
+      const t = failing(() => answer());
+      await t.session.start();
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(t.built).toHaveLength(2);
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'restore-failed' });
+      answer = async () => new Response('ok');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'connected', webId: WEBID });
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.built).toHaveLength(3);
+      expect(t.wipeStores).not.toHaveBeenCalled();
+    });
+
+    it('a sign-in the provider ended is not taken for an outage', async () => {
+      const t = failing(async () => new Response('', { status: 503 }), { expires: true });
+      await t.session.start();
+      expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.built).toHaveLength(1);
+    });
+
+    it('a press of Try again during its own attempt gets that answer', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pressed = t.session.retry();
+      release(new Response('ok'));
+      await pressed;
+      expect(t.session.getState()).toMatchObject({ kind: 'connected' });
+      expect(t.built).toHaveLength(2);
+    });
+
+    it('stops trying once the person disconnects, and an answer that comes later does not reconnect', async () => {
+      let answer: () => Promise<Response> = async () => new Response('', { status: 503 });
+      const t = failing(() => answer());
+      await t.session.start();
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await t.session.leave();
+      release(new Response('ok'));
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(t.session.getState()).toMatchObject({ kind: 'disconnected' });
+      expect(t.built.length).toBeLessThanOrEqual(3);
+    });
+  });
+
   it('reports a closed error when restore fails', async () => {
     const t = setup({ podWindow: true, auth: fakeAuth({ restoreError: new Error('https://x/?code=SECRET') }) });
     await t.session.start();

@@ -39,6 +39,22 @@ describe("filtering the pod's items", () => {
     await waitFor(() => expect(screen.getByTestId("pod-filter-status").textContent).toBe("1 match"));
   });
 
+  it("asks before it reads a whole large library for a search that finds nothing", async () => {
+    // Used to request every item in the library for one mistyped word.
+    const pages = Array.from({ length: 30 }, (_, p) => page(Array.from({ length: 50 }, (_, i) => asset(100 + p * 50 + i)), p < 29 ? `page-${p}` : null));
+    const pod = testPod(pages, { files: pngFiles(1) });
+    mount(pod);
+    await screen.findByRole("button", { name: "Item 100" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search names and prompts" }), { target: { value: "zzz" } });
+    const more = await screen.findByRole("button", { name: "Keep searching" });
+    expect(screen.getByTestId("pod-filter-status").textContent).toBe("0 matches in the 550 items loaded so far");
+    fireEvent.click(more);
+    await waitFor(() => expect(screen.getByTestId("pod-filter-status").textContent).toBe("0 matches in the 1050 items loaded so far"));
+    fireEvent.click(await screen.findByRole("button", { name: "Keep searching" }));
+    await waitFor(() => expect(screen.getByTestId("pod-filter-status").textContent).toBe("0 matches"));
+    expect(screen.queryByRole("button", { name: "Keep searching" })).toBeNull();
+  });
+
   it("filters by kind, and says plainly when nothing matches", async () => {
     mount(testPod([page([boat, tower])], { files: pngFiles(2) }));
     await screen.findByRole("button", { name: "Boat.png" });

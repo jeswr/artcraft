@@ -5,6 +5,7 @@ import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient } from "@jeswr/storage-client";
 import {
   type BoardRestoreDeps,
+  type LocalBoardEdits,
   type ItemState,
   journalAccount,
   type LocalBoardParts,
@@ -18,6 +19,9 @@ import {
   type PodReadFailure,
   type RestoreResult,
   restorePodBoard,
+  type TakePodVersionDeps,
+  type TakePodVersionResult,
+  takePodVersion,
 } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
@@ -35,6 +39,9 @@ export interface BoardRestoreRuntimeDeps {
   /** The local board library (moodboard seam). */
   boards: BoardRestoreDeps["boards"];
   insert(parts: LocalBoardParts): boolean;
+  /** A local board and its canvas as they are now, and the swap of its content (moodboard seam). */
+  local: TakePodVersionDeps["local"];
+  replace(parts: LocalBoardParts): boolean;
   placeholderSrc: string;
 }
 
@@ -43,6 +50,12 @@ export type BoardRestoreOpenFailure = PodReadFailure | "sign-in";
 export interface BoardRestoreRuntime {
   list(signal?: AbortSignal): Promise<PodBoardList | { ok: false; reason: "sign-in" }>;
   restore(handle: PodBoardHandle, signal?: AbortSignal): Promise<RestoreResult | { ok: false; reason: "sign-in" }>;
+  /** Puts the pod's version over the local board it is paired with (`takePodVersion`); reads only. */
+  takePodVersion(
+    target: { handle: PodBoardHandle } | { boardId: string },
+    confirmed?: LocalBoardEdits,
+    signal?: AbortSignal,
+  ): Promise<TakePodVersionResult | { ok: false; reason: "sign-in" }>;
   close(): void;
 }
 
@@ -104,13 +117,15 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
     return "failed";
   };
 
-  const restoreDeps = (store: Pick<ProjectDocumentStore, "list" | "get">, storageRoot: string): BoardRestoreDeps => ({
+  const restoreDeps = (store: Pick<ProjectDocumentStore, "list" | "get">, storageRoot: string): BoardRestoreDeps & TakePodVersionDeps => ({
     account: { webId: deps.webId, ownerId: deps.ownerId },
     journal,
     store,
     storageRoot,
     boards: deps.boards,
     insert: deps.insert,
+    local: deps.local,
+    replace: deps.replace,
     stateOf: deps.stateOf,
     placeholderSrc: deps.placeholderSrc,
     hosted: (assets, signal) => findLibraryTwins(deps, assets, signal),
@@ -132,6 +147,16 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
       try {
         const { store, storageRoot } = await open(signal);
         const result = await restorePodBoard(restoreDeps(store ?? EMPTY_STORE, storageRoot), handle, signal);
+        return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
+      } catch (error) {
+        return { ok: false, reason: failure(error) };
+      }
+    },
+    async takePodVersion(target, confirmed, signal) {
+      rejected = false;
+      try {
+        const { store, storageRoot } = await open(signal);
+        const result = await takePodVersion(restoreDeps(store ?? EMPTY_STORE, storageRoot), target, confirmed, signal);
         return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
       } catch (error) {
         return { ok: false, reason: failure(error) };

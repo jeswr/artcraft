@@ -4,6 +4,7 @@ import { Tooltip } from '@storyteller/ui-tooltip';
 import { CloudAlertIcon, CloudCheckIcon, CloudIcon, CloudOffIcon, CloudUploadIcon, type LucideIcon } from 'lucide-react';
 import { type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { pauseReasonText } from './messages.js';
+import { type TakePodVersion, USE_POD_VERSION_TEXT, useTakePodVersion } from './UsePodVersion.js';
 import { type PodMirrorView, usePodMirrorSummary, usePodMirrorView } from './view.js';
 
 const none = () => () => undefined;
@@ -88,7 +89,7 @@ export function describeBoardCopy(state: BoardCopyState, paused: PauseReason | n
       if (state.reason === 'conflict') {
         return {
           short: 'Pod copy may have changed',
-          sentence: 'ArtCraft did not save over it. Replace it with this board, or leave it as it is.',
+          sentence: 'ArtCraft did not save over it. Replace it with this board, or use the version on your pod.',
           tone: 'problem',
           action: 'replace',
         };
@@ -150,17 +151,33 @@ const ICONS: Record<BoardCopyTone, LucideIcon> = {
  * `items` are the board's grid items and `canvas` its canvas as it is now (the live canvas of the
  * board on screen, the copier's `canvasFor`); the counts cover both (D4). A board the person deleted
  * whose pod copy may have changed asks its question here too, with or without a board on screen.
+ *
+ * `takePodVersion` offers "Use the pod version" on a conflict, next to "Replace pod copy".
  */
-export function BoardPodState({ items = [], canvas, boardId }: {
+export function BoardPodState({ items = [], canvas, boardId, takePodVersion }: {
   items?: readonly BoardItemRef[];
   canvas?: { nodes: Readonly<Record<string, BoardItemRef>> } | null;
   boardId?: string;
+  takePodVersion?: TakePodVersion<{ boardId: string }>;
 }) {
+  // The icon button: where focus goes when the action button it had is removed.
+  const trigger = useRef<HTMLButtonElement>(null);
+  // What "Use the pod version" ended in, for the board it was asked for; gone when the popover closes.
+  const [taken, setTaken] = useState<{ boardId: string; failure: string | null } | null>(null);
+  const taking = useTakePodVersion<{ boardId: string }>({
+    take: takePodVersion,
+    onDone: (_, target) => setTaken({ boardId: target.boardId, failure: null }),
+    onFailed: (failure, target) => setTaken({ boardId: target.boardId, failure }),
+  });
+  // The question held the focus and its button is gone with the conflict: focus the line instead.
+  const settled = taken !== null && taken.failure === null;
+  useEffect(() => {
+    if (settled) trigger.current?.focus();
+  }, [settled]);
+  const forgetTaken = useCallback(() => setTaken(null), []);
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const boards = view && !view.unavailable ? view.boards : undefined;
-  // The icon button: where focus goes when the action button it had is removed.
-  const trigger = useRef<HTMLButtonElement>(null);
   const nodes = useMemo(() => canvasEntries(canvas), [canvas]);
   // A value snapshot of the states these items have, so the control follows the mirror without
   // re-planning on unrelated changes.
@@ -212,10 +229,14 @@ export function BoardPodState({ items = [], canvas, boardId }: {
     : board
       ? partial ? 'Board saved, some pictures are not' : board.short
       : 'Pictures on your pod';
+  const outcome = taken && taken.boardId === boardId ? taken : null;
   return (
+    <>
     <Control
       title={title}
       Icon={Icon}
+      held={taking.asking}
+      onClose={forgetTaken}
       attention={problem}
       trigger={trigger}
       announce={conflicts.map((c) => `The pod copy of ${boardName(c.name)} needs a choice.`).join(' ')}
@@ -239,10 +260,23 @@ export function BoardPodState({ items = [], canvas, boardId }: {
         </details>
       )}
       {board && boards && boardId && (
-        <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} lineButton={trigger} />
+        <BoardAction key={boardId} action={board.action} boards={boards} boardId={boardId} lineButton={trigger}
+          podVersion={takePodVersion ? {
+            busy: taking.checking,
+            failure: outcome?.failure ?? null,
+            done: outcome !== null && outcome.failure === null,
+            use: () => {
+              setTaken(null);
+              taking.start({ boardId });
+            },
+          } : undefined}
+        />
       )}
       {boards && deleted && <DeleteConflicts boards={boards} trigger={trigger} />}
     </Control>
+    {/* Outside the popover, which closes on a press elsewhere. */}
+    {taking.dialog}
+    </>
   );
 }
 
@@ -302,11 +336,13 @@ function ActionButton({ children, buttonRef, ...rest }: React.ButtonHTMLAttribut
   );
 }
 
-function BoardAction({ action, boards, boardId, lineButton }: {
+function BoardAction({ action, boards, boardId, lineButton, podVersion }: {
   action: BoardCopyAction;
   boards: NonNullable<PodMirrorView['boards']>;
   boardId: string;
   lineButton?: RefObject<HTMLButtonElement | null>;
+  /** "Use the pod version", offered on a conflict. */
+  podVersion?: { busy: boolean; failure: string | null; done: boolean; use(): void };
 }) {
   // When the action button goes away (the copier took the action up) while it had focus, focus
   // moves to the line's own button rather than falling to the page; otherwise it is left alone.
@@ -333,11 +369,11 @@ function BoardAction({ action, boards, boardId, lineButton }: {
   // The check's result stays only while it describes the board as it is.
   if (recheck && !recheck.settled && !TRANSIENT_STATES.has(current)) setRecheck(current ? { settled: current } : undefined);
   if (recheck?.settled && recheck.settled !== current) setRecheck(undefined);
-  // Mounted empty before it has anything to say, so screen readers announce the text when it arrives.
-  const recheckStatus = <span role="status" className="empty:hidden">{recheck ? recheckText(boards.stateOf(boardId), recheck.settled) : ''}</span>;
   const offered = action === 'assign' ? (boards.assign ? action : null) : action;
+  // Mounted empty before it has anything to say, so screen readers announce the text when it arrives.
+  const recheckStatus = <span role="status" className="empty:hidden">{podVersion?.busy ? USE_POD_VERSION_TEXT.checking : recheck ? recheckText(boards.stateOf(boardId), recheck.settled) : podVersion?.done && !offered ? USE_POD_VERSION_TEXT.done : ''}</span>;
   const run = async () => {
-    if (!offered) return;
+    if (!offered || podVersion?.busy) return;
     if (offered === 'assign') return boards.assign?.(boardId);
     setRecheck(undefined);
     setError(undefined);
@@ -359,12 +395,20 @@ function BoardAction({ action, boards, boardId, lineButton }: {
   return (
     <>
       {offered && (
-        <ActionButton buttonRef={trackAction} data-testid="board-pod-action" onClick={run}>
-          {offered === 'assign' ? 'Save to my pod' : offered === 'replace' ? 'Replace pod copy' : 'Retry'}
-        </ActionButton>
+        <div className="flex flex-wrap gap-2">
+          <ActionButton buttonRef={trackAction} data-testid="board-pod-action" aria-disabled={podVersion?.busy || undefined} onClick={run}>
+            {offered === 'assign' ? 'Save to my pod' : offered === 'replace' ? 'Replace pod copy' : 'Retry'}
+          </ActionButton>
+          {offered === 'replace' && podVersion && (
+            <ActionButton aria-disabled={podVersion.busy || undefined} onClick={() => { if (!podVersion.busy) podVersion.use(); }}>
+              {USE_POD_VERSION_TEXT.action}
+            </ActionButton>
+          )}
+        </div>
       )}
       {recheckStatus}
       {offered && error && error.action === offered && <span role="alert">{error.message}</span>}
+      {offered === 'replace' && podVersion?.failure && <span role="alert">{podVersion.failure}</span>}
     </>
   );
 }
@@ -411,11 +455,14 @@ const MEDIA_KINDS = new Set(['image', 'video']);
  * button, so Tab goes from one into the other. Escape and a press elsewhere close it; with focus here,
  * Escape is taken before the board's shortcuts see it. `announce` is spoken without opening anything.
  */
-function Control({ title, Icon, attention = false, announce, trigger, children }: {
+function Control({ title, Icon, attention = false, announce, held = false, onClose, trigger, children }: {
   title: string;
   Icon: LucideIcon;
   attention?: boolean;
   announce?: string;
+  /** A question about what the popover shows is open on top of it: it stays, and leaves the keys alone. */
+  held?: boolean;
+  onClose?: () => void;
   trigger: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
@@ -424,7 +471,7 @@ function Control({ title, Icon, attention = false, announce, trigger, children }
   const wrapper = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || held) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (wrapper.current?.contains(document.activeElement)) {
@@ -442,7 +489,11 @@ function Control({ title, Icon, attention = false, announce, trigger, children }
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [open, trigger]);
+  }, [open, held, trigger]);
+
+  useEffect(() => {
+    if (!open) onClose?.();
+  }, [open, onClose]);
 
   return (
     <div ref={wrapper} className="relative flex">

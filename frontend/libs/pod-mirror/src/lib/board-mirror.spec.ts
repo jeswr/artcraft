@@ -155,10 +155,34 @@ describe('BoardMirror', () => {
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
   });
 
-  it('retries a failed write with back-off, then waits for the person, who can retry', async () => {
+  // Finding 7 of the 23 December review: six 503 answers used to end in a permanent "failed".
+  it.each([
+    ['a server error or throttling (5xx, 429)', { kind: 'failed', reason: 'storage' }],
+    ['retries used up on a busy document', { kind: 'failed', reason: 'retries-exhausted' }],
+    ['no network answer', { kind: 'offline', reason: 'storage' }],
+  ] as const)('keeps trying through %s and saves by itself once the pod recovers', async (_name, error) => {
     const h = await harness();
     h.source.set(board('b1'));
-    h.failPuts = { kind: 'failed', reason: 'storage' };
+    h.failPuts = error;
+    await h.start();
+    // Well over the attempts after which a lasting error waits for the person.
+    for (let i = 0; i < 20; i++) await h.settle(10 * 60_000);
+    expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting' });
+    const puts = h.puts();
+    await h.settle(60 * 60_000);
+    // Still trying, and at the slowest pace, not in a tight loop.
+    expect(h.puts()).toBeGreaterThan(puts);
+    expect(h.puts() - puts).toBeLessThan(60);
+    h.failPuts = null;
+    await h.settle(10 * 60_000);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(h.journal.rows()[0]).toMatchObject({ attempts: 0 });
+  });
+
+  it('retries a write that fails for good with back-off, then waits for the person, who can retry', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.failPuts = { kind: 'failed', reason: 'unexpected' };
     await h.start();
     expect(h.mirror.stateOf('b1')).toMatchObject({ kind: 'waiting', attempts: 1 });
     for (let i = 0; i < 10; i++) await h.settle(10 * 60_000);
@@ -338,7 +362,8 @@ describe('BoardMirror', () => {
     await h.settle(DEBOUNCE);
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
 
-    h.failPuts = { kind: 'failed', reason: 'storage' };
+    // An outage is tried again by itself; an error that does not pass ends waiting for the person.
+    h.failPuts = { kind: 'failed', reason: retry === 'manual' ? 'unexpected' : 'storage' };
     await h.mirror.retry('b1', 'replace');
     await h.settle(0);
     if (retry === 'manual') {
@@ -517,7 +542,7 @@ describe('BoardMirror', () => {
     const h = await harness();
     h.source.set(board('b1'));
     await h.start();
-    h.failPuts = { kind: 'failed', reason: 'storage' };
+    h.failPuts = { kind: 'failed', reason: 'unexpected' };
     h.source.set(board('b1', { name: 'Local' }));
     for (let i = 0; i < 8; i++) await h.settle(600_000);
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'failed', reason: 'store' });
@@ -633,6 +658,56 @@ describe('BoardMirror', () => {
     await h.settle(10 * DEBOUNCE);
     await (await h.restart()).start();
     expect(h.puts()).toBe(before + 1);
+  });
+
+  // Finding 2: a pan or zoom counted as an edit, so looking at a board on two computers made a conflict.
+  it('does not write for a pan or zoom, and does not make a conflict of one over a pod copy changed elsewhere', async () => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.canvases.set('b1', view(1));
+    await h.start();
+    const puts = h.puts();
+    await foreignEdit(h);
+    h.canvases.set('b1', view(3));
+    h.source.set(board('b1'));
+    await h.settle(DEBOUNCE);
+    expect(h.puts()).toBe(puts);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it.each([
+    ['started with the pod in reach', {}],
+    ['started without a pod session, and panned before it came', { offline: true }],
+    ['whose record could not be brought up to date at once', { failOnce: true }],
+  ] as const)('a board saved by the build that counted the view is neither rewritten nor in conflict after the update (%s)', async (_name, how: { offline?: boolean; failOnce?: boolean }) => {
+    const h = await harness();
+    h.source.set(board('b1'));
+    h.canvases.set('b1', view(2));
+    await h.start();
+    await h.mirror.stop();
+    const { copyId } = h.journal.rows()[0]!;
+    const built = await buildPodBoardContent(h.source.get('b1')!, view(2), () => undefined, ROOT, copyId);
+    if (!built.ok) throw new Error('refused');
+    expect(built.legacyHash).not.toBe(built.hash);
+    await h.journal.patch(WEB_ID, ROOT, 'b1', { writtenHash: built.legacyHash });
+    const puts = h.puts();
+    if (how.offline) h.session.set(false);
+    if (how.failOnce) vi.spyOn(h.journal, 'patch').mockRejectedValueOnce(new Error('busy'));
+    await (await h.restart()).start();
+    if (how.offline) {
+      h.canvases.set('b1', view(4));
+      h.source.set(board('b1'));
+      h.session.set(true);
+      await h.settle(DEBOUNCE);
+    }
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    // The record is brought up to date, so a later pan is no reason to write either.
+    expect(h.journal.rows()[0]!.writtenHash).toBe(built.hash);
+    h.canvases.set('b1', view(5));
+    h.source.set(board('b1'));
+    await h.settle(DEBOUNCE);
+    expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(h.puts()).toBe(puts);
   });
 
   describe('deletes (D2)', () => {
@@ -1286,6 +1361,12 @@ describe('BoardMirror: a privacy check that could not be answered (webview round
 function board(id: string, overrides: Partial<BoardSnapshot> = {}): BoardSnapshot {
   const items = overrides.items ?? {};
   return { id, name: 'Colour studies', ownerId: OWNER, itemOrder: Object.keys(items), items, sections: [], ...overrides };
+}
+
+/** A canvas with one note, looked at with this zoom. */
+function view(zoom: number): CanvasSnapshot {
+  return { nodes: { n: { id: 'n', kind: 'text', text: 'note', parentId: null, x: 0, y: 0, width: 10, height: 10, rotation: 0, zIndex: 0, fontSize: 12, color: '#FFFFFF' } },
+    rootOrder: ['n'], viewport: { zoom, pan: { x: zoom * 10, y: 0 } }, canvasSize: { width: 800, height: 600 }, gridSpacing: 32, snapEnabled: true };
 }
 
 function image(id: string, mediaId: string) {

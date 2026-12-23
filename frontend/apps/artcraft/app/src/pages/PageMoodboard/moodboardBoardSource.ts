@@ -8,6 +8,7 @@ import {
   getCanvasSnapshotForBoard,
   importBoard,
   recordBoardPodCopyId,
+  replaceBoard,
   switchActiveBoard,
   toBoardPodRef,
   useBoardLibraryStore,
@@ -26,7 +27,7 @@ export function moodboardSource(): BoardSource {
         const changed = new Set<string>();
         if (next.boards !== previous.boards) {
           for (const id of [...Object.keys(next.boards), ...Object.keys(previous.boards)]) {
-            if (next.boards[id] !== previous.boards[id] && !onlyCopyIdChanged(next.boards[id], previous.boards[id])) changed.add(id);
+            if (next.boards[id] !== previous.boards[id] && !onlyBookkeepingChanged(next.boards[id], previous.boards[id])) changed.add(id);
           }
         }
         if (next.activeBoardId !== previous.activeBoardId) {
@@ -37,8 +38,9 @@ export function moodboardSource(): BoardSource {
       });
       // The live canvas is the active board's canvas (D4).
       const offCanvas = useMoodboardStore.subscribe((next, previous) => {
-        // The stage's measured size is view-only state (VIEW_ONLY_CANVAS_KEYS): measuring it is no edit.
-        if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder || next.viewport !== previous.viewport
+        // The stage's measured size and where the canvas is panned and zoomed to are view-only state
+        // (VIEW_ONLY_CANVAS_KEYS): changing them is no edit.
+        if (next.nodes !== previous.nodes || next.rootOrder !== previous.rootOrder
           || next.gridSpacing !== previous.gridSpacing || next.snapEnabled !== previous.snapEnabled) {
           const id = useBoardLibraryStore.getState().activeBoardId;
           if (id) listener([id]);
@@ -53,11 +55,15 @@ export function moodboardSource(): BoardSource {
   };
 }
 
-/** True when a board changed only by the copier recording its copy id: not an edit, nothing to copy. */
-function onlyCopyIdChanged(next: Board | undefined, previous: Board | undefined): boolean {
-  if (!next || !previous || next.podCopyId === previous.podCopyId) return false;
+/**
+ * True when a board changed only in what is recorded about it: its copy id (by the copier) or the hosted
+ * sync's flag (set for a pan or zoom too). Not an edit, nothing to copy.
+ */
+function onlyBookkeepingChanged(next: Board | undefined, previous: Board | undefined): boolean {
+  if (!next || !previous) return false;
   const keys = new Set([...Object.keys(next), ...Object.keys(previous)]);
   keys.delete("podCopyId");
+  keys.delete("needsSync");
   for (const key of keys) if ((next as unknown as Record<string, unknown>)[key] !== (previous as unknown as Record<string, unknown>)[key]) return false;
   return true;
 }
@@ -67,6 +73,7 @@ export function moodboardSeam(): MoodboardSeam {
     source: moodboardSource(),
     assign: (boardId, ownerId) => useBoardLibraryStore.getState().assignBoardOwner(boardId, ownerId),
     restore: (parts) => importBoard(toMoodboard(parts)),
+    replace: (parts) => replaceBoard(toMoodboard(parts)),
     open: (boardId) => switchActiveBoard(boardId),
   };
 }

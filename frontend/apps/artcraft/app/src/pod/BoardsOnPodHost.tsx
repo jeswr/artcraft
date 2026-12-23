@@ -6,8 +6,10 @@ import {
   usePodGallerySignedOut,
 } from "@storyteller/pod-gallery";
 import {
+  type BoardRestoreUnavailable,
   type BoardRestoreView,
   BoardsOnPod,
+  type TakePodVersion,
   usePodMirrorView,
 } from "@storyteller/pod-mirror-ui";
 import { EXTERNAL_MEDIA_SRC } from "@storyteller/ui-moodboard";
@@ -30,17 +32,23 @@ export function useBoardsOnPodOffered(): boolean {
   return access !== null || signedOut !== null;
 }
 
+/** The account the pod reading code serves, and the code itself, loaded the first time it is asked for. */
+interface RestoreAccess {
+  webId: string | null;
+  ownerId: string | null;
+  /** The WebID and the ArtCraft user, as one key. */
+  accountKey: string;
+  /** Null without a connected pod. Rejects with a `ChunkLoadError` when the code did not load. */
+  get(): Promise<Runtime> | null;
+}
+
 /**
- * "Open from my pod" on the mood board page (design phase 3, restore): the dialog the board menu
- * opens. Renders only while it is offered. The reading code is one dynamic import, made
- * the first time the dialog reads; it is opened again when the account changes and closed when the
- * page goes.
+ * The reading code is one dynamic import, made the first time it is needed; it is opened again when
+ * the account changes and closed when the component goes.
  */
-export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
+function useBoardRestoreRuntime(): RestoreAccess {
   useSignals();
   const access = usePodGalleryAccess();
-  const signedOut = usePodGallerySignedOut();
-  const blocked = usePodGalleryBlocked();
   const mirror = usePodMirrorView();
   const ownerId = authentication.userInfo.value?.user_token ?? null;
   const username = authentication.userInfo.value?.username ?? null;
@@ -66,7 +74,7 @@ export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenC
     [webId, ownerId, username],
   );
 
-  const view = useMemo<BoardRestoreView>(() => {
+  return useMemo<RestoreAccess>(() => {
     const get = (): Promise<Runtime> | null => {
       if (!webId) return null;
       const key = JSON.stringify([webId, ownerId, username]);
@@ -92,6 +100,11 @@ export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenC
               },
             },
             insert: (parts) => moodboardSeamNow()?.restore?.(parts) ?? false,
+            local: (boardId) => {
+              const board = lateBoardSource.get(boardId);
+              return board && { board, canvas: lateBoardSource.canvasFor(boardId) };
+            },
+            replace: (parts) => moodboardSeamNow()?.replace?.(parts) ?? false,
             placeholderSrc: EXTERNAL_MEDIA_SRC,
           }),
         (error: unknown) => {
@@ -105,6 +118,51 @@ export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenC
       });
       return opened;
     };
+    return { webId, ownerId, accountKey, get };
+  }, [webId, ownerId, username, accountKey]);
+}
+
+/**
+ * "Use the pod version" for a board of this computer that is in conflict with its pod copy; undefined
+ * while it cannot run (no connected pod, or no signed-in ArtCraft account).
+ */
+export function useTakePodVersionOfBoard(): TakePodVersion<{ boardId: string }> | undefined {
+  const runtime = useBoardRestoreRuntime();
+  return useMemo(
+    () => (runtime.webId === null || runtime.ownerId === null ? undefined : (target, confirmed, signal) => takeThrough(runtime, target, confirmed, signal)),
+    [runtime],
+  );
+}
+
+async function takeThrough(
+  runtime: RestoreAccess,
+  ...[target, confirmed, signal]: Parameters<Runtime["takePodVersion"]>
+): Promise<Awaited<ReturnType<Runtime["takePodVersion"]>> | BoardRestoreUnavailable> {
+  const opened = runtime.get();
+  if (!opened) return { ok: false, reason: "sign-in" };
+  let current: Runtime;
+  try {
+    current = await opened;
+  } catch (error) {
+    return isChunkError(error) ? { ok: false, reason: "code" } : { ok: false, reason: "journal" };
+  }
+  return current.takePodVersion(target, confirmed, signal);
+}
+
+/**
+ * "Open from my pod" on the mood board page (design phase 3, restore): the dialog the board menu
+ * opens. Renders only while it is offered.
+ */
+export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
+  useSignals();
+  const access = usePodGalleryAccess();
+  const signedOut = usePodGallerySignedOut();
+  const blocked = usePodGalleryBlocked();
+  const runtime = useBoardRestoreRuntime();
+  const { ownerId, accountKey } = runtime;
+
+  const view = useMemo<BoardRestoreView>(() => {
+    const { get } = runtime;
     return {
       async load(signal) {
         const opened = get();
@@ -132,6 +190,7 @@ export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenC
         }
         return current.restore(handle, signal);
       },
+      takePodVersion: (target, confirmed, signal) => takeThrough(runtime, target, confirmed, signal),
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
       signedOut: signedOut
@@ -141,7 +200,7 @@ export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenC
       storageUnknown: access?.storageUnknown ?? null,
       account: accountKey,
     };
-  }, [webId, ownerId, username, signedOut, blocked, access?.storageUnknown, accountKey]);
+  }, [runtime, ownerId, signedOut, blocked, access?.storageUnknown, accountKey]);
 
   if (!access && !signedOut) return null;
   // Keyed by account: a switch of WebID or ArtCraft user starts the dialog and any result it

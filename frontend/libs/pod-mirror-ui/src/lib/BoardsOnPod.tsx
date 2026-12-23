@@ -1,7 +1,9 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreFailure, RestoreResult } from '@storyteller/pod-mirror';
+import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreReport, RestoreResult } from '@storyteller/pod-mirror';
 import { Button } from '@storyteller/ui-button';
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { BOARDS_ON_POD_TEXT, type BoardRestoreUnavailable, plainName, restoreFailureText } from './board-text.js';
+import { type PodVersionTaken, type TakePodVersion, USE_POD_VERSION_TEXT, useTakePodVersion } from './UsePodVersion.js';
 
 /**
  * "Open from my pod" (design phase 3, restore): a modal dialog that lists the ArtCraft mood boards on
@@ -10,13 +12,14 @@ import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef,
  * here follows, fetches or logs it.
  */
 
-/** Why a read could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
-export type BoardRestoreUnavailable = { ok: false; reason: 'sign-in' | 'code' };
+export { BOARDS_ON_POD_TEXT, type BoardRestoreUnavailable, plainName, restoreFailureText };
 
 /** What the dialog needs from the app. */
 export interface BoardRestoreView {
   load(signal?: AbortSignal): Promise<PodBoardList | BoardRestoreUnavailable>;
   restore(handle: PodBoardHandle, signal?: AbortSignal): Promise<RestoreResult | BoardRestoreUnavailable>;
+  /** Puts the pod's version over the board that is already here; asks first when edits would be lost. */
+  takePodVersion: TakePodVersion<{ handle: PodBoardHandle }>;
   /** Shows a board of the library. */
   open(boardId: string): void;
   /** False without a signed-in ArtCraft account: the list shows, nothing can be brought back. */
@@ -38,81 +41,7 @@ export interface BoardRestoreView {
   account?: string;
 }
 
-export const BOARDS_ON_POD_TEXT = {
-  menu: 'Open from my pod…',
-  heading: 'Open a board from your pod',
-  loading: 'Reading your boards…',
-  empty: 'No mood boards on your pod yet.',
-  open: 'Open',
-  opening: 'Opening…',
-  here: 'On this computer',
-  deleting: 'Deleted in ArtCraft. Its pod copy is waiting to be removed.',
-  otherAccount: 'Saved from another ArtCraft account. Sign in to that account to open it.',
-  noAccount: 'Sign in to ArtCraft to open a board.',
-  notConnected: 'Sign in to your pod to see your boards.',
-  signIn: 'Sign in',
-  tryAgain: 'Try again',
-  refresh: 'Refresh',
-  close: 'Close',
-  openBoard: 'Open board',
-  dismiss: 'Dismiss',
-  how: 'How this works',
-  howDetail:
-    'An opened board is kept on this computer and on your pod, not in your ArtCraft account. ArtCraft saves your changes to the same pod copy. Links come back as plain text: ArtCraft does not visit them.',
-  linksInert: 'Its links are shown as text.',
-  list: {
-    offline: 'ArtCraft could not reach your pod. Check your connection.',
-    forbidden: 'Your pod did not let ArtCraft read your boards.',
-    failed: 'ArtCraft could not read your boards.',
-    code: 'Part of ArtCraft did not load. Restart ArtCraft and try again.',
-  },
-  restore: {
-    gone: 'This board is no longer on your pod.',
-    pending: 'This board is still being saved. Try again in a minute.',
-    changed: 'This board changed while ArtCraft was reading it. Try again.',
-    format: 'This board needs a different version of ArtCraft.',
-    invalid: "This board's pod copy did not pass ArtCraft's checks, so it was not opened.",
-    mismatch: "This board's files on your pod do not match each other, so it was not opened. Another app may have changed one of them.",
-    'no-copy-id': 'An earlier version of ArtCraft saved this board. Open it once on the computer that saved it, then try again here.',
-    cancelled: 'Stopped. Nothing was changed.',
-    journal: 'ArtCraft could not update its local record, so the board was not opened. Try again or restart ArtCraft.',
-    local: 'ArtCraft could not save the board on this computer. Nothing on your pod was changed.',
-    offline: 'ArtCraft could not reach your pod. Check your connection.',
-    forbidden: 'Your pod did not let ArtCraft read this board.',
-    failed: 'ArtCraft could not read this board.',
-  },
-} as const;
-
-/**
- * A board name from the pod as the dialog shows it, inside its own sentences and button names: without
- * control characters or bidirectional embeddings, overrides and isolates, which could reorder the
- * words around it (review finding 11). The list's names come from the board's description, which no
- * check has read; a restored board's name has passed the restore checks, which refuse these.
- */
-export function plainName(name: string): string {
-  const plain = name.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '');
-  return plain.trim() === '' ? 'Untitled board' : plain;
-}
-
 const media = (n: number) => (n === 0 ? 'No pictures or videos' : n === 1 ? '1 picture or video' : `${n} pictures and videos`);
-
-/** The sentence for a restore that did not happen. Nothing was changed in any of these cases. */
-export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavailable['reason']): string {
-  switch (reason) {
-    case 'sign-in':
-      return BOARDS_ON_POD_TEXT.notConnected;
-    case 'code':
-      return BOARDS_ON_POD_TEXT.list.code;
-    case 'no-account':
-      return BOARDS_ON_POD_TEXT.noAccount;
-    case 'deleting':
-      return BOARDS_ON_POD_TEXT.deleting;
-    case 'other-account':
-      return BOARDS_ON_POD_TEXT.otherAccount;
-    default:
-      return BOARDS_ON_POD_TEXT.restore[reason];
-  }
-}
 
 /** `n` and the noun, singular for one. */
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -121,7 +50,7 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * What differs from the saved board, once it is open; nothing for a board that came back whole.
  * Pictures that are on the pod but not in the ArtCraft library show from the pod.
  */
-export function restoredNotes(result: Extract<RestoreResult, { outcome: 'restored' }>): string[] {
+export function restoredNotes(result: { report: RestoreReport }): string[] {
   const { report } = result;
   const lines: string[] = [];
   if (report.placeholders > 0) {
@@ -194,14 +123,24 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
     };
   }, []);
 
+  // What a board that came from the pod leads to: on screen while the dialog is open, else a notice.
+  const arrived = useRef<(result: Extract<RestoreResult, { ok: true }> | PodVersionTaken) => void>(() => undefined);
+  const taking = useTakePodVersion<{ handle: PodBoardHandle }>({
+    take: view.takePodVersion,
+    onDone: (result) => arrived.current(result),
+    onFailed: (message) => setOutcome(isOpen.current ? { kind: 'failed', message } : null),
+  });
+  const { cancel: cancelTaking } = taking;
+
   const close = useCallback(() => {
     restoring.current?.abort();
+    cancelTaking();
     onOpenChange(false);
     // A result read in the dialog is not repeated; one still on its way is shown in the notice.
     setOutcome((current) => (current?.kind === 'working' ? current : null));
     // Focus goes back to the control that opened the dialog.
     queueMicrotask(() => returnFocus.current?.focus());
-  }, [onOpenChange]);
+  }, [onOpenChange, cancelTaking]);
 
   const bringBack = useCallback(async (row: PodBoardRow) => {
     restoring.current?.abort();
@@ -217,27 +156,32 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
       setOutcome(isOpen.current ? { kind: 'failed', message: restoreFailureText(result.reason) } : null);
       return;
     }
+    arrived.current(result);
+  }, [view]);
+
+  arrived.current = (result) => {
+    const cameBack = result.outcome !== 'here';
     const show = mounted.current && isOpen.current;
     const done: Done = {
       kind: 'done',
       name: plainName(result.name),
-      notes: result.outcome === 'restored' ? restoredNotes(result) : [],
+      notes: result.outcome === 'here' ? [] : restoredNotes(result),
       boardId: result.boardId,
       open: show,
     };
     if (!mounted.current) {
-      if (result.outcome === 'restored') unannounced = { account: view.account, done };
+      if (cameBack) unannounced = { account: view.account, done };
       return;
     }
     if (show) {
       view.open(result.boardId);
       close();
     }
-    if (show || result.outcome === 'restored') {
+    if (show || cameBack) {
       setOutcome(done);
       setNotice(true);
     } else setOutcome(null);
-  }, [view, close]);
+  };
 
   const openBoard = useCallback((boardId: string) => {
     view.open(boardId);
@@ -262,12 +206,20 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
           onClose={close}
           outcome={outcome}
           onBringBack={bringBack}
+          onTakePodVersion={(row) => {
+            setNotice(false);
+            setOutcome(null);
+            taking.start({ handle: row.handle });
+          }}
+          reading={taking.checking}
+          asking={taking.asking}
           onOpenBoard={(boardId) => {
             openBoard(boardId);
             close();
           }}
         />
       )}
+      {taking.dialog}
       <div className={card ? 'fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2 rounded-xl border border-ui-divider bg-ui-panel p-3 text-sm text-base-fg shadow-lg' : 'sr-only'}>
         {/* Mounted empty, so screen readers announce what is put in it. Only the sentences are in the
             status region; the buttons sit beside it. */}
@@ -292,11 +244,16 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
   );
 }
 
-function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }: {
+function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersion, reading, asking, onOpenBoard }: {
   view: BoardRestoreView;
   onClose(): void;
   outcome: Outcome | null;
   onBringBack(row: PodBoardRow): void;
+  onTakePodVersion(row: PodBoardRow): void;
+  /** "Use the pod version" is reading the pod. */
+  reading: boolean;
+  /** Its question is open on top of this dialog and has the keyboard. */
+  asking: boolean;
   onOpenBoard(boardId: string): void;
 }) {
   const headingId = useId();
@@ -328,6 +285,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }:
   }, [reads]);
 
   useEffect(() => {
+    if (asking) return undefined;
     // Escape closes the dialog before board shortcuts see it; Tab stays inside the dialog.
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -355,7 +313,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }:
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [onClose, asking]);
 
   // A restore that failed moves focus to the reason; one that worked closes the dialog.
   const failure = useRef<HTMLParagraphElement>(null);
@@ -370,7 +328,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }:
     failure.current?.focus();
   }, [outcome]);
 
-  const working = outcome?.kind === 'working';
+  const working = outcome?.kind === 'working' || reading;
   const [started, setStarted] = useState<PodBoardHandle | null>(null);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
@@ -415,6 +373,11 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }:
                   setStarted(row.handle);
                   bringBack(row);
                 }}
+                onTakePodVersion={() => {
+                  setStarted(row.handle);
+                  awaiting.current = true;
+                  onTakePodVersion(row);
+                }}
                 onOpen={onOpenBoard}
               />
             ))}
@@ -423,6 +386,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onOpenBoard }:
         {list.kind === 'listed' && <Counts list={list.list} />}
         {/* Mounted empty, so screen readers announce what is put in it. */}
         <div aria-live="polite" className="sr-only">
+          {reading && <p>{USE_POD_VERSION_TEXT.checking}</p>}
           {outcome?.kind === 'working' && <p>{`Opening “${outcome.name}”…`}</p>}
         </div>
         {outcome?.kind === 'failed' && (
@@ -459,30 +423,48 @@ function Action({ children, label, onPress }: { children: ReactNode; label: stri
   );
 }
 
-function BoardRow({ row, canRestore, working, opening, onBringBack, onOpen }: {
+function BoardRow({ row, canRestore, working, opening, onBringBack, onTakePodVersion, onOpen }: {
   row: PodBoardRow;
   canRestore: boolean;
   working: boolean;
   opening: boolean;
   onBringBack(): void;
+  onTakePodVersion(): void;
   onOpen(boardId: string): void;
 }) {
   const name = plainName(row.name);
   const hereId = row.state === 'here' ? row.boardId : undefined;
+  // The board here is not the one on the pod: say so, and never open it as if it were.
+  const changed = hereId !== undefined && row.changed === true;
+  const take = changed && canRestore;
   const blocked = row.state === 'deleting' ? BOARDS_ON_POD_TEXT.deleting : row.state === 'other-account' ? BOARDS_ON_POD_TEXT.otherAccount : null;
-  const about = [row.savedAt && `Saved ${row.savedAt.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`, media(row.media), hereId !== undefined && BOARDS_ON_POD_TEXT.here];
+  const about = [row.savedAt && `Saved ${row.savedAt.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`, media(row.media), hereId !== undefined && BOARDS_ON_POD_TEXT.here, changed && USE_POD_VERSION_TEXT.changed];
+  const openText = changed ? USE_POD_VERSION_TEXT.openLocal : BOARDS_ON_POD_TEXT.open;
   return (
-    <li className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-base-fg/5">
+    <li className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2 hover:bg-base-fg/5">
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium" title={name}>{name}</p>
         <p className="text-xs text-base-fg/60">{about.filter(Boolean).join(' · ')}</p>
         {blocked && <p className="text-xs text-base-fg/60">{blocked}</p>}
       </div>
+      {take && (
+        <Button
+          variant="primary"
+          aria-label={`${USE_POD_VERSION_TEXT.action}: ${name}`}
+          aria-disabled={working}
+          className="shrink-0 aria-disabled:opacity-50"
+          onClick={() => {
+            if (!working) onTakePodVersion();
+          }}
+        >
+          {opening ? BOARDS_ON_POD_TEXT.opening : USE_POD_VERSION_TEXT.action}
+        </Button>
+      )}
       {!blocked && (hereId !== undefined || canRestore) && (
         // aria-disabled, not disabled, while a restore runs: a disabled button loses focus to the page.
         <Button
           variant="secondary"
-          aria-label={`${BOARDS_ON_POD_TEXT.open} ${name}`}
+          aria-label={changed ? `${openText}: ${name}` : `${openText} ${name}`}
           aria-disabled={working}
           className="shrink-0 aria-disabled:opacity-50"
           onClick={() => {
@@ -491,7 +473,7 @@ function BoardRow({ row, canRestore, working, opening, onBringBack, onOpen }: {
             else onBringBack();
           }}
         >
-          {opening ? BOARDS_ON_POD_TEXT.opening : BOARDS_ON_POD_TEXT.open}
+          {opening && !take ? BOARDS_ON_POD_TEXT.opening : openText}
         </Button>
       )}
     </li>

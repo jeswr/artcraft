@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { BOARD_POD_FORMAT, type BoardContentResult, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, COPY_ID_PATTERN, jsonHash, matchesBoardDescription, sameAsPodCopy } from './board-content.js';
+import { BOARD_POD_FORMAT, type BoardContentResult, type BoardSnapshot, buildPodBoardContent, type CanvasSnapshot, COPY_ID_PATTERN, isLastSaved, jsonHash, matchesBoardDescription, sameAsPodCopy } from './board-content.js';
 import type { BoardAccount, BoardJournal, BoardRecord, BoardRecordPatch } from './board-journal.js';
 import { parsePodBoardContent } from './board-restore-content.js';
 import { backoffDelay } from './mirror.js';
@@ -60,7 +60,10 @@ export interface BoardMirrorOptions {
   maxDelayMs?: number;
   /** A pending store journal whose writer made progress more recently than this is left to that writer. */
   recoverAfterMs?: number;
-  /** Failed attempts of the same kind before a write waits for the person. */
+  /**
+   * Failed attempts before a write waits for the person, for an error that is not expected to pass
+   * by itself. An outage (`isOutage`) is tried again for as long as it lasts.
+   */
   maxAttempts?: number;
   now?: () => number;
   random?: () => number;
@@ -126,6 +129,7 @@ export class BoardMirror {
   private debounceStartedAt: number | undefined;
   private readonly due = new Map<string, number>();
   private readonly writeConflicts = new Map<string, BoardRecord>();
+  private readonly settling = new Set<string>();
   private deletes = new Map<string, BoardRecord>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
@@ -365,7 +369,9 @@ export class BoardMirror {
     if (!this.running) return;
     for (const id of ids) {
       this.edited.add(id);
-      if (this.states.get(id)?.kind === 'saved') this.states.set(id, { kind: 'waiting', attempts: 0 });
+      const state = this.states.get(id);
+      if (state?.kind === 'saved') this.states.set(id, { kind: 'waiting', attempts: 0 });
+      else if (state?.kind === 'failed' && state.reason === 'conflict') void this.noteConflictSettled(id);
     }
     this.changed();
     const now = this.o.now();
@@ -379,6 +385,32 @@ export class BoardMirror {
       this.edited.clear();
       this.pump();
     }, Math.min(this.o.debounceMs, remaining));
+  }
+
+  /**
+   * A changed board that was in conflict may have been given the pod's version (`takePodVersion`,
+   * which works on the journal and the library, not on this copier): when its record no longer holds
+   * the conflict, the question goes away at once, also while copying is paused.
+   */
+  private async noteConflictSettled(boardId: string): Promise<void> {
+    const conflict = this.writeConflicts.get(boardId);
+    if (!conflict || this.settling.has(boardId)) return;
+    this.settling.add(boardId);
+    try {
+      // Under the copy's lock: the record is final once the replacement lets go of it.
+      const current = await withCopyLock(conflict.copyId, () => this.o.journal.get(conflict.webId, conflict.storageRoot, boardId));
+      const state = this.states.get(boardId);
+      if (!this.running || !current || current.lastError === 'conflict' || state?.kind !== 'failed' || state.reason !== 'conflict') return;
+      this.writeConflicts.delete(boardId);
+      this.states.set(boardId, { kind: 'waiting', attempts: 0 });
+      this.dirty.add(boardId);
+      this.changed();
+      this.pump();
+    } catch {
+      // The journal could not be read: the next pass over the board reads it again.
+    } finally {
+      this.settling.delete(boardId);
+    }
   }
 
   private markAll(): void {
@@ -606,9 +638,22 @@ export class BoardMirror {
       const board = this.o.boards.get(boardId);
       if (!board || ownerOf(board, this.o.account.ownerId) || !row.writtenHash || row.conflictVersion || row.confirmed === 'replace') continue;
       const content = await this.project(board, row.storageRoot, row.copyId);
-      if (content.ok && content.hash === row.writtenHash) this.states.set(boardId, { kind: 'saved' });
+      if (!content.ok || !isLastSaved(content, row.writtenHash)) continue;
+      this.states.set(boardId, { kind: 'saved' });
+      // Now, before the person moves the view: an older record's hash would no longer match then.
+      await this.renewWrittenHash(row, content).catch(() => undefined);
     }
     this.changed();
+  }
+
+  /** Brings a hash recorded by a build that counted the viewport to today's. No pod request. */
+  private async renewWrittenHash(row: BoardRecord, content: { hash: string; legacyHash: string }): Promise<void> {
+    if (row.writtenHash === content.hash) return;
+    await withCopyLock(row.copyId, async () => {
+      const current = await this.o.journal.get(row.webId, row.storageRoot, row.boardId);
+      if (!current || current.writtenHash !== content.legacyHash) return;
+      await this.o.journal.patch(row.webId, row.storageRoot, row.boardId, { writtenHash: content.hash });
+    });
   }
 
   // ---- writes ----------------------------------------------------------------------------
@@ -638,7 +683,14 @@ export class BoardMirror {
       this.states.set(boardId, { kind: 'failed', reason: 'unreadable' });
       return;
     }
-    if (row && row.writing === undefined && row.writtenHash === content.hash && !row.conflictVersion && row.confirmed !== 'replace') {
+    // `takePodVersion` was interrupted after the board was replaced and before its last journal write:
+    // the board is the pod version the record names, so there is nothing left to ask.
+    if (row && row.writing === undefined && row.confirmed !== 'replace' && row.writtenHash === content.hash
+      && row.conflictVersion && row.version && sameProjectVersion(row.conflictVersion, row.version)) {
+      row = (await this.o.journal.patch(webId, store.root, boardId, { conflictVersion: undefined, lastError: undefined })) ?? row;
+    }
+    if (row && row.writing === undefined && isLastSaved(content, row.writtenHash) && !row.conflictVersion && row.confirmed !== 'replace') {
+      await this.renewWrittenHash(row, content);
       this.recordCopyId(board, row);
       this.states.set(boardId, { kind: 'saved' });
       return;
@@ -711,6 +763,14 @@ export class BoardMirror {
           return;
         }
         if (recovered !== 'ok') return this.writeFailed(current, recovered, signal);
+      }
+      // The board may have been given the pod's version while this write waited for the lock: what was
+      // projected before it must not be written over the copy the record now names.
+      const latest = await this.project(this.o.boards.get(boardId) ?? board, store.root, copyId);
+      if (!latest.ok || latest.hash !== content.hash) {
+        this.dirty.add(boardId);
+        this.states.set(boardId, { kind: 'waiting', attempts: current.attempts });
+        return;
       }
       const stillOwned = () => !this.deleted.has(boardId) && this.o.boards.get(boardId)?.ownerId === this.o.account.ownerId;
       if (!stillOwned()) return;
@@ -906,7 +966,7 @@ export class BoardMirror {
       return;
     }
     if (error.kind === 'forbidden') this.store = null;
-    if (attempts >= this.o.maxAttempts) {
+    if (attempts >= this.o.maxAttempts && !isOutage(error)) {
       this.states.set(boardId, { kind: 'failed', reason: error.kind === 'forbidden' ? 'forbidden' : 'store' });
       return;
     }
@@ -954,7 +1014,7 @@ export class BoardMirror {
     if (error.kind === 'forbidden') this.store = null; // a refreshed session may help: open the store again
     const attempts = row.attempts + 1;
     const reason: BoardCopyFailure = error.kind === 'forbidden' ? 'forbidden' : 'store';
-    if (attempts >= this.o.maxAttempts) {
+    if (attempts >= this.o.maxAttempts && !isOutage(error)) {
       await settle({ lastError: reason, attempts });
       this.states.set(boardId, { kind: 'failed', reason });
       return;
@@ -1142,8 +1202,23 @@ function ownDescription(row: BoardRecord, doc: ProjectDocument, hash: string): b
   return (hash === row.writingJsonHash && modified === row.writing) || (hash === row.writtenJsonHash && modified === row.writtenModifiedAt);
 }
 
+/**
+ * An error that passes when the pod recovers: a server error, throttling (429), or a document busy
+ * with another write. The store reports a server error and any other refusal without a kind of its
+ * own under one reason (`storage`), so those are tried again too, at the slowest pace.
+ */
+function isOutage(error: MediaStoreError): boolean {
+  return (error.kind === 'failed' && (error.reason === 'storage' || error.reason === 'retries-exhausted'))
+    || error.reason === 'description-pending' || error.reason === 'reentrant';
+}
+
 function unreadablePair(error: MediaStoreError): boolean {
   return ['description-invalid', 'invalid-input', 'type-mismatch', 'payload-too-large', 'no-validator'].includes(error.reason);
+}
+
+/** Both validators equal: the same state of one pod copy. */
+export function sameProjectVersion(a: ProjectVersion, b: ProjectVersion): boolean {
+  return a.descriptionEtag === b.descriptionEtag && a.contentEtag === b.contentEtag;
 }
 
 /** The copy id the local board records, when it has the shape ArtCraft mints. */

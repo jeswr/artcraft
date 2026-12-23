@@ -164,7 +164,7 @@ describe("a board opened on a second computer", () => {
     // Open from my pod.
     const runtime = await openBoardRestore({
       session, webId: WEB_ID, ownerId: "user_a", username: USERNAME, stateOf: () => undefined,
-      boards: { get: () => undefined }, insert: (parts) => importBoard(toMoodboard(parts)), placeholderSrc: EXTERNAL_MEDIA_SRC,
+      boards: { get: () => undefined }, insert: (parts) => importBoard(toMoodboard(parts)), local: () => undefined, replace: () => false, placeholderSrc: EXTERNAL_MEDIA_SRC,
     });
     const listed = await runtime.list();
     if (!listed.ok) throw new Error(listed.reason);

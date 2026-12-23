@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { USE_POD_VERSION_TEXT, usePodVersionConsequence } from './UsePodVersion.js';
 import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredNotes } from './BoardsOnPod.js';
 
 const handle = () => Object.freeze({}) as PodBoardHandle;
@@ -13,10 +14,11 @@ const restored: Extract<RestoreResult, { outcome: 'restored' }> = {
   report: { texts: 2, links: 1, colours: 1, media: 3, fromLibrary: 1, placeholders: 1, neverSaved: 1 },
 };
 
-function viewWith(over: Partial<BoardRestoreView> = {}): BoardRestoreView & { load: ReturnType<typeof vi.fn>; restore: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn> } {
+function viewWith(over: Partial<BoardRestoreView> = {}): BoardRestoreView & { load: ReturnType<typeof vi.fn>; restore: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn>; takePodVersion: ReturnType<typeof vi.fn> } {
   return {
     load: vi.fn(async () => listed([row()])),
     restore: vi.fn(async () => restored),
+    takePodVersion: vi.fn(async () => ({ ...restored, outcome: 'replaced' })),
     open: vi.fn(),
     canRestore: true,
     signedOut: null,
@@ -56,6 +58,68 @@ beforeEach(() => Object.values(log).forEach((spy) => spy.mockClear()));
 afterEach(() => {
   cleanup();
   for (const spy of Object.values(log)) expect(spy).not.toHaveBeenCalled();
+});
+
+describe('a board of this computer that was changed on the pod (finding 2)', () => {
+  const changed = () => row({ state: 'here', boardId: 'local-1', changed: true });
+  const useIt = `${USE_POD_VERSION_TEXT.action}: Colour studies`;
+  const question = { ok: true, outcome: 'confirm', name: 'Colour studies', edits: Object.freeze({}) };
+  const asked = () => screen.getByRole('dialog', { name: USE_POD_VERSION_TEXT.title });
+  const answer = (name: string) => act(async () => { fireEvent.click(within(asked()).getByRole('button', { name })); });
+
+  it('says so, and does not present the board here as the one on the pod', async () => {
+    const view = viewWith({ load: vi.fn(async () => listed([changed(), row({ name: 'Same', state: 'here', boardId: 'local-2' })])) as never });
+    await openDialog(view);
+    const [first, second] = screen.getAllByRole('listitem');
+    expect(first!.textContent).toContain(USE_POD_VERSION_TEXT.changed);
+    expect(second!.textContent).not.toContain(USE_POD_VERSION_TEXT.changed);
+    expect(within(second!).getAllByRole('button')).toHaveLength(1);
+    await press(`${USE_POD_VERSION_TEXT.openLocal}: Colour studies`);
+    expect(view.open).toHaveBeenCalledWith('local-1');
+    expect(view.takePodVersion).not.toHaveBeenCalled();
+  });
+
+  it('opens the pod version at once when no edit here would be lost', async () => {
+    const changedRow = changed();
+    const view = viewWith({ load: vi.fn(async () => listed([changedRow])) as never });
+    await openDialog(view);
+    await press(useIt);
+    expect(view.takePodVersion.mock.calls.map((c) => c.slice(0, 2))).toEqual([[{ handle: changedRow.handle }, undefined]]);
+    expect(view.restore).not.toHaveBeenCalled();
+    expect(view.open).toHaveBeenCalledWith('local-1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(notice().textContent).toContain('“Colour studies” is open.');
+  });
+
+  it('asks before edits here are lost; Escape and Cancel only close the question', async () => {
+    const takePodVersion = vi.fn().mockResolvedValue(question);
+    const view = viewWith({ load: vi.fn(async () => listed([changed()])) as never, takePodVersion });
+    await openDialog(view);
+    await press(useIt);
+    expect(asked().textContent).toContain(usePodVersionConsequence('Colour studies'));
+    await act(async () => { fireEvent.keyDown(asked(), { key: 'Escape' }); });
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: USE_POD_VERSION_TEXT.title })).toBeNull());
+    expect(screen.getByRole('dialog', { name: BOARDS_ON_POD_TEXT.heading })).toBeTruthy();
+    await press(useIt);
+    await answer(USE_POD_VERSION_TEXT.cancel);
+    expect(view.open).not.toHaveBeenCalled();
+    takePodVersion.mockResolvedValueOnce(question).mockResolvedValueOnce({ ...restored, outcome: 'replaced' });
+    await vi.waitFor(() => screen.getByRole('button', { name: useIt }));
+    await press(useIt);
+    await answer(USE_POD_VERSION_TEXT.action);
+    expect(takePodVersion.mock.lastCall![1]).toBe(question.edits);
+    expect(view.open).toHaveBeenCalledWith('local-1');
+  });
+
+  it('says why it was not replaced, and offers nothing without an ArtCraft account', async () => {
+    await openDialog(viewWith({ load: vi.fn(async () => listed([changed()])) as never, takePodVersion: vi.fn(async () => ({ ok: false, reason: 'invalid' })) as never }));
+    await press(useIt);
+    expect(document.activeElement).toBe(screen.getByRole('alert'));
+    cleanup();
+    await openDialog(viewWith({ load: vi.fn(async () => listed([changed()])) as never, canRestore: false }));
+    expect(screen.getByRole('listitem').textContent).toContain(USE_POD_VERSION_TEXT.changed);
+    expect(screen.queryByRole('button', { name: useIt })).toBeNull();
+  });
 });
 
 describe('Open from my pod', () => {

@@ -242,6 +242,8 @@ export interface PodSession {
 const MARKER_KEY = 'artcraft.podSession.marker';
 /** How long a cancelled attempt waits for its logout before it disposes pod-auth and wipes. */
 const CANCEL_REVOKE_BOUND_MS = 5_000;
+/** How long the session waits before it tries again by itself to restore a sign-in it could not check. The last one repeats. */
+const RESTORE_AGAIN_MS: readonly number[] = [15_000, 60_000, 5 * 60_000, 15 * 60_000];
 const MARKER_VALUES: readonly MarkerValue[] = ['wipe', 'leave', 'leave-revocation-failed', 'done', 'done-revocation-failed'];
 
 export function createPodSession(deps: PodSessionDeps): PodSession {
@@ -278,6 +280,25 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const gatedBackground = new Map<BackgroundReader | '', { source: typeof fetch; fetch: typeof fetch }>();
   // pod-auth's own reads: an unlisted origin is refused at once so the page can explain first.
   const authFetch: typeof fetch | undefined = originGate ? gateFetch((input, init) => globalThis.fetch(input, init), originGate, { prompt: false }) : undefined;
+  /**
+   * A read of pod-auth's failed in a way that passes (no answer, a server error, too many requests)
+   * since the last restore began. pod-auth answers a restore with a bare "no session" then, and keeps
+   * the stored sign-in: this is what tells that apart from having none.
+   */
+  let providerTrouble = false;
+  const watchedFetch = (inner: typeof fetch): typeof fetch => async (input, init) => {
+    try {
+      const response = await inner(input, init);
+      if (response.status >= 500 || response.status === 429) providerTrouble = true;
+      return response;
+    } catch (error) {
+      if (refusalOf(error) === null) providerTrouble = true;
+      throw error;
+    }
+  };
+  let restoreAgainTimer: ReturnType<typeof setTimeout> | null = null;
+  let restoreAgainTries = 0;
+  let restoring: Promise<void> | null = null;
   let signingFor: { hint: SignInHint; issuer: string } | null = null;
   let confirming: { resolve: () => void; reject: (reason: unknown) => void } | null = null;
 
@@ -326,7 +347,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const buildAuth = (owner: Attempt | null): PodAuthPort => {
     let built: PodAuthPort | null = null;
     built = deps.createAuth({
-      ...(authFetch ? { fetch: authFetch } : {}),
+      ...(authFetch ? { fetch: watchedFetch(authFetch) } : {}),
       ...(owner !== null ? { signal: owner.controller.signal } : {}),
       confirmOpen: (url) => confirmOpen(owner, url),
       authorizeSignIn: () => {
@@ -596,25 +617,71 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     return 'profile';
   }
 
-  async function restore(): Promise<void> {
+  function restore(): Promise<void> {
+    restoring ??= restoreOnce().finally(() => {
+      restoring = null;
+    });
+    return restoring;
+  }
+
+  async function restoreOnce(): Promise<void> {
+    stopRestoringAgain();
     const blocked = gate();
     if (blocked !== null) return fail(blocked);
+    const before = state;
+    let created: PodAuthPort | null = null;
+    // A leave, or a press of "Sign in again", took over while the provider was answering.
+    const superseded = () => state !== before || auth !== created;
+    let ended = false;
+    providerTrouble = false;
     try {
-      const created = buildAuth(null);
+      created = buildAuth(null);
       auth = created;
+      created.on?.('expired', () => {
+        ended = true;
+      });
       const identity = await created.restore();
-      if (identity?.webId) set(connectedAs(identity.webId, identity));
-      else {
-        releaseAuth();
-        // Nothing to restore: a new state object, so a view that offers "Sign in again" re-renders.
-        set({ kind: 'disconnected' });
+      if (superseded()) return dropAuth(created);
+      if (identity?.webId) {
+        restoreAgainTries = 0;
+        return set(connectedAs(identity.webId, identity));
       }
+      releaseAuth();
+      if (identity === null && providerTrouble && !ended) return restoreAgainLater();
+      // Nothing to restore: a new state object, so a view that offers "Sign in again" re-renders.
+      set({ kind: 'disconnected' });
     } catch (error) {
+      if (created && superseded()) return dropAuth(created);
       // A refusal is never a reason to drop the stored session: nothing is wiped, so approving
       // the address (or declining) leaves the sign-in data as it was.
       releaseAuth();
+      if (providerTrouble && refusalOf(error) === null && !isInvalidInjectedResponse(error)) return restoreAgainLater();
       settleFailure(error, 'restore');
     }
+  }
+
+  function dropAuth(created: PodAuthPort): void {
+    if (auth === created) releaseAuth();
+  }
+
+  /** The stored sign-in could not be checked because the provider or the network failed: says so, and tries again by itself. */
+  function restoreAgainLater(): void {
+    fail('restore-failed');
+    const wait = RESTORE_AGAIN_MS[Math.min(restoreAgainTries, RESTORE_AGAIN_MS.length - 1)] ?? 0;
+    restoreAgainTries++;
+    restoreAgainTimer = setTimeout(restoreAgain, wait);
+    globalThis.addEventListener?.('online', restoreAgain);
+  }
+
+  function restoreAgain(): void {
+    stopRestoringAgain();
+    if (state.kind === 'error' && state.error === 'restore-failed' && podMode.isPodMode()) void restore();
+  }
+
+  function stopRestoringAgain(): void {
+    if (restoreAgainTimer) clearTimeout(restoreAgainTimer);
+    restoreAgainTimer = null;
+    globalThis.removeEventListener?.('online', restoreAgain);
   }
 
   /**
@@ -854,6 +921,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     async retry() {
       if (state.kind !== 'error' || !podMode.isPodMode()) return;
       if (state.error !== 'origin-declined' && state.error !== 'restore-failed') return;
+      // The session is trying again by itself at this moment: the press waits for that answer.
+      if (restoring) return restoring;
       set({ kind: 'disconnected' });
       await restore();
     },

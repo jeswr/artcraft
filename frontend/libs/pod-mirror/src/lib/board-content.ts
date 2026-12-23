@@ -70,6 +70,11 @@ export type BoardContentResult =
       hasPart: string[];
       /** SHA-256 (hex) over the JSON, the name and the members: equal hashes need no write. */
       hash: string;
+      /**
+       * The hash as builds before `viewport` became view-only state computed it (it counted the
+       * viewport). A record that holds it is brought to `hash` with no pod request (`isLastSaved`).
+       */
+      legacyHash: string;
     }
   | { ok: false; reason: 'hosted-url' };
 
@@ -383,8 +388,14 @@ export async function buildPodBoardContent(
   const hasPart = boardMembers([...itemOrder.map((id) => items[id]), ...Object.values(nodes)]);
   const json = JSON.stringify(document);
   // The hash leaves out view-only state (`VIEW_ONLY_CANVAS_KEYS`): a change of it alone is no reason to write.
-  const hash = await sha256Hex(JSON.stringify([JSON.stringify(withoutViewOnly(document)), board.name, [...hasPart].sort()]));
-  return { ok: true, json, name: board.name, hasPart, hash };
+  const hashWithout = (keys: readonly string[]) => sha256Hex(JSON.stringify([JSON.stringify(withoutViewOnly(document, keys)), board.name, [...hasPart].sort()]));
+  const [hash, legacyHash] = await Promise.all([hashWithout(VIEW_ONLY_CANVAS_KEYS), hashWithout(LEGACY_VIEW_ONLY_CANVAS_KEYS)]);
+  return { ok: true, json, name: board.name, hasPart, hash, legacyHash };
+}
+
+/** True when a projection is the content whose hash the journal recorded, by this build or one before it. */
+export function isLastSaved(content: { hash: string; legacyHash: string }, writtenHash: string | undefined): boolean {
+  return writtenHash !== undefined && (writtenHash === content.hash || writtenHash === content.legacyHash);
 }
 
 /**
@@ -394,14 +405,21 @@ export async function buildPodBoardContent(
  * the board is opened in Grid view, where the stage is not measured. Neither the copier's hash nor
  * the restore's "exactly the pod copy" comparison counts it, so opening or resizing never rewrites
  * the pod copy; the next real edit writes the size of the moment.
+ *
+ * `viewport` (pan and zoom) is where this window looks at the board: moving it is no edit either, and
+ * must not turn a board used on two computers into a conflict. Unlike the size it is applied when a
+ * board is opened, so a copy brings back the view it was last written with.
  */
-export const VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize'];
+export const VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize', 'viewport'];
 
-function withoutViewOnly(content: Record<string, unknown>): Record<string, unknown> {
+/** The view-only keys of the builds before `viewport` joined them (`legacyHash`). */
+const LEGACY_VIEW_ONLY_CANVAS_KEYS: readonly string[] = ['canvasSize'];
+
+function withoutViewOnly(content: Record<string, unknown>, keys: readonly string[] = VIEW_ONLY_CANVAS_KEYS): Record<string, unknown> {
   const canvas = content['canvas'];
   if (!isRecord(canvas)) return content;
   const kept: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(canvas)) if (!VIEW_ONLY_CANVAS_KEYS.includes(key)) kept[key] = value;
+  for (const [key, value] of Object.entries(canvas)) if (!keys.includes(key)) kept[key] = value;
   return { ...content, canvas: kept };
 }
 

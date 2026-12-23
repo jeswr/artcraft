@@ -178,11 +178,25 @@ open this window's "Saved to pod" can lag behind; nothing is lost or copied twic
   `createdCopy: true`) are left alone: a leftover copy is better than a deleted original. The stray
   list older builds kept (`strayCopies`) could hold items their put found already there and cannot be
   checked again, so it is never read or removed.
+- The same rule holds for a hosted delete: only a copy the mirror wrote (`createdCopyAt` at its present
+  address, on this row or on another live row that shares the copy) is deleted from the pod. Another
+  computer that imported the item is the only one whose journal says it is a twin, so a file this
+  computer's put found already there is left on the pod and only the pairing goes. A copy whose journal
+  was lost ("Forget", a reinstall) is therefore left too.
 - Adoption asks the pod whether the original exists. Its own 404 or 410 means no twin: the item is
   copied like any other. Offline, a 5xx or a conflict means "wait": nothing is recorded over the twin
   and the next attempt adopts it. An answer that asking again cannot change (403, a description outside
   the library, an unreadable description) adopts without the check, because adopting writes nothing to
   the pod; the pod check flags the original later if it is in fact gone.
+
+
+### When the pod is down
+
+A server error or no answer is the pod's failure, not the item's. One item waits by itself; once three
+different items in a row have met it the queue pauses (`store-unavailable`, "waiting for your pod"), and
+after 5 seconds and then up to 15 minutes one item at a time tries again. Every try downloads the file
+from ArtCraft first, so without the pause each waiting item would be downloaded over and over. The first
+item that gets through ends the pause, and items that waited for the pod are due at once (also at start).
 
 ## Copy my existing library
 
@@ -289,10 +303,18 @@ sibling, stable names, conditional updates). The local board library is the sour
   (not measured) and Canvas view. It is written with the board but left out of the copier's hash and
   of the restore's "exactly the pod copy" check (`VIEW_ONLY_CANVAS_KEYS`), and the app's board source
   does not report a change of it, so opening or resizing never rewrites a pod copy; the next real edit
-  writes the size of the moment. The hash's change means each board with a canvas is written once more
-  after this build first runs (the content is the same).
+  writes the size of the moment. `viewport` (pan and zoom) is view-only too: looking around is no edit
+  and makes no conflict on a second computer. A board opened from the pod still starts at the view it
+  was last written with. Hashes recorded while the viewport counted are recognised (`legacyHash`,
+  `isLastSaved`) and renewed in the journal at start-up without a pod request, so the change rewrites
+  no board. The exception is a board panned after its last save and before this build first ran: it is
+  written once more, conditionally, with the same content.
 - **Writes.** Debounced (2 s, with a 10 s maximum wait), skipped when the hash of JSON, name and members is unchanged,
-  retried with back-off and then left for the person (`retry`). Nothing is attempted without a pod
+  retried with back-off. An outage (offline, a server error, 429, a busy document) is retried at the
+  slowest pace for as long as it lasts; `failed` is for what will not pass by itself (refused access and
+  unexpected errors after `maxAttempts`, a conflict, too large, unreadable) and waits for the person
+  (`retry`). The store reports every refusal it has no reason for as `storage`, so a lasting 400 is
+  retried like an outage. Nothing is attempted without a pod
   session, offline, while the asset mirror is paused (its pause is the gate) or while the store
   says the library is exposed or cannot confirm it is private. The copier's own privacy pause
   (`summary().recheckable`) is lifted by the person's `retry`; one that could not be answered
@@ -310,6 +332,7 @@ sibling, stable names, conditional updates). The local board library is the sour
   made only to such statements cannot be seen, and the store's next put drops them.
   "Replace pod copy" authorizes a write against the two validators seen in the conflict. If either
   changes, even during a later retry, ArtCraft asks again. A copy deleted on the pod is created again.
+  "Use the pod version" is the other choice (below).
 - **Recovery.** A write or delete is marked in the journal before it starts. A marked row is
   recovered (`recover`) before the next write, at start-up first; a store journal whose writer made
   progress within ten debounce intervals is left to that writer. One known case asks the person
@@ -415,6 +438,18 @@ created.
   rewrites the copy once. A pod copy
   that already conflicted keeps its old validators, so the first later 412 asks the person. A board
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
+- **The pod's version over a board that is here (`takePodVersion`).** Offered on a conflict and in the
+  list, where a board whose pod copy is not the one the journal names reads "Changed on your pod". The
+  same checks as a restore, then the content goes under the same local id and journal row; the pod is
+  only read. When the board here is not what the journal last saved, the first call changes nothing and
+  answers `confirm`; the second goes on only while the board is still what the person was asked about,
+  and asks again otherwise. Under the copy lock the journal first records the pod version with the
+  conflict still open, then the board is compared and replaced in one synchronous step, then the
+  conflict is closed. A failure puts the record back; after a crash the question is still open, or the
+  copier finds the board equal to the record and closes it. Pictures the pod copy has no file for, and
+  links equal to the ones here, stay as they are here (`keepLocalMedia`). The board becomes
+  `origin: "pod"` (below). The library and the canvas are two storage keys: a crash exactly between
+  them can leave the old grid with the new canvas, with the pod copy intact and the question open.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
   the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
   component keeps the result and, when the dialog has closed, shows it as a notice with

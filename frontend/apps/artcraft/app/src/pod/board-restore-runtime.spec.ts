@@ -23,7 +23,7 @@ function sessionOver(podFetch: typeof fetch) {
   return { session: { getBackgroundFetch, getFetch } as unknown as PodSession, getBackgroundFetch, getFetch };
 }
 
-function runtimeOver(pod: { fetch: typeof fetch }, inserted: LocalBoardParts[] = []) {
+function runtimeOver(pod: { fetch: typeof fetch }, inserted: LocalBoardParts[] = [], here: Partial<Parameters<typeof openBoardRestore>[0]> = {}) {
   const reads = sessionOver(pod.fetch);
   const opened = openBoardRestore({
     session: reads.session,
@@ -36,7 +36,10 @@ function runtimeOver(pod: { fetch: typeof fetch }, inserted: LocalBoardParts[] =
       inserted.push(parts);
       return true;
     },
+    local: () => undefined,
+    replace: () => false,
     placeholderSrc: "data:image/svg+xml,x",
+    ...here,
   });
   return { ...reads, opened };
 }
@@ -74,14 +77,43 @@ describe("Boards on my pod: reads", () => {
     expect(getFetch).not.toHaveBeenCalled();
   });
 
+  it("puts the pod's version over the board that is here, with reads only", async () => {
+    const pod = await podWithBoard();
+    const library = new Map<string, LocalBoardParts>();
+    const { opened, getFetch } = runtimeOver(pod, [], {
+      insert: (parts) => Boolean(library.set(parts.board.id, parts)),
+      boards: { get: (id) => library.get(id)?.board },
+      local: (id) => library.get(id) as never,
+      replace: (parts) => library.has(parts.board.id) && Boolean(library.set(parts.board.id, parts)),
+    });
+    const runtime = await opened;
+    const listed = await runtime.list();
+    if (!listed.ok) throw new Error(listed.reason);
+    const restored = await runtime.restore(listed.rows[0]!.handle);
+    if (!restored.ok || !("boardId" in restored)) throw new Error("restore");
+    const boardId = restored.boardId!;
+    await pod.rename("Changed elsewhere");
+    const again = await runtime.list();
+    if (!again.ok) throw new Error(again.reason);
+    expect(again.rows).toMatchObject([{ state: "here", boardId, changed: true }]);
+    const before = pod.requests.length;
+    expect(await runtime.takePodVersion({ handle: again.rows[0]!.handle })).toMatchObject({ ok: true, outcome: "replaced", boardId });
+    runtime.close();
+    expect(library.get(boardId)!.board.name).toBe("Changed elsewhere");
+    expect(library.size).toBe(1);
+    expect(pod.requests.slice(before).filter((r) => !READ_ONLY.has(r.method))).toEqual([]);
+    expect(getFetch).not.toHaveBeenCalled();
+  });
+
   it("says sign in again when the session has ended", async () => {
     const pod = await podWithBoard();
     const ended = { getBackgroundFetch: vi.fn(() => null), getFetch: vi.fn() } as unknown as PodSession;
     const runtime = await openBoardRestore({
       session: ended, webId: WEB_ID, ownerId: "user_a", username: null, stateOf: () => undefined,
-      boards: { get: () => undefined }, insert: () => true, placeholderSrc: "",
+      boards: { get: () => undefined }, insert: () => true, local: () => undefined, replace: () => false, placeholderSrc: "",
     });
     expect(await runtime.list()).toEqual({ ok: false, reason: "sign-in" });
+    expect(await runtime.takePodVersion({ boardId: "b1" })).toEqual({ ok: false, reason: "sign-in" });
     runtime.close();
     expect(pod.requests).toEqual([]);
   });
@@ -106,5 +138,13 @@ async function podWithBoard() {
   if (!built.ok) throw new Error("built");
   const put = await documents.value.put({ localId: "copy-1234-abcd", name: built.name, hasPart: built.hasPart, json: built.json, schemaVersion: "artcraft-mood-board/1", dateCreated: new Date(), dateModified: new Date() });
   if (!put.ok) throw new Error(put.error.reason);
-  return httpPod(data);
+  return Object.assign(httpPod(data), {
+    /** Another computer saves the board under a new name. */
+    async rename(name: string) {
+      const renamed = await buildPodBoardContent({ ...board, name }, null, () => undefined, HTTP_POD_ROOT, "copy-1234-abcd");
+      if (!renamed.ok) throw new Error("built");
+      const saved = await documents.value.put({ localId: "copy-1234-abcd", name, hasPart: renamed.hasPart, json: renamed.json, schemaVersion: "artcraft-mood-board/1", dateCreated: new Date(), dateModified: new Date(), ifMatch: put.value.version });
+      if (!saved.ok) throw new Error(saved.error.reason);
+    },
+  });
 }

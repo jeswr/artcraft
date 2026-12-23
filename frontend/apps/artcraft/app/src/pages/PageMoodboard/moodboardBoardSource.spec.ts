@@ -8,8 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("konva", () => ({ default: { Util: {}, Node: class {}, Stage: class {} } }));
 vi.mock("react-konva", () => ({}));
 
-import { useBoardLibraryStore } from "@storyteller/ui-moodboard";
-import { moodboardSource, toMoodboard } from "./moodboardBoardSource";
+import { useBoardLibraryStore, useMoodboardStore } from "@storyteller/ui-moodboard";
+import { moodboardSeam, moodboardSource, toMoodboard } from "./moodboardBoardSource";
 
 const ASSET = "https://pod.example/alice/creative-assets/2026/12/a#it";
 
@@ -56,6 +56,37 @@ describe("the copy id of a board's pod copy (webview round 10, R10-4)", () => {
     expect(after.updatedAt).toBe(before.updatedAt);
     expect(after.needsSync).toBe(before.needsSync);
     expect(heard).toEqual([]);
+    useBoardLibraryStore.getState().deleteBoard(id);
+  });
+});
+
+describe("looking around on the canvas (finding 2)", () => {
+  it("is not reported to the copier, and neither is the hosted sync's own flag; an edit is", () => {
+    const id = useBoardLibraryStore.getState().createBoard("Panned");
+    useBoardLibraryStore.getState().setActiveBoard(id);
+    const heard: (readonly string[] | undefined)[] = [];
+    const off = moodboardSource().subscribe((ids) => heard.push(ids));
+    useMoodboardStore.setState({ viewport: { zoom: 2, pan: { x: 30, y: 4 } } });
+    useBoardLibraryStore.setState((s) => ({ boards: { ...s.boards, [id]: { ...s.boards[id]!, needsSync: true } } }));
+    expect(heard).toEqual([]);
+    useMoodboardStore.getState().addText({ x: 0, y: 0 });
+    expect(heard).toContainEqual([id]);
+    off();
+    useBoardLibraryStore.getState().deleteBoard(id);
+  });
+});
+
+describe("the pod's version over a board that is here", () => {
+  it("replaces that board through the page's seam, and the copier hears of it", () => {
+    const id = useBoardLibraryStore.getState().createBoard("Here");
+    const heard: string[] = [];
+    const off = moodboardSource().subscribe((ids) => heard.push(...(ids ?? [])));
+    const podVersion = parts();
+    expect(moodboardSeam().replace?.({ ...podVersion, board: { ...podVersion.board, id } })).toBe(true);
+    off();
+    expect(useBoardLibraryStore.getState().boards[id]).toMatchObject({ name: "From the pod", items: { p: { podRef: { asset: ASSET } } } });
+    expect(heard).toContain(id);
+    expect(moodboardSeam().replace?.({ ...podVersion, board: { ...podVersion.board, id: "gone" } })).toBe(false);
     useBoardLibraryStore.getState().deleteBoard(id);
   });
 });

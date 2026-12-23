@@ -74,6 +74,12 @@ interface BoardLibraryState extends PersistedLibrary {
   // library could not be saved to this computer's storage.
   insertBoard: (board: Board) => boolean;
 
+  // Put `board`'s content over the board with the same id (the pod's version
+  // of it): its place in the board order, its creation order and its hosted
+  // token are kept. False, with the board as it was, when it is not in the
+  // library or could not be saved to this computer's storage.
+  replaceBoard: (board: Board) => boolean;
+
   // Item entry — typed creators that fill base fields + aspect.
   addImageItem: (
     boardId: string,
@@ -361,12 +367,7 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
 
       insertBoard: (board) => {
         if (get().boards[board.id]) return false;
-        // Keep `seq` ahead of the board's item ordering values.
-        let max = 0;
-        Object.values(board.items).forEach((it) => {
-          if (followable(it.createdAt)) max = Math.max(max, it.createdAt);
-        });
-        seq = Math.max(seq, max);
+        followItemOrder(board);
         const order = nextSeq();
         const added: Board = { ...board, createdAt: order, updatedAt: order };
         try {
@@ -389,6 +390,41 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
           }
           return false;
         }
+        return true;
+      },
+
+      replaceBoard: (board) => {
+        const previous = get().boards[board.id];
+        if (!previous) return false;
+        const selectedItemIds = get().selectedItemIds;
+        followItemOrder(board);
+        const next: Board = {
+          ...board,
+          createdAt: previous.createdAt,
+          updatedAt: nextSeq(),
+          ...(previous.remoteToken ? { remoteToken: previous.remoteToken } : {}),
+        };
+        const put = (value: Board, selected: Set<string>) =>
+          set((s) => ({
+            boards: { ...s.boards, [value.id]: value },
+            selectedItemIds: selected,
+          }));
+        try {
+          put(next, get().activeBoardId === board.id ? new Set() : selectedItemIds);
+        } catch {
+          // As in insertBoard: storage refused the write after memory changed.
+          try {
+            put(previous, selectedItemIds);
+          } catch {
+            // Memory is already back to the previous board.
+          }
+          return false;
+        }
+        // Uploads that only the replaced content showed are let go.
+        const kept = new Set(Object.values(next.items).map(blobSrc));
+        Object.values(previous.items).forEach((item) => {
+          if (!kept.has(blobSrc(item))) revokeBlobSrc(item);
+        });
         return true;
       },
 
@@ -685,6 +721,13 @@ export const useBoardLibraryStore = create<BoardLibraryState>()(
 );
 
 // ---------- helpers ----------
+
+// Keeps `seq` ahead of the item ordering values of a board built elsewhere.
+const followItemOrder = (board: Board): void => {
+  Object.values(board.items).forEach((it) => {
+    if (followable(it.createdAt)) seq = Math.max(seq, it.createdAt);
+  });
+};
 
 // Returns an item's blob: object URL, or null if it isn't blob-backed. Narrows
 // to image/video internally so callers get a plain string back.

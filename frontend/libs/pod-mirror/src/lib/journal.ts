@@ -222,6 +222,8 @@ export interface MirrorJournal {
    * anything at all pairs with the copy. It cannot see other devices.
    */
   isPairedElsewhere(descriptionUrl: string, except?: MirrorAccount & { token: string }): Promise<boolean>;
+  /** Whether another live record, of any account, says the mirror itself wrote the copy at this address (`createdCopyAt`). */
+  isMirrorsOwn(descriptionUrl: string, except: MirrorAccount & { token: string }): Promise<boolean>;
   getImport(account: MirrorAccount, sha256: string): Promise<ImportTwin | undefined>;
   /** Inserts or replaces the import entry for (account, sha256). */
   putImport(twin: ImportTwin): Promise<void>;
@@ -461,6 +463,12 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
       )) as JournalRecord[];
       return rows.some((row) => pairsWith(row, descriptionUrl, except));
     },
+    async isMirrorsOwn(descriptionUrl, except) {
+      const url = canonicalUrl(descriptionUrl);
+      const items = db.transaction(ITEMS, 'readonly').objectStore(ITEMS);
+      const rows = (await request(items.indexNames.contains(BY_DESCRIPTION) ? items.index(BY_DESCRIPTION).getAll(KR.only(url)) : items.getAll())) as JournalRecord[];
+      return rows.some((row) => row.createdCopyAt === url && pairsWith(row, url, except));
+    },
     async getImport(account, sha256) {
       const tx = db.transaction(IMPORTS, 'readonly');
       return (await request(tx.objectStore(IMPORTS).get([account.webId, account.username, sha256]))) as ImportTwin | undefined;
@@ -580,6 +588,10 @@ export function createMemoryMirrorJournal(): MirrorJournal {
     },
     async isPairedElsewhere(descriptionUrl, except) {
       return [...items.values()].some((row) => pairsWith(row, descriptionUrl, except));
+    },
+    async isMirrorsOwn(descriptionUrl, except) {
+      const url = canonicalUrl(descriptionUrl);
+      return [...items.values()].some((row) => row.createdCopyAt === url && pairsWith(row, url, except));
     },
     async getImport(a, sha) {
       const found = imports.get(importKey(a, sha));
