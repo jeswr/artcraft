@@ -10,6 +10,11 @@ export interface PodLibrary {
    * a screenful, so a grid cannot pull originals into memory.
    */
   readonly tileLoader: MediaLoader;
+  /**
+   * Originals for grid tiles without a usable thumbnail: a middling per-file limit and few at once. Each
+   * is drawn small and let go at once (`PodTilePicture`). Optional: without it such a tile shows its icon.
+   */
+  readonly originalTileLoader?: MediaLoader;
   /** Originals, for the one item the viewer shows: a larger per-file limit, very few at once. */
   readonly viewerLoader: MediaLoader;
   /**
@@ -143,6 +148,7 @@ export function createPodLibraryController(deps: PodLibraryDeps): PodLibraryCont
 function release(library: PodLibrary): void {
   try {
     library.tileLoader.purge();
+    library.originalTileLoader?.purge();
     library.viewerLoader.purge();
     library.importLoader?.purge();
     library.saveLoader?.purge();

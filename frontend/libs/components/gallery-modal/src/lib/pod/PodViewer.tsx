@@ -1,12 +1,18 @@
-import { podAssetKey, type PodAsset, type PodLibrary, usePodDiskSaver } from "@storyteller/pod-gallery";
+import { podAssetKey, type PodAsset, type PodLibrary } from "@storyteller/pod-gallery";
 import { PodImage, type PodImageView, type PodMotionView, PodOriginal, type PodOriginalView, usePrefersReducedMotion } from "@storyteller/pod-gallery/media";
-import { usePodImport } from "@storyteller/pod-relay";
-import { BoxIcon, ImageOffIcon, PlayIcon, SparklesIcon, XIcon } from "lucide-react";
+import { UPLOAD_DETAIL, UPLOAD_NOTE } from "@storyteller/pod-relay";
+import { isActionReminderOpen } from "@storyteller/ui-action-reminder-modal";
+import { Button } from "@storyteller/ui-button";
+import { CloseButton } from "@storyteller/ui-close-button";
+import { Modal } from "@storyteller/ui-modal";
+import { BoxIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, ImageOffIcon, PlayIcon, SparklesIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { PodImportAction } from "./PodImportAction";
-import { PodSaveAction } from "./PodSaveAction";
-import { assetLabel, kindWord, motionHiddenNote } from "./PodTile";
-import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA, VIEW_ONLY_NOTE } from "./podMessages";
+import { PodJobLine } from "./PodJobLine";
+import { assetLabel, kindWord, motionHiddenNote } from "./podKinds";
+import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA } from "./podMessages";
+import type { PodActions } from "./usePodActions";
+
+const FOCUSABLE = 'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
 /** Tab stays inside the viewer: from its last control to its first, back, and in from outside. */
 function keepFocusInside(event: globalThis.KeyboardEvent, root: HTMLElement | null) {
@@ -26,56 +32,45 @@ function keepFocusInside(event: globalThis.KeyboardEvent, root: HTMLElement | nu
   }
 }
 
-/**
- * The actions the ArtCraft library offers that a pod item cannot have yet, each turned off with the reason.
- * Sharing and copying a link are not in this list on purpose: a pod item has no hosted page to link to, so
- * those are not offered at all, not even turned off.
- */
-const DISABLED_ACTIONS = ["Use in a generation", "Add to a scene or board", "Delete"] as const;
-
-const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+/** The arrows belong to a player (it seeks) or a text field that has focus. */
+const usesArrows = (node: Element | null) => node !== null && /^(VIDEO|AUDIO|INPUT|TEXTAREA|SELECT)$/.test(node.tagName);
 
 /**
- * Shows one pod item in full, over the gallery. The file is read through the viewer loader and
- * the element is chosen from the type the loader SNIFFED in the bytes, never from what the pod
- * declares. A 3D model shows its thumbnail only: its bytes are not given to a 3D loader.
- * Everything the pod wrote about the item (name, description, prompt) is shown as text.
- * When the system asks for reduced motion, an animated picture opens on its first frame (or a
- * placeholder where no frame can be drawn) with a "Play animation" toggle; otherwise it plays.
+ * Shows one pod item in full, over the whole gallery, laid out like ArtCraft's own lightbox: the picture
+ * on an opaque stage, the details beside it with the prompt first, the actions below them. The file is
+ * read through the viewer loader and the element is chosen from the type the loader SNIFFED in the bytes,
+ * never from what the pod declares. A 3D model shows its thumbnail only: its bytes are not given to a 3D
+ * loader. Everything the pod wrote about the item (name, description, prompt) is shown as text.
  *
- * It is a modal dialog: focus moves in, Tab stays inside, Escape closes only this view (it is
- * caught before the gallery's own Escape handling), and focus goes back to the tile that opened it.
+ * It is a modal dialog: focus moves in, Tab stays inside, Escape closes only this view (it is caught
+ * before the gallery's own Escape handling), and `onClosed` puts focus back. The arrow keys move to the
+ * next and previous item.
  */
 export function PodViewer({
   library,
   asset,
-  opener,
+  actions,
   onClose,
-  onImported,
-  announce = () => undefined,
+  onClosed,
+  onPrevious,
+  onNext,
 }: {
   library: PodLibrary;
   asset: PodAsset;
-  opener: HTMLElement | null;
+  actions: PodActions;
   onClose: () => void;
-  /** An item was just added to the ArtCraft library (something new was uploaded). */
-  onImported?: () => void;
-  /** Speaks through the panel's live region. */
-  announce?: (text: string) => void;
+  /** After it has gone: puts focus back in the grid. */
+  onClosed: () => void;
+  /** Absent at the ends of the list. */
+  onPrevious?: () => void;
+  onNext?: () => void;
 }) {
   const [detail, setDetail] = useState(asset);
-  // An upload ended by closing this view is spoken through the panel's live region, which outlives it.
-  const importer = usePodImport(detail, onImported, announce);
-  // Offered only when the app can save files and the library has a loader for whole files.
-  const saver = usePodDiskSaver();
-  // Escape answers a question being asked ("no") before it closes the view.
-  const importerRef = useRef(importer);
-  importerRef.current = importer;
+  // The description of the item before this one is never shown beside the new one's picture.
+  const shown = podAssetKey(detail.ref) === podAssetKey(asset.ref) ? detail : asset;
   const root = useRef<HTMLDivElement>(null);
-  const rootRef = root;
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const latest = useRef({ onClose, onClosed, onPrevious, onNext });
+  latest.current = { onClose, onClosed, onPrevious, onNext };
 
   useEffect(() => {
     setDetail(asset);
@@ -88,79 +83,172 @@ export function PodViewer({
   }, [library, asset]);
 
   useEffect(() => {
-    closeRef.current?.focus();
+    root.current?.querySelector<HTMLElement>('button[aria-label="Close"]')?.focus();
     // Window, capture phase: before the dialog library's Escape handling, so the gallery stays open.
     const onKey = (event: globalThis.KeyboardEvent) => {
+      // A question is open above this view: its keys are its own.
+      if (isActionReminderOpen.peek()) return;
       if (event.key === "Tab") {
         // At the window, so it holds wherever focus is (on the body, or on the dialog library's own
         // content element behind this view), not only while it is inside the viewer.
-        keepFocusInside(event, rootRef.current);
+        keepFocusInside(event, root.current);
+        return;
+      }
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const move = event.key === "ArrowLeft" ? latest.current.onPrevious : latest.current.onNext;
+        if (!move || usesArrows(document.activeElement)) return;
+        event.preventDefault();
+        move();
         return;
       }
       if (event.key !== "Escape" && event.key !== "Esc") return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      if (importerRef.current.state.status === "confirming") importerRef.current.answer(false);
-      else onCloseRef.current();
+      latest.current.onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      if (opener?.isConnected) opener.focus();
+      latest.current.onClosed();
     };
-  }, [opener]);
+  }, []);
 
-  const label = assetLabel(detail);
+  const label = assetLabel(shown);
+  const key = podAssetKey(shown.ref);
+  const list = actions.actionsFor(shown);
+  const { job } = actions;
+  const busy = job?.status === "working";
+  const uses = list.filter((action) => action.group === "use");
   return (
     <div
       ref={root}
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      className="absolute inset-0 z-[60] flex flex-col bg-ui-background/95 text-base-fg backdrop-blur-sm sm:flex-row"
+      // Above the gallery's header controls (z-[70]), which it covers whole.
+      className="absolute inset-0 z-[80] flex flex-col gap-4 bg-ui-panel p-4 text-base-fg sm:flex-row"
     >
-      <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-        <PodFullMedia key={podAssetKey(detail.ref)} library={library} asset={detail} />
+      <div className="group/nav relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-black" data-testid="pod-viewer-stage">
+        <PodFullMedia key={key} library={library} asset={shown} />
+        {onPrevious && <NavButton side="left" label="Previous item" onClick={onPrevious} />}
+        {onNext && <NavButton side="right" label="Next item" onClick={onNext} />}
       </div>
-      <aside className="flex w-full flex-col gap-3 overflow-y-auto border-t border-ui-panel-border bg-ui-panel p-4 sm:w-72 sm:border-l sm:border-t-0">
-        <div className="flex items-start justify-between gap-2">
-          <h2 className="break-words text-lg font-semibold">{label}</h2>
-          <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] text-base-fg/60 hover:bg-ui-controls/60 hover:text-base-fg">
-            <XIcon className="text-sm" aria-hidden="true" />
-          </button>
+      <aside className="flex min-h-0 w-full shrink-0 flex-col sm:w-[280px]">
+        <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
+          <h2 className="line-clamp-3 min-w-0 break-words text-base font-semibold">{label}</h2>
+          <div className="flex shrink-0 items-center gap-2">
+            <Modal.ExpandButton />
+            <CloseButton onClick={onClose} label="Close" />
+          </div>
         </div>
-        <dl className="flex flex-col gap-2 text-sm">
-          <Detail term="Created" value={detail.createdAt ? dayHeading(detail.createdAt) : null} />
-          {detail.kind === "model3d" && <Detail term="Kind" value={kindWord(detail)} />}
-          <Detail term="Type" value={detail.declaredType} />
-          <Detail term="Description" value={detail.description} multiline />
-          <Detail term="Prompt" value={detail.prompt} multiline />
-        </dl>
-        <p className="text-xs text-base-fg/70" id="pod-view-only-note">
-          {VIEW_ONLY_NOTE}
-        </p>
-        {importer.available && <PodImportAction importer={importer} announce={announce} />}
-        {saver && library.saveLoader && <PodSaveAction library={library} asset={detail} saver={saver} announce={announce} />}
-        <div className="flex flex-col gap-2">
-          {DISABLED_ACTIONS.map((action) => (
-            // aria-disabled, not disabled: still reachable by keyboard, so the reason is too.
-            <button key={action} type="button" aria-disabled="true" aria-describedby="pod-view-only-note" onClick={(event) => event.preventDefault()} className="cursor-not-allowed rounded-[3px] bg-ui-controls/40 px-3 py-1.5 text-left text-sm text-base-fg/70">
-              {action}
-            </button>
-          ))}
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto py-4">
+          {shown.prompt && <PromptBlock key={key} prompt={shown.prompt} />}
+          {shown.description && (
+            <section className="space-y-2">
+              <SectionTitle>Description</SectionTitle>
+              <p className="whitespace-pre-wrap break-words text-sm">{shown.description}</p>
+            </section>
+          )}
+          <section className="space-y-2">
+            <SectionTitle>Information</SectionTitle>
+            <dl className="border border-white/10 bg-black/20 text-sm">
+              <Detail term="Created" value={shown.createdAt ? dayHeading(shown.createdAt) : null} />
+              <Detail term="Kind" value={kindWord(shown)} />
+              <Detail term="Type" value={shown.declaredType} />
+            </dl>
+          </section>
         </div>
+        {(list.length > 0 || job) && (
+          <div className="space-y-3 border-t border-white/10 pt-4">
+            <PodJobLine job={job} onCancel={actions.cancel} />
+            {uses.length > 0 && (
+              <div className="text-xs text-base-fg/70" id="pod-upload-note">
+                <p>{UPLOAD_NOTE}</p>
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-base-fg/60 hover:text-base-fg">How this works</summary>
+                  <p className="mt-1">{UPLOAD_DETAIL}</p>
+                </details>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              {list.map((action) => (
+                <Button
+                  key={action.id}
+                  variant={action.group === "delete" ? "destructive" : action.primary ? "primary" : "secondary"}
+                  icon={action.icon}
+                  // Not "disabled": that would drop the focus of the button just pressed. A second press does nothing.
+                  aria-disabled={busy ? "true" : undefined}
+                  aria-describedby={action.uploads ? "pod-upload-note" : undefined}
+                  onClick={action.run}
+                  className={`w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${action.group === "delete" ? "col-span-2 border border-red-500/20 bg-red-500/10 text-red-500 hover:bg-red-500/20" : action.id === "add" || action.id === "save" ? "col-span-2" : "px-2"}`}
+                >
+                  {action.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );
 }
 
+function NavButton({ side, label, onClick }: { side: "left" | "right"; label: string; onClick: () => void }) {
+  const Icon = side === "left" ? ChevronLeftIcon : ChevronRightIcon;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className={`absolute ${side === "left" ? "left-3" : "right-3"} top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center bg-black/50 text-white/70 opacity-0 transition-opacity duration-200 hover:bg-black/70 hover:text-white focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary group-hover/nav:opacity-100`}
+    >
+      <Icon className="text-lg" aria-hidden="true" />
+    </button>
+  );
+}
+
+function SectionTitle({ children }: { children: ReactNode }) {
+  return <h3 className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-base-fg/60">{children}</h3>;
+}
+
+/** The prompt, as text, with a copy button: it is what a person comes back to an old picture for. */
+function PromptBlock({ prompt }: { prompt: string }) {
+  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopied("yes");
+    } catch {
+      setCopied("failed");
+    }
+  };
+  const Icon = copied === "yes" ? CheckIcon : CopyIcon;
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <SectionTitle>Prompt</SectionTitle>
+        <button type="button" onClick={() => void copy()} aria-label="Copy prompt" className="flex items-center gap-1 text-xs text-base-fg/70 hover:text-base-fg">
+          <Icon className="h-3 w-3" aria-hidden="true" />
+          <span aria-live="polite">{copied === "yes" ? "Copied" : copied === "failed" ? "Couldn't copy" : "Copy"}</span>
+        </button>
+      </div>
+      <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words border border-white/10 bg-black/20 px-4 py-3 text-sm leading-relaxed text-base-fg/90">{prompt}</p>
+    </section>
+  );
+}
+
 /** Pod text is untrusted: a text node, wrapped, with no link made out of anything in it. */
-function Detail({ term, value, multiline }: { term: string; value: string | null; multiline?: boolean }) {
+function Detail({ term, value }: { term: string; value: string | null }) {
   if (!value) return null;
   return (
-    <div>
-      <dt className="text-xs uppercase tracking-wide text-base-fg/60">{term}</dt>
-      <dd className={multiline ? "whitespace-pre-wrap break-words" : "break-words"}>{value}</dd>
+    <div className="flex items-center justify-between gap-3 border-b border-white/10 px-3 py-2 last:border-0">
+      <dt className="shrink-0 text-base-fg/60">{term}</dt>
+      <dd className="min-w-0 break-words text-right">{value}</dd>
     </div>
   );
 }
@@ -178,13 +266,13 @@ function PodFullMedia({ library, asset }: { library: PodLibrary; asset: PodAsset
   // A model is shown by its thumbnail only; its file is never read here.
   if (asset.kind === "model3d") {
     return (
-      <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={assetLabel(asset)} playback={playback} className="max-h-full max-w-full object-contain">
+      <PodImage loader={library.viewerLoader} address={asset.thumbnail} alt={assetLabel(asset)} playback={playback} className="h-full w-full object-contain">
         {(media) => withControls(media, modelPreviewBody(library, asset, media))}
       </PodImage>
     );
   }
   return (
-    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} playback={playback} className="max-h-full max-w-full object-contain">
+    <PodOriginal loader={library.viewerLoader} address={asset.content} label={assetLabel(asset)} playback={playback} className="h-full w-full object-contain">
       {(media) => withControls(media, originalBody(library, media))}
     </PodOriginal>
   );
@@ -203,8 +291,8 @@ function MotionToggle({ view, play, setPlay, systemPause, children }: { view: Po
     hidden = systemPause ? motionHiddenNote(view.motionHidden) : view.motionHidden === "animated" ? "Animation paused" : "Image hidden while playback is paused. It may be animated.";
   }
   return (
-    <div className="flex max-h-full max-w-full flex-col items-center gap-2">
-      {hidden ? <Problem text={hidden} /> : children}
+    <div className="flex h-full w-full flex-col items-center gap-2 pb-2">
+      <div className="flex min-h-0 w-full flex-1 items-center justify-center">{hidden ? <Problem text={hidden} /> : children}</div>
       {note && (
         <p id={noteId} className="text-xs text-base-fg/70">
           {note}
@@ -231,7 +319,7 @@ function modelPreviewBody(library: PodLibrary, asset: PodAsset, media: PodImageV
   if (media.status === "error" || media.status === "over-budget") {
     return <Problem code={media.errorCode} onRetry={media.retry} ended={mayBeSessionEnd(media.errorCode) && library.sessionEnded?.() === true} />;
   }
-  return <Problem text="3D preview isn't available for pod items yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
+  return <Problem text="No preview for 3D models in your pod yet" icon={asset.modelForm === "splat" ? "splat" : "model"} />;
 }
 
 function originalBody(library: PodLibrary, original: PodOriginalView): ReactNode {

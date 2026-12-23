@@ -1,4 +1,5 @@
 import { createMediaLoader, type MediaLoader } from "@jeswr/pod-media-loader";
+import type { HostedItem, HostedKind, HostedRelay, ImportOptions, RelayResult } from "@storyteller/pod-relay";
 import { mintPodAssetRef, type PodAsset, type PodLibrary, type PodListPage, type PodSourceResult } from "@storyteller/pod-gallery";
 import { mintPodMediaAddress } from "@storyteller/pod-gallery/media";
 import { vi } from "vitest";
@@ -209,4 +210,29 @@ export function serveBlobs(pod: ReturnType<typeof testPod>) {
 /** The system asks for reduced motion (or not). */
 export function reducedMotion(on: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: on && query.includes("reduce"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+}
+
+/**
+ * A relay that uploads at once: item "Item 1" becomes `m_1`. `answer` replaces the result for an item, and
+ * may wait; `already` says nothing had to be sent.
+ */
+export function fakeRelay({ answer, already = false }: { answer?: (asset: PodAsset, options: ImportOptions) => RelayResult<HostedItem> | null | Promise<RelayResult<HostedItem> | null>; already?: boolean } = {}) {
+  const imports: { asset: PodAsset; options: ImportOptions }[] = [];
+  const relay: HostedRelay = {
+    import: async (asset, options) => {
+      imports.push({ asset, options });
+      options.onStage?.("reading");
+      const own = await answer?.(asset, options);
+      if (own) return own;
+      const token = `m_${/\d+/.exec(asset.name ?? "")?.[0] ?? "x"}`;
+      if (!already) {
+        if (!(await options.confirm({ kind: asset.kind as HostedKind, size: 40, contentType: "image/png", name: asset.name }))) return { ok: false, error: "declined" };
+        options.onStage?.("uploading");
+      }
+      return { ok: true, value: { mediaToken: token, url: `https://cdn.example/${token}`, kind: asset.kind as HostedKind } };
+    },
+    imported: async () => already,
+    subscribe: () => () => undefined,
+  };
+  return { relay, imports };
 }

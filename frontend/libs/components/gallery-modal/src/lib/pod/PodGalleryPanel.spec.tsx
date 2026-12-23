@@ -94,21 +94,15 @@ describe("the My pod panel: the grid", () => {
     }
   });
 
-  it("says the items are view-only", async () => {
-    mount(testPod([page([asset(1)])], { files: pngFiles(1) }));
-    await screen.findByRole("button", { name: "Item 1" });
-    expect(screen.getByTestId("pod-view-only").textContent).toMatch(/view-only/);
-  });
-
   it("announces what is shown to a screen reader", async () => {
     mount(testPod([page([asset(2), asset(1)])], { files: pngFiles(2) }));
     await waitFor(() => expect(screen.getByTestId("pod-announcement").textContent).toBe("2 items loaded"));
   });
 
-  it("shows the empty state with a pointer to the mirror status", async () => {
+  it("says in the empty state how items get here", async () => {
     mount(testPod([page([])]));
     await screen.findAllByText("Nothing in your pod yet");
-    expect(screen.getByText(/Settings, under Solid pod/)).toBeTruthy();
+    expect(screen.getByText(/copied here while your pod is connected/)).toBeTruthy();
   });
 
   it("names an offline pod and retries on request", async () => {
@@ -422,7 +416,7 @@ describe("the My pod panel: a read refused for an address the window may not con
 describe("the My pod panel: the pod code could not be loaded", () => {
   it("says the code failed to load, not that the pod could not be read (review F4)", async () => {
     mount(testPod([]), { openError: new PodLibraryOpenError("code-unavailable") });
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/could not be loaded/));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/couldn't load its pod features/));
     expect(screen.getByRole("alert").textContent).not.toMatch(/Couldn't read your pod library/);
   });
 });

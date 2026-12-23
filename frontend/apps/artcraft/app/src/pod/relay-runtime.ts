@@ -13,7 +13,7 @@ export interface RelayDeps {
   /** The accounts right now, or null while the pod or ArtCraft is signed out. Read at every step of an import. */
   account: () => RelayAccount | null;
   /** The uploads, as ArtCraft's own upload client makes them (a test passes a fake). */
-  upload?: Pick<MediaUploadApi, "UploadImage" | "UploadNewVideo">;
+  upload?: Pick<MediaUploadApi, "UploadImage" | "UploadNewVideo" | "UploadAudio">;
   /** The mirror's durable journal, or a test's. Omitted: the app's own IndexedDB journal is opened. */
   journal?: MirrorJournal;
   /** Looks one hosted item up. Omitted: the hosted client the mirror uses. */
@@ -130,7 +130,10 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
       if (!account) return { state: "unknown" };
       const hosted = createHostedClient(account.username, () => deps.account()?.username ?? null, () => deps.account()?.host ?? account.host);
       const got = await hosted.getMediaFile(token, signal).catch(() => ({ ok: false as const, kind: "unavailable" as const }));
-      if (got.ok) return { state: "found", url: got.value.media_links.cdn_url };
+      if (got.ok) {
+        const template = got.value.media_links.maybe_thumbnail_template;
+        return { state: "found", url: got.value.media_links.cdn_url, ...(template ? { thumbnailTemplate: template } : {}) };
+      }
       return got.kind === "not-found" ? { state: "gone" } : { state: "unknown" };
     });
 
@@ -153,6 +156,7 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
     hosted: {
       uploadImage: send((input) => upload.UploadImage(input)),
       uploadVideo: send((input) => upload.UploadNewVideo(input)),
+      uploadAudio: send(({ is_intermediate_system_file: _unused, ...input }) => upload.UploadAudio(input)),
       lookup,
     },
     journal: relayJournal,

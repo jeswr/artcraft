@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext } from 'react';
 import type { PodLibrary } from './library.js';
 import type { PodDiskSaver } from './saveFile.js';
+import type { PodAsset } from './types.js';
 
 /** What the gallery needs to reach the pod library of the connected account. */
 export interface PodGalleryAccess {
@@ -103,4 +104,25 @@ export function usePodGallerySignedOut(): PodGallerySignedOut | null {
 /** The app's saver while a pod is connected and the app can save files; otherwise null (no save is offered). */
 export function usePodDiskSaver(): PodDiskSaver | null {
   return useContext(PodDiskSaverContext);
+}
+
+/**
+ * What came of deleting an item from the pod. `deleted`: it is gone from the pod. `finishing`: the
+ * deletion was started and is completed later. `shared`: another ArtCraft account on this computer uses
+ * the same file, so it was kept. `busy`: ArtCraft is working on the item. `failed`: nothing was deleted.
+ */
+export type PodDeleteOutcome = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
+
+/** Deletes one item from the pod, for good. Called only after the person confirmed it. */
+export type PodDeleter = (asset: PodAsset) => Promise<PodDeleteOutcome>;
+
+const PodDeleterContext = createContext<PodDeleter | null>(null);
+
+/** The app's way to delete a pod item, provided by whatever keeps the record of the copies. Null: no delete is offered. */
+export function PodDeleterProvider({ deleter, children }: { deleter: PodDeleter | null; children: ReactNode }) {
+  return <PodDeleterContext.Provider value={deleter}>{children}</PodDeleterContext.Provider>;
+}
+
+export function usePodDeleter(): PodDeleter | null {
+  return useContext(PodDeleterContext);
 }

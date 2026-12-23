@@ -43,6 +43,8 @@ export interface PodAssets {
   loadMore(options?: { force?: boolean }): void;
   /** Starts again from the newest item, listing the pod afresh. */
   refresh(): void;
+  /** Takes an item that was deleted from the pod out of the list; the pod is listed afresh at the next refresh. */
+  remove(asset: PodAsset): void;
 }
 
 /**
@@ -185,6 +187,15 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     })();
   }, [updateReady]);
 
+  const remove = useCallback(
+    (asset: PodAsset) => {
+      const id = podAssetDescriptionUrl(asset.ref);
+      // `seen` keeps it, so a later page read from a listing cached before the deletion does not bring it back.
+      libraryRef.current?.invalidateListing?.();
+      updateReady((current) => ({ ...current, items: current.items.filter((item) => podAssetDescriptionUrl(item.ref) !== id) }));
+    },
+    [updateReady],
+  );
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
   const state = tagged.folder === folder ? tagged.value : LOADING;
 
@@ -196,7 +207,7 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     return () => window.removeEventListener('online', refresh);
   }, [offline, refresh]);
 
-  return { state, loadMore, refresh };
+  return { state, loadMore, refresh, remove };
 }
 
 type PageResult = Awaited<ReturnType<PodLibrary['source']['list']>>;
