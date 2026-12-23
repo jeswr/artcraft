@@ -65,7 +65,7 @@ const HowThisWorks = () => (
       <li>ArtCraft's servers still receive your work, as they do without a pod.</li>
       <li>Deleting an item in ArtCraft while connected also deletes its pod copy. Items deleted at other times stay in your pod until you remove them here.</li>
       <li>3D scenes, files over 100 MB and a few less common formats are not copied.</li>
-      <li>While connected, usage analytics are off, and ArtCraft can reach only its own services, Google Fonts, your provider and your pod.</li>
+      <li>While connected, usage analytics are off, and ArtCraft can reach only its own services, your provider, your pod, and Google Fonts and unpkg.com for fonts and graphics settings.</li>
       <li>Connecting and disconnecting reload ArtCraft, so save your work first.</li>
     </ul>
   </details>

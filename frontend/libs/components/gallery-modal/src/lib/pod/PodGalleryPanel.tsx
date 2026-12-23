@@ -149,7 +149,10 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const [importNotice, setImportNotice] = useState("");
   // Old news once the person looks elsewhere: from then on the list speaks for itself again. (Before
   // `usePodActions` below, so a result that arrives in the same update is kept.)
-  useEffect(() => setImportNotice(""), [state.status, path, kind, text]);
+  useEffect(() => setImportNotice(""), [path, kind, text]);
+  useEffect(() => {
+    if (state.status === "loading") setImportNotice("");
+  }, [state.status]);
   // An outcome that arrives after the gallery closed finds this panel's region gone: it goes to one on the page.
   const mounted = useRef(false);
   useEffect(() => {
@@ -184,7 +187,11 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     if (!refocus.current) return;
     const { to } = refocus.current;
     refocus.current = null;
+    // The viewer is on top and has moved on by itself.
+    if (open) return;
     if (!document.activeElement || document.activeElement === document.body) focusTile(to);
+    // `open` is the one of this same update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ordered, focusTile]);
   const deleted = useCallback(
     (asset: PodAsset) => {

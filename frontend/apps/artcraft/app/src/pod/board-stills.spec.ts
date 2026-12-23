@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { mintPodAssetRef, PodLibraryOpenError, type PodAsset, type PodLibrary } from "@storyteller/pod-gallery";
+import { mintPodAssetRef, podAssetKey, PodLibraryOpenError, type PodAsset, type PodLibrary } from "@storyteller/pod-gallery";
 import { mintPodMediaAddress } from "@storyteller/pod-gallery/media";
 import { type ExternalMediaTarget, type ExternalPicture, toBoardPodRef } from "@storyteller/ui-moodboard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,8 +85,24 @@ describe("createBoardStills", () => {
     expect(seen.mock.lastCall![0].drawable).not.toBeNull();
   });
 
+  it("reads large originals one at a time without holding up the other pictures", async () => {
+    // Four large ones used to take every job while they waited for each other.
+    const last = mintPodAssetRef(at(9));
+    get.mockImplementation(async (ref: PodAsset["ref"]) => ({ ok: true, value: podAssetKey(ref) === podAssetKey(last) ? asset(9) : asset(1, { thumbnail: null }) }));
+    draw.mockImplementation(async (loader: unknown) => (loader === tileLoader ? { ok: true, value: canvas() } : new Promise(() => undefined)));
+    const stills = make();
+    for (let n = 1; n <= 4; n++) stills.watch(target(n), vi.fn());
+    const small = vi.fn();
+    stills.watch(target(9), small);
+    await settle();
+    await settle();
+    expect(draw.mock.calls.filter(([loader]) => loader === viewerLoader)).toHaveLength(1);
+    expect(small.mock.lastCall![0].drawable).not.toBeNull();
+  });
+
   it("reads again when closing the gallery emptied the loaders they share", async () => {
-    draw.mockResolvedValueOnce({ ok: false, error: "aborted" });
+    // What the loader answers after `purge()`.
+    draw.mockResolvedValueOnce({ ok: false, error: "purged" });
     const seen = vi.fn();
     make().watch(target(1), seen);
     await settle();

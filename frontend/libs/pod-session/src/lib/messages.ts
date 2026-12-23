@@ -62,7 +62,7 @@ export function originApprovalText(approval: OriginApproval): string {
     case 'declined':
       return `${intro}, which you did not allow, so they are not read. To be asked again, disconnect and connect again.`;
     case 'limit':
-      return `${intro}, but ArtCraft has asked about as many addresses as it may. To be asked again, quit and reopen ArtCraft.`;
+      return `${intro}, but ArtCraft has asked about as many addresses as it may. Disconnect, quit and reopen ArtCraft, then connect again.`;
     case 'asking':
       return `Answer ArtCraft's question about ${origin}.`;
     default:

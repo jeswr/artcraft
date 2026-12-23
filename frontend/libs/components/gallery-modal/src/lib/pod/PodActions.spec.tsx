@@ -221,6 +221,8 @@ describe("deleting a pod item", () => {
     await screen.findByRole("dialog", { name: "Item 1" });
     expect(deleter).toHaveBeenCalledTimes(1);
     expect(line()).toBe('Deleted "Item 2" from your pod.');
+    // Not to a tile behind the open viewer.
+    expect(document.activeElement?.closest("[data-pod-tile]") ?? null).toBeNull();
     expect(screen.queryByRole("button", { name: "Item 2" })).toBeNull();
   });
 

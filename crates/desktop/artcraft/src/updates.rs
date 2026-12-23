@@ -208,6 +208,8 @@ fn active_task(status: TaskStatus) -> bool {
 
 impl Backend for NativeBackend<'_> {
   fn stable_choice(&self) -> Result<(), String> {
+    // The launcher's choices are about the official app.
+    official_build(&self.0.config().identifier)?;
     stable_choice(&Pins::load_default())
   }
 

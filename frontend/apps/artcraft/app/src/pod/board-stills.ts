@@ -81,6 +81,10 @@ export function descriptionOf(target: ExternalMediaTarget): string | null {
   return ref && "asset" in ref ? ref.asset.slice(0, -"#it".length) : null;
 }
 
+/** `stopped`: the loader was emptied under the read, which says nothing about the picture. */
+type Loaded = { drawable: HTMLCanvasElement } | (Problem & { stopped?: true });
+const emptiedLoader = (code: string): boolean => code === "aborted" || code === "purged";
+
 interface Entry {
   readonly target: ExternalMediaTarget;
   readonly watchers: Set<(picture: ExternalPicture) => void>;
@@ -143,14 +147,10 @@ export function createBoardStills(deps: BoardStillsDeps): BoardStills {
     return { ok: true, value: found.value, library };
   };
 
+  /** Large files wait for each other here, outside the jobs, so they never hold up the other pictures. */
   let large: Promise<unknown> = Promise.resolve();
-  const alone = <T,>(read: () => Promise<T>): Promise<T> => {
-    const turn = large.then(read);
-    large = turn.catch(() => undefined);
-    return turn;
-  };
 
-  const load = async (entry: Entry, signal: AbortSignal): Promise<{ drawable: HTMLCanvasElement } | (Problem & { stopped?: true })> => {
+  const load = async (entry: Entry, signal: AbortSignal): Promise<Loaded | { large(): Promise<Loaded> }> => {
     const found = await asset(entry.target, signal);
     if (!found.ok) return found;
     const { library, value } = found;
@@ -160,7 +160,7 @@ export function createBoardStills(deps: BoardStillsDeps): BoardStills {
     if (value.thumbnail) {
       const small = await draw(library.tileLoader, value.thumbnail, { maxEdge, signal });
       if (small.ok) return { drawable: small.value };
-      if (small.error === "aborted") return { ...problem(small.error), stopped: true };
+      if (emptiedLoader(small.error)) return { ...problem(small.error), stopped: true };
       const why = problem(small.error);
       // A thumbnail that is missing or refused is not the picture's fault: the file itself is next.
       if (why.again || why.note === STILL_TEXT.signIn) return why;
@@ -170,9 +170,29 @@ export function createBoardStills(deps: BoardStillsDeps): BoardStills {
     // The loader for originals drawn small: its limits allow for several at once. A larger file is read
     // by the viewer's loader, one at a time.
     const small = library.originalTileLoader;
-    let whole = small ? await draw(small, value.content, { maxEdge, signal }) : null;
-    if (!whole || (!whole.ok && whole.error === "too-large")) whole = await alone(() => draw(library.viewerLoader, value.content, { maxEdge, signal }));
-    return whole.ok ? { drawable: whole.value } : { ...problem(whole.error), ...(whole.error === "aborted" ? { stopped: true as const } : {}) };
+    const read = async (loader: PodLibrary["viewerLoader"]): Promise<Loaded & { code?: string }> => {
+      const whole = await draw(loader, value.content, { maxEdge, signal });
+      return whole.ok ? { drawable: whole.value } : { ...problem(whole.error), code: whole.error, ...(emptiedLoader(whole.error) ? { stopped: true as const } : {}) };
+    };
+    if (small) {
+      const drawn = await read(small);
+      if (drawn.code !== "too-large") return drawn;
+    }
+    return { large: () => read(library.viewerLoader) };
+  };
+
+  const finish = (entry: Entry, job: AbortController, result: Loaded) => {
+    if (job.signal.aborted) {
+      if ("drawable" in result) emptied(result.drawable);
+      return;
+    }
+    entry.job = null;
+    if ("drawable" in result) show(entry, { drawable: result.drawable, note: null });
+    else {
+      entry.again = result.again;
+      show(entry, { drawable: null, note: result.note, ...(result.again ? { retry: () => start(entry) } : {}) });
+    }
+    trim();
   };
 
   const start = (entry: Entry) => {
@@ -184,20 +204,19 @@ export function createBoardStills(deps: BoardStillsDeps): BoardStills {
     waiting.push({
       signal: job.signal,
       run: async () => {
-        let result = await load(entry, job.signal).catch(() => say(STILL_TEXT.failed, true));
+        const failed = () => say(STILL_TEXT.failed, true);
         // Closing the gallery empties the loaders it shares with the boards: read again, once.
-        if ("stopped" in result && !job.signal.aborted) result = await load(entry, job.signal).catch(() => say(STILL_TEXT.failed, true));
-        if (job.signal.aborted) {
-          if ("drawable" in result) emptied(result.drawable);
-          return;
-        }
-        entry.job = null;
-        if ("drawable" in result) show(entry, { drawable: result.drawable, note: null });
-        else {
-          entry.again = result.again;
-          show(entry, { drawable: null, note: result.note, ...(result.again ? { retry: () => start(entry) } : {}) });
-        }
-        trim();
+        const again = <T extends object>(result: T) => "stopped" in result && !job.signal.aborted;
+        let result = await load(entry, job.signal).catch(failed);
+        if (again(result)) result = await load(entry, job.signal).catch(failed);
+        if (!("large" in result)) return finish(entry, job, result);
+        const { large: read } = result;
+        large = large.then(async () => {
+          if (job.signal.aborted) return;
+          let drawn: Loaded = await read().catch(failed);
+          if (again(drawn)) drawn = await read().catch(failed);
+          finish(entry, job, drawn);
+        });
       },
     });
     pump();
