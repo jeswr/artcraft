@@ -3,11 +3,12 @@
     "https://www.w3.org/ns/solid/oidc-context.jsonld"
   ],
   "client_id": "https://jeswr.github.io/artcraft/artcraft-client-id.jsonld",
-  "client_name": "ArtCraft (Solid test build)",
+  "client_name": "ArtCraft Solid (unofficial preview)",
   "client_uri": "https://jeswr.github.io/artcraft/",
   "application_type": "native",
   "redirect_uris": [
-    "ai.artcraft.app:/oauth/callback"
+    "ai.artcraft.app:/oauth/callback",
+    "io.github.jeswr.artcraft-solid:/oauth/callback"
   ],
   "scope": "openid webid offline_access",
   "grant_types": [
