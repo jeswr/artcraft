@@ -89,6 +89,8 @@ pub enum FeedKey {
   Video,
   Audio,
   Library,
+  /// What the person's Solid pod holds.
+  Pod,
 }
 
 impl FeedKey {
@@ -106,14 +108,14 @@ impl FeedKey {
       FeedKey::Image => "image",
       FeedKey::Video => "video",
       FeedKey::Audio => "audio",
-      FeedKey::Library => "image,video,audio",
+      FeedKey::Library | FeedKey::Pod => "image,video,audio",
     }
   }
 
   /// What the feed's items default to (the library mixes kinds; each file says its own).
   pub fn kind(self) -> MediaKind {
     match self {
-      FeedKey::Image | FeedKey::Library => MediaKind::Image,
+      FeedKey::Image | FeedKey::Library | FeedKey::Pod => MediaKind::Image,
       FeedKey::Video => MediaKind::Video,
       FeedKey::Audio => MediaKind::Audio,
     }
@@ -126,6 +128,7 @@ impl FeedKey {
       FeedKey::Video => "video",
       FeedKey::Audio => "audio",
       FeedKey::Library => "library",
+      FeedKey::Pod => "pod",
     }
   }
 
@@ -141,7 +144,7 @@ pub fn create_shell(ui: &mut Ui, env: &mut Env<'_>, kind: MediaKind, title: &str
   let area = ui.max_rect();
   let bottom_offset = *box_height + 40.0;
   if feed.has_content() {
-    let view = FeedView { id: Id::new(("feed", kind.label())), mode: env.view_mode, pending: &feed.pending, failed: &feed.failed, items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: kind == MediaKind::Image, autoplay: env.autoplay, bottom_padding: bottom_offset + 24.0 };
+    let view = FeedView { id: Id::new(("feed", kind.label())), mode: env.view_mode, pending: &feed.pending, failed: &feed.failed, items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: kind == MediaKind::Image, share: true, autoplay: env.autoplay, bottom_padding: bottom_offset + 24.0 };
     let mut feed_ui = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0))));
     let actions = grid::show(&mut feed_ui, &view, env.cache, env.ratios, env.audio, env.catalog);
     handle_feed_actions(env, kind, feed, actions);

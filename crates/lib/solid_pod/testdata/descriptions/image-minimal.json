@@ -1,0 +1,10 @@
+{
+  "url": "https://pod.example/alice/creative-assets/2026/12/d75279c4131512be0e6ff9625057a754940db84488c25d31f3fd477f11d47d21",
+  "description": {
+    "kind": "image",
+    "asset": {
+      "contentUrl": "https://pod.example/alice/creative-assets/2026/12/d75279c4131512be0e6ff9625057a754940db84488c25d31f3fd477f11d47d21.png",
+      "encodingFormat": "image/png"
+    }
+  }
+}

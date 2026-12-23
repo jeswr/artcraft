@@ -1,0 +1,15 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc#it> a schema:VideoObject;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc.mp4>;
+    schema:dateCreated "2026-12-05T09:30:00.000Z"^^xsd:dateTime;
+    schema:duration "PT5.5S"^^xsd:duration;
+    schema:encodingFormat "video/mp4";
+    schema:name "Waves";
+    schema:thumbnail <https://pod.example/alice/creative-assets/2026/12/0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc#thumbnail>.
+<https://pod.example/alice/creative-assets/2026/12/0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc#thumbnail> a schema:ImageObject;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc-thumb.jpg>;
+    schema:encodingFormat "image/jpeg".

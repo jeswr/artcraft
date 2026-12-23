@@ -336,9 +336,25 @@ pub fn heading(text: &str, size: f32) -> egui::RichText {
 }
 
 /// A square modal on the panel surface with a dimmed backdrop. Returns whether it asked to close
-/// (backdrop click or Escape).
+/// (backdrop click or Escape). One that opens goes in front of those already open.
 pub fn modal(ctx: &egui::Context, id: egui::Id, width: f32, content: impl FnOnce(&mut Ui)) -> bool {
   let frame = Frame::new().fill(theme::PANEL).stroke(theme::hairline()).inner_margin(Margin::same(16)).shadow(theme::shadow());
+  // egui raises an area when it opens. If the press on the modal below was handled in the same
+  // frame, that one is raised too and the two keep their old order, so raise this one once more.
+  let layer = egui::Modal::default_area(id).layer();
+  let just_opened = id.with("just-opened");
+  if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+    ctx.data_mut(|d| d.insert_temp(just_opened, true));
+    ctx.request_repaint();
+  } else if ctx.data(|d| d.get_temp::<bool>(just_opened)).is_some() {
+    ctx.move_to_top(layer);
+    // A second press in this frame raises the modal below again.
+    if ctx.input(|i| i.pointer.any_pressed()) {
+      ctx.request_repaint();
+    } else {
+      ctx.data_mut(|d| d.remove_temp::<bool>(just_opened));
+    }
+  }
   let resp = egui::Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha(153)).show(ctx, |ui| {
     ui.set_width(width.min(ctx.content_rect().width() - 48.0));
     content(ui);
@@ -357,4 +373,50 @@ pub fn hud_link(ui: &mut Ui, text: &str, url: &str) -> Response {
     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
   }
   resp
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use egui_kittest::Harness;
+
+  /// A quick tap is pressed and released within one frame. A confirmation opened that way used
+  /// to come up behind the viewer it belongs to, where nothing could be pressed any more.
+  #[test]
+  fn a_modal_opens_in_front_of_the_one_it_came_from_every_time() {
+    #[derive(Default)]
+    struct Shown {
+      viewer: bool,
+      question: bool,
+    }
+    let mut harness = Harness::new_ui_state(
+      |ui, shown: &mut Shown| {
+        if shown.viewer {
+          modal(ui.ctx(), egui::Id::new("viewer"), 400.0, |ui| {
+            ui.label("Viewer");
+          });
+        }
+        if shown.question {
+          modal(ui.ctx(), egui::Id::new("question"), 200.0, |ui| {
+            ui.label("Sure?");
+          });
+        }
+      },
+      Shown::default(),
+    );
+    let layer = |id: &str| egui::Modal::default_area(egui::Id::new(id)).layer();
+    for time in 1..=3 {
+      harness.state_mut().viewer = true;
+      harness.run();
+      // Pressing a button in the viewer raises the viewer, in the frame that opens the question.
+      harness.ctx.move_to_top(layer("viewer"));
+      harness.state_mut().question = true;
+      harness.run();
+      let order: Vec<_> = harness.ctx.memory(|m| m.layer_ids().collect());
+      let place = |id: &str| order.iter().position(|l| *l == layer(id));
+      assert!(place("question") > place("viewer"), "behind the viewer on opening {time}");
+      *harness.state_mut() = Shown::default();
+      harness.run();
+    }
+  }
 }

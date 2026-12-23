@@ -82,8 +82,30 @@ pub struct MediaFile {
   pub maybe_origin_model_type: Option<String>,
   pub maybe_duration_millis: Option<u64>,
   pub maybe_title: Option<String>,
+  pub maybe_original_filename: Option<String>,
+  pub origin: MediaOrigin,
   pub media_links: MediaLinks,
   pub created_at: String,
+}
+
+/// Where a media file came from (only the model that made it).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MediaOrigin {
+  pub maybe_model: Option<OriginModel>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct OriginModel {
+  pub title: String,
+}
+
+/// `GET /v1/media_files/file/{token}`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MediaFileResponse {
+  pub media_file: MediaFile,
 }
 
 impl MediaFile {
@@ -93,6 +115,13 @@ impl MediaFile {
       return None;
     }
     self.media_links.thumbnail(width)
+  }
+
+  /// A small picture that isn't the file itself, for the copy in a pod.
+  pub fn pod_thumbnail(&self, width: u32) -> Option<String> {
+    let links = &self.media_links;
+    let template = links.maybe_video_previews.as_ref().map(|previews| &previews.still_thumbnail_template).filter(|template| !template.is_empty()).or(links.maybe_thumbnail_template.as_ref())?;
+    template.contains("{WIDTH}").then(|| template.replace("{WIDTH}", &width.to_string()))
   }
 }
 
@@ -241,6 +270,12 @@ pub struct Prompt {
   pub maybe_generate_audio: Option<bool>,
   pub maybe_batch_count: Option<u16>,
   pub maybe_context_images: Option<Vec<ContextImage>>,
+  pub maybe_generation_provider: Option<String>,
+  pub maybe_model_class: Option<String>,
+  pub maybe_generation_mode: Option<String>,
+  pub maybe_strength: Option<f64>,
+  pub maybe_style_name: Option<String>,
+  pub maybe_frame_skip: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

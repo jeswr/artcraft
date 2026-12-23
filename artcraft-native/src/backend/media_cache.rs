@@ -8,13 +8,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_image_codecs::{ChannelLayout, DecodeOptions, Format, Image, SampleType};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use log::warn;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
+
+use super::pod::shelf::{PodFiles, RETRY_AFTER, is_pod};
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +37,8 @@ const EVICT_ANIMATED_AFTER_FRAMES: u64 = 120;
 pub struct MediaCache {
   rt: Handle,
   http: reqwest::Client,
+  /// Opens `pod:` addresses.
+  pod: Option<PodFiles>,
   limiter: Arc<Semaphore>,
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
@@ -63,12 +67,17 @@ enum Entry {
     total: f32,
     last_used: u64,
   },
-  Failed,
+  Failed {
+    /// When a pod that may be back by then is asked again.
+    retry_at: Option<Instant>,
+  },
 }
 
 struct Loaded {
   key: String,
   decoded: Option<Decoded>,
+  /// The pod holding it didn't answer.
+  retry: bool,
 }
 
 enum Decoded {
@@ -79,7 +88,11 @@ enum Decoded {
 impl MediaCache {
   pub fn new(rt: Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), tx, rx, entries: HashMap::new(), frame: 0 }
+    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), tx, rx, entries: HashMap::new(), frame: 0 }
+  }
+
+  pub fn with_pod(self, pod: PodFiles) -> Self {
+    Self { pod: Some(pod), ..self }
   }
 
   /// The texture for `url`, starting its download the first time it's asked for.
@@ -102,7 +115,7 @@ impl MediaCache {
     let (tx, ctx, key) = (self.tx.clone(), ctx.clone(), key.to_owned());
     self.rt.spawn_blocking(move || {
       let decoded = decode(&bytes).map(Decoded::Still);
-      let _ = tx.send(Loaded { key, decoded });
+      let _ = tx.send(Loaded { key, decoded, retry: false });
       ctx.request_repaint();
     });
   }
@@ -110,7 +123,7 @@ impl MediaCache {
   /// Uploads finished downloads and evicts stale textures. Call once per frame.
   pub fn poll(&mut self, ctx: &egui::Context) {
     self.frame += 1;
-    while let Ok(Loaded { key, decoded }) = self.rx.try_recv() {
+    while let Ok(Loaded { key, decoded, retry }) = self.rx.try_recv() {
       // Dropped while loading (evicted): don't resurrect it.
       let Some(entry) = self.entries.get_mut(&key) else {
         continue;
@@ -122,7 +135,13 @@ impl MediaCache {
           let frames = frames.into_iter().enumerate().map(|(i, (img, d))| (ctx.load_texture(format!("{key}#{i}"), img, TextureOptions::LINEAR), d)).collect();
           Entry::Animated { frames, total, last_used: self.frame }
         },
-        None => Entry::Failed,
+        None => {
+          let retry_at = retry.then(|| Instant::now() + RETRY_AFTER);
+          if retry_at.is_some() {
+            ctx.request_repaint_after(RETRY_AFTER);
+          }
+          Entry::Failed { retry_at }
+        },
       };
     }
     let frame = self.frame;
@@ -130,7 +149,7 @@ impl MediaCache {
     self.entries.retain(|_, e| match e {
       Entry::Animated { last_used, .. } => frame.saturating_sub(*last_used) < EVICT_ANIMATED_AFTER_FRAMES,
       Entry::Ready { last_used, .. } | Entry::Loading { last_used } => !crowded || frame.saturating_sub(*last_used) < EVICT_AFTER_FRAMES,
-      Entry::Failed => true,
+      Entry::Failed { retry_at } => retry_at.is_none_or(|at| at > Instant::now()),
     });
   }
 
@@ -159,7 +178,7 @@ impl MediaCache {
         *last_used = frame;
         Lookup::Loading
       },
-      Some(Entry::Failed) => Lookup::Failed,
+      Some(Entry::Failed { .. }) => Lookup::Failed,
       None => {
         self.entries.insert(key.to_owned(), Entry::Loading { last_used: frame });
         self.spawn_download(ctx, key.to_owned(), url.to_owned(), animated);
@@ -169,19 +188,28 @@ impl MediaCache {
   }
 
   fn spawn_download(&self, ctx: &egui::Context, key: String, url: String, animated: bool) {
-    let (http, limiter, tx, ctx) = (self.http.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone());
+    let (http, pod, limiter, tx, ctx) = (self.http.clone(), self.pod.clone(), self.limiter.clone(), self.tx.clone(), ctx.clone());
     self.rt.spawn(async move {
+      let mut retry = false;
       let decoded = match limiter.acquire_owned().await {
-        Ok(_permit) => download(&http, &url, animated).await,
+        Ok(_permit) => match download(&http, pod.as_ref(), &url, &mut retry).await {
+          Some(bytes) => tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten(),
+          None => None,
+        },
         Err(_) => None,
       };
-      let _ = tx.send(Loaded { key, decoded });
+      let _ = tx.send(Loaded { key, decoded, retry });
       ctx.request_repaint();
     });
   }
 }
 
-async fn download(http: &reqwest::Client, url: &str, animated: bool) -> Option<Decoded> {
+/// Sets `retry` when a pod may have the file later.
+async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str, retry: &mut bool) -> Option<Vec<u8>> {
+  if is_pod(url) {
+    // The pod reports its own trouble; its addresses stay out of the log.
+    return pod?.read(url).await.map_err(|err| *retry = err.retry).ok();
+  }
   let response = match http.get(url).send().await.and_then(|r| r.error_for_status()) {
     Ok(response) => response,
     Err(err) => {
@@ -189,8 +217,7 @@ async fn download(http: &reqwest::Client, url: &str, animated: bool) -> Option<D
       return None;
     },
   };
-  let bytes = response.bytes().await.ok()?;
-  tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten()
+  response.bytes().await.ok().map(Into::into)
 }
 
 fn decode(bytes: &[u8]) -> Option<ColorImage> {

@@ -1,0 +1,36 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#it> a schema:ImageObject;
+    prov:wasGeneratedBy <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#run>;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96.png>;
+    schema:dateCreated "2026-12-03T17:42:09.250Z"^^xsd:dateTime;
+    schema:encodingFormat "image/png";
+    schema:name "Lighthouse at dusk";
+    schema:thumbnail <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#thumbnail>.
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#run> a prov:Activity;
+    prov:used <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#prompt>, <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-1>, <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-2>, <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-3>, <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-4>;
+    prov:wasAssociatedWith <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#model>.
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#thumbnail> a schema:ImageObject;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96-thumb.webp>;
+    schema:encodingFormat "image/webp".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#prompt> a schema:CreativeWork, prov:Entity;
+    schema:text "A lighthouse on a basalt cliff at dusk, long exposure".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-1> a schema:PropertyValue;
+    schema:propertyID "generation_mode";
+    schema:value "text".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-2> a schema:PropertyValue;
+    schema:propertyID "aspect_ratio";
+    schema:value "wide_sixteen_by_nine".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-3> a schema:PropertyValue;
+    schema:propertyID "resolution";
+    schema:value "two_k".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#setting-4> a schema:PropertyValue;
+    schema:propertyID "batch_count";
+    schema:value "2".
+<https://pod.example/alice/creative-assets/2026/12/871c537c21f1161ff50bfa09341aeaf560a42f0ed71d46f79eb6110523c16e96#model> a schema:SoftwareApplication, prov:SoftwareAgent;
+    schema:name "Nano Banana Pro";
+    schema:identifier "nano_banana_pro";
+    schema:provider <https://provider.example/>.

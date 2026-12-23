@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod media_cache;
+pub mod pod;
 pub mod providers;
 pub mod session;
 pub mod video;
@@ -39,13 +40,14 @@ use tokens::tokens::media_files::MediaFileToken;
 
 use crate::feed::types::MediaKind;
 use crate::models::{self, ModelInfo};
+use pod::Pod;
 use providers::Provider;
 use providers::accounts::ProviderAccounts;
 use providers::jobs::{JobStore, ProviderJob};
 use providers::submit::SubmitError;
 use providers::worker::Worker;
 use session::Credentials;
-use wire::{AudioModels, BatchMedia, CharactersPage, MediaFile, PromptResponse, SessionInfo, SessionJobs, SessionUser, UploadResponse, UserMediaList};
+use wire::{AudioModels, BatchMedia, CharactersPage, MediaFile, MediaFileResponse, PromptResponse, SessionInfo, SessionJobs, SessionUser, UploadResponse, UserMediaList};
 
 /// Items per library page (`useGalleryData`'s `PAGE_SIZE`).
 pub const LIBRARY_PAGE_SIZE: u32 = 40;
@@ -100,6 +102,17 @@ pub enum Event {
     code: String,
   },
   Credits(u64),
+  /// Some of what a month in the pod holds.
+  PodItems {
+    generation: u64,
+    items: pod::shelf::ShelfItems,
+  },
+  /// That month is done: whether there are older ones, or why it couldn't be read.
+  PodPage {
+    generation: u64,
+    page: u32,
+    result: Result<bool, String>,
+  },
   Models(Modality, Result<Vec<ModelInfo>, String>),
   /// A cost estimate for the request identified by `key`.
   Cost {
@@ -136,7 +149,7 @@ pub enum Event {
     job_token: String,
     items: Vec<MediaFile>,
   },
-  Prompt(wire::Prompt),
+  Prompt(Box<wire::Prompt>),
   /// The user's characters, newest first.
   Characters(Vec<wire::Character>),
   /// A character is being made by job `job_token`.
@@ -198,6 +211,7 @@ pub struct Backend {
   device_login_cancel: Arc<AtomicBool>,
   accounts: ProviderAccounts,
   jobs: JobStore,
+  pod: Pod,
 }
 
 impl Backend {
@@ -211,7 +225,8 @@ impl Backend {
     let (accounts, jobs) = (ProviderAccounts::load(&root), JobStore::load(&root));
     let creds = Arc::new(RwLock::new(creds));
     rt.spawn(Worker { host: host.clone(), creds: creds.clone(), http: http.clone(), accounts: accounts.clone(), jobs: jobs.clone(), tx: tx.clone(), ctx: ctx.clone() }.run());
-    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs }
+    let pod = Pod::new(rt.handle().clone(), ctx.clone(), host.clone(), creds.clone(), http.clone(), &root);
+    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, pod }
   }
 
   pub fn runtime(&self) -> tokio::runtime::Handle {
@@ -221,6 +236,11 @@ impl Backend {
   /// A plain HTTP client for CDN downloads (thumbnails, files).
   pub fn http(&self) -> reqwest::Client {
     self.http.clone()
+  }
+
+  /// The person's Solid pod, if they connected one.
+  pub fn pod(&self) -> &Pod {
+    &self.pod
   }
 
   pub fn data_root(&self) -> &Path {
@@ -601,7 +621,7 @@ impl Backend {
     self.spawn(move |tx| async move {
       match api.get_json::<PromptResponse>(&format!("/v1/prompts/{prompt_token}")).await {
         Ok(r) if r.success => {
-          let _ = tx.send(Event::Prompt(r.prompt));
+          let _ = tx.send(Event::Prompt(Box::new(r.prompt)));
         },
         Ok(_) => warn!("Prompt {prompt_token} not found"),
         Err(err) => warn!("Loading prompt {prompt_token} failed: {err}"),
@@ -710,17 +730,47 @@ impl Backend {
     });
   }
 
+  /// Reads a month of the pod's library; `generation` comes back with what is found.
+  pub fn load_pod_page(&self, generation: u64, page: u32) {
+    let files = self.pod.files();
+    self.spawn(move |tx| async move {
+      let result = files
+        .month(page as usize, |items| {
+          let _ = tx.send(Event::PodItems { generation, items });
+        })
+        .await;
+      let _ = tx.send(Event::PodPage { generation, page, result });
+    });
+  }
+
   /// Downloads `url` to `path`.
   pub fn save_url(&self, url: String, path: PathBuf) {
-    let http = self.http.clone();
+    let (http, pod) = (self.http.clone(), self.pod.files());
     self.spawn(move |tx| async move {
       let result = async {
-        let bytes = http.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
-        tokio::fs::write(&path, &bytes).await.map_err(|e| e.to_string())
+        let mut path = path;
+        let bytes = match pod::shelf::is_pod(&url) {
+          true => {
+            let (bytes, extension) = pod.read_media(&url).await?;
+            // Named for what it is, since any app can have written the address.
+            let given = path.extension().map(|given| given.to_string_lossy().to_ascii_lowercase());
+            let given = given.as_deref().map(|given| if given == "jpeg" { "jpg" } else { given });
+            if given != Some(extension) {
+              // Added rather than swapped: a dot in the name needn't start an extension.
+              path.as_mut_os_string().push(format!(".{extension}"));
+              if path.exists() {
+                return Err(format!("{} already exists", path.display()));
+              }
+            }
+            bytes
+          },
+          false => http.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?.into(),
+        };
+        tokio::fs::write(&path, &bytes).await.map(|()| path).map_err(|e| e.to_string())
       }
       .await;
       match result {
-        Ok(()) => {
+        Ok(path) => {
           let _ = tx.send(Event::Saved(path));
         },
         Err(err) => {
@@ -804,6 +854,15 @@ impl Api {
 
   /// Any JSON call with the desktop app's identity headers and cookies, decoded leniently.
   async fn request_json<T: DeserializeOwned>(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<T, String> {
+    let (status, body) = self.request_text(method, path, body).await?;
+    if !status.is_success() {
+      return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
+    }
+    serde_json::from_str(&body).map_err(|e| format!("Unexpected response from {path}: {e}"))
+  }
+
+  /// The same call, for callers that tell one failure from another.
+  async fn request_text(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<(reqwest::StatusCode, String), String> {
     let url = format!("{}{path}", self.host.to_api_hostname_and_scheme());
     let mut request = self.http.request(method, &url).header("Accept", "application/json").header("Origin", self.host.request_origin());
     if let Some(body) = body {
@@ -814,11 +873,7 @@ impl Api {
     }
     let response = request.send().await.map_err(|e| e.to_string())?;
     let status = response.status();
-    let body = response.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-      return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
-    }
-    serde_json::from_str(&body).map_err(|e| format!("Unexpected response from {path}: {e}"))
+    Ok((status, response.text().await.map_err(|e| e.to_string())?))
   }
 
   async fn send_credits(&self, tx: &Sender<Event>) {
@@ -855,12 +910,7 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct FileResponse {
-      media_file: MediaFile,
-    }
-    let info = self.get_json::<FileResponse>(&format!("/v1/media_files/file/{token}")).await.ok();
+    let info = self.get_json::<MediaFileResponse>(&format!("/v1/media_files/file/{token}")).await.ok();
     let file = info.map(|r| r.media_file);
     UploadedMedia { duration_secs: file.as_ref().and_then(|f| f.maybe_duration_millis).map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.as_ref().and_then(|f| f.thumbnail(256)), full_url: file.as_ref().map(|f| f.media_links.cdn_url.clone()).filter(|u| !u.is_empty()), token }
   }

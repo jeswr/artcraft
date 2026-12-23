@@ -5,6 +5,7 @@ use egui::{Align2, Color32, FontId, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::{Lookup, MediaCache};
+use crate::backend::pod::shelf::LocalFile;
 use crate::backend::video::{self, VideoPlayer};
 use crate::backend::wire::Prompt;
 use crate::feed::grid::ModelNames;
@@ -27,6 +28,19 @@ pub struct Lightbox {
   player: Option<VideoPlayer>,
 }
 
+/// Where the item is, which decides what can be done with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+  ArtCraft {
+    /// Whether the pod has a copy and, if so, whether deleting the item deletes it.
+    pod_copy: Option<bool>,
+  },
+  /// In the person's pod; a video plays from this local copy.
+  Pod {
+    video: LocalFile,
+  },
+}
+
 #[derive(Debug, PartialEq)]
 pub enum LightboxAction {
   Close,
@@ -46,7 +60,7 @@ impl Lightbox {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn show(&mut self, ctx: &egui::Context, item: &FeedItem, order: &[String], prompt: Option<&Prompt>, names: &dyn ModelNames, cache: &mut MediaCache, audio: &mut AudioPlayer) -> Vec<LightboxAction> {
+  pub fn show(&mut self, ctx: &egui::Context, item: &FeedItem, order: &[String], prompt: Option<&Prompt>, place: &Place, names: &dyn ModelNames, cache: &mut MediaCache, audio: &mut AudioPlayer) -> Vec<LightboxAction> {
     let mut actions = Vec::new();
     let screen = ctx.content_rect();
     let size = vec2((screen.width() - 80.0).min(1200.0), (screen.height() - 80.0).min(760.0));
@@ -70,11 +84,11 @@ impl Lightbox {
       ui.horizontal_top(|ui| {
         let media_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width() - SIDE_WIDTH - 16.0, size.y - 32.0));
         ui.allocate_rect(media_rect, Sense::hover());
-        self.media(ui, media_rect, item, cache, audio, &prev, &next, &mut actions);
+        self.media(ui, media_rect, item, place, cache, audio, &prev, &next, &mut actions);
         ui.add_space(16.0);
         ui.vertical(|ui| {
           ui.set_width(SIDE_WIDTH);
-          self.side(ui, item, prompt, names, cache, &mut actions);
+          self.side(ui, item, prompt, place, names, cache, &mut actions);
         });
       });
     });
@@ -82,13 +96,13 @@ impl Lightbox {
       actions.push(LightboxAction::Close);
     }
     if self.confirm_delete {
-      self.confirm(ctx, &mut actions);
+      self.confirm(ctx, *place == Place::ArtCraft { pod_copy: Some(true) }, &mut actions);
     }
     actions
   }
 
   #[allow(clippy::too_many_arguments)]
-  fn media(&mut self, ui: &mut Ui, rect: Rect, item: &FeedItem, cache: &mut MediaCache, audio: &mut AudioPlayer, prev: &Option<String>, next: &Option<String>, actions: &mut Vec<LightboxAction>) {
+  fn media(&mut self, ui: &mut Ui, rect: Rect, item: &FeedItem, place: &Place, cache: &mut MediaCache, audio: &mut AudioPlayer, prev: &Option<String>, next: &Option<String>, actions: &mut Vec<LightboxAction>) {
     if item.kind == MediaKind::Audio {
       self.player = None;
       ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
@@ -96,9 +110,15 @@ impl Lightbox {
       self.nav_buttons(ui, rect, prev, next, actions);
       return;
     }
-    if item.kind == MediaKind::Video && video::ffmpeg_available() {
-      if self.player.as_ref().is_none_or(|p| p.url() != item.full_url) {
-        self.player = Some(VideoPlayer::new(&item.full_url));
+    // What a video player can open: the item's address, or the local copy of a pod file.
+    let video = match place {
+      Place::ArtCraft { .. } => Some(item.full_url.clone()),
+      Place::Pod { video: LocalFile::Ready(path) } => Some(path.to_string_lossy().into_owned()),
+      Place::Pod { .. } => None,
+    };
+    if let (MediaKind::Video, Some(video), true) = (item.kind, &video, video::ffmpeg_available()) {
+      if self.player.as_ref().is_none_or(|p| p.url() != video) {
+        self.player = Some(VideoPlayer::new(video));
       }
       let poster = match item.thumbnail.as_deref().map(|u| cache.get(ui.ctx(), u)) {
         Some(Lookup::Ready(t)) => Some(t),
@@ -130,13 +150,22 @@ impl Lightbox {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Image not available", FontId::new(14.0, egui::FontFamily::Proportional), theme::FAINT);
       },
     }
-    if item.kind == MediaKind::Video {
+    if let (MediaKind::Video, Some(video)) = (item.kind, video) {
       let play = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
       let resp = ui.interact(play, Id::new(("lightbox-play", &item.token)), Sense::click()).on_hover_text("Play in your video player").on_hover_cursor(egui::CursorIcon::PointingHand);
       ui.painter().circle_filled(play.center(), 36.0, Color32::from_black_alpha(if resp.hovered() { 200 } else { 150 }));
       icons::paint(ui.painter(), play.shrink(22.0).translate(vec2(3.0, 0.0)), Icon::Play, Color32::WHITE);
       if resp.clicked() {
-        actions.push(LightboxAction::Play(item.full_url.clone()));
+        actions.push(LightboxAction::Play(video));
+      }
+    }
+    if let (MediaKind::Video, Place::Pod { video: waiting }) = (item.kind, place) {
+      match waiting {
+        LocalFile::Loading => icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Color32::WHITE),
+        LocalFile::Failed => {
+          ui.painter().text(rect.center_bottom() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "This video couldn't be opened from your pod", FontId::new(14.0, egui::FontFamily::Proportional), theme::BAD);
+        },
+        LocalFile::Ready(_) => {},
       }
     }
     self.nav_buttons(ui, rect, prev, next, actions);
@@ -162,7 +191,8 @@ impl Lightbox {
     }
   }
 
-  fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
+  #[allow(clippy::too_many_arguments)]
+  fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, place: &Place, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
     ui.horizontal(|ui| {
       widgets::hud(ui, item.kind.label(), theme::MUTED);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -247,6 +277,12 @@ impl Lightbox {
       });
     }
 
+    if matches!(place, Place::ArtCraft { pod_copy: Some(_) }) {
+      info_row(ui, "Your pod", |ui| {
+        ui.label(egui::RichText::new("Saved").size(12.5));
+      });
+    }
+
     ui.add_space(16.0);
     let w = (ui.available_width() - 8.0) / 2.0;
     // Audio can't be recreated yet (`Audio v1`).
@@ -255,27 +291,29 @@ impl Lightbox {
     }
     ui.horizontal_wrapped(|ui| {
       ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-      if item.kind == MediaKind::Image && widgets::button(ui, Some(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
+      let hosted = matches!(place, Place::ArtCraft { .. });
+      if hosted && item.kind == MediaKind::Image && widgets::button(ui, Some(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::MakeVideo);
       }
       if widgets::button(ui, Some(Icon::Download), "Download", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::Download);
       }
-      if widgets::button(ui, Some(Icon::Link), "Share", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
+      if hosted && widgets::button(ui, Some(Icon::Link), "Share", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::Share);
       }
-      if widgets::button(ui, Some(Icon::Trash), "Delete", widgets::Kind::Danger, w, theme::CONTROL_H).clicked() {
+      if hosted && widgets::button(ui, Some(Icon::Trash), "Delete", widgets::Kind::Danger, w, theme::CONTROL_H).clicked() {
         self.confirm_delete = true;
       }
     });
   }
 
-  fn confirm(&mut self, ctx: &egui::Context, actions: &mut Vec<LightboxAction>) {
+  fn confirm(&mut self, ctx: &egui::Context, deletes_copy: bool, actions: &mut Vec<LightboxAction>) {
     let mut choice = None;
     let close = widgets::modal(ctx, Id::new("lightbox-delete"), 420.0, |ui| {
       ui.label(widgets::heading("Delete this media?", 20.0));
       ui.add_space(8.0);
-      ui.label(egui::RichText::new("This will permanently remove the media from your library. This action cannot be undone.").color(theme::MUTED));
+      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
+      ui.label(egui::RichText::new(text).color(theme::MUTED));
       ui.add_space(16.0);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if widgets::button(ui, None, "Delete", widgets::Kind::Danger, 0.0, theme::CONTROL_H).clicked() {

@@ -199,6 +199,20 @@ impl FeedStore {
     self.has_more = self.next_page < total_pages;
   }
 
+  /// Adds items of the page being loaded, as they come in.
+  pub fn apply_items(&mut self, items: impl IntoIterator<Item = FeedItem>) {
+    for item in items {
+      self.push_item(item);
+    }
+  }
+
+  /// The page whose items came in through [`Self::apply_items`] is complete.
+  pub fn finish_page(&mut self, page: u32, has_more: bool) {
+    self.loading = false;
+    self.next_page = page + 1;
+    self.has_more = has_more;
+  }
+
   pub fn library_failed(&mut self) {
     self.loading = false;
   }

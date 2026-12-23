@@ -1,0 +1,466 @@
+//! A library of creative files in a pod.
+//!
+//! ```text
+//! creative-assets/2026/12/<sha256>            what the file is and how it was made (RDF)
+//! creative-assets/2026/12/<sha256>.png        the file
+//! creative-assets/2026/12/<sha256>-thumb.webp a small picture of it
+//! ```
+//!
+//! Names come from the content, so saving the same file twice changes nothing, and two devices can
+//! save at once. Files are only ever created. What was already there is left exactly as it was, and
+//! [`Made`] records what this app made, because that is all it may later delete.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use chrono::{DateTime, Datelike, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+pub use crate::access::Visibility;
+use crate::asset::{Description, Details, FileLink, Kind};
+use crate::auth::Session;
+use crate::profile::Profile;
+use crate::{PodError, Result, filetype, http, rdf};
+
+/// The folder's name when the pod doesn't already have a library.
+const FOLDER: &str = "creative-assets";
+/// The largest file saved or opened.
+pub const MAX_FILE: usize = 100 * 1024 * 1024;
+const MAX_THUMBNAIL: usize = 5 * 1024 * 1024;
+/// How long an answer about who can see a folder is relied on.
+const VISIBILITY_AGE: Duration = Duration::from_secs(60);
+
+/// The library in one pod.
+#[derive(Clone)]
+pub struct Library {
+  session: Session,
+  profile: Arc<Profile>,
+  root: Url,
+  folder: Url,
+  visibility: Arc<Mutex<HashMap<Url, (Visibility, Instant)>>>,
+}
+
+/// A file to save.
+pub struct NewFile {
+  pub bytes: Bytes,
+  /// What the file was called, for the few formats that can't be told from their bytes.
+  pub declared_extension: Option<String>,
+  pub thumbnail: Option<Bytes>,
+  pub details: Details,
+}
+
+/// The addresses of the files this app made for one item, as opposed to finding them already there.
+///
+/// An address is added before its file is sent, because an answer can get lost on the way back, and
+/// taken out again when it turns out that the file wasn't made, or that somebody else made it. When
+/// two computers of the same person write the very same description, both count it as theirs.
+///
+/// Until the pod confirms a file, its address comes with the digest of what was sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Made(BTreeMap<Url, Option<String>>);
+
+impl Made {
+  pub fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
+
+  pub fn contains(&self, url: &Url) -> bool {
+    self.0.contains_key(url)
+  }
+
+  /// Takes over what `other` lists.
+  pub fn absorb(&mut self, other: Made) {
+    for (url, sent) in other.0 {
+      // One confirmation is enough.
+      self.0.entry(url).and_modify(|mine| *mine = mine.take().and(sent.clone())).or_insert(sent);
+    }
+  }
+}
+
+/// What a delete did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removed {
+  /// Everything this app made is gone.
+  All,
+  /// Another app or computer described the file, so it stays.
+  Kept,
+}
+
+/// Where a file ended up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+  pub description: Url,
+  pub file: Url,
+  #[serde(default)]
+  pub thumbnail: Option<Url>,
+}
+
+/// One month of the library.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Month {
+  pub year: u16,
+  pub month: u8,
+  folder: Url,
+}
+
+impl Library {
+  /// Finds the signed-in person's library, or makes an empty one.
+  ///
+  /// `storage` picks one when the account has several ([`Library::storage`] of an earlier run).
+  /// Making the folder says nothing about who can see it: ask [`Library::visibility`].
+  pub async fn open(session: &Session, storage: Option<&Url>) -> Result<Library> {
+    let profile = session.profile().await?;
+    let root = storage.filter(|storage| profile.storages.contains(storage)).or(profile.storages.first()).cloned().ok_or(PodError::NoStorage)?;
+    session.trust(&root);
+    let registered = session.find_registered(&profile, &root, FOLDER).await?;
+    let folder = match registered.folder {
+      Some(folder) => folder,
+      None => root.join(&format!("{FOLDER}/")).map_err(|_| PodError::NoStorage)?,
+    };
+    if !session.exists(&folder).await? {
+      match session.create(&folder, "text/turtle", Vec::new()).await {
+        Ok(()) => {},
+        // Another app can have made it a moment ago.
+        Err(PodError::Conflict) if session.exists(&folder).await? => {},
+        Err(error) => return Err(error),
+      }
+    }
+    Ok(Library { session: session.clone(), profile: Arc::new(profile), root, folder, visibility: Arc::default() })
+  }
+
+  /// Lists the library where other apps look for it. Saving works without this, so a failure is
+  /// worth trying again another time and nothing more. `false` when it was already listed.
+  pub async fn announce(&self) -> Result<bool> {
+    // Read afresh: an earlier call may have added the index to the profile since.
+    let profile = self.session.profile().await?;
+    let registered = self.session.find_registered(&profile, &self.root, FOLDER).await?;
+    self.session.register(&profile, &self.root, &self.folder, &registered.missing, registered.private_index.as_ref()).await?;
+    Ok(!registered.missing.is_empty())
+  }
+
+  /// The person's name, when their profile gives one.
+  pub fn owner_name(&self) -> Option<&str> {
+    self.profile.name.as_deref()
+  }
+
+  pub fn storage(&self) -> &Url {
+    &self.root
+  }
+
+  /// The library's own folder. Opening it in a browser shows it in the pod's own pages.
+  pub fn folder(&self) -> &Url {
+    &self.folder
+  }
+
+  pub fn session(&self) -> &Session {
+    &self.session
+  }
+
+  /// Whether the pod answers at all, asked with the smallest request there is.
+  pub async fn ping(&self) -> Result<()> {
+    self.session.exists(&self.folder).await.map(|_| ())
+  }
+
+  /// Who else can see what is saved. Answers are kept for a minute.
+  pub async fn visibility(&self) -> Result<Visibility> {
+    self.visibility_of(&self.folder).await
+  }
+
+  async fn visibility_of(&self, folder: &Url) -> Result<Visibility> {
+    let known = lock(&self.visibility).get(folder).filter(|(_, at)| at.elapsed() < VISIBILITY_AGE).map(|(known, _)| *known);
+    if let Some(known) = known {
+      return Ok(known);
+    }
+    let found = self.session.visibility(folder).await?;
+    lock(&self.visibility).insert(folder.clone(), (found, Instant::now()));
+    Ok(found)
+  }
+
+  /// Saves a file, with its description beside it. Saving the same file again finds the first copy.
+  ///
+  /// `made` lists what this app has made for the item. `record` is called with it whenever it
+  /// changes, before anything is sent, so that a caller who stores it there and then can still
+  /// clean up after a crash. Passing the same list in when trying again keeps it whole.
+  ///
+  /// Nothing is sent to a folder that others can see, nor to one whose rules can't be read unless
+  /// `accept_unknown` says the person has agreed to that.
+  pub async fn save(&self, new: &NewFile, accept_unknown: bool, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Saved> {
+    if new.bytes.len() > MAX_FILE {
+      return Err(PodError::TooLarge);
+    }
+    let file_type = filetype::identify(&new.bytes, new.declared_extension.as_deref()).ok_or(PodError::Unsupported)?;
+    let hash = sha256(&new.bytes);
+    let created = new.details.created.unwrap_or_else(Utc::now);
+    let month = self.month_folder(created)?;
+    self.require_private(&month, accept_unknown).await?;
+
+    let place = |name: String| month.join(&name).map_err(|_| PodError::unexpected("a name that can't be stored"));
+    let (description_url, file_url) = (place(hash.clone())?, place(format!("{hash}{}", file_type.extension))?);
+    let mut maker = Maker { session: &self.session, made, record };
+
+    let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
+    let small = match small {
+      Some((bytes, found)) => Some((bytes, FileLink { url: place(format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
+      None => None,
+    };
+    let mut details = new.details.clone();
+    if !matches!(file_type.kind, Kind::Video | Kind::Audio) {
+      details.duration = None;
+    }
+    let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail: small.as_ref().map(|(_, link, _)| link.clone()), details };
+
+    if let Some(existing) = self.existing(&description_url).await? {
+      // Somebody, perhaps this app on another computer, already described this file. It is only this
+      // app's doing when it was about to write exactly this.
+      maker.settle(&description_url, self.is_same(&existing, &description)?);
+      if existing.file.url == file_url {
+        if !self.session.exists(&file_url).await? {
+          maker.make(&file_url, file_type.mime, new.bytes.clone()).await?;
+        }
+      } else if !existing.file.url.as_str().starts_with(&format!("{description_url}.")) || !self.session.exists(&existing.file.url).await? {
+        // It describes some other file, so this one would not be saved.
+        return Err(PodError::Conflict);
+      }
+      return Ok(Saved { description: description_url, file: existing.file.url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
+    }
+
+    // The name promises the content, so make sure it is true before relying on it.
+    if maker.make(&file_url, file_type.mime, new.bytes.clone()).await? == Making::Found && sha256(&self.session.read_bytes(&file_url, MAX_FILE).await?) != hash {
+      maker.disown(&file_url);
+      return Err(PodError::Conflict);
+    }
+    if let Some((bytes, link, mime)) = small
+      && maker.make(&link.url, mime, bytes.clone()).await? == Making::Found
+      && maker.made.contains(&link.url)
+      && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes)
+    {
+      maker.disown(&link.url);
+    }
+    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found {
+      let same = match self.existing(&description_url).await? {
+        Some(existing) => self.is_same(&existing, &description)?,
+        None => false,
+      };
+      maker.settle(&description_url, same);
+    }
+    Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
+  }
+
+  /// Whether a file made at `created` may be saved, without needing the file. The error is the one
+  /// [`Library::save`] would give.
+  pub async fn check_private(&self, created: DateTime<Utc>, accept_unknown: bool) -> Result<()> {
+    self.require_private(&self.month_folder(created)?, accept_unknown).await
+  }
+
+  async fn require_private(&self, month: &Url, accept_unknown: bool) -> Result<()> {
+    let mut visibility = self.visibility_of(&self.folder).await?;
+    if visibility != Visibility::Shared {
+      // The closest folder there is decides; a month not made yet will take its rules from it.
+      let year = month.join("..").map_err(|_| PodError::unexpected("a month without a year"))?;
+      for folder in [month, &year] {
+        if self.session.exists(folder).await? {
+          visibility = self.visibility_of(folder).await?;
+          break;
+        }
+      }
+    }
+    match visibility {
+      Visibility::Private => Ok(()),
+      Visibility::Unknown if accept_unknown => Ok(()),
+      Visibility::Unknown => Err(PodError::MaybeShared),
+      Visibility::Shared => Err(PodError::Shared),
+    }
+  }
+
+  /// Whether `existing` is what comes back after writing `written`.
+  fn is_same(&self, existing: &Description, written: &Description) -> Result<bool> {
+    let graph = rdf::parse(&written.to_turtle()?, &written.url)?;
+    Ok(Description::from_graph(&written.url, &graph).as_ref() == Some(existing))
+  }
+
+  async fn existing(&self, description: &Url) -> Result<Option<Description>> {
+    match self.session.read_graph(description).await {
+      Ok((graph, _)) => Description::from_graph(description, &graph).map(Some).ok_or(PodError::Conflict),
+      Err(PodError::NotFound) => Ok(None),
+      Err(error) => Err(error),
+    }
+  }
+
+  /// Deletes what this app made for an item, and only that. A file that somebody else described
+  /// stays with its description, which would otherwise point at nothing.
+  pub async fn delete(&self, made: &Made) -> Result<Removed> {
+    let mut parts = Vec::new();
+    for url in made.0.keys() {
+      let (folder, name) = url.as_str().rsplit_once('/').ok_or_else(|| PodError::unexpected("an address without a folder"))?;
+      let hash = name.get(..64).filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && url.as_str().starts_with(self.root.as_str())).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
+      let description = Url::parse(&format!("{folder}/{hash}")).map_err(|_| PodError::unexpected("an address outside the library"))?;
+      let theirs = match made.0.get(&description) {
+        Some(None) => false,
+        // Never confirmed, so somebody else's may be there instead.
+        Some(Some(sent)) => match self.session.read_bytes(&description, http::MAX_DOCUMENT).await {
+          Ok(found) => sha256(&found) != *sent,
+          Err(PodError::NotFound) => false,
+          Err(error) => return Err(error),
+        },
+        None => self.session.exists(&description).await?,
+      };
+      if theirs {
+        return Ok(Removed::Kept);
+      }
+      parts.push((*url != description, url));
+    }
+    // The description goes first, so a half-finished delete never leaves one pointing at nothing.
+    parts.sort();
+    for (_, url) in parts {
+      self.session.remove(url).await?;
+    }
+    Ok(Removed::All)
+  }
+
+  fn month_folder(&self, created: DateTime<Utc>) -> Result<Url> {
+    self.folder.join(&format!("{:04}/{:02}/", created.year(), created.month())).map_err(|_| PodError::unexpected("a date that can't be stored"))
+  }
+
+  fn require_inside(&self, url: &Url) -> Result<()> {
+    match url.as_str().starts_with(self.folder.as_str()) {
+      true => Ok(()),
+      false => Err(PodError::unexpected("an address outside the library")),
+    }
+  }
+
+  /// The months that hold something, newest first.
+  pub async fn months(&self) -> Result<Vec<Month>> {
+    let mut months = Vec::new();
+    for (folder, year) in self.numbered(&self.folder, 4).await? {
+      for (folder, month) in self.numbered(&folder, 2).await? {
+        if let Ok(month @ 1..=12) = u8::try_from(month) {
+          months.push(Month { year, month, folder });
+        }
+      }
+    }
+    months.sort();
+    months.reverse();
+    Ok(months)
+  }
+
+  /// The descriptions in a month, to [`Library::read`] one by one.
+  pub async fn items(&self, month: &Month) -> Result<Vec<Url>> {
+    let mut items: Vec<Url> = self.children(&month.folder).await?.into_iter().filter(|(_, name)| name.len() == 64 && name.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))).map(|(url, _)| url).collect();
+    items.sort();
+    Ok(items)
+  }
+
+  pub async fn read(&self, description: &Url) -> Result<Description> {
+    self.require_inside(description)?;
+    self.existing(description).await?.ok_or(PodError::NotFound)
+  }
+
+  /// A stored file. Descriptions can be written by any app, so only files in this pod are opened.
+  pub async fn open_file(&self, url: &Url) -> Result<Vec<u8>> {
+    match url.as_str().starts_with(self.root.as_str()) {
+      true => self.session.read_bytes(url, MAX_FILE).await,
+      false => Err(PodError::unexpected("a file outside this pod")),
+    }
+  }
+
+  async fn numbered(&self, folder: &Url, digits: usize) -> Result<Vec<(Url, u16)>> {
+    let children = self.children(folder).await?;
+    Ok(children.into_iter().filter_map(|(url, name)| name.strip_suffix('/').filter(|name| name.len() == digits && name.bytes().all(|c| c.is_ascii_digit())).and_then(|name| name.parse().ok()).map(|number| (url, number))).collect())
+  }
+
+  /// A folder's direct children, with their names.
+  async fn children(&self, folder: &Url) -> Result<Vec<(Url, String)>> {
+    let (graph, _) = self.session.read_graph(folder).await?;
+    let children = rdf::links(&graph, &rdf::node(folder.as_str())?.into(), &format!("{}contains", rdf::LDP));
+    Ok(children.iter().filter_map(|child| Some((Url::parse(child).ok().filter(http::is_safe)?, child.strip_prefix(folder.as_str())?.to_string()))).filter(|(_, name)| !name.trim_end_matches('/').contains('/')).collect())
+  }
+}
+
+#[derive(PartialEq, Eq)]
+enum Making {
+  New,
+  Found,
+}
+
+/// Makes an item's files and keeps its [`Made`] list true.
+struct Maker<'a> {
+  session: &'a Session,
+  made: &'a mut Made,
+  record: &'a (dyn Fn(&Made) + Send + Sync),
+}
+
+impl Maker<'_> {
+  async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes) -> Result<Making> {
+    // Asked first because some servers ignore the condition that keeps `create` from replacing.
+    if self.session.exists(url).await? {
+      return Ok(Making::Found);
+    }
+    // From an earlier try that never got an answer, and that can still arrive.
+    let claimed = self.made.0.insert(url.clone(), Some(sha256(&bytes))).is_some();
+    (self.record)(self.made);
+    let status = match self.session.put_new(url, mime, bytes).await {
+      Ok(status) => status,
+      // No answer: the file may be there.
+      Err(PodError::Offline) => return Err(PodError::Offline),
+      Err(error) => {
+        self.disown_unless(url, claimed);
+        return Err(error);
+      },
+    };
+    if status.is_success() {
+      self.settle(url, true);
+      return Ok(Making::New);
+    }
+    let error = http::failure(status);
+    if !http::may_have_happened(status) {
+      self.disown_unless(url, claimed);
+    }
+    // Some servers also say this when they refuse for another reason.
+    if error == PodError::Conflict && self.session.exists(url).await? {
+      return Ok(Making::Found);
+    }
+    Err(error)
+  }
+
+  fn disown_unless(&mut self, url: &Url, claimed: bool) {
+    if !claimed {
+      self.disown(url);
+    }
+  }
+
+  /// Whether a file this app claims turned out to be its own.
+  fn settle(&mut self, url: &Url, ours: bool) {
+    if !ours {
+      self.disown(url);
+    } else if let Some(sent) = self.made.0.get_mut(url) {
+      *sent = None;
+    }
+  }
+
+  fn disown(&mut self, url: &Url) {
+    if self.made.0.remove(url).is_some() {
+      (self.record)(self.made);
+    }
+  }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+  Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut text, byte| {
+    let _ = write!(text, "{byte:02x}");
+    text
+  })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+#[path = "library_tests.rs"]
+mod tests;

@@ -1,0 +1,402 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+use crate::auth::{Account, App, ClientAuth, Secrets};
+
+const OK: &str = "HTTP/1.1 200 OK";
+const LOST: &str = "";
+
+/// What a [`Pod`] does with a request instead of the usual: whether a write still happens, and the
+/// status line sent. [`LOST`] drops the connection without an answer.
+type Fault = Box<dyn Fn(&str, &str) -> Option<(bool, &'static str)> + Send>;
+
+/// A Solid server in memory. Everything belongs to `/card#me`.
+#[derive(Clone)]
+struct Pod {
+  base: String,
+  files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+  requests: Arc<Mutex<Vec<String>>>,
+  /// Writes that didn't ask to leave alone what is there.
+  careless: Arc<Mutex<Vec<String>>>,
+  fault: Arc<Mutex<Option<Fault>>>,
+  /// Whether `If-None-Match` is respected.
+  conditional: Arc<AtomicBool>,
+  /// Extra parts of the `WAC-Allow` header.
+  public: Arc<Mutex<&'static str>>,
+  /// Whether answers have a `WAC-Allow` header at all.
+  says_allow: Arc<AtomicBool>,
+  /// Whether answers name an access rules document.
+  rules: Arc<AtomicBool>,
+}
+
+impl Pod {
+  async fn start() -> Pod {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)) };
+    pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/>.", pod.base));
+    pod.put("/", "");
+    pod.put("/.acl", pod.rules_with(""));
+    let own = pod.clone();
+    tokio::spawn(async move {
+      loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        own.serve(stream).await;
+      }
+    });
+    pod
+  }
+
+  fn put(&self, path: &str, body: impl Into<Vec<u8>>) {
+    self.files.lock().unwrap().insert(path.into(), body.into());
+  }
+
+  fn has(&self, path: &str) -> bool {
+    self.files.lock().unwrap().contains_key(path)
+  }
+
+  /// The owner's own access, and whatever `more` says.
+  fn rules_with(&self, more: &str) -> String {
+    format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#o> a acl:Authorization; acl:agent <{}/card#me>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read, acl:Write. {more}", self.base)
+  }
+
+  fn share(&self, folder: &str) {
+    self.put(folder, "");
+    self.put(&format!("{folder}.acl"), self.rules_with("<#b> a acl:Authorization; acl:agent <https://bob.example/#me>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read."));
+  }
+
+  /// Answers the first write to an address that `matches` with `(happens, status)`.
+  fn fail_once(&self, matches: fn(&str) -> bool, happens: bool, status: &'static str) {
+    let done = AtomicBool::new(false);
+    *self.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "PUT" && matches(path) && !done.swap(true, Ordering::SeqCst)).then_some((happens, status))));
+  }
+
+  fn puts(&self) -> usize {
+    self.requests.lock().unwrap().iter().filter(|line| line.starts_with("PUT")).count()
+  }
+
+  async fn serve(&self, mut stream: TcpStream) {
+    let (mut bytes, mut buffer) = (Vec::new(), [0; 8192]);
+    let (head, body) = loop {
+      let read = stream.read(&mut buffer).await.unwrap_or(0);
+      if read == 0 {
+        return;
+      }
+      bytes.extend_from_slice(&buffer[..read]);
+      let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else { continue };
+      let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+      let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")).map_or(0, |length| length.parse().unwrap());
+      if bytes.len() >= end + 4 + length {
+        break (String::from_utf8_lossy(&bytes[..end]).into_owned(), bytes[end + 4..].to_vec());
+      }
+    };
+    let mut line = head.split(' ');
+    let (method, path) = (line.next().unwrap(), line.next().unwrap());
+    self.requests.lock().unwrap().push(format!("{method} {path}"));
+    if method == "PUT" && !head.to_ascii_lowercase().contains("if-none-match: *") {
+      self.careless.lock().unwrap().push(path.to_string());
+    }
+    let fault = self.fault.lock().unwrap().as_ref().and_then(|fault| fault(method, path));
+    let there = self.has(path);
+    let (status, body) = match (method, fault) {
+      (_, Some((happens, status))) => {
+        if happens {
+          self.put(path, body);
+        }
+        (status, Vec::new())
+      },
+      ("POST", _) => (OK, br#"{"access_token":"a","expires_in":3600}"#.to_vec()),
+      ("PATCH", _) if there => (OK, Vec::new()),
+      ("PUT", _) if there && self.conditional.load(Ordering::SeqCst) && head.to_ascii_lowercase().contains("if-none-match: *") => ("HTTP/1.1 412 Precondition Failed", Vec::new()),
+      ("PUT", _) => {
+        for (at, _) in path.match_indices('/').filter(|(at, _)| at + 1 < path.len()) {
+          self.files.lock().unwrap().entry(path[..=at].to_string()).or_default();
+        }
+        self.put(path, body);
+        ("HTTP/1.1 201 Created", Vec::new())
+      },
+      ("DELETE", _) if there => {
+        self.files.lock().unwrap().remove(path);
+        (OK, Vec::new())
+      },
+      ("GET" | "HEAD", _) if there => (OK, self.files.lock().unwrap()[path].clone()),
+      _ => ("HTTP/1.1 404 Not Found", Vec::new()),
+    };
+    if status == LOST {
+      return;
+    }
+    let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.acl>; rel=\"acl\"\r\n") } else { String::new() };
+    let allow = if self.says_allow.load(Ordering::SeqCst) { format!("WAC-Allow: user=\"read write control\",public=\"{}\"\r\n", self.public.lock().unwrap()) } else { String::new() };
+    let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\n{allow}{link}\r\n", body.len());
+    let _ = stream.write_all(head.as_bytes()).await;
+    if method != "HEAD" {
+      let _ = stream.write_all(&body).await;
+    }
+    let _ = stream.shutdown().await;
+  }
+
+  fn session(&self) -> Session {
+    let base = &self.base;
+    let account = Account { web_id: format!("{base}/card#me"), issuer: base.clone(), token_endpoint: format!("{base}/token"), revocation_endpoint: None, client_id: "c".into(), client_auth: ClientAuth::None };
+    let secrets = Secrets { refresh_token: Some("r".into()), key: URL_SAFE_NO_PAD.encode([7; 32]), client_secret: None };
+    Session::restore(&App { name: "t".into(), user_agent: "t".into() }, account, secrets, Arc::new(|_| {})).unwrap()
+  }
+
+  async fn library(&self) -> Library {
+    Library::open(&self.session(), None).await.unwrap()
+  }
+}
+
+fn picture() -> NewFile {
+  let created = Some("2026-12-05T00:00:00Z".parse().unwrap());
+  NewFile { bytes: Bytes::from_static(b"\x89PNG\r\n\x1a\npicture"), declared_extension: None, thumbnail: Some(Bytes::from_static(b"\x89PNG\r\n\x1a\nsmall")), details: Details { created, ..Details::default() } }
+}
+
+async fn save(library: &Library, made: &mut Made) -> Result<Saved> {
+  library.save(&picture(), false, made, &|_| {}).await
+}
+
+fn is_file(path: &str) -> bool {
+  path.ends_with(".png") && !path.contains("-thumb")
+}
+
+fn is_description(path: &str) -> bool {
+  path.starts_with("/creative-assets/2026/12/") && path.len() > 80 && !path.contains('.')
+}
+
+#[tokio::test]
+async fn a_saved_file_can_be_removed_again() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  let saved = save(&library, &mut made).await.unwrap();
+  let all = [saved.file.path(), saved.description.path(), saved.thumbnail.as_ref().unwrap().path()];
+  assert!(all.iter().all(|path| pod.has(path)));
+  library.announce().await.unwrap();
+  assert_eq!(*pod.careless.lock().unwrap(), Vec::<String>::new(), "a server that can keep a write from replacing is asked to");
+
+  assert_eq!(library.delete(&Made::default()).await.unwrap(), Removed::All);
+  assert!(all.iter().all(|path| pod.has(path)), "nothing this app made, nothing to delete");
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
+  assert!(!all.iter().any(|path| pod.has(path)));
+}
+
+#[tokio::test]
+async fn a_folder_that_others_can_see_gets_nothing() {
+  // Sharing any of the folders a file goes into is enough, also when the month isn't there yet.
+  for shared in ["/creative-assets/", "/creative-assets/2026/", "/creative-assets/2026/12/"] {
+    let pod = Pod::start().await;
+    for folder in ["/creative-assets/", "/creative-assets/2026/"] {
+      pod.put(folder, "");
+    }
+    pod.share(shared);
+    let library = pod.library().await;
+    let before = pod.puts();
+    let mut made = Made::default();
+    assert_eq!(save(&library, &mut made).await, Err(PodError::Shared), "{shared}");
+    assert_eq!((pod.puts(), made.is_empty()), (before, true), "{shared}");
+  }
+}
+
+#[tokio::test]
+async fn a_pod_that_is_open_to_everyone_is_not_private() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  *pod.public.lock().unwrap() = "read";
+  assert_eq!(library.visibility().await.unwrap(), Visibility::Shared);
+  assert_eq!(save(&library, &mut Made::default()).await, Err(PodError::Shared));
+}
+
+#[tokio::test]
+async fn unclear_rules_need_the_persons_agreement() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  pod.rules.store(false, Ordering::SeqCst);
+  assert_eq!(save(&library, &mut Made::default()).await, Err(PodError::MaybeShared));
+  assert!(library.save(&picture(), true, &mut Made::default(), &|_| {}).await.is_ok());
+}
+
+#[tokio::test]
+async fn what_was_there_is_never_replaced_nor_claimed() {
+  // Also on a server that ignores the condition on a write.
+  for conditional in [true, false] {
+    let pod = Pod::start().await;
+    pod.conditional.store(conditional, Ordering::SeqCst);
+    let library = pod.library().await;
+    let mut first = Made::default();
+    let saved = save(&library, &mut first).await.unwrap();
+    let before = pod.files.lock().unwrap().clone();
+
+    let mut second = Made::default();
+    assert_eq!(save(&library, &mut second).await.unwrap(), saved);
+    assert!(second.is_empty());
+    assert_eq!(*pod.files.lock().unwrap(), before);
+
+    // Somebody else's file without a description.
+    pod.files.lock().unwrap().remove(saved.description.path());
+    save(&library, &mut second).await.unwrap();
+    assert!(second.contains(&saved.description) && !second.contains(&saved.file));
+
+    // Somebody else's list of registrations that the profile doesn't mention.
+    pod.put("/settings/privateTypeIndex.ttl", "<#theirs> <https://example.org/p> \"kept\".");
+    let _ = library.announce().await;
+    assert!(String::from_utf8_lossy(&pod.files.lock().unwrap()["/settings/privateTypeIndex.ttl"]).contains("kept"));
+  }
+}
+
+#[tokio::test]
+async fn a_write_with_a_lost_answer_is_still_this_apps() {
+  for matches in [is_file as fn(&str) -> bool, is_description, |path| path.contains("-thumb")] {
+    for status in [LOST, "HTTP/1.1 502 Bad Gateway"] {
+      let pod = Pod::start().await;
+      pod.fail_once(matches, true, status);
+      let library = pod.library().await;
+      let mut made = Made::default();
+      assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+      let saved = save(&library, &mut made).await.unwrap();
+      assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
+      assert!(!pod.has(saved.file.path()) && !pod.has(saved.description.path()) && !pod.has(saved.thumbnail.unwrap().path()));
+    }
+  }
+}
+
+#[tokio::test]
+async fn an_address_is_recorded_before_anything_is_sent_to_it() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let recorded = Mutex::new(Vec::new());
+  let puts = pod.puts();
+  let mut made = Made::default();
+  library.save(&picture(), false, &mut made, &|made| recorded.lock().unwrap().push((pod.puts() - puts, made.0.len()))).await.unwrap();
+  assert_eq!(*recorded.lock().unwrap(), [(0, 1), (1, 2), (2, 3)]);
+}
+
+#[tokio::test]
+async fn a_description_of_another_file_is_not_followed() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_description, false, "HTTP/1.1 503 Busy");
+  let library = pod.library().await;
+  let mut made = Made::default();
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let file = pod.files.lock().unwrap().keys().find(|path| is_file(path)).unwrap().clone();
+  pod.put("/creative-assets/theirs.png", "theirs");
+  pod.put(file.trim_end_matches(".png"), format!("<#it> a <https://schema.org/ImageObject>; <https://schema.org/contentUrl> <{}/creative-assets/theirs.png>.", pod.base));
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Conflict));
+  assert!(pod.has("/creative-assets/theirs.png") && pod.has(&file));
+}
+
+#[tokio::test]
+async fn a_file_that_another_computer_described_stays() {
+  let pod = Pod::start().await;
+  pod.fail_once(|path| path.contains("-thumb"), false, "HTTP/1.1 503 Busy");
+  let library = pod.library().await;
+  let (mut here, mut there) = (Made::default(), Made::default());
+  assert_eq!(save(&library, &mut here).await, Err(PodError::Offline));
+  save(&library, &mut there).await.unwrap();
+  let saved = save(&library, &mut here).await.unwrap();
+  assert_eq!(library.delete(&here).await.unwrap(), Removed::Kept);
+  assert!(pod.has(saved.file.path()) && pod.has(saved.description.path()));
+}
+
+#[tokio::test]
+async fn a_file_under_the_right_name_with_other_content_is_not_relied_on() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_file, false, "HTTP/1.1 503 Busy");
+  let library = pod.library().await;
+  let mut made = Made::default();
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let path = pod.requests.lock().unwrap().iter().filter_map(|line| line.strip_prefix("PUT ")).find(|path| is_file(path)).unwrap().to_string();
+  pod.put(&path, "something else");
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Conflict));
+  assert!(made.is_empty());
+}
+
+#[tokio::test]
+async fn a_description_somebody_else_wrote_after_a_failed_try_is_theirs() {
+  // Whether the pod said that nothing was written, or nothing at all.
+  for status in ["HTTP/1.1 503 Busy", LOST] {
+    let pod = Pod::start().await;
+    pod.fail_once(is_description, false, status);
+    let library = pod.library().await;
+    let (mut here, mut there) = (Made::default(), Made::default());
+    assert_eq!(save(&library, &mut here).await, Err(PodError::Offline));
+    let theirs = NewFile { details: Details { name: Some("Theirs".into()), ..picture().details }, ..picture() };
+    library.save(&theirs, false, &mut there, &|_| {}).await.unwrap();
+    let saved = save(&library, &mut here).await.unwrap();
+    assert_eq!(library.delete(&here).await.unwrap(), Removed::Kept, "{status}");
+    assert!(pod.has(saved.file.path()) && pod.has(saved.description.path()));
+  }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_description_is_looked_at_before_it_is_deleted() {
+  for theirs in [true, false] {
+    let pod = Pod::start().await;
+    pod.fail_once(is_description, !theirs, "HTTP/1.1 504 Gateway Timeout");
+    let library = pod.library().await;
+    let (mut here, mut there) = (Made::default(), Made::default());
+    assert_eq!(save(&library, &mut here).await, Err(PodError::Offline));
+    if theirs {
+      let new = NewFile { details: Details { name: Some("Theirs".into()), ..picture().details }, ..picture() };
+      library.save(&new, false, &mut there, &|_| {}).await.unwrap();
+    }
+    assert_eq!(library.delete(&here).await.unwrap(), if theirs { Removed::Kept } else { Removed::All });
+    assert_eq!(pod.files.lock().unwrap().keys().any(|path| is_file(path)), theirs);
+  }
+}
+
+#[tokio::test]
+async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_things_in() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_description, true, LOST);
+  let library = pod.library().await;
+  let sources = ["b", "c", "a"].map(|name| format!("{}/creative-assets/2026/12/{name}#it", pod.base)).to_vec();
+  let generation = crate::asset::Generation { prompt: Some("p".into()), sources, ..Default::default() };
+  let new = NewFile { details: Details { generation: Some(generation), ..picture().details }, ..picture() };
+  let mut made = Made::default();
+  assert_eq!(library.save(&new, false, &mut made, &|_| {}).await, Err(PodError::Offline));
+  library.save(&new, false, &mut made, &|_| {}).await.unwrap();
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
+}
+
+#[test]
+fn a_file_confirmed_for_one_of_two_identical_items_is_confirmed() {
+  let url = Url::parse("https://pod.example/creative-assets/2026/12/a").unwrap();
+  let (sure, unsure) = (Made(BTreeMap::from([(url.clone(), None)])), Made(BTreeMap::from([(url, Some("digest".into()))])));
+  for (mut one, other) in [(sure.clone(), unsure.clone()), (unsure, sure.clone())] {
+    one.absorb(other);
+    assert_eq!(one, sure);
+  }
+}
+
+#[tokio::test]
+async fn rules_that_the_server_does_not_say_it_enforces_prove_nothing() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  pod.says_allow.store(false, Ordering::SeqCst);
+  assert_eq!(library.visibility().await.unwrap(), Visibility::Unknown);
+}
+
+#[tokio::test]
+async fn nothing_outside_the_pod_is_opened_and_nothing_else_deleted() {
+  let (pod, other) = (Pod::start().await, Pod::start().await);
+  other.put(&format!("/creative-assets/2026/12/{}.png", "a".repeat(64)), "theirs");
+  let library = pod.library().await;
+  let name = "a".repeat(64);
+  for url in [format!("{}/creative-assets/2026/12/{name}.png", other.base), format!("{}/card", pod.base)] {
+    let url = Url::parse(&url).unwrap();
+    let before = (pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len());
+    assert!(library.delete(&Made(BTreeMap::from([(url.clone(), None)]))).await.is_err());
+    assert!(library.read(&url).await.is_err());
+    if !url.as_str().starts_with(&pod.base) {
+      assert!(library.open_file(&url).await.is_err());
+    }
+    assert_eq!((pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len()), before);
+  }
+}

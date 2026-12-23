@@ -1,0 +1,10 @@
+@prefix schema: <https://schema.org/>.
+@prefix prov: <http://www.w3.org/ns/prov#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#>.
+
+<https://pod.example/alice/creative-assets/2026/12/d72648d9b06e0074ffda13084d6b4f339274f9de434165545bad2852188fa19e#it> a schema:3DModel;
+    schema:contentUrl <https://pod.example/alice/creative-assets/2026/12/d72648d9b06e0074ffda13084d6b4f339274f9de434165545bad2852188fa19e.glb>;
+    schema:dateCreated "2026-12-07T00:00:00.000Z"^^xsd:dateTime;
+    schema:encodingFormat "model/gltf-binary";
+    schema:name "Teapot".

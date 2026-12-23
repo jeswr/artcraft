@@ -2,6 +2,8 @@
 
 use egui::{Color32, Id, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::backend::pod::PodView;
+use crate::overlays::pod::{PodAction, pod_section};
 use crate::overlays::providers::{AccountAction, AccountsView, accounts_section};
 use crate::shell::{WEB_APP_URL, group_thousands};
 use crate::theme;
@@ -107,11 +109,13 @@ pub enum SettingsAction {
   SignOut,
   SignIn,
   Account(AccountAction),
+  Pod(PodAction),
 }
 
 /// The settings dialog (Settings → Misc and Accounts in the webapp). `fal_key` is the key being
-/// typed.
-pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, username: Option<&str>, credits: Option<u64>, accounts: &AccountsView, fal_key: &mut String, data_root: &std::path::Path) -> Option<SettingsAction> {
+/// typed, `pod_address` the pod.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, username: Option<&str>, credits: Option<u64>, accounts: &AccountsView, fal_key: &mut String, pod: &PodView, pod_address: &mut String, data_root: &std::path::Path) -> Option<SettingsAction> {
   let mut action = None;
   let close = widgets::modal(ctx, Id::new("settings"), 520.0, |ui| {
     ui.horizontal(|ui| {
@@ -123,60 +127,73 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
       });
     });
     ui.add_space(14.0);
-    widgets::hud(ui, "General", theme::FAINT);
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-      ui.vertical(|ui| {
-        ui.set_width(400.0);
-        ui.label(egui::RichText::new("Enter to generate").size(14.0).family(theme::medium()));
-        ui.label(egui::RichText::new("When on, pressing Enter submits the prompt and Shift+Enter adds a new line. When off (default), both Enter and Shift+Enter add a new line - use only the button to submit.").size(12.5).color(theme::MUTED));
-      });
-      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if switch(ui, *enter_to_generate).clicked() {
-          *enter_to_generate = !*enter_to_generate;
-        }
-      });
-    });
-    ui.add_space(18.0);
-    widgets::hud(ui, "Account", theme::FAINT);
-    ui.add_space(6.0);
-    match username {
-      Some(user) => {
-        ui.label(egui::RichText::new(format!("Signed in as @{user}")).size(14.0));
-        if let Some(c) = credits {
-          ui.label(egui::RichText::new(format!("{} credits", group_thousands(c))).size(12.5).color(theme::MUTED));
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-          if widgets::button(ui, Some(Icon::Gem), "Buy credits", widgets::Kind::Accent, 0.0, theme::CONTROL_H).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
-          }
-          if widgets::button(ui, Some(Icon::LogOut), "Log out", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
-            action = Some(SettingsAction::SignOut);
+    // Taller than a small window, so the sections scroll under the heading.
+    let height = ctx.content_rect().height() - 140.0;
+    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+      widgets::hud(ui, "General", theme::FAINT);
+      ui.add_space(6.0);
+      ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+          ui.set_width(400.0);
+          ui.label(egui::RichText::new("Enter to generate").size(14.0).family(theme::medium()));
+          ui.label(egui::RichText::new("When on, pressing Enter submits the prompt and Shift+Enter adds a new line. When off (default), both Enter and Shift+Enter add a new line - use only the button to submit.").size(12.5).color(theme::MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          if switch(ui, *enter_to_generate).clicked() {
+            *enter_to_generate = !*enter_to_generate;
           }
         });
-      },
-      None => {
-        if widgets::button(ui, Some(Icon::LogIn), "Sign in", widgets::Kind::Primary, 0.0, theme::CONTROL_H).clicked() {
-          action = Some(SettingsAction::SignIn);
-        }
-      },
-    }
-    ui.add_space(18.0);
-    widgets::hud(ui, "Provider accounts", theme::FAINT);
-    ui.add_space(6.0);
-    if let Some(account) = accounts_section(ui, accounts, fal_key) {
-      action = Some(SettingsAction::Account(account));
-    }
-    ui.add_space(18.0);
-    widgets::hud(ui, "About", theme::FAINT);
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(format!("ArtCraft native {}", env!("CARGO_PKG_VERSION"))).size(13.0).color(theme::MUTED));
-    if widgets::button(ui, Some(Icon::Folder), "Open data folder", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
-      if let Err(err) = open::that(data_root) {
-        log::warn!("Couldn't open {}: {err}", data_root.display());
+      });
+      ui.add_space(18.0);
+      widgets::hud(ui, "Account", theme::FAINT);
+      ui.add_space(6.0);
+      match username {
+        Some(user) => {
+          ui.label(egui::RichText::new(format!("Signed in as @{user}")).size(14.0));
+          if let Some(c) = credits {
+            ui.label(egui::RichText::new(format!("{} credits", group_thousands(c))).size(12.5).color(theme::MUTED));
+          }
+          ui.add_space(8.0);
+          ui.horizontal(|ui| {
+            if widgets::button(ui, Some(Icon::Gem), "Buy credits", widgets::Kind::Accent, 0.0, theme::CONTROL_H).clicked() {
+              ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
+            }
+            if widgets::button(ui, Some(Icon::LogOut), "Log out", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
+              action = Some(SettingsAction::SignOut);
+            }
+          });
+        },
+        None => {
+          if widgets::button(ui, Some(Icon::LogIn), "Sign in", widgets::Kind::Primary, 0.0, theme::CONTROL_H).clicked() {
+            action = Some(SettingsAction::SignIn);
+          }
+        },
       }
-    }
+      ui.add_space(18.0);
+      widgets::hud(ui, "Provider accounts", theme::FAINT);
+      ui.add_space(6.0);
+      if let Some(account) = accounts_section(ui, accounts, fal_key) {
+        action = Some(SettingsAction::Account(account));
+      }
+      // A pod holds copies of the ArtCraft library, so it needs someone signed in.
+      if username.is_some() {
+        ui.add_space(18.0);
+        widgets::hud(ui, "Solid pod", theme::FAINT);
+        ui.add_space(6.0);
+        if let Some(pod) = pod_section(ui, pod, pod_address) {
+          action = Some(SettingsAction::Pod(pod));
+        }
+      }
+      ui.add_space(18.0);
+      widgets::hud(ui, "About", theme::FAINT);
+      ui.add_space(6.0);
+      ui.label(egui::RichText::new(format!("ArtCraft native {}", env!("CARGO_PKG_VERSION"))).size(13.0).color(theme::MUTED));
+      if widgets::button(ui, Some(Icon::Folder), "Open data folder", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
+        if let Err(err) = open::that(data_root) {
+          log::warn!("Couldn't open {}: {err}", data_root.display());
+        }
+      }
+    });
   });
   if close && action.is_none() {
     action = Some(SettingsAction::Close);
