@@ -75,8 +75,8 @@ pub fn build_pod_mode_csp(
       format!("default-src {content}"),
       "script-src 'self' 'wasm-unsafe-eval'".to_string(),
       "worker-src 'self' blob:".to_string(),
-      "style-src 'self' 'unsafe-inline'".to_string(),
-      "font-src 'self'".to_string(),
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com".to_string(),
+      "font-src 'self' https://fonts.gstatic.com".to_string(),
       format!("img-src {images}"),
       format!("media-src {content}"),
       "object-src 'none'".to_string(),
@@ -102,7 +102,7 @@ mod tests {
 
   // The one exact snapshot, identical to the TypeScript builder's: a security policy.
   const EXACT: &str = "default-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai ipc://localhost tauri://localhost; \
-script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; \
+script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; \
 img-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai https://asset.localhost ipc://localhost tauri://localhost; \
 media-src 'self' blob: data: https://*.fakeyou.com https://*.storyteller.ai ipc://localhost tauri://localhost; \
 object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; \
@@ -149,10 +149,16 @@ https://unpkg.com/detect-gpu@5.0.70/ ipc://localhost tauri://localhost https://i
   }
 
   #[test]
-  fn names_no_analytics_or_font_host() {
+  fn names_no_analytics_host_and_font_hosts_only_where_fonts_load() {
     let csp = build_pod_mode_csp(Some("https://id.example"), &[], HttpRefused).unwrap();
-    for bad in ["clarity", "google-analytics", "googletagmanager", "googleapis", "gstatic"] {
+    for bad in ["clarity", "google-analytics", "googletagmanager"] {
       assert!(!csp.contains(bad), "{bad}");
+    }
+    for (host, only) in [("https://fonts.googleapis.com", "style-src"), ("https://fonts.gstatic.com", "font-src")] {
+      let policy = directives(&csp);
+      let naming: Vec<&str> =
+        policy.iter().filter(|(_, sources)| sources.iter().any(|s| s == host)).map(|(name, _)| name.as_str()).collect();
+      assert_eq!(naming, [only], "{host}");
     }
   }
 

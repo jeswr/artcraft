@@ -23,7 +23,7 @@ renders or loads.
   control characters are removed from pod text.
 - `PodLibrary`: the source, a **tile loader** (thumbnails: image types only, 512 KiB per file,
   at most 1.1 megapixels, 64 MiB total, `maxEntries` twice `MAX_MOUNTED_TILES`), a **viewer loader**
-  (originals: 25 MiB per file, 4 entries, 2 reads at a time) and `sessionEnded()`.
+  (originals: 100 MiB per file, 4 entries, 2 reads at a time) and `sessionEnded()`.
   The pixel cap: a tile is a few hundred pixels across, so a thumbnail up to 1024 x 1024 is already
   larger than any tile can show, while a 16 MP file (the earlier cap) decodes to about 64 MB and a
   screen of them is gigabytes. A thumbnail over the cap, or over 512 KiB, is not an error: an image's
@@ -38,7 +38,7 @@ renders or loads.
   to about 100 MB) at any moment, plus the small drawings: 32 MB kept per library, least recently used
   dropped first, all of them cleared when the loader is purged. An animation shows its first frame.
 - `savePodOriginal(library, asset, saver)` (in `./media`): "Save to computer" in the viewer. It
-  reads the whole file through the library's **save loader** (any type, inert, 50 MiB
+  reads the whole file through the library's **save loader** (any type, inert, 100 MiB
   `POD_SAVE_MAX_BYTES`, one read at a time, nothing kept) and hands the BYTES and a suggested name
   to the app's `PodDiskSaver` (`PodGalleryProvider`'s `diskSaver`). No URL ever reaches the app:
   Rust has no pod credentials and is never asked to fetch. The app (`apps/artcraft/app/src/pod/tauri-save.ts`,

@@ -23,14 +23,15 @@ export function loadHostedFonts(doc: Document = document): void {
 }
 
 /**
- * Decide pod mode once for this window. A pod window gets the narrowing CSP and loads nothing
- * third-party (no analytics, no Google Fonts: the UI falls back to system fonts); any other
- * window loads the hosted tags as before.
+ * Decide pod mode once for this window. A pod window gets the narrowing CSP and no analytics; any
+ * other window loads the hosted tags as before. Both load the app's fonts, so connecting a pod does
+ * not change how the app looks or which fonts the video editor can use.
  */
 export function runBootstrap(doc: Document = document, win: Window = window): void {
   latchPodWindow();
-  if (applyPodModePolicy(doc)) return;
-  loadGoogleTag(doc, win);
-  loadClarity(doc, win);
+  if (!applyPodModePolicy(doc)) {
+    loadGoogleTag(doc, win);
+    loadClarity(doc, win);
+  }
   loadHostedFonts(doc);
 }

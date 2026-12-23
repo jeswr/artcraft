@@ -702,10 +702,10 @@ it("says the copy waits for the address, in the gallery's words, only when the m
   renderWithMirror({ ...SUMMARY, paused: "store-unavailable" }, {}, { kind: "connected", webId: WEBID, approval });
   const paused = screen.getByTestId("pod-copy-line").textContent ?? "";
   expect(paused).toBe(originBlockedText(approval, "mirror"));
-  expect(paused).not.toMatch(/waiting for your pod/);
+  expect(paused).not.toMatch(/waiting for your pod/i);
   cleanup();
   renderWithMirror({ ...SUMMARY, paused: "store-unavailable" }, {}, { kind: "connected", webId: WEBID, approval: { origin: "https://files.example", readers: ["gallery"] } });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/waiting for your pod/);
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/waiting for your pod/i);
 });
 
 it("moves focus into the import confirmation, back to its button on Not now, and to the status line once copying starts", async () => {

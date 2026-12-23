@@ -32,7 +32,7 @@ use tokio::runtime::RuntimeFlavor;
 use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
 
 /// The largest file saved, matching the page's `POD_SAVE_MAX_BYTES`.
-pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
 /// The request header carrying the suggested name, percent-encoded.
 pub const NAME_HEADER: &str = "x-pod-name";
 /// The longest suggested name accepted, in bytes once decoded.

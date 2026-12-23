@@ -12,3 +12,4 @@ export * from './lib/board-pod-ref.js';
 export * from './lib/board-restore-content.js';
 export * from './lib/board-restore.js';
 export * from './lib/make-thumbnail.js';
+export { DEFAULT_MAX_BYTES } from './lib/limits.js';

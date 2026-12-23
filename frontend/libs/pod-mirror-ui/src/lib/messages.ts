@@ -42,7 +42,7 @@ const SKIPS: Record<SkipReason, string> = {
   scene: 'scene files are not copied',
   intermediate: 'it is a working file',
   'unsupported-type': 'this file type is not supported',
-  'too-large': 'the file is larger than 50 MB, the most ArtCraft copies to a pod',
+  'too-large': 'the file is larger than 100 MB, the most ArtCraft copies to a pod',
   'too-large-for-pod': 'your pod refused it for its size',
   'bad-date': 'ArtCraft could not read when it was made',
   'hosted-deleted': 'it was already deleted',
@@ -112,6 +112,9 @@ export function describePause(reason: PauseReason): string {
       return 'Paused: another ArtCraft window took over saving. Reload ArtCraft to go on.';
     case 'stopped':
       return 'Not running.';
+    // Also the first seconds of every connection, so it must not read as something gone wrong.
+    case 'store-unavailable':
+      return 'Waiting for your pod to answer…';
     default:
       return `Paused: ${PAUSES[reason]}.`;
   }
@@ -140,7 +143,7 @@ export function describeCopy({ paused, counts, mediaHostBlocked, import: run }: 
   const total = importing ? run.total : counts.saved + counts.pending;
   const done = importing ? Math.max(0, (total === null ? run.walked : Math.min(run.walked, total)) - run.pending) : counts.saved;
   const progress = importing || counts.pending > 0 ? { progress: { done, total } } : {};
-  if (paused && paused !== 'stopped') return { tone: PASSING.has(paused) ? 'muted' : 'problem', text: describePause(paused), ...progress };
+  if (paused && paused !== 'stopped') return { tone: paused === 'store-unavailable' ? 'busy' : PASSING.has(paused) ? 'muted' : 'problem', text: describePause(paused), ...progress };
   if (mediaHostBlocked) return { tone: 'problem', text: "Waiting: ArtCraft's media files cannot be reached from this app right now. ArtCraft keeps trying.", ...progress };
   if (problems.length > 0) return { tone: 'problem', text: problems.join(' '), ...progress };
   if (importing) return { tone: 'busy', text: total === null ? 'Copying your library…' : `Copying your library: ${done} of ${total} done`, ...progress };

@@ -2768,7 +2768,6 @@ export const GalleryModal = React.memo(
                   {podOffered && (
                     <PodSourceSwitch source={source} onChange={chooseSource} focusOnMount={switchFocus} />
                   )}
-                  {mode === "view" && !podOffered && sourceAction}
                   {(mode === "view" || mode === "select") && (
                     <div className="flex items-center gap-0.5 rounded-[3px] bg-ui-controls/40 p-0.5 relative z-[51]">
                       {(["unsorted", "folders"] as const).map((t) => (
@@ -2788,6 +2787,7 @@ export const GalleryModal = React.memo(
                       ))}
                     </div>
                   )}
+                  {mode === "view" && !podOffered && sourceAction}
                   {mode === "view" &&
                     galleryTab === "folders" &&
                     !activeFolder && (

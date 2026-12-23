@@ -14,6 +14,7 @@ import {
   parseAssetDocumentTtl,
   serializeAssetDocument,
 } from '@jeswr/solid-creative-assets';
+import { DEFAULT_MAX_BYTES } from './limits.js';
 import type { AssetInput } from './mapping.js';
 import type { PodStorePort } from './mirror.js';
 
@@ -205,6 +206,7 @@ export interface OpenCreativeAssetStoreDeps {
 export function openCreativeAssetStore(deps: OpenCreativeAssetStoreDeps) {
   return openMediaStore<AssetDescription, AssetInput>({
     ...creativeAssetStoreOptions(),
+    maxBytes: DEFAULT_MAX_BYTES,
     storage: deps.storage,
     features: deps.features,
     typeIndex: deps.typeIndex,

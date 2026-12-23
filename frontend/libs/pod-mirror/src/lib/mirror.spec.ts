@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BytesError } from './bytes.js';
 import { createMemoryMirrorJournal, type MirrorJournal } from './journal.js';
-import { DEFAULT_MAX_BYTES, type OpenStore, PodMirror, type PodMirrorOptions, backoffDelay } from './mirror.js';
+import { DEFAULT_MAX_BYTES } from './limits.js';
+import { type OpenStore, PodMirror, type PodMirrorOptions, backoffDelay } from './mirror.js';
 import {
   ACCOUNT,
   JOURNAL_ACCOUNT,

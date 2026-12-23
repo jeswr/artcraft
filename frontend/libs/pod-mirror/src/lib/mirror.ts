@@ -14,6 +14,7 @@ import {
   type Sniffer,
   type WithdrawResult,
 } from '@jeswr/pod-media-store';
+import { DEFAULT_MAX_BYTES } from './limits.js';
 import { type EditDescription, type NameEditOutcome, nameMutation, type ThumbnailEditOutcome, thumbnailDryRun, thumbnailMutation } from './assets-store.js';
 import { BytesError, blobHead, ByteBudget, type FetchPublicBytes } from './bytes.js';
 import { type Baseline, canonicalUrl, type EditMarker, forgetStrayCopy, IMPORT_CLOCK_SKEW_MS, IMPORT_INTENT_MAX_AGE_MS, type ImportRun, type ImportTwin, type ItemMark, type JournalRecord, type MirrorJournal, noteStrayCopy, type RecordPatch } from './journal.js';
@@ -184,9 +185,6 @@ interface Work {
   /** 0 for live items, 1 for the import's, 2 for making a missing thumbnail: lower is always taken first. */
   priority: number;
 }
-
-/** The store's own default binary limit; the mirror holds items to the same ceiling. */
-export const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 
 const DEFAULTS = {
   concurrency: 2,

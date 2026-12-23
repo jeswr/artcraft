@@ -51,10 +51,13 @@ export const ORIGINAL_TILE_LIMITS = {
   allow: TILE_LIMITS.allow,
 } as const;
 
-/** Limits for the originals the viewer opens: one item at a time, so very few entries and reads. */
+/**
+ * Limits for the originals the viewer opens: one item at a time, so very few entries and reads.
+ * `maxBytes` is the mirror's own ceiling, so everything ArtCraft copied to the pod can be opened.
+ */
 export const VIEWER_LIMITS = {
-  maxBytes: 25 * 1024 * 1024,
-  maxTotalBytes: 64 * 1024 * 1024,
+  maxBytes: DEFAULT_MAX_BYTES,
+  maxTotalBytes: DEFAULT_MAX_BYTES * 2,
   maxEntries: 4,
   assumedBytes: 1024 * 1024,
   maxPixels: 64_000_000,

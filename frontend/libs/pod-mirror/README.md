@@ -207,8 +207,8 @@ Verified only in a real webview or against a real pod: CDN byte download through
 
 ## Size ceiling and memory
 
-The CDN response is read into a `Blob` (bounded; larger than `DEFAULT_MAX_BYTES`, 50 MiB, the media
-store's own default, is `skipped(too-large)`), and that same `Blob` goes to the store. Sniffing reads
+The CDN response is read into a `Blob` (bounded; larger than `DEFAULT_MAX_BYTES`, 100 MiB, the limit the
+store is opened with too, is `skipped(too-large)`), and that same `Blob` goes to the store. Sniffing reads
 only the first 4096 bytes.
 
 Memory is several times a file's size while it uploads, not one to two times. All figures below are
@@ -246,8 +246,8 @@ state, two runs each):
 So at the default `concurrency` of 2 the budget helps a little (about 5% to 11% of RSS), and the
 bound matters when `concurrency` is raised. The batch took 2.1 to 2.5 s with `concurrency` 4
 against 2.0 s without the budget (1.9 s against 1.7 to 1.8 s at `concurrency` 2). A planning figure for the
-worst case the 50 MiB ceiling admits: about 300 MiB of RSS for the item uploading (275 to 295 MiB
-measured at 48 MiB), plus the downloaded `Blob` of each other item waiting for room. Lower `maxBytes`
+worst case the 100 MiB ceiling admits: about 600 MiB of RSS for the item uploading (275 to 295 MiB
+measured at 48 MiB, about six times the file; not measured at 100 MiB), plus the downloaded `Blob` of each other item waiting for room. Lower `maxBytes`
 for a small webview. Folding the download into `Blob` segments as it streams was tried and removed:
 no difference could be measured in Node.
 

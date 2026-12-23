@@ -9,7 +9,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock("@jeswr/storage-client", () => ({ createPodClient: sdk.createPodClient }));
 vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }));
 vi.mock("@jeswr/pod-media-loader", () => ({ createMediaLoader: sdk.createMediaLoader }));
-vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore, DEFAULT_MAX_BYTES: 50 * 1024 * 1024 }));
+vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCreativeAssetStore, DEFAULT_MAX_BYTES: 100 * 1024 * 1024 }));
 
 import { MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES, type PodAsset } from "@storyteller/pod-gallery";
 import { mintPodMediaAddress, savePodOriginal } from "@storyteller/pod-gallery/media";
@@ -85,7 +85,8 @@ describe("opening the pod library for viewing", () => {
     expect(VIEWER_LIMITS.maxEntries).toBeLessThanOrEqual(4);
     // The import's reader: the mirror's own size ceiling, one read at a time, scoped like the others.
     expect(reader).toMatchObject(IMPORT_LIMITS);
-    expect(IMPORT_LIMITS.maxBytes).toBeGreaterThan(VIEWER_LIMITS.maxBytes);
+    // Whatever was copied to the pod can also be opened from it.
+    expect(VIEWER_LIMITS.maxBytes).toBeGreaterThanOrEqual(IMPORT_LIMITS.maxBytes);
     expect(IMPORT_LIMITS.maxConcurrent).toBe(1);
     expect(library.importLoader).toBeDefined();
     // The save-to-computer reader: the save cap, one read at a time, scoped like the others.
