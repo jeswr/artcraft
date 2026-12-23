@@ -118,8 +118,8 @@ are not counted.
   No LWS pod was available to test this.
 - Session problems inside a folder are reported as in the library ("Sign in to your pod again").
 
-How it is built, and the SDK gap: the vendored store (`@jeswr/pod-media-store`, SDK `398313c`) lists
-only the whole library and has no listing per folder, and its cursor is internal. The folder view
+How it is built, and the SDK gap: when this was built, the vendored store (`@jeswr/pod-media-store`) listed
+only the whole library and had no listing per folder, and its cursor is internal. The folder view
 (`folders.ts`) therefore lists containers with the storage client (`list`, `listAll`, through the
 runtime's listing cache) and pages a month itself, the way the store pages a shard: members newest
 first by modification time, description types only (an untyped member only while it is at most

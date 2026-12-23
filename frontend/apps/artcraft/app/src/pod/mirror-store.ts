@@ -70,7 +70,7 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
         features,
         typeIndex: createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch }),
         exposure: exposureFromOwnerOnly(async (url, probeSignal, question) =>
-          checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, ...question }),
+          checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, signal: probeSignal ?? signal, ...question }),
         ),
         // Pending deletes of copies a record pairs with are stopped by the mirror's own veto (`resumePending`).
         journal: deps.journal.deletesFor(deps.webId, storage.root),
@@ -118,7 +118,7 @@ export function createDocumentsOpener(deps: {
       const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), signal });
       const modelled = withDetectedAccessModel(storage, podFetch);
       const exposure = exposureFromOwnerOnly(async (url, probeSignal, question) =>
-        checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, ...question }),
+        checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, signal: probeSignal ?? signal, ...question }),
       );
       const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch });
       const media = await openCreativeAssetStore({ storage, features, typeIndex, exposure, journal: NO_DELETES, allowUnknownExposureFor: deps.allowUnknownExposureFor, signal });
