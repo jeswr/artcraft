@@ -57,6 +57,8 @@ renders or loads.
   splat-specific declared type is "3D model". It is a best guess and display only (glTF can also
   carry a splat, `KHR_gaussian_splatting`): the tile's icon and word ("3D mesh", "Gaussian splat",
   or "3D model" when unknown). The model's file is never read for it.
+- `drawPodStill(loader, address, { maxEdge })` (in `./media`): one picture painted onto a canvas, for a
+  caller that draws pictures itself (the mood board). The loader's handle is released before it answers.
 - `@storyteller/pod-gallery/media`: `PodImage` (one picture, such as a thumbnail) and `PodOriginal`
   (the viewer's file: `<img>`, `<video>` or `<audio>` by its sniffed type). Each acquires on mount
   and releases on unmount through the loader's `useMedia` (which retries `over-budget` by itself

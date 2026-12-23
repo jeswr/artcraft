@@ -19,6 +19,7 @@ import { boardDeleteNotice, guardBoardDelete, registerMoodboardSeam } from "../.
 import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
 import { ActiveBoardPodState } from "./ActiveBoardPodState";
+import { useBoardPodMedia } from "../../pod/BoardPodMedia";
 import { BoardsOnPodHost, useBoardsOnPodOffered } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
@@ -43,14 +44,17 @@ export const PageMoodboard = () => {
     () => (offered ? { label: BOARDS_ON_POD_TEXT.menu, icon: CloudDownloadIcon, onSelect: openPodBoards } : undefined),
     [offered, openPodBoards],
   );
+  const podMedia = useBoardPodMedia();
   return (
     <>
       <MoodboardWorkspace
         adapter={desktopMoodboardAdapter}
         boardSource={openFrom}
         boardStatusSlot={renderBoardPodState}
+        externalMedia={podMedia.host}
       />
       <BoardsOnPodHost open={podBoardsOpen} onOpenChange={setPodBoardsOpen} />
+      {podMedia.dialog}
     </>
   );
 };

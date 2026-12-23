@@ -74,3 +74,10 @@ export { getCanvasSnapshotForBoard, importBoard, recordBoardPodCopyId, switchAct
 export { EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC } from "./lib/persistence/documents";
 export { toBoardPodRef } from "./lib/boards/boardTypes";
 export type { BoardPodRef } from "./lib/boards/boardTypes";
+
+// Pictures and videos that are only on the person's pod: the host draws them,
+// and adds them to the ArtCraft library when the person asks.
+export { useExternalPicture, ExternalPictureView } from "./lib/externalMedia";
+export type { ExternalMediaHost, ExternalMediaKind, ExternalMediaTarget, ExternalPicture } from "./lib/externalMedia";
+export { applyLibraryTwins, externalTargetsOf } from "./lib/persistence/externalTwins";
+export type { LibraryTwin } from "./lib/persistence/externalTwins";

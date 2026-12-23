@@ -14,6 +14,7 @@ import { BoardPicker } from "./BoardPicker";
 import { boardStatusFor, offersHostedSave } from "./boardStatus";
 import type { BoardSourceAction } from "./boardSource";
 import { useTopBar } from "./topBar";
+import { type ExternalMediaHost, ExternalMediaProvider } from "./externalMedia";
 import {
   useMoodboardSync,
   type MoodboardSaveStatus,
@@ -34,6 +35,9 @@ interface Props {
   // Another place to open a board from, offered in the board menu and on an
   // empty board (the desktop app: the person's pod).
   boardSource?: BoardSourceAction;
+  // Draws pictures and videos that are only on the person's pod. Without it
+  // they show a grey placeholder.
+  externalMedia?: ExternalMediaHost | null;
 }
 
 // Root moodboard surface. Switches how the board is rendered — Grid (virtualized
@@ -45,6 +49,7 @@ export const MoodboardWorkspace = ({
   topBarEndSlot,
   boardStatusSlot,
   boardSource,
+  externalMedia = null,
 }: Props) => {
   const viewMode = useBoardLibraryStore((s) => s.viewMode);
   const setViewMode = useBoardLibraryStore((s) => s.setViewMode);
@@ -68,6 +73,7 @@ export const MoodboardWorkspace = ({
   const topBar = useTopBar(viewMode, rootRef, leftRef, rightRef);
 
   return (
+    <ExternalMediaProvider value={externalMedia}>
     <div
       ref={rootRef}
       data-moodboard-root
@@ -110,6 +116,7 @@ export const MoodboardWorkspace = ({
         />
       )}
     </div>
+    </ExternalMediaProvider>
   );
 };
 

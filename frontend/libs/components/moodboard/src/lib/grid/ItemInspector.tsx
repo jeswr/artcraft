@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, StarIcon, Trash2Icon, WandSparklesIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, ImageDownIcon, PlusIcon, StarIcon, Trash2Icon, WandSparklesIcon, XIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
 import { Modal } from "@storyteller/ui-modal";
 import { Button } from "@storyteller/ui-button";
@@ -8,6 +8,7 @@ import { BoardItem } from "../boards/boardTypes";
 import { hostnameOf, shownAddress } from "../boards/linkMeta";
 import { extractPalette } from "../boards/palette";
 import { Favicon } from "./Favicon";
+import { addableTargets, externalTargetOf, useExternalMediaHost } from "../externalMedia";
 import {
   isEventFromEditableElement,
   useResolvedKeybinds,
@@ -54,6 +55,11 @@ export const ItemInspector = ({
   onAddPaletteToBoard,
   onDelete,
 }: Props) => {
+  // A picture or video on the person's pod: no palette and no "Use as
+  // reference" until it is in the ArtCraft library.
+  const host = useExternalMediaHost();
+  const onPod = externalTargetOf(item) !== null;
+  const addable = addableTargets(host, [item]);
   const [palette, setPalette] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
 
@@ -77,7 +83,7 @@ export const ItemInspector = ({
   // Pull a palette for images, keyed on the image src — NOT the whole item, so
   // editing tags/rating (which produce a new item object) doesn't re-decode the
   // image and flicker the palette.
-  const imageSrc = item.kind === "image" ? item.src : null;
+  const imageSrc = item.kind === "image" && !onPod ? item.src : null;
   useEffect(() => {
     setPalette([]);
     if (!imageSrc) return undefined;
@@ -209,7 +215,17 @@ export const ItemInspector = ({
 
           {/* Actions — shared Button, lightbox-style 2-col grid. */}
           <div className="mt-4 grid grid-cols-2 gap-1.5">
-            {item.kind === "image" && (
+            {addable.length > 0 && host?.add && (
+              <Button
+                variant="primary"
+                icon={ImageDownIcon}
+                onClick={() => host.add?.run(addable)}
+                className="w-full col-span-2 py-1.5 text-[13px]"
+              >
+                {host.add.label}
+              </Button>
+            )}
+            {item.kind === "image" && !onPod && (
               <Button
                 variant="primary"
                 icon={WandSparklesIcon}
@@ -248,6 +264,11 @@ const Section = ({
 );
 
 const Media = ({ item }: { item: BoardItem }) => {
+  const host = useExternalMediaHost();
+  const target = externalTargetOf(item);
+  if (host && target) {
+    return <host.Detail {...target} label={item.kind === "image" ? item.caption : ""} className="h-full w-full object-contain" />;
+  }
   switch (item.kind) {
     case "image":
       return (

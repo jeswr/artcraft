@@ -54,7 +54,7 @@ const EMPTY_STORE: Pick<ProjectDocumentStore, "list" | "get"> = {
 };
 
 /**
- * "Boards on my pod" (design phase 3, restore): lists the boards on the pod and brings one back.
+ * "Open from my pod" (design phase 3, restore): lists the boards on the pod and brings one back.
  * Every pod request goes through the session's background fetch for the gallery, read per request:
  * it never opens the browser or the app's dialog, an address the window may not contact is refused
  * and recorded for the gallery, and an ended session stops reads. The store is opened read only:
@@ -113,21 +113,7 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
     insert: deps.insert,
     stateOf: deps.stateOf,
     placeholderSrc: deps.placeholderSrc,
-    async hosted(assets, signal) {
-      if (!deps.username || assets.length === 0) return new Map();
-      const client = createHostedClient(deps.username);
-      // The asset mirror keys its journal by the hosted user on one API origin (`journalAccount`), so
-      // the pairings are read, and matched, under the same key (webview round 10, R10-2: with the bare
-      // username no record matched and no lookup was made).
-      const account = journalAccount({ webId: deps.webId, username: deps.username }, client.currentHost());
-      const mirrorJournal = await openMirrorJournal();
-      try {
-        const records = await mirrorJournal.list(account);
-        return await lookupHostedTwins({ records, account, client }, assets, signal);
-      } finally {
-        mirrorJournal.close();
-      }
-    },
+    hosted: (assets, signal) => findLibraryTwins(deps, assets, signal),
   });
 
   return {
@@ -155,4 +141,29 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
       journal.close();
     },
   };
+}
+
+/**
+ * The ArtCraft library items that hold the same pictures as `assets`, by this computer's own pairings
+ * (design 2.5a). No pod request; the hosted library is asked only about items paired here, so nothing
+ * is sent about a picture that is only on the pod.
+ */
+export async function findLibraryTwins(
+  { webId, username }: { webId: string; username: string | null },
+  assets: { asset: string; kind: "image" | "video" }[],
+  signal?: AbortSignal,
+): ReturnType<BoardRestoreDeps["hosted"]> {
+  if (!username || assets.length === 0) return new Map();
+  const client = createHostedClient(username);
+  // The asset mirror keys its journal by the hosted user on one API origin (`journalAccount`), so
+  // the pairings are read, and matched, under the same key (webview round 10, R10-2: with the bare
+  // username no record matched and no lookup was made).
+  const account = journalAccount({ webId, username }, client.currentHost());
+  const mirrorJournal = await openMirrorJournal();
+  try {
+    const records = await mirrorJournal.list(account);
+    return await lookupHostedTwins({ records, account, client }, assets, signal);
+  } finally {
+    mirrorJournal.close();
+  }
 }

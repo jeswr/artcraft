@@ -22,6 +22,7 @@ import {
   isEventFromEditableElement,
   useResolvedKeybinds,
 } from "@storyteller/keybinds";
+import { addableTargets, useExternalMediaHost } from "../externalMedia";
 
 interface Props {
   active: boolean;
@@ -144,6 +145,13 @@ export const BoardGridView = ({ active, adapter, source }: Props) => {
           })
         : false,
     [board, selectedItemIds],
+  );
+
+  // Selected pictures and videos that are only on the person's pod.
+  const externalHost = useExternalMediaHost();
+  const addable = useMemo(
+    () => addableTargets(externalHost, Array.from(selectedItemIds).flatMap((id) => board?.items[id] ?? [])),
+    [externalHost, board, selectedItemIds],
   );
 
   const handleNewSection = () => {
@@ -319,6 +327,11 @@ export const BoardGridView = ({ active, adapter, source }: Props) => {
         canUseReference={canUseReference}
         sections={board?.sections ?? []}
         onUseReference={referenceSelected}
+        addToLibrary={
+          externalHost?.add && addable.length > 0
+            ? { label: externalHost.add.label, onSelect: () => externalHost.add?.run(addable) }
+            : undefined
+        }
         onAssignToSection={handleAssignToSection}
         onCreateSectionWithSelection={handleGroupSelectionIntoNewSection}
         onDelete={deleteSelected}

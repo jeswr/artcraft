@@ -385,7 +385,7 @@ created.
   copy id and the validators read at restore, before the board enters the library. The restore never
   claims authorship: the written hash is recorded only when the board projects to exactly the pod's
   JSON, name and members, so a restore followed by a copier pass makes no request; otherwise the copier
-  rewrites the copy once ("ArtCraft will update the pod copy once to match this version"). A pod copy
+  rewrites the copy once. A pod copy
   that already conflicted keeps its old validators, so the first later 412 asks the person. A board
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
@@ -395,10 +395,9 @@ created.
 - **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
   text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.
   Each picture or video keeps its pod reference (`podRef`); it shows from the ArtCraft library when
-  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and as a
-  grey placeholder otherwise. Pod bytes are not fetched for a restored board.
+  this computer's mirror journal pairs the pod copy with a hosted item that still exists, and from
+  the pod otherwise (below).
 - **What does not come back.** Pictures and videos never saved to the pod (only their places), any
-  picture not in the hosted library on this computer (a placeholder that stays on the pod), the
   hosted copy of the board, and anything outside what ArtCraft writes.
 - **Not uploaded to the hosted library.** A restored board is inserted marked `origin: "pod"` and
   lives on this computer and the pod only: the moodboard's hosted sync never saves, creates, deletes
@@ -406,6 +405,20 @@ created.
   reaches hosted code except through `HostedRelay.import`. This is a policy call (reversible): a
   later "add to my ArtCraft account" would be an explicit action. The desktop app passes no hosted
   persistence adapter today; the rule guards hosts that do.
+- **Pictures shown from the pod.** The app (`pod/BoardPodMedia.tsx`) gives the moodboard a host
+  (`ExternalMediaHost`) for every picture or video that has a pod reference and no hosted token. On
+  the grid and the canvas it hands over a canvas painted from the thumbnail, or from the picture
+  itself when there is none (`drawPodStill` in `@storyteller/pod-gallery/media`), so the moodboard
+  never holds a pod URL; a video with no thumbnail says so instead of being read whole. Item details
+  and the presentation show the whole file with `PodOriginal`. Painted pictures nothing shows are kept
+  up to 24 megapixels, and all are dropped when the pod account changes or the page goes. These items
+  cannot be used as a reference.
+- **Add to ArtCraft library.** Offered on such an item, on a selection and below the canvas. Each
+  file goes through `HostedRelay.import`, one at a time, after one question that lists the exact
+  names, types and sizes (`pod/board-add.ts`). The item then gets its hosted token and address on every
+  board, canvas and undo step (`applyLibraryTwins`) and keeps its pod reference, so the pod copy does
+  not change. When a board opens, pictures this computer has paired since become ordinary items too
+  (`findLibraryTwins`): no pod request, and ArtCraft is asked only about items paired here.
 - **Kept across the copier and hosted sync.** The partition keeps a restored item's asset reference as
   a member and a status reference as written, so the pod's members and media references do not change;
   the hosted document serialiser strips `podRef`, reading a hosted document drops any `podRef` it
