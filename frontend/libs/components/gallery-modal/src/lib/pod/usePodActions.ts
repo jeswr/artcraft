@@ -139,7 +139,7 @@ export function usePodActions({
     const outcome = await deleter(asset).catch(() => "failed" as const);
     const gone = outcome === "deleted" || outcome === "finishing";
     if (gone) onDeleted(asset);
-    end(key, gone ? "done" : "error", describeDelete(outcome));
+    end(key, gone ? "done" : "error", describeDelete(outcome, assetLabel(asset)));
   };
 
   const askToDelete = (asset: PodAsset) => {
@@ -150,6 +150,7 @@ export function usePodActions({
       // The name is pod text: a text node, never markup.
       message: createElement("p", { className: "break-words text-sm text-white/70" }, `${assetLabel(asset)}. ${DELETE_DETAIL}`),
       primaryActionText: "Delete",
+      primaryActionIcon: Trash2Icon,
       secondaryActionText: "Cancel",
       primaryActionBtnClassName: "bg-red text-white hover:bg-red/90",
       onPrimaryAction: () => {

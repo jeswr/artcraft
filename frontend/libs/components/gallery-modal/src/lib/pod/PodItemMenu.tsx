@@ -6,7 +6,7 @@ import { type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { kindWord } from "./podKinds";
 import type { PodAction } from "./usePodActions";
 
-const ROW = "flex w-full items-center gap-2 whitespace-nowrap rounded-[3px] px-2 py-2 text-left text-sm text-base-fg hover:bg-ui-controls/60 focus-visible:bg-ui-controls/60 focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+const ROW = "flex w-full items-center gap-2 whitespace-nowrap rounded-[3px] px-2 py-2 text-left text-sm hover:bg-ui-controls/60 focus-visible:bg-ui-controls/60 focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 
 /**
  * A tile's menu, opened by its corner button or a right click: the same actions as the viewer, in the
@@ -52,7 +52,7 @@ export function PodItemMenu({ asset, at, actions, busy, onOpen, onClose }: { ass
       role="menuitem"
       tabIndex={-1}
       aria-disabled={off ? "true" : undefined}
-      className={`${ROW} ${extra}`}
+      className={`${ROW} ${extra || "text-base-fg"}`}
       onClick={() => {
         if (off) return;
         onClose();

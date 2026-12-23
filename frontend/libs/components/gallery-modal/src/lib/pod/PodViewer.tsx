@@ -10,7 +10,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PodJobLine } from "./PodJobLine";
 import { assetLabel, kindWord, motionHiddenNote } from "./podKinds";
 import { dayHeading, describeMediaError, isRetryable, mayBeSessionEnd, SESSION_ENDED_MEDIA } from "./podMessages";
-import type { PodActions } from "./usePodActions";
+import type { PodAction, PodActions } from "./usePodActions";
 
 const FOCUSABLE = 'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
@@ -119,6 +119,21 @@ export function PodViewer({
   const { job } = actions;
   const busy = job?.status === "working";
   const uses = list.filter((action) => action.group === "use");
+  const rest = list.filter((action) => action.group !== "use");
+  const button = (action: PodAction) => (
+    <Button
+      key={action.id}
+      variant={action.group === "delete" ? "destructive" : action.primary ? "primary" : "secondary"}
+      icon={action.icon}
+      // Not "disabled": that would drop the focus of the button just pressed. A second press does nothing.
+      aria-disabled={busy ? "true" : undefined}
+      aria-describedby={action.uploads ? "pod-upload-note" : undefined}
+      onClick={action.run}
+      className={`w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${action.group === "delete" ? "col-span-2 border border-red-500/20 bg-red-500/10 text-red-500 hover:bg-red-500/20" : action.id === "world" || action.id === "add" || action.id === "save" ? "col-span-2" : "px-2"}`}
+    >
+      {action.label}
+    </Button>
+  );
   return (
     <div
       ref={root}
@@ -161,6 +176,7 @@ export function PodViewer({
         {(list.length > 0 || job) && (
           <div className="space-y-3 border-t border-white/10 pt-4">
             <PodJobLine job={job} onCancel={actions.cancel} />
+            {uses.length > 0 && <div className="grid grid-cols-2 gap-2">{uses.map(button)}</div>}
             {uses.length > 0 && (
               <div className="text-xs text-base-fg/70" id="pod-upload-note">
                 <p>{UPLOAD_NOTE}</p>
@@ -170,22 +186,7 @@ export function PodViewer({
                 </details>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-2">
-              {list.map((action) => (
-                <Button
-                  key={action.id}
-                  variant={action.group === "delete" ? "destructive" : action.primary ? "primary" : "secondary"}
-                  icon={action.icon}
-                  // Not "disabled": that would drop the focus of the button just pressed. A second press does nothing.
-                  aria-disabled={busy ? "true" : undefined}
-                  aria-describedby={action.uploads ? "pod-upload-note" : undefined}
-                  onClick={action.run}
-                  className={`w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${action.group === "delete" ? "col-span-2 border border-red-500/20 bg-red-500/10 text-red-500 hover:bg-red-500/20" : action.id === "add" || action.id === "save" ? "col-span-2" : "px-2"}`}
-                >
-                  {action.label}
-                </Button>
-              ))}
-            </div>
+            {rest.length > 0 && <div className="grid grid-cols-2 gap-2">{rest.map(button)}</div>}
           </div>
         )}
       </aside>

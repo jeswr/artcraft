@@ -215,12 +215,12 @@ describe("deleting a pod item", () => {
     expect(screen.getByRole("dialog", { name: "Item 2" })).toBeTruthy();
   });
 
-  it("takes the item out of the list, moves on to the next one, and says it was deleted", async () => {
+  it("takes the item out of the list, moves on to the next one, and says which one was deleted", async () => {
     const deleter = await start("deleted");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await screen.findByRole("dialog", { name: "Item 1" });
     expect(deleter).toHaveBeenCalledTimes(1);
-    expect(line()).toBe("Deleted from your pod.");
+    expect(line()).toBe('Deleted "Item 2" from your pod.');
     expect(screen.queryByRole("button", { name: "Item 2" })).toBeNull();
   });
 

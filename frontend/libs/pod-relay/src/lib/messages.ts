@@ -57,7 +57,8 @@ export function describeFailures({ items, failures }: Pick<UploadOutcome, 'items
   const total = items.length + failures.length;
   const reasons = new Map<RelayErrorKind, number>();
   for (const { error } of failures) reasons.set(error, (reasons.get(error) ?? 0) + 1);
-  if (total === 1 || (reasons.size === 1 && items.length === 0)) return failures[0] ? ERROR_TEXT[failures[0].error] : '';
+  // A cancel is one thing the person did, not one failure per item.
+  if (total === 1 || (reasons.size === 1 && reasons.has('aborted') && items.length === 0)) return failures[0] ? ERROR_TEXT[failures[0].error] : '';
   return [...reasons].map(([error, count]) => `${count} of ${total}: ${ERROR_TEXT[error]}`).join(' ');
 }
 

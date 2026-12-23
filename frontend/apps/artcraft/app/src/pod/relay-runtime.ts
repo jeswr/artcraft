@@ -156,7 +156,7 @@ export async function startRelay(deps: RelayDeps): Promise<RunningRelay> {
     hosted: {
       uploadImage: send((input) => upload.UploadImage(input)),
       uploadVideo: send((input) => upload.UploadNewVideo(input)),
-      uploadAudio: send(({ is_intermediate_system_file: _unused, ...input }) => upload.UploadAudio(input)),
+      uploadAudio: send((input) => upload.UploadAudio(input)),
       lookup,
     },
     journal: relayJournal,

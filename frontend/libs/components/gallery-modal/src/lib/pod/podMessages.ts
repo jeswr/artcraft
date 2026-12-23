@@ -155,12 +155,13 @@ export const DELETE_TITLE = "Delete this from your pod?";
 export const DELETE_DETAIL = "The file and its details are removed from your pod for good. If your ArtCraft library has a copy, that copy stays.";
 export const DELETING_TEXT = "Deleting from your pod";
 
-export function describeDelete(outcome: PodDeleteOutcome): string {
+/** The viewer has moved on to another item by the time a deletion is reported, so the text names the one that went. */
+export function describeDelete(outcome: PodDeleteOutcome, name: string): string {
   switch (outcome) {
     case "deleted":
-      return "Deleted from your pod.";
+      return `Deleted "${name}" from your pod.`;
     case "finishing":
-      return "Your pod didn't confirm the deletion. ArtCraft will finish it when it can reach your pod.";
+      return `Your pod didn't confirm that "${name}" was deleted. ArtCraft will finish it when it can reach your pod.`;
     case "shared":
       return "Another ArtCraft account on this computer uses this file, so it was not deleted.";
     case "busy":
