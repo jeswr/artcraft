@@ -335,6 +335,37 @@ async fn a_description_somebody_else_wrote_after_a_failed_try_is_theirs() {
 }
 
 #[tokio::test]
+async fn an_unconfirmed_description_is_looked_at_before_it_is_deleted() {
+  for theirs in [true, false] {
+    let pod = Pod::start().await;
+    pod.fail_once(is_description, !theirs, "HTTP/1.1 504 Gateway Timeout");
+    let library = pod.library().await;
+    let (mut here, mut there) = (Made::default(), Made::default());
+    assert_eq!(save(&library, &mut here).await, Err(PodError::Offline));
+    if theirs {
+      let new = NewFile { details: Details { name: Some("Theirs".into()), ..picture().details }, ..picture() };
+      library.save(&new, false, &mut there, &|_| {}).await.unwrap();
+    }
+    assert_eq!(library.delete(&here).await.unwrap(), if theirs { Removed::Kept } else { Removed::All });
+    assert_eq!(pod.files.lock().unwrap().keys().any(|path| is_file(path)), theirs);
+  }
+}
+
+#[tokio::test]
+async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_things_in() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_description, true, LOST);
+  let library = pod.library().await;
+  let sources = ["b", "c", "a"].map(|name| format!("{}/creative-assets/2026/12/{name}#it", pod.base)).to_vec();
+  let generation = crate::asset::Generation { prompt: Some("p".into()), sources, ..Default::default() };
+  let new = NewFile { details: Details { generation: Some(generation), ..picture().details }, ..picture() };
+  let mut made = Made::default();
+  assert_eq!(library.save(&new, false, &mut made, &|_| {}).await, Err(PodError::Offline));
+  library.save(&new, false, &mut made, &|_| {}).await.unwrap();
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
+}
+
+#[tokio::test]
 async fn rules_that_the_server_does_not_say_it_enforces_prove_nothing() {
   let pod = Pod::start().await;
   let library = pod.library().await;
@@ -351,7 +382,7 @@ async fn nothing_outside_the_pod_is_opened_and_nothing_else_deleted() {
   for url in [format!("{}/creative-assets/2026/12/{name}.png", other.base), format!("{}/card", pod.base)] {
     let url = Url::parse(&url).unwrap();
     let before = (pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len());
-    assert!(library.delete(&Made(BTreeSet::from([url.clone()]))).await.is_err());
+    assert!(library.delete(&Made(BTreeMap::from([(url.clone(), None)]))).await.is_err());
     assert!(library.read(&url).await.is_err());
     if !url.as_str().starts_with(&pod.base) {
       assert!(library.open_file(&url).await.is_err());

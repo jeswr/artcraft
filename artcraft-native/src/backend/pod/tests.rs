@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::Digest;
 use solid_pod::auth::{Account, Secrets};
 use url::Url;
 
@@ -157,6 +158,23 @@ fn a_pod_that_stores_nothing_stops_the_queue_and_costs_no_item_its_tries() {
 }
 
 #[test]
+fn items_the_pod_will_not_take_hold_up_no_others() {
+  for status in [500, 403] {
+    let rig = Rig::start();
+    for token in ["bad1", "bad2", "good"] {
+      rig.add(token, token);
+    }
+    for token in ["bad1", "bad2"] {
+      rig.fail("PUT", &rig.digest(token), status);
+    }
+    rig.sign_in("alice");
+    rig.until("noticed", |rig| rig.trouble().is_some());
+    rig.pod.try_again();
+    rig.until("copied the good one", |rig| rig.state("good") == Some(CopyState::Saved));
+  }
+}
+
+#[test]
 fn another_account_on_the_same_pod_leaves_unfinished_items_alone() {
   let rig = Rig::start();
   rig.add("a", "one");
@@ -168,7 +186,7 @@ fn another_account_on_the_same_pod_leaves_unfinished_items_alone() {
   rig.world.lock().unwrap().items.clear();
   rig.sign_in("carol");
   rig.until("looked", |rig| rig.hits("/v1/media_files/list/user/carol") > 0 && rig.view().activity == Activity::Idle);
-  assert_eq!(rig.state("a"), Some(CopyState::Failed));
+  assert_eq!((rig.state("a"), rig.view().waiting), (Some(CopyState::Failed), 0));
 }
 
 #[test]
@@ -455,6 +473,11 @@ impl Rig {
     world.cdn.insert(format!("/cdn/{token}.png"), bytes);
     let item = json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": format!("2026-12-20T00:00:{:02}Z", world.items.len()), "maybe_prompt_token": "p", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", world.port) } });
     world.items.push(item);
+  }
+
+  /// What the pod's files for an item are called.
+  fn digest(&self, token: &str) -> String {
+    sha2::Sha256::digest(&self.world.lock().unwrap().cdn[&format!("/cdn/{token}.png")]).iter().map(|byte| format!("{byte:02x}")).collect()
   }
 
   /// Deletes an item in ArtCraft, as the Library page does.

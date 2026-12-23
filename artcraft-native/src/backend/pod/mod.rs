@@ -160,7 +160,7 @@ impl State {
       self.view.connected = None;
       return;
     };
-    let count = |state: CopyState, attempts: u8| self.copies.of(&connection.storage).filter(|copy| copy.state == state && copy.attempts >= attempts).count();
+    let count = |state: CopyState, attempts: u8| self.copies.of(&connection.storage).filter(|copy| copy.state == state && copy.attempts >= attempts && copy.belongs_to(self.username.as_deref())).count();
     let (saved, skipped, undeleted, failed) = (count(CopyState::Saved, 0), count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());

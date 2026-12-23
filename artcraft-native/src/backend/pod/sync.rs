@@ -4,7 +4,7 @@
 //! A pod that is down, full or shared puts the whole queue on hold; ArtCraft's servers are not
 //! asked for files that have nowhere to go. A problem with one item only delays that item.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -140,6 +140,8 @@ pub(super) struct Worker {
   block_for: Duration,
   /// Whether the item before this one couldn't be stored either.
   unlucky: bool,
+  /// Items the pod didn't take. They go last, so that they can't hold up the others.
+  turned_away: HashSet<String>,
 }
 
 /// Why a file didn't download.
@@ -163,7 +165,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false }
+    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new() }
   }
 
   /// Runs until the connection ends or the session does.
@@ -254,7 +256,7 @@ impl Worker {
     } else {
       self.inner.wake.notify_one();
     }
-    let again = state.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts < MAX_ATTEMPTS).count();
+    let again = state.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts < MAX_ATTEMPTS && copy.belongs_to(state.username.as_deref())).count();
     if let Some(connected) = &mut state.view.connected {
       connected.waiting = again;
     }
@@ -281,7 +283,7 @@ impl Worker {
   /// Returns whether anything went.
   async fn finish_deletes(&mut self, library: &Library) -> Result<bool, Halt> {
     let mut any = false;
-    let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !self.is_resting(copy)).cloned().collect();
+    let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !(copy.attempts > 0 && self.is_resting(copy))).cloned().collect();
     for mut copy in deletes {
       match library.delete(&copy.made).await {
         Ok(removed) => {
@@ -322,12 +324,11 @@ impl Worker {
         break;
       }
     }
-    let mine = |copy: &Copy| copy.owner.as_ref().is_none_or(|owner| *owner == username);
     let retries: Vec<String> = {
       let state = self.state()?;
       let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
       found.retain(|file| !file.token.is_empty() && !settled(&file.token));
-      state.copies.of(&connection.storage).filter(|copy| mine(copy) && !settled(&copy.token) && !found.iter().any(|file| file.token == copy.token)).map(|copy| copy.token.clone()).collect()
+      state.copies.of(&connection.storage).filter(|copy| copy.belongs_to(Some(&username)) && !settled(&copy.token) && !found.iter().any(|file| file.token == copy.token)).map(|copy| copy.token.clone()).collect()
     };
     let complete = pages == 1 || found.is_empty();
     for token in retries {
@@ -341,6 +342,7 @@ impl Worker {
     }
     found.sort_by(|a, b| (&a.created_at, &a.token).cmp(&(&b.created_at, &b.token)));
     found.dedup_by(|a, b| a.token == b.token);
+    found.sort_by_key(|file| self.turned_away.contains(&file.token));
     Ok(Found { waiting: found, newest, complete })
   }
 
@@ -361,6 +363,7 @@ impl Worker {
     let halt = match result {
       Ok(saved) => {
         (self.block_for, self.unlucky) = (RECHECK, false);
+        self.turned_away.remove(token);
         (copy.state, copy.saved) = (CopyState::Saved, Some(saved));
         None
       },
@@ -373,8 +376,14 @@ impl Worker {
         self.rest(token, copy.attempts);
         None
       },
-      // Not the item's fault, so it doesn't count as a try.
-      Err(Miss::Halt(halt)) => Some(halt),
+      Err(Miss::Halt(halt)) => {
+        // Only a pod that turns it away can mean the item; other trouble doesn't count as a try.
+        if matches!(halt, Halt::Pod(Trouble::Refused | Trouble::Failing)) {
+          copy.attempts += 1;
+          self.rest(token, copy.attempts);
+        }
+        Some(halt)
+      },
     };
     let mut state = self.inner.lock();
     // What happened in the pod is a fact, also when another account took over meanwhile.
@@ -394,7 +403,10 @@ impl Worker {
       return Err(Miss::Skip);
     }
     // Asked first, so that nothing is downloaded that has nowhere to go.
-    library.check_private(mapping::created_at(file).unwrap_or_else(Utc::now), connection.accept_unknown).await.map_err(Halt::from)?;
+    library.check_private(mapping::created_at(file).unwrap_or_else(Utc::now), connection.accept_unknown).await.map_err(|err| match err {
+      PodError::Forbidden => self.turned_away(&file.token, Trouble::Refused),
+      err => Miss::Halt(err.into()),
+    })?;
     let new = match self.held.take().filter(|(token, _)| *token == file.token) {
       Some((_, new)) => new,
       None => self.download_item(api, connection, file, copy.attempts).await?,
@@ -425,12 +437,12 @@ impl Worker {
   }
 
   /// One upload that fails while the pod answers can be about the item; a second in a row is about
-  /// the pod. The next try is then with yet another item, so that two bad ones can't block the rest.
+  /// the pod. Either way the next try is with an item that hasn't been turned away, if there is one.
   fn turned_away(&mut self, token: &str, trouble: Trouble) -> Miss {
+    self.turned_away.insert(token.to_owned());
     if !std::mem::replace(&mut self.unlucky, true) {
       return Miss::Failed;
     }
-    self.resting.insert(token.to_owned(), Instant::now() + self.block_for + REST_FIRST);
     Miss::Halt(Halt::Pod(trouble))
   }
 

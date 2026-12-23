@@ -10,7 +10,7 @@
 //! save at once. Files are only ever created. What was already there is left exactly as it was, and
 //! [`Made`] records what this app made, because that is all it may later delete.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -59,9 +59,11 @@ pub struct NewFile {
 /// An address is added before its file is sent, because an answer can get lost on the way back, and
 /// taken out again when it turns out that the file wasn't made, or that somebody else made it. When
 /// two computers of the same person write the very same description, both count it as theirs.
+///
+/// Until the pod confirms a file, its address comes with the digest of what was sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Made(BTreeSet<Url>);
+pub struct Made(BTreeMap<Url, Option<String>>);
 
 impl Made {
   pub fn is_empty(&self) -> bool {
@@ -69,7 +71,7 @@ impl Made {
   }
 
   pub fn contains(&self, url: &Url) -> bool {
-    self.0.contains(url)
+    self.0.contains_key(url)
   }
 
   /// Takes over what `other` lists.
@@ -213,9 +215,7 @@ impl Library {
     if let Some(existing) = self.existing(&description_url).await? {
       // Somebody, perhaps this app on another computer, already described this file. It is only this
       // app's doing when it was about to write exactly this.
-      if existing != description {
-        maker.disown(&description_url);
-      }
+      maker.settle(&description_url, self.is_same(&existing, &description)?);
       if existing.file.url == file_url {
         if !self.session.exists(&file_url).await? {
           maker.make(&file_url, file_type.mime, new.bytes.clone()).await?;
@@ -239,8 +239,12 @@ impl Library {
     {
       maker.disown(&link.url);
     }
-    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found && maker.made.contains(&description_url) && self.existing(&description_url).await?.as_ref() != Some(&description) {
-      maker.disown(&description_url);
+    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found {
+      let same = match self.existing(&description_url).await? {
+        Some(existing) => self.is_same(&existing, &description)?,
+        None => false,
+      };
+      maker.settle(&description_url, same);
     }
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
   }
@@ -271,6 +275,12 @@ impl Library {
     }
   }
 
+  /// Whether `existing` is what comes back after writing `written`.
+  fn is_same(&self, existing: &Description, written: &Description) -> Result<bool> {
+    let graph = rdf::parse(&written.to_turtle()?, &written.url)?;
+    Ok(Description::from_graph(&written.url, &graph).as_ref() == Some(existing))
+  }
+
   async fn existing(&self, description: &Url) -> Result<Option<Description>> {
     match self.session.read_graph(description).await {
       Ok((graph, _)) => Description::from_graph(description, &graph).map(Some).ok_or(PodError::Conflict),
@@ -283,11 +293,21 @@ impl Library {
   /// stays with its description, which would otherwise point at nothing.
   pub async fn delete(&self, made: &Made) -> Result<Removed> {
     let mut parts = Vec::new();
-    for url in &made.0 {
+    for url in made.0.keys() {
       let (folder, name) = url.as_str().rsplit_once('/').ok_or_else(|| PodError::unexpected("an address without a folder"))?;
       let hash = name.get(..64).filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && url.as_str().starts_with(self.root.as_str())).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
       let description = Url::parse(&format!("{folder}/{hash}")).map_err(|_| PodError::unexpected("an address outside the library"))?;
-      if !made.contains(&description) && self.session.exists(&description).await? {
+      let theirs = match made.0.get(&description) {
+        Some(None) => false,
+        // Never confirmed, so somebody else's may be there instead.
+        Some(Some(sent)) => match self.session.read_bytes(&description, http::MAX_DOCUMENT).await {
+          Ok(found) => sha256(&found) != *sent,
+          Err(PodError::NotFound) => false,
+          Err(error) => return Err(error),
+        },
+        None => self.session.exists(&description).await?,
+      };
+      if theirs {
         return Ok(Removed::Kept);
       }
       parts.push((*url != description, url));
@@ -379,10 +399,8 @@ impl Maker<'_> {
       return Ok(Making::Found);
     }
     // From an earlier try that never got an answer, and that can still arrive.
-    let claimed = !self.made.0.insert(url.clone());
-    if !claimed {
-      (self.record)(self.made);
-    }
+    let claimed = self.made.0.insert(url.clone(), Some(sha256(&bytes))).is_some();
+    (self.record)(self.made);
     let status = match self.session.put_new(url, mime, bytes).await {
       Ok(status) => status,
       // No answer: the file may be there.
@@ -393,6 +411,7 @@ impl Maker<'_> {
       },
     };
     if status.is_success() {
+      self.settle(url, true);
       return Ok(Making::New);
     }
     let error = http::failure(status);
@@ -412,8 +431,17 @@ impl Maker<'_> {
     }
   }
 
+  /// Whether a file this app claims turned out to be its own.
+  fn settle(&mut self, url: &Url, ours: bool) {
+    if !ours {
+      self.disown(url);
+    } else if let Some(sent) = self.made.0.get_mut(url) {
+      *sent = None;
+    }
+  }
+
   fn disown(&mut self, url: &Url) {
-    if self.made.0.remove(url) {
+    if self.made.0.remove(url).is_some() {
       (self.record)(self.made);
     }
   }

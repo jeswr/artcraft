@@ -94,6 +94,11 @@ impl Copy {
     Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0 }
   }
 
+  /// Whether it is this ArtCraft account's.
+  pub fn belongs_to(&self, username: Option<&str>) -> bool {
+    self.owner.is_none() || self.owner.as_deref() == username
+  }
+
   /// Whether any of the files in `made` is part of this copy.
   fn needs(&self, made: &Made) -> bool {
     self.saved.as_ref().is_some_and(|saved| [Some(&saved.description), Some(&saved.file), saved.thumbnail.as_ref()].into_iter().flatten().any(|url| made.contains(url)))
@@ -254,7 +259,7 @@ mod tests {
   fn copy(token: &str, content: &str, ours: bool) -> Copy {
     let at = |suffix: &str| Url::parse(&format!("https://pod.example/creative-assets/2026/12/{content}{suffix}")).unwrap();
 let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
-    let made = if ours { serde_json::from_value(serde_json::json!([saved.description, saved.file])).unwrap() } else { Made::default() };
+    let made = if ours { serde_json::from_value(serde_json::json!({ saved.description.as_str(): null, saved.file.as_str(): null })).unwrap() } else { Made::default() };
     Copy { saved: Some(saved), made, ..Copy::new(&storage(), token, CopyState::Saved) }
   }
 
