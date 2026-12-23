@@ -9,6 +9,7 @@ const parts = vi.hoisted(() => ({
 vi.mock("@storyteller/pod-mirror", () => ({
   openMirrorJournal: parts.openMirrorJournal,
   createPublicBytesFetcher: () => "bytes-fetcher",
+  makeThumbnail: "thumbnail-maker",
   PodMirror: class {
     start = vi.fn(async () => {
       if (parts.failStart) throw new Error("start failed");
@@ -50,6 +51,7 @@ describe("starting the mirror", () => {
       network: "network",
       events: "events",
       editDescription: "description-editor",
+      makeThumbnail: "thumbnail-maker",
       reconcileIntervalMs: RECONCILE_INTERVAL_MS,
     });
     expect(start).toHaveBeenCalledTimes(1);

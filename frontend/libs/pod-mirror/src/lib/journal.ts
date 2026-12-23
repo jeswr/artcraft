@@ -59,6 +59,8 @@ export interface JournalRecord {
   thumbnail?: 'attached' | 'waiting' | 'none';
   thumbnailAttempts?: number;
   thumbnailNextAt?: number;
+  /** Making a thumbnail here was tried and this item gets none: not tried again at the next start. */
+  thumbnailNone?: true;
   /**
    * The name (`nameOf`) the pod description was last written with, or confirmed to carry; `''` is
    * "no name". Absent on records saved before write-back existed: the next check adopts the hosted

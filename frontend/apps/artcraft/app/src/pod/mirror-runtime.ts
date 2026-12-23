@@ -1,4 +1,4 @@
-import { createPublicBytesFetcher, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
+import { createPublicBytesFetcher, makeThumbnail, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
 import { createTauriMirrorEvents } from "./mirror-events";
@@ -46,6 +46,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
     network: browserNetworkPort(),
     events: createTauriMirrorEvents(),
     editDescription: editAssetDescription,
+    makeThumbnail,
     reconcileIntervalMs: RECONCILE_INTERVAL_MS,
     podCheckPaceMs: POD_CHECK_PACE_MS,
   });

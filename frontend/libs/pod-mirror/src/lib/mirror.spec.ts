@@ -21,7 +21,6 @@ import {
   mp4,
   openFake,
   png,
-  wav,
 } from './testing.js';
 import type { HostedMediaFile } from './types.js';
 
@@ -161,27 +160,6 @@ describe('copying one item', () => {
 });
 
 describe('what is not copied', () => {
-  it('skips audio without downloading it, and says why', async () => {
-    const file = hostedFile(1, { media_type: 'audio', media_class: 'audio' });
-    const t = setup([file]);
-    await t.mirror.start();
-    await t.mirror.enqueue(file.token);
-    await settle(t.mirror);
-    expect(t.mirror.stateOf(file.token)).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
-    expect(t.bytes.urls).toEqual([]);
-    expect(t.store.puts).toEqual([]);
-  });
-
-  it('skips audio bytes hidden behind an image record', async () => {
-    const file = hostedFile(1);
-    const t = setup([file]);
-    t.bytes.bodies.set(file.media_links.cdn_url, wav());
-    await t.mirror.start();
-    await t.mirror.enqueue(file.token);
-    await settle(t.mirror);
-    expect(t.mirror.stateOf(file.token)).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
-  });
-
   it('skips scenes, intermediates and unsniffable bytes', async () => {
     const files = [hostedFile(1, { media_type: 'scene_json' }), hostedFile(2), hostedFile(3)];
     const t = setup(files, { isIntermediate: (f) => f.token === token(2) });
@@ -990,12 +968,12 @@ describe('reconcile', () => {
   });
 
   it('journals what it skips so the gallery can say why', async () => {
-    const files = [hostedFile(1), hostedFile(2, { media_type: 'mp3', media_class: 'audio' })];
+    const files = [hostedFile(1), hostedFile(2, { media_type: 'scene_json', media_class: 'project' })];
     const t = setup(files);
     await empty(t);
     await t.mirror.start();
     await settle(t.mirror);
-    expect(t.mirror.stateOf(token(2))).toEqual({ kind: 'skipped', reason: 'audio-unsupported' });
+    expect(t.mirror.stateOf(token(2))).toEqual({ kind: 'skipped', reason: 'scene' });
   });
 
   it('is not run when stopped', async () => {

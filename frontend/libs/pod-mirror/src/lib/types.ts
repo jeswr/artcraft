@@ -107,6 +107,7 @@ export type FailureReason =
 
 /** Why an item is deliberately not copied. */
 export type SkipReason =
+  /** Only in a journal written before audio was copied: such an item is queued again at the next start. */
   | 'audio-unsupported'
   | 'scene'
   | 'intermediate'

@@ -31,7 +31,7 @@ export const LIBRARY_CONTAINER_NAME = 'creative-assets';
 
 export function creativeAssetStoreOptions(): AssetStoreOptions {
   return {
-    classes: [CLASSES.image, CLASSES.video, CLASSES.model3d],
+    classes: [CLASSES.image, CLASSES.video, CLASSES.model3d, CLASSES.audio],
     defaultContainerName: LIBRARY_CONTAINER_NAME,
     async parse(url, body, contentType) {
       try {
@@ -46,7 +46,7 @@ export function creativeAssetStoreOptions(): AssetStoreOptions {
         encodingFormat: context.contentType,
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.dateCreated !== undefined ? { dateCreated: input.dateCreated } : {}),
-        ...(input.kind === 'video' && input.duration !== undefined ? { duration: input.duration } : {}),
+        ...((input.kind === 'video' || input.kind === 'audio') && input.duration !== undefined ? { duration: input.duration } : {}),
       };
       const description = {
         kind: input.kind,
