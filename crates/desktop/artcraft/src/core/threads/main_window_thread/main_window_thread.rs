@@ -63,12 +63,12 @@ pub async fn handle_main_window(
   window_pos_slot: &CloneSlot<MainWindowPosition>,
   app_startup_time: &AppStartupTime,
 ) -> AnyhowResult<()> {
-  loop {
-    log_errors(persist_window_resize_task(window, app_data_root, window_size_slot).await);
-    log_errors(persist_window_position_task(window, app_data_root, window_pos_slot).await);
-    log_errors(persist_storyteller_cookies_task(app, storyteller_creds_manager, app_startup_time).await);
-    tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
-  }
+  // The caller looks the window up again every second: connecting a pod replaces the main window,
+  // and a handle to the old one only returns errors.
+  log_errors(persist_window_resize_task(window, app_data_root, window_size_slot).await);
+  log_errors(persist_window_position_task(window, app_data_root, window_pos_slot).await);
+  log_errors(persist_storyteller_cookies_task(app, storyteller_creds_manager, app_startup_time).await);
+  Ok(())
 }
 
 pub fn log_errors<T>(result: AnyhowResult<T>) {

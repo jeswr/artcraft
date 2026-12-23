@@ -15,10 +15,9 @@ ammo.js (frontend/apps/artcraft/app/public/jsm/libs/ammo.wasm.*) — zlib Licens
 tauri-plugin-http (crates/vendor/tauri-plugin-http/) — MIT or Apache-2.0. Copyright (c) 2017 -
   Present Tauri Apps Contributors; Copyright 2019-2023 Tauri Programme within The Commons
   Conservancy. Modified fork; see that directory's LICENSE_MIT and LICENSE_APACHE-2.0.
-@jeswr/pod-auth, @jeswr/desktop-auth, @jeswr/reactive-authentication, @jeswr/suite-native and
-  @jeswr/guarded-fetch (frontend/vendor/solid/) — MIT License. Packed from the Solid SDK
-  workspace, branch feat/desktop-auth, commit 225a553. Their npm dependencies keep their own
-  licenses (MIT, Apache-2.0 or MIT, listed in frontend/vendor/solid/README.md).
+@jeswr/* and @solid/agent-notify packages (frontend/vendor/solid/) — MIT License. Packed from the
+  Solid SDK (https://github.com/jeswr/solid-sdk) at the commits listed in
+  frontend/vendor/solid/README.md. Their npm dependencies keep their own licenses, listed below.
 Rust crates added for Solid sign-in (Cargo.lock) — const-random, const-random-macro, dlv-list
   (MIT OR Apache-2.0), ordered-multimap, rust-ini (MIT), tauri-plugin-deep-link,
   tauri-plugin-single-instance (Apache-2.0 OR MIT) and tiny-keccak (CC0-1.0, a public-domain
@@ -31,8 +30,7 @@ npm packages added for Solid sign-in (frontend/vendor/solid/README.md) — @capa
 npm packages added for the pod mirror (frontend/vendor/solid/README.md) — @solid/object,
   jsonld-streaming-parser, jsonld-context-parser, rdf-data-factory, relative-to-absolute-iri,
   @bergos/jsonparse, content-type, abort-controller, event-target-shim, events, base64-js,
-  safe-buffer, string_decoder (MIT); canonicalize (Apache-2.0); ieee754 (BSD-3-Clause). The
-  @jeswr packages packed there are MIT.
+  safe-buffer, string_decoder (MIT); canonicalize (Apache-2.0); ieee754 (BSD-3-Clause).
 normalize.css v8.0.1 (frontend/apps/artcraft/app/src/styles/normalize.css) — MIT License.
   Copyright (c) Nicolas Gallagher and Jonathan Neal. https://github.com/necolas/normalize.css
 three-dots v0.3.2 (portion of frontend/apps/artcraft/app/src/styles/base.css) — MIT License.

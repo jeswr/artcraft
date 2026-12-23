@@ -77,6 +77,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -102,10 +106,14 @@ jobs:
       - name: Build the app
         working-directory: crates/desktop/artcraft
         env:
+          CARGO_TERM_COLOR: never
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: |
           if ! npx -y @tauri-apps/cli@2.11.5 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config tauri-solid-preview.conf.json 2>&1 | tee "$RUNNER_TEMP/build.log"; then
-            grep -E '^error|failed|Error' "$RUNNER_TEMP/build.log" | tail -8 | while read -r line; do echo "::error::$line"; done
+            # One annotation: the compiler's own errors, or the end of the log when it is something else.
+            text="$(grep -E '^error' -A6 "$RUNNER_TEMP/build.log" | head -60)"
+            [ -n "$text" ] || text="$(tail -40 "$RUNNER_TEMP/build.log")"
+            echo "::error::$(printf '%s' "$text" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
           fi
       - name: Check that it starts

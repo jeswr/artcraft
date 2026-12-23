@@ -157,7 +157,7 @@ export function describeCopy({ paused, counts, mediaHostBlocked, import: run }: 
 /** What was deliberately left out of the copy, or null. Information, not a problem. */
 export function describeNotCopied({ counts }: MirrorSummary): string | null {
   const parts = [
-    counts.skipped > 0 && `${many(counts.skipped, 'item', 'items')} not copied, for example because of type or size.`,
+    counts.skipped > 0 && `${many(counts.skipped, 'item', 'items')} not copied, for example because of type or size, or because you deleted the pod copy.`,
     counts.updateNotCopied > 0 && `${many(counts.updateNotCopied, 'change', 'changes')} not copied; the copy in your pod was left as it is.`,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' ') : null;
