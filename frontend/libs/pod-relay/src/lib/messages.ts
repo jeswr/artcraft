@@ -8,7 +8,7 @@ export const UPLOAD_NOTE = "Uploads a copy, with its name, to your ArtCraft libr
 export const UPLOAD_DETAIL =
   "The copy goes to ArtCraft's servers, which are not your pod. ArtCraft asks for it to be private to your account; its servers decide that. Your pod keeps the original, and the copy is not saved back to it.";
 
-const STAGE_TEXT: Record<ImportStage, string> = {
+export const STAGE_TEXT: Record<ImportStage, string> = {
   reading: 'Reading from your pod',
   checking: 'Checking the file',
   confirming: 'Checking the file',

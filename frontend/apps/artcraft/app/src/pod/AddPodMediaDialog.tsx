@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { describePreview, describeError, type HostedItem, type HostedRelay, STAGE_TEXT } from "@storyteller/pod-relay";
+import { ERROR_TEXT, type HostedItem, type HostedRelay, type ImportPreview, STAGE_TEXT } from "@storyteller/pod-relay";
 import { Button } from "@storyteller/ui-button";
 import { Modal } from "@storyteller/ui-modal";
 import type { ExternalMediaTarget } from "@storyteller/ui-moodboard";
@@ -131,6 +131,12 @@ export function AddPodMediaDialog({
 
 const nameOf = (row: AddRow): string | null => (row.status === "asking" || row.status === "working" ? row.preview.name : row.status === "failed" || row.status === "added" ? row.name : null);
 
+const KIND_WORD = { image: "Image", video: "Video", audio: "Sound" } as const satisfies Record<ImportPreview["kind"], string>;
+
+/** "Image, image/png, 1.2 MiB": what will be sent. */
+const describePreview = ({ kind, contentType, size }: ImportPreview): string =>
+  `${KIND_WORD[kind]}, ${contentType}, ${size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / (1024 * 1024)).toFixed(1)} MiB`}`;
+
 function describeRow(row: AddRow): string {
   switch (row.status) {
     case "waiting":
@@ -144,7 +150,7 @@ function describeRow(row: AddRow): string {
     case "added":
       return row.sent ? "Added" : "Already in your ArtCraft library";
     case "failed":
-      return describeError(row.error);
+      return ERROR_TEXT[row.error];
     case "unavailable":
       return row.note;
   }
