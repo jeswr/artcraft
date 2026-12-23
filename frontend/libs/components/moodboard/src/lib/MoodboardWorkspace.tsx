@@ -1,4 +1,4 @@
-import { ReactNode, useState } from "react";
+import { ReactNode, RefObject, useRef, useState } from "react";
 import { CheckIcon, CloudUploadIcon, Grid3x3Icon, LoaderCircleIcon, PlayIcon, SquareDashedIcon, TriangleAlertIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { DynamicIcon } from "@storyteller/icons";
@@ -12,6 +12,8 @@ import type { MoodboardAdapter } from "./adapter";
 import { Moodboard } from "./canvas/Moodboard";
 import { BoardPicker } from "./BoardPicker";
 import { boardStatusFor, offersHostedSave } from "./boardStatus";
+import type { BoardSourceAction } from "./boardSource";
+import { useTopBar } from "./topBar";
 import {
   useMoodboardSync,
   type MoodboardSaveStatus,
@@ -25,10 +27,13 @@ interface Props {
   // video editors. Tauri leaves it unset.
   topBarEndSlot?: ReactNode;
   // Host status for the active board, shown in the top-right cluster before
-  // Save (the desktop app shows how much of the board is on the person's pod).
-  // Called only while a board is active, in Grid and Canvas view: it should
-  // cover the grid items and the canvas nodes (see boardStatus.ts).
-  boardStatusSlot?: (board: Board) => ReactNode;
+  // Save (the desktop app shows whether the board is on the person's pod). Keep
+  // it to one icon: the toolbar needs the room. Called in Grid and Canvas view:
+  // it should cover the grid items and the canvas nodes (see boardStatus.ts).
+  boardStatusSlot?: (board: Board | null) => ReactNode;
+  // Another place to open a board from, offered in the board menu and on an
+  // empty board (the desktop app: the person's pod).
+  boardSource?: BoardSourceAction;
 }
 
 // Root moodboard surface. Switches how the board is rendered — Grid (virtualized
@@ -39,6 +44,7 @@ export const MoodboardWorkspace = ({
   adapter,
   topBarEndSlot,
   boardStatusSlot,
+  boardSource,
 }: Props) => {
   const viewMode = useBoardLibraryStore((s) => s.viewMode);
   const setViewMode = useBoardLibraryStore((s) => s.setViewMode);
@@ -56,22 +62,35 @@ export const MoodboardWorkspace = ({
     ? board.itemOrder.map((id) => board.items[id]).filter((it) => Boolean(it))
     : [];
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const leftRef = useRef<HTMLDivElement>(null);
+  const rightRef = useRef<HTMLDivElement>(null);
+  const topBar = useTopBar(viewMode, rootRef, leftRef, rightRef);
+
   return (
     <div
+      ref={rootRef}
       data-moodboard-root
       className="relative h-full w-full overflow-hidden"
       // Desktop themes set --st-bg (gray/light/black/aurora) so the board follows
       // the active theme. The webapp never defines --st-bg, so it falls back to
       // its own --background token (0 0% 9% / #171717), matching the rest of the app.
-      style={{ background: "var(--st-bg, hsl(0 0% 9%))" }}
+      style={{ background: "var(--st-bg, hsl(0 0% 9%))", ...topBar.style }}
     >
       {viewMode === "grid" ? (
-        <BoardGridView active={!presenting} adapter={adapter} />
+        <BoardGridView active={!presenting} adapter={adapter} source={boardSource} />
       ) : (
         <Moodboard adapter={adapter} />
       )}
-      <TopLeftCluster mode={viewMode} onChange={setViewMode} />
+      <TopLeftCluster
+        clusterRef={leftRef}
+        compact={topBar.compact}
+        mode={viewMode}
+        onChange={setViewMode}
+        source={boardSource}
+      />
       <TopRightCluster
+        clusterRef={rightRef}
         onPresent={() => setPresenting(true)}
         // A board from the pod is not saved to the hosted library, so the
         // hosted save control is not offered for it (see Board.origin).
@@ -103,14 +122,23 @@ const OPTIONS: Array<{ mode: ViewMode; label: string; icon: LucideIcon }> =
 // Top-left chrome: the board picker plus the Grid/Canvas view switch, sharing
 // one glass island.
 const TopLeftCluster = ({
+  clusterRef,
+  compact,
   mode,
   onChange,
+  source,
 }: {
+  clusterRef: RefObject<HTMLDivElement | null>;
+  compact: boolean;
   mode: ViewMode;
   onChange: (m: ViewMode) => void;
+  source?: BoardSourceAction;
 }) => (
-  <div className="glass absolute left-3 top-3 z-40 flex items-center gap-0.5 rounded-2xl border border-ui-divider p-1 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45)]">
-    <BoardPicker />
+  <div
+    ref={clusterRef}
+    className="glass absolute left-3 top-3 z-40 flex items-center gap-0.5 rounded-2xl border border-ui-divider p-1 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45)]"
+  >
+    <BoardPicker source={source} />
     <div className="mx-0.5 h-5 w-px bg-ui-divider" />
     {OPTIONS.map((opt) => {
       const active = opt.mode === mode;
@@ -119,8 +147,12 @@ const TopLeftCluster = ({
           key={opt.mode}
           type="button"
           onClick={() => onChange(opt.mode)}
+          aria-label={opt.label}
+          aria-pressed={active}
+          title={compact ? opt.label : undefined}
           className={[
-            "flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium",
+            "flex h-8 items-center gap-2 rounded-xl text-sm font-medium",
+            compact ? "px-2.5" : "px-3.5",
             "transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary",
             active
               ? "bg-base-fg/15 text-base-fg"
@@ -128,7 +160,7 @@ const TopLeftCluster = ({
           ].join(" ")}
         >
           <DynamicIcon icon={opt.icon} className="h-3.5 w-3.5" />
-          {opt.label}
+          {!compact && opt.label}
         </button>
       );
     })}
@@ -193,19 +225,24 @@ const SaveButton = ({
 // (webapp only, via endSlot). The wrapper is click-through so the gap between
 // the clusters never blocks the board beneath.
 const TopRightCluster = ({
+  clusterRef,
   onPresent,
   saveStatus,
   onSave,
   endSlot,
   status,
 }: {
+  clusterRef: RefObject<HTMLDivElement | null>;
   onPresent: () => void;
   saveStatus: MoodboardSaveStatus | null;
   onSave?: () => void;
   endSlot?: ReactNode;
   status?: ReactNode;
 }) => (
-  <div className="pointer-events-none absolute right-3 top-3 z-40 flex items-center gap-2">
+  <div
+    ref={clusterRef}
+    className="pointer-events-none absolute right-3 top-3 z-40 flex items-center gap-2"
+  >
     <div className="glass pointer-events-auto flex items-center rounded-xl border border-ui-divider p-0.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45)]">
       {status}
       {saveStatus !== null && onSave && (

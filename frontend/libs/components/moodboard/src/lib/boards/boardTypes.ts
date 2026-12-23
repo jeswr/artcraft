@@ -14,7 +14,7 @@ export type GridDensity = "comfortable" | "cozy" | "compact";
 declare const boardPodRefBrand: unique symbol;
 
 // Where a picture or video brought back from the person's pod stands there
-// ("Boards on my pod"): the pod address of its copy, or the status its pod copy
+// ("Open from my pod"): the pod address of its copy, or the status its pod copy
 // recorded. Opaque to this library (which has no pod dependency): only the pod
 // copier reads it. Branded so it can never be used where a hosted token, URL or
 // pod asset is expected. Make one with `toBoardPodRef`.
@@ -130,7 +130,7 @@ export interface Board {
   // yet. Persisted so a closed tab resumes its pending push next session,
   // and so hydration knows local content is newer than the server copy.
   needsSync?: boolean;
-  // "pod": brought back from the person's pod ("Boards on my pod"). Such a
+  // "pod": brought back from the person's pod ("Open from my pod"). Such a
   // board lives on this computer and its pod copy only: the hosted sync never
   // saves, creates, deletes or hydrates it, so nothing read from the pod
   // reaches the hosted server (pod content goes to hosted code only through

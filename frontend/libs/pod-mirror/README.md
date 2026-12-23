@@ -322,17 +322,17 @@ sibling, stable names, conditional updates). The local board library is the sour
   document, conditionally on the validators read. A copy id the store does not know is written
   under the same id; one another row here holds, or a document whose JSON names another id, gets a
   new copy. An unreadable or unreachable answer waits; a second document is never made on a guess.
-  "Boards on my pod" answers "already here" for a copy that a library board records, before the
+  The restore answers "already here" for a copy that a library board records, before the
   copier has paired it again. Left as before: a board whose journal row was lost before this build first ran with
   it (the start-up walk records the copy id of every board with a row) cannot be matched (nothing
   local proves which copy is its own), so it gets a new document and its old copy stays on the pod, listed
-  under "Bring back". Bringing that one back adds a second local board.
+  under "Open from my pod…". Opening that one adds a second local board.
 
-### Boards on my pod (restore)
+### Open from my pod (restore)
 
-"Boards on my pod" on the mood board page lists the account's boards on the pod
+"Open from my pod…" in the mood board page's board menu lists the account's boards on the pod
 (`listPodBoards`, at most 200, newest first, with counts of items that are not boards, still being
-saved, or unreadable) and brings one back (`restorePodBoard`). The app opens the store read only:
+saved, or unreadable) and opens one (`restorePodBoard`). The app opens the store read only:
 every request goes through the session's background fetch for the gallery (never the system
 browser), the store's exposure probe answers "unknown", and a pod without a library gets none
 created.
@@ -390,7 +390,7 @@ created.
   already on this computer, waiting to be deleted, or paired with another account is not brought back.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
   the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
-  component keeps the result and, when the dialog has closed, shows it beside the button with
+  component keeps the result and, when the dialog has closed, shows it as a notice with
   "Open board" (or in the next view, when the page itself has gone).
 - **What comes back.** Layout, sections, text notes, colours and the canvas. Links come back as plain
   text (`inert: true`): ArtCraft does not open them, load their previews or show their favicons.

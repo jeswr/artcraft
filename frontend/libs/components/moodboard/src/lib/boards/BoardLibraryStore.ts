@@ -139,7 +139,7 @@ export const MAX_ORDER_VALUE = 2 ** 42;
 const followable = (value: number): boolean =>
   Number.isFinite(value) && value <= MAX_ORDER_VALUE;
 
-// The bounds the pod copy's reader accepts ("Boards on my pod",
+// The bounds the pod copy's reader accepts ("Open from my pod",
 // RESTORE_NUMBERS and RESTORE_LIMITS in @storyteller/pod-mirror), enforced
 // where the library stores the value so the two cannot drift: a board this
 // library stores can always be brought back from its pod copy. A test in the

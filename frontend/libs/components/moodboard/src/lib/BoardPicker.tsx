@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { DynamicIcon } from "@storyteller/icons";
 import { useShallow } from "zustand/react/shallow";
 import { useBoardLibraryStore } from "./boards/BoardLibraryStore";
 import {
@@ -10,12 +11,14 @@ import {
 } from "./persistence/canvasBridge";
 import { boardDeletePrompt } from "./boards/boardHooks";
 import { deleteBoardEverywhere } from "./persistence/moodboardSync";
+import type { BoardSourceAction } from "./boardSource";
 
 // Board switcher for the workspace's top-left cluster. Lists every board in
 // the library (local + hydrated remote), switches the active board (swapping
 // the canvas via the bridge), and hosts New/Delete. Rename stays on the grid
-// toolbar's inline title.
-export const BoardPicker = () => {
+// toolbar's inline title. `source` is the host's other place to open a board
+// from (the desktop app: the person's pod); it is offered with no boards too.
+export const BoardPicker = ({ source }: { source?: BoardSourceAction }) => {
   const { boards, boardOrder, activeBoardId } = useBoardLibraryStore(
     useShallow((s) => ({
       boards: s.boards,
@@ -25,6 +28,7 @@ export const BoardPicker = () => {
   );
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const activeBoard = activeBoardId ? boards[activeBoardId] : null;
   const orderedBoards = boardOrder
@@ -36,8 +40,19 @@ export const BoardPicker = () => {
     const onPointerDown = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Escape closes the menu before the board's own shortcuts see it.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
     window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [open]);
 
   const handleSwitch = (boardId: string) => {
@@ -48,6 +63,13 @@ export const BoardPicker = () => {
   const handleNewBoard = () => {
     createBoardAndSwitch();
     setOpen(false);
+  };
+
+  const handleSource = () => {
+    setOpen(false);
+    // The menu goes: the host's dialog returns focus to the switcher.
+    triggerRef.current?.focus();
+    source?.onSelect();
   };
 
   const handleDelete = async (boardId: string) => {
@@ -73,8 +95,10 @@ export const BoardPicker = () => {
   return (
     <div ref={rootRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
         title="Switch board"
         aria-label="Switch board"
         className="flex max-w-[180px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium text-base-fg/70 transition-colors duration-150 hover:text-base-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -123,6 +147,16 @@ export const BoardPicker = () => {
             <PlusIcon  className="h-3 w-3" />
             New board
           </button>
+          {source && (
+            <button
+              type="button"
+              onClick={handleSource}
+              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-base-fg/70 transition-colors hover:bg-base-fg/10 hover:text-base-fg focus:outline-none"
+            >
+              <DynamicIcon icon={source.icon} className="h-3 w-3" />
+              {source.label}
+            </button>
+          )}
         </div>
       )}
     </div>

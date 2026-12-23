@@ -21,12 +21,22 @@ type Runtime = Awaited<
 >;
 
 /**
- * "Boards on my pod" on the mood board page (design phase 3, restore). Renders only while a pod is
- * connected or its session can be signed in to again. The reading code is one dynamic import, made
+ * Whether "Open from my pod…" is offered in the board menu: while a pod is connected, or its session
+ * can be signed in to.
+ */
+export function useBoardsOnPodOffered(): boolean {
+  const access = usePodGalleryAccess();
+  const signedOut = usePodGallerySignedOut();
+  return access !== null || signedOut !== null;
+}
+
+/**
+ * "Open from my pod" on the mood board page (design phase 3, restore): the dialog the board menu
+ * opens. Renders only while it is offered. The reading code is one dynamic import, made
  * the first time the dialog reads; it is opened again when the account changes and closed when the
  * page goes.
  */
-export function BoardsOnPodHost() {
+export function BoardsOnPodHost({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
   useSignals();
   const access = usePodGalleryAccess();
   const signedOut = usePodGallerySignedOut();
@@ -124,11 +134,8 @@ export function BoardsOnPodHost() {
       },
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
-      // The session's own sentence when it is not connected for another reason than an ended
-      // session (C8: a provider that cannot be reached is not an ended session), and whether it
-      // really ended (R11-2: at launch with the provider unreachable it supplies no sentence).
       signedOut: signedOut
-        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null, ended: signedOut.ended === true }
+        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null }
         : null,
       blocked,
       storageUnknown: access?.storageUnknown ?? null,
@@ -137,9 +144,9 @@ export function BoardsOnPodHost() {
   }, [webId, ownerId, username, signedOut, blocked, access?.storageUnknown, accountKey]);
 
   if (!access && !signedOut) return null;
-  // Keyed by account: a switch of WebID or ArtCraft user starts the button, its dialog and any
-  // result it holds afresh (delta review 4).
-  return <BoardsOnPod key={accountKey} view={view} />;
+  // Keyed by account: a switch of WebID or ArtCraft user starts the dialog and any result it
+  // holds afresh (delta review 4).
+  return <BoardsOnPod key={accountKey} view={view} open={open} onOpenChange={onOpenChange} />;
 }
 
 /** A dynamic import that failed (the chunk did not load), told apart from a journal that would not open. */

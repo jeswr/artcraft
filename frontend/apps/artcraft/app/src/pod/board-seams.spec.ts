@@ -59,13 +59,13 @@ describe("board seams", () => {
     expect(await guardBoardDelete("b1", "failure")).toEqual({ ok: false, message: "failure" });
   });
 
-  it("mentions earlier pods when a disconnected board has recorded copies, and explains damaged records", async () => {
+  it("says the copy goes later when a disconnected board has recorded copies, and explains damaged records", async () => {
     registerBoard();
     status.mockResolvedValueOnce("recorded");
-    expect(await boardDeleteNotice("b1", false)).toMatch(/earlier pods.*when the owner connects to that pod/);
+    expect(await boardDeleteNotice("b1", false)).toMatch(/pod copy is deleted too, the next time ArtCraft can reach that pod/);
     expect(status).toHaveBeenCalledWith("b1", board.ownerId);
     status.mockResolvedValueOnce("damaged");
-    expect(await boardDeleteNotice("b1", false)).toContain("pod copy may remain");
+    expect(await boardDeleteNotice("b1", false)).toContain("a copy may remain on your pod");
   });
 
   it("omits the pod notice without a connection or a recorded copy", async () => {

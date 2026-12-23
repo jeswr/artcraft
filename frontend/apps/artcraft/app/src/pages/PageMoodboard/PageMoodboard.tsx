@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CloudDownloadIcon } from "lucide-react";
 import {
   type Board,
   BOARD_DELETE_NOT_RECORDED,
@@ -6,7 +7,7 @@ import {
   dispatchGalleryMoodboardDrop,
   setBoardPodHooks,
 } from "@storyteller/ui-moodboard";
-import { BoardDeleteConflicts } from "@storyteller/pod-mirror-ui";
+import { BOARDS_ON_POD_TEXT } from "@storyteller/pod-mirror-ui";
 import {
   GalleryItem,
   onImageDrop,
@@ -18,7 +19,7 @@ import { boardDeleteNotice, guardBoardDelete, registerMoodboardSeam } from "../.
 import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
 import { ActiveBoardPodState } from "./ActiveBoardPodState";
-import { BoardsOnPodHost } from "../../pod/BoardsOnPodHost";
+import { BoardsOnPodHost, useBoardsOnPodOffered } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
 // with the signed-in ArtCraft account, and a delete first records that the
@@ -35,24 +36,28 @@ registerMoodboardSeam(moodboardSeam());
 // TabBody wraps this in a sized container.
 export const PageMoodboard = () => {
   useGalleryDropBridge();
+  const [podBoardsOpen, setPodBoardsOpen] = useState(false);
+  const offered = useBoardsOnPodOffered();
+  const openPodBoards = useCallback(() => setPodBoardsOpen(true), []);
+  const openFrom = useMemo(
+    () => (offered ? { label: BOARDS_ON_POD_TEXT.menu, icon: CloudDownloadIcon, onSelect: openPodBoards } : undefined),
+    [offered, openPodBoards],
+  );
   return (
-    <MoodboardWorkspace
-      adapter={desktopMoodboardAdapter}
-      topBarEndSlot={
-        <>
-          <BoardsOnPodHost />
-          <BoardDeleteConflicts />
-        </>
-      }
-      boardStatusSlot={renderBoardPodState}
-    />
+    <>
+      <MoodboardWorkspace
+        adapter={desktopMoodboardAdapter}
+        boardSource={openFrom}
+        boardStatusSlot={renderBoardPodState}
+      />
+      <BoardsOnPodHost open={podBoardsOpen} onOpenChange={setPodBoardsOpen} />
+    </>
   );
 };
 
-// Whether the active board itself is on the person's pod, and how many of its
-// pictures and videos are, on the grid and the canvas (D4). The workspace shows
-// it in Grid and Canvas view.
-const renderBoardPodState = (board: Board) => <ActiveBoardPodState board={board} />;
+// The pod state of the active board, its pictures and videos included, in Grid
+// and Canvas view (D4), and any question about a deleted board's pod copy.
+const renderBoardPodState = (board: Board | null) => <ActiveBoardPodState board={board} />;
 
 // Bridges gallery-modal's onImageDrop into the moodboard's board-drop event, so
 // dragging a library image onto the grid/canvas adds it. Mounted only while the

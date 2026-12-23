@@ -7,6 +7,7 @@ import { DENSITY_ORDER } from "./gridLayout";
 import { SmartSearchBar } from "./SmartSearchBar";
 import { ColorPickerPopover } from "./ColorPickerPopover";
 import { ToolbarShell, ToolbarIconButton, ToolbarDivider } from "../ui/Toolbar";
+import { TOP_BAR_STYLE } from "../topBar";
 
 interface Props {
   boardName: string;
@@ -64,9 +65,12 @@ export const BoardGridToolbar = ({
   onNewSection,
 }: Props) => {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center px-3 pt-3">
-      <ToolbarShell className="max-w-full">
-        <div className="flex min-w-0 flex-col pl-1 pr-2">
+    <div
+      className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center"
+      style={TOP_BAR_STYLE}
+    >
+      <ToolbarShell className="min-w-0 max-w-full">
+        <div className="flex min-w-16 flex-col pl-1 pr-2">
           <BoardTitle name={boardName} onRename={onRenameBoard} />
           <span className="pl-1.5 text-[11px] leading-tight text-base-fg/45">
             {itemCount} {itemCount === 1 ? "item" : "items"}
@@ -76,7 +80,7 @@ export const BoardGridToolbar = ({
         <ToolbarDivider />
 
         {/* Add cluster */}
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <ToolbarIconButton
             icon={UploadIcon}
             label="Upload"
@@ -105,7 +109,7 @@ export const BoardGridToolbar = ({
         <ToolbarDivider />
 
         {/* Density segmented control */}
-        <div className="flex items-center gap-0.5 rounded-full bg-base-fg/5 p-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-base-fg/5 p-0.5">
           {DENSITY_ORDER.map((d) => {
             const active = d === density;
             return (
@@ -145,7 +149,7 @@ export const BoardGridToolbar = ({
           aria-label="Filter by rating"
           onClick={onCycleRatingFilter}
           className={[
-            "flex h-8 items-center gap-1 rounded-full px-2.5 transition-colors duration-150",
+            "flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 transition-colors duration-150",
             "focus:outline-none focus-visible:ring-2 focus-visible:ring-primary",
             ratingFilter > 0
               ? "bg-yellow-400/15 text-yellow-500"
