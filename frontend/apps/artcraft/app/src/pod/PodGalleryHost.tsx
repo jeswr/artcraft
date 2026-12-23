@@ -15,7 +15,7 @@ const DECLINED_TEXT = "You declined in ArtCraft's dialog. Choose Sign in again t
  * Offers the pod library to the gallery while a pod is connected. When the session has ended in a
  * pod window that can sign in again, the gallery keeps "My pod" and offers that instead; while a pod
  * window is part-way through signing in (after "Sign in again" reloaded it), "My pod" shows the step
- * and its next click, so the person can finish there instead of in Settings. Otherwise
+ * and any click it needs, so the person can finish there instead of in Settings. Otherwise
  * it provides nothing, and nothing is loaded: the code that opens the pod is one dynamic import,
  * made only when the person opens "My pod". Both media loaders are purged when the pod is disconnected,
  * when the signed-in WebID changes and when this host unmounts.
@@ -137,7 +137,6 @@ function unpressedProblem(state: PodSessionState): string | null {
  */
 function signInStep(state: PodSessionState, session: PodSession): PodGallerySignInStep | null {
   switch (state.kind) {
-    case "ready-to-sign-in":
     case "needs-approval":
     case "confirm-provider":
     case "signing-in":
@@ -147,27 +146,22 @@ function signInStep(state: PodSessionState, session: PodSession): PodGallerySign
   }
   if (!session.inPodMode()) return null;
   switch (state.kind) {
-    case "ready-to-sign-in":
-      return {
-        status: `${state.approved ? `You allowed ${state.approved}` : `You confirmed ${state.issuer}`} in ArtCraft's dialog. Nothing has started yet; your browser opens only after you continue and then choose to sign in.`,
-        action: { label: "Continue sign-in", press: () => void session.beginSignIn() },
-      };
     case "needs-approval":
       // Whether to allow an address needs the full explanation, which only Settings gives.
       return {
-        status: `Going on needs ArtCraft to be allowed to contact ${state.origin}. Settings, under Solid pod, says what it is for and lets you allow it.`,
+        status: `Connecting needs your permission to contact ${state.origin}. You can allow it in Settings, under Accounts.`,
         action: null,
       };
     case "confirm-provider":
       return {
-        status: `You sign in at ${state.provider}. Your browser opens there when you choose to; Settings, under Solid pod, can cancel.`,
+        status: `Your account signs in at ${state.provider}. Continue only if you recognise it.`,
         action: { label: `Sign in at ${state.provider}`, press: () => session.openBrowser() },
       };
     case "signing-in":
       return {
         status: state.provider
-          ? `Waiting for your browser to finish signing in at ${state.provider}. Your pod shows here once you are back.`
-          : "Preparing your sign-in. Your browser has not opened yet.",
+          ? `Finish signing in at ${state.provider} in your browser. Your pod shows here once you are back.`
+          : "Getting ready to sign in. Your browser will open.",
         action: null,
       };
   }

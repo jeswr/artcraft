@@ -30,17 +30,22 @@ export type SignInInput =
   | { kind: 'issuer'; issuer: string; origin: string }
   | { kind: 'webid'; webId: string; origin: string };
 
+/** A host name with a dot, an optional port, then nothing or a path or fragment: no scheme, no `@`, no spaces. */
+const BARE_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?(?:[/#]\S*)?$/i;
+
 /**
  * A provider address (a bare https origin, as `parseIssuerInput`) or a WebID: an https URL with
  * a path or a fragment, no credentials and no query. Either way `origin` is what the app is
  * asked to confirm first; for a WebID it is the origin of the profile, which the window must be
- * able to reach before pod-auth can read it. Nothing is fetched here.
+ * able to reach before pod-auth can read it. A host with no scheme ("solidcommunity.net") is read
+ * as https, never http. Nothing is fetched here.
  */
 export function parseSignInInput(input: unknown, allowLoopbackHttp = false): SignInInput | null {
-  const issuer = parseIssuerInput(input, allowLoopbackHttp);
-  if (issuer !== null) return { kind: 'issuer', issuer, origin: issuer };
   if (typeof input !== 'string') return null;
-  const text = input.trim();
+  const typed = input.trim();
+  const text = BARE_HOST.test(typed) ? `https://${typed}` : typed;
+  const issuer = parseIssuerInput(text, allowLoopbackHttp);
+  if (issuer !== null) return { kind: 'issuer', issuer, origin: issuer };
   if (text.length === 0 || text.length > 2048) return null;
   let url: URL;
   try {

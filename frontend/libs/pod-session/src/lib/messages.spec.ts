@@ -7,14 +7,16 @@ describe('noticeFor', () => {
 
   it('announces a connection once', () => {
     expect(noticeFor({ kind: 'signing-in', issuer: 'https://login.example' }, connected)).toMatchObject({ level: 'success' });
-    expect(noticeFor(null, connected)).toMatchObject({ level: 'success' });
+    // Reopening ArtCraft reconnects without a word.
+    expect(noticeFor(null, connected)).toBeNull();
+    expect(noticeFor({ kind: 'disconnected' }, connected)).toBeNull();
     expect(noticeFor(connected, { ...connected })).toBeNull();
   });
 
   it('announces a finished disconnect', () => {
     const notice = noticeFor({ kind: 'leaving', step: 'clearing' }, { kind: 'disconnected', outcome: 'disconnected' });
     expect(notice?.level).toBe('success');
-    expect(notice?.message).toMatch(/removed from this computer/);
+    expect(notice?.message).toMatch(/^Disconnected/);
   });
 
   it('says plainly when the provider could not be told', () => {

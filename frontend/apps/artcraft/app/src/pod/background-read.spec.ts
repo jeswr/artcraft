@@ -5,7 +5,7 @@ import { createDefaultAuth, createPodSession, type PodSessionConfig } from "@sto
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionPortFor } from "./mirror-ports";
 // Test doubles of pod-session (read only; nothing in that library is changed by this spec).
-import { fakePodMode, memoryHint, memoryMarker, memoryPending } from "../../../../../libs/pod-session/src/lib/testing";
+import { fakePodMode, memoryHint, memoryMarker, memoryPending, trackSignIn } from "../../../../../libs/pod-session/src/lib/testing";
 
 /**
  * M4 of the delta review: can a background read through the fetch the gallery and the mirror use
@@ -70,8 +70,10 @@ async function connected({ listed = false }: { listed?: boolean } = {}) {
   const lastSignIn = memoryHint();
   const modes: ReturnType<typeof fakePodMode>[] = [];
   /** A pod window as the app builds it; `fresh` is the one-shot grant a dialog in this process left. */
+  const signIns = trackSignIn();
   const podWindow = (fresh: string | null) =>
     createPodSession({
+      onSignIn: signIns.onSignIn,
       config,
       createAuth: (options) => createDefaultAuth(config, host, options),
       wipeStores: async () => "wiped",
@@ -87,14 +89,11 @@ async function connected({ listed = false }: { listed?: boolean } = {}) {
     });
   const session = podWindow(issuer);
   await session.start();
-  // The person's own sign-in: the click, the provider confirmation, the click that opens the browser.
-  const signedIn = session.beginSignIn();
-  await vi.waitFor(() => expect(session.getState().kind).toBe("confirm-provider"));
-  session.openBrowser();
-  await signedIn;
+  // The person's own sign-in, which their accept in the app's dialog started.
+  await signIns.done();
   expect(session.getState().kind).toBe("connected");
   expect(opened).toHaveLength(1); // the person's own sign-in
-  return { op, session, opened, podWindow, issuer, modes, podFetch: session.getBackgroundFetch()! };
+  return { op, signIn: signIns.done, session, opened, podWindow, issuer, modes, podFetch: session.getBackgroundFetch()! };
 }
 
 /** Five minutes is the mock token's lifetime: a day later the cached access token is expired. */
@@ -140,26 +139,24 @@ describe("a background read through the session's fetch", () => {
     expect(opened).toHaveLength(1);
   });
 
-  it("after the gate ended the session, signs in again from the same pod window, opening the browser only after the clicks (M1)", async () => {
-    const { op, session, opened, podWindow, issuer, podFetch } = await connected();
+  it("after the gate ended the session, signs in again from the same pod window, opening the browser only once the app's dialog was accepted (M1)", async () => {
+    const { op, session, signIn, opened, podWindow, issuer, podFetch } = await connected();
     op.failRefresh("invalid_grant");
     aDayLater();
     await podFetch(`${op.root}private`).catch(() => undefined);
     // The person is offered a way back, and nothing has opened.
     expect(session.getState()).toEqual({ kind: "error", error: "session-ended" });
     expect(session.canSignInAgain()).toBe(true);
+    // A window that loads without the app's grant (a restart) opens nothing.
+    const restarted = podWindow(null);
+    await restarted.start();
+    expect(opened).toHaveLength(1);
     // The click asks the app (its dialog names the window's own issuer); the app rebuilds the window.
     await session.signInAgain();
     expect(opened).toHaveLength(1);
     const rebuilt = podWindow(issuer);
     await rebuilt.start();
-    expect(rebuilt.getState()).toEqual({ kind: "ready-to-sign-in", issuer });
-    expect(opened).toHaveLength(1);
-    const signedIn = rebuilt.beginSignIn();
-    await vi.waitFor(() => expect(rebuilt.getState().kind).toBe("confirm-provider"));
-    expect(opened).toHaveLength(1);
-    rebuilt.openBrowser();
-    await signedIn;
+    await signIn();
     expect(rebuilt.getState().kind).toBe("connected");
     expect(opened).toHaveLength(2);
     expect((await rebuilt.getFetch()!(`${op.root}private`)).status).toBe(200);

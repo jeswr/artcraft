@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodSessionConfig } from './config.js';
 import { type AuthOptions, createPodSession } from './pod-session.js';
 import { refuseSignIn, SignInNotInProgressError } from './sign-in-gate.js';
-import { fakeAuth, fakePodMode, memoryMarker, memoryPending } from './testing.js';
+import { fakeAuth, fakePodMode, memoryMarker, memoryPending, trackSignIn } from './testing.js';
 
 const ISSUER = 'https://login.example';
 const WEBID = 'https://pod.example/alice/profile/card#me';
@@ -17,8 +17,10 @@ afterEach(() => vi.restoreAllMocks());
 /** A session whose pod-auth stand-ins hand over the options the session built them with. */
 function world(options: { restored?: string | null } = {}) {
   const built: { auth: ReturnType<typeof fakeAuth>; options: AuthOptions }[] = [];
+  const signIns = trackSignIn();
   const session = createPodSession({
     config: CONFIG,
+    onSignIn: signIns.onSignIn,
     createAuth: (authOptions = {}) => {
       const auth = fakeAuth(options.restored === undefined ? {} : { restored: options.restored });
       built.push({ auth, options: authOptions });
@@ -30,13 +32,13 @@ function world(options: { restored?: string | null } = {}) {
     pending: memoryPending(options.restored ? null : { hint: { kind: 'issuer', issuer: ISSUER } }),
     selfTest: async () => ({ ok: true }),
   });
-  return { session, built, last: () => built[built.length - 1]! };
+  return { session, signIn: signIns.done, built, last: () => built[built.length - 1]! };
 }
 
-/** The person's sign-in, started with the click and left waiting in pod-auth's login. */
+/** The person's sign-in, started from the app's grant and left waiting in pod-auth's login. */
 async function startSignIn(w: ReturnType<typeof world>) {
   await w.session.start();
-  const done = w.session.beginSignIn();
+  const done = w.signIn();
   await vi.waitFor(() => expect(w.last().auth.calls).toContain('login'));
   return { done, gate: w.last().options.authorizeSignIn!, auth: w.last().auth };
 }

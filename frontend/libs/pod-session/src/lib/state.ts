@@ -62,16 +62,10 @@ export type PodSessionState =
   /** The app's own confirmation dialog is open and names the sign-in server. */
   | { kind: 'connecting'; issuer: string }
   /**
-   * A pod window with a connect the person just approved. Nothing starts until they click.
-   * `webId` is the profile they typed, when they typed one; `approved` is an address they allowed
-   * after the sign-in was interrupted, so the click resumes it.
-   */
-  | { kind: 'ready-to-sign-in'; issuer: string; webId?: string; approved?: string; purpose?: OriginPurpose }
-  /**
    * pod-auth needs to read `origin`, which this window may not contact yet. Nothing is sent
    * there until the person agrees in the app's dialog, which reloads the window. `phase`
-   * says what was running: a sign-in (it has to be done again afterwards) or the restore of a
-   * stored session (which is kept).
+   * says what was running: a sign-in (the dialog opens at once, and the rebuilt window signs in
+   * again) or the restore of a stored session (kept; the dialog waits for a press of Allow).
    */
   | {
       kind: 'needs-approval';
@@ -79,14 +73,17 @@ export type PodSessionState =
       phase: 'sign-in' | 'restore';
       /** Why pod-auth needs it, as far as the page can tell: what the app's dialog will say. */
       purpose: OriginPurpose;
-      /** Set after an Allow that changed nothing: `too-fast` (press Allow again) or `busy` (wait a moment). */
-      wait?: 'too-fast' | 'busy';
+      /**
+       * `asking`: the app's dialog is open. After an answer that changed nothing: `too-fast` (press
+       * Allow again) or `busy` (wait a moment first).
+       */
+      wait?: 'asking' | 'too-fast' | 'busy';
       /** The profile the person typed, when they typed one. */
       webId?: string;
     }
   /**
-   * pod-auth has the provider's sign-in page ready and asks the person before the system browser
-   * opens: `provider` is the origin of that page, taken from the address pod-auth is about to
+   * pod-auth has the provider's sign-in page ready, at an address no dialog of this attempt named,
+   * so the person is asked before the system browser opens: `provider` is the origin of that page, taken from the address pod-auth is about to
    * open, never from what was typed. `webId` is the profile they typed, when they typed one.
    */
   | { kind: 'confirm-provider'; provider: string; webId?: string }

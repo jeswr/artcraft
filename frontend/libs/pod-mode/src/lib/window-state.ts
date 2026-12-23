@@ -24,9 +24,21 @@ export type HostPodMode = {
   /**
    * The issuer of a connect the person approved in the shell's dialog in this process. A
    * record merely loaded from disk never carries it, so only an approval can start a fresh
-   * sign-in. The shell hands it out once, to a click.
+   * sign-in. It only says there may be a grant: a reload of the same window still shows it, but
+   * the shell hands the grant itself out once (`requestConsumeFresh`).
    */
   freshConnect?: string;
+};
+
+/** What the shell hands out, once, for a dialog the person accepted in this process. */
+export type FreshGrant = {
+  /** The origin the last accepted dialog named. */
+  origin: string;
+  /**
+   * Every origin a dialog of this attempt named as a place the browser opens to sign in. The page
+   * may open the browser there without asking again. It comes from the shell, never page storage.
+   */
+  signInAt: readonly string[];
 };
 
 export const HOST_POD_MODE_KEY = '__ARTCRAFT_POD_MODE__';
@@ -68,8 +80,8 @@ export type PodModeRequests = {
   requestReload(): Promise<void>;
   /** A wipe succeeded in a window that is not in pod mode: the shell clears its flag. */
   requestCredentialsCleared(): Promise<void>;
-  /** The click that starts a fresh sign-in: the issuer the person approved, once. */
-  requestConsumeFresh(): Promise<string>;
+  /** Takes the grant of the dialog the person accepted, once. Rejects when there is none left. */
+  requestConsumeFresh(): Promise<FreshGrant>;
   /**
    * A pod window whose session ended asks to sign in again at its recorded issuer. The shell shows
    * a native confirmation and, on Allow, rebuilds the window with a fresh connect for that issuer;

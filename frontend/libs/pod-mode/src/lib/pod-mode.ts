@@ -2,6 +2,7 @@ import { buildAllowsLoopback, type PodOrigins, parseOrigin, validatePodOrigins }
 import {
   type AddOriginResult,
   type EnterResult,
+  type FreshGrant,
   type OriginPurpose,
   FLAG_ON,
   latchedHostPodMode,
@@ -117,8 +118,8 @@ export async function credentialsCleared(deps: PodModeDeps = {}): Promise<void> 
   return deps.requests.requestCredentialsCleared();
 }
 
-/** The click that starts a fresh sign-in: the issuer the person approved, once. Requires a shell. */
-export async function consumeFreshConnect(deps: PodModeDeps = {}): Promise<string> {
+/** Starts a fresh sign-in: takes the shell's grant, once. Requires a shell. */
+export async function consumeFreshConnect(deps: PodModeDeps = {}): Promise<FreshGrant> {
   if (!deps.requests) throw new Error('consumeFreshConnect: needs the desktop shell');
   return deps.requests.requestConsumeFresh();
 }

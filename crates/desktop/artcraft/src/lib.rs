@@ -447,10 +447,9 @@ pub fn is_appimage_release(app: &tauri::AppHandle) -> bool {
 }
 
 /// What the enter-pod-mode dialog adds in an AppImage, before `register_appimage_deep_link` runs.
-pub const APPIMAGE_ENTER_NOTE: &str = "This copy of ArtCraft runs from an AppImage, which your \
-desktop does not know how to reopen. So that your browser can hand the sign-in back, entering pod \
-mode also adds a link handler for ArtCraft to your user account (a file in \
-~/.local/share/applications). Deleting that file undoes it.";
+pub const APPIMAGE_ENTER_NOTE: &str = "So your browser can hand the sign-in back, ArtCraft also \
+adds a link handler to your user account (a file in ~/.local/share/applications). Deleting that \
+file undoes it.";
 
 /// Whether the handler file the plugin wrote on Linux names the running program: the AppImage
 /// file when there is one (the plugin writes that, not the binary inside the mount), otherwise
