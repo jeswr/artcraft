@@ -16,5 +16,6 @@ export {
   type PodOriginalKind,
   type PodOriginalView,
 } from './lib/PodMedia.js';
+export { PodTilePicture } from './lib/TilePicture.js';
 export { detectAnimation, type Animation } from './lib/animation.js';
 export { savePodOriginal, type PodSaveErrorKind, type PodSaveResult } from './lib/save.js';

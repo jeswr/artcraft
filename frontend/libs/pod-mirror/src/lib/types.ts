@@ -116,7 +116,16 @@ export type SkipReason =
   /** The pod refused this one item for its size (HTTP 413); nothing else is affected. */
   | 'too-large-for-pod'
   | 'bad-date'
-  | 'hosted-deleted';
+  | 'hosted-deleted'
+  /** The person deleted the pod copy from "My pod": it is never copied again. */
+  | 'removed-by-person';
+
+/**
+ * What came of `PodMirror.deleteFromPod`. `finishing`: the deletion is recorded and is completed when the pod
+ * can be reached. `shared`: a record of another account on this device uses the copy. `busy`: the copy is
+ * being written. `failed`: nothing was deleted.
+ */
+export type PodDeleteResult = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
 
 /**
  * Where one item stands. Every journalled item is in exactly one of these; the gallery shows

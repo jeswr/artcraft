@@ -1,3 +1,5 @@
+import type { PodDeleter } from "@storyteller/pod-gallery";
+import { podAssetDescriptionUrl } from "@storyteller/pod-gallery/relay";
 import { createPublicBytesFetcher, makeThumbnail, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
@@ -25,6 +27,11 @@ export interface MirrorDeps {
 
 export interface RunningMirror {
   mirror: PodMirror;
+  /**
+   * Deletes an item from the pod for "My pod". Only the mirror does this: it knows who else uses the copy,
+   * and has to know the person deleted it, or it would copy the item again.
+   */
+  deleteItem: PodDeleter;
   /** Stops the mirror, waits for what is in flight, then closes the journal. */
   dispose(): Promise<void>;
 }
@@ -58,6 +65,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
   }
   return {
     mirror,
+    deleteItem: (asset) => mirror.deleteFromPod(podAssetDescriptionUrl(asset.ref)),
     async dispose() {
       await mirror.stop().catch(() => undefined);
       journal.close();

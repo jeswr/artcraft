@@ -1,49 +1,32 @@
-import type { ImportPreview, ImportStage, RelayErrorKind } from './types.js';
+import type { UploadOutcome, UploadProgress } from './usePodUploads.js';
+import type { ImportStage, RelayErrorKind } from './types.js';
 
-/** The action's name, in our own words. */
 export const ADD_LABEL = 'Add to ArtCraft library';
-/** What an item that was added already says, instead of the action. */
-export const IMPORTED_LABEL = 'In your ArtCraft library';
-export const CONFIRM_TITLE = 'Upload this file to ArtCraft?';
-export const CONFIRM_YES = 'Upload to ArtCraft';
-export const CONFIRM_NO = 'Cancel';
-export const CANCEL_IMPORT = 'Cancel upload';
+/** Beside every control that uploads: where the bytes go is on the action itself, not in a dialog after it. */
+export const UPLOAD_NOTE = "Uploads a copy, with its name, to your ArtCraft library. Items already there aren't uploaded again.";
+/** Behind "How this works". Private visibility is requested and never verified, so it is not promised. */
+export const UPLOAD_DETAIL =
+  "The copy goes to ArtCraft's servers, which are not your pod. ArtCraft asks for it to be private to your account; its servers decide that. Your pod keeps the original, and the copy is not saved back to it.";
 
-/**
- * Said before the first upload. It is a statement of fact about where the bytes go, not a choice
- * of words to make the step easy to click through.
- */
-export const CONFIRM_BODY =
-  "This sends a copy of the file, and the name shown below, to ArtCraft's servers, which are not your pod. ArtCraft will keep it in your ArtCraft library. ArtCraft is asked to keep it private to your account, but ArtCraft's servers decide that and ArtCraft does not confirm it. Your pod keeps the original, and ArtCraft will not copy it back to your pod.";
-
-export function describeSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-/** "Photo, image/png, 1.2 MiB": what will be sent. The name is the pod's own text and is shown as text. */
-export function describePreview(preview: ImportPreview): string {
-  const kind = preview.kind === 'image' ? 'Image' : 'Video';
-  return `${kind}, ${preview.contentType}, ${describeSize(preview.size)}`;
-}
-
-/** Spoken through the live region as the import moves. */
-export const STAGE_TEXT: Record<ImportStage, string> = {
-  reading: 'Reading the file from your pod',
+const STAGE_TEXT: Record<ImportStage, string> = {
+  reading: 'Reading from your pod',
   checking: 'Checking the file',
-  confirming: 'Waiting for your answer',
+  confirming: 'Checking the file',
   starting: 'Getting ready to upload',
   uploading: 'Uploading to ArtCraft',
   recording: 'Finishing up',
 };
 
-/**
- * The gallery hides uploads from "All" until "Show uploads" is ticked (a stored preference), so the text
- * says where the item is rather than promising it is in view.
- */
-export const SUCCESS_TEXT = 'Added to your ArtCraft library as an upload. In the ArtCraft gallery it is under "Uploaded", or shown with "Show uploads".';
-export const ALREADY_TEXT = 'This file is already in your ArtCraft library. Nothing was uploaded.';
+/** "Uploading to ArtCraft (2 of 3)". */
+export function describeProgress({ done, total, stage }: UploadProgress): string {
+  const step = STAGE_TEXT[stage ?? 'reading'];
+  return total > 1 ? `${step} (${done + 1} of ${total})` : step;
+}
+
+/** The gallery hides uploads from "All" until "Show uploads" is ticked, so the text says where the item is. */
+const WHERE = 'under "Uploaded", or with "Show uploads" ticked';
+export const SUCCESS_TEXT = `Added to your ArtCraft library (${WHERE}).`;
+export const ALREADY_TEXT = 'Already in your ArtCraft library. Nothing was uploaded.';
 
 /** One closed sentence per failure. No pod text, URL, token or server message is ever shown. */
 export const ERROR_TEXT: Record<RelayErrorKind, string> = {
@@ -51,20 +34,37 @@ export const ERROR_TEXT: Record<RelayErrorKind, string> = {
   aborted: 'Cancelled. Nothing was uploaded.',
   'not-signed-in': 'Sign in to your pod and to ArtCraft, then try again. Nothing was uploaded.',
   'account-changed': 'The account changed while this was running. If the file was uploaded, it went to the account you started with.',
-  offline: "Your pod can't be reached, so nothing was uploaded. Check your connection and try again.",
-  forbidden: 'Your pod refused to give ArtCraft this file. Nothing was uploaded.',
-  'not-found': 'This file is no longer in your pod. Nothing was uploaded.',
-  busy: "ArtCraft is busy reading another file. Wait a moment and try again. Nothing was uploaded.",
-  'too-large': "This file is too large to add to ArtCraft. Nothing was uploaded.",
-  'unsupported-type': "This file isn't a picture or video type ArtCraft can add. Nothing was uploaded.",
-  'no-hosted-path': "ArtCraft can't add this kind of file from your pod yet (3D models and audio are not supported). Nothing was uploaded.",
-  'read-failed': "Couldn't read this file from your pod. Nothing was uploaded.",
-  'journal-unavailable': "ArtCraft couldn't save its local record of this, so it did not upload anything.",
-  'upload-failed': 'ArtCraft did not confirm the upload. The file may or may not have arrived: if it did, it is an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads". Trying again sends the same upload request.',
-  'upload-may-finish': 'The upload had already started when it was cancelled, so the file may still arrive. If it does, it is an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads".',
-  'uploaded-unconfirmed': 'The file was uploaded to ArtCraft, but ArtCraft could not finish confirming it here. It should be an upload in your ArtCraft library, under "Uploaded" in the ArtCraft gallery, or shown with "Show uploads".',
-  'hosted-unavailable': "ArtCraft's servers could not be reached to check an earlier upload. Nothing new was uploaded. Try again in a moment.",
-  unexpected: 'Something went wrong in ArtCraft before the upload started. Nothing was uploaded. Try again.',
+  offline: "Can't reach your pod. Nothing was uploaded.",
+  forbidden: 'Your pod refused access to the file. Nothing was uploaded.',
+  'not-found': 'The file is no longer in your pod. Nothing was uploaded.',
+  busy: 'ArtCraft is still reading another file. Try again in a moment. Nothing was uploaded.',
+  'too-large': 'The file is too large for ArtCraft. Nothing was uploaded.',
+  'unsupported-type': "ArtCraft doesn't take this file type. Nothing was uploaded.",
+  'no-hosted-path': "ArtCraft can't take 3D models from your pod yet. Nothing was uploaded.",
+  'read-failed': "Couldn't read the file from your pod. Nothing was uploaded.",
+  'journal-unavailable': "ArtCraft couldn't save its local record of this, so nothing was uploaded.",
+  'upload-failed': `ArtCraft did not confirm the upload. The file may or may not have arrived; if it did, it is in your ArtCraft library (${WHERE}).`,
+  'upload-may-finish': `Cancelled after the upload had started. The file may still arrive in your ArtCraft library (${WHERE}).`,
+  'uploaded-unconfirmed': `The file was uploaded, but ArtCraft couldn't confirm it here. Look in your ArtCraft library (${WHERE}).`,
+  'hosted-unavailable': "Can't reach ArtCraft to check an earlier upload. Nothing new was uploaded.",
+  unexpected: 'Something went wrong before the upload started. Nothing was uploaded.',
 };
 
 export const describeError = (kind: RelayErrorKind): string => ERROR_TEXT[kind];
+
+/** Each different reason once, with how many items it stopped when there was more than one item. */
+export function describeFailures({ items, failures }: Pick<UploadOutcome, 'items' | 'failures'>): string {
+  const total = items.length + failures.length;
+  const reasons = new Map<RelayErrorKind, number>();
+  for (const { error } of failures) reasons.set(error, (reasons.get(error) ?? 0) + 1);
+  // A cancel is one thing the person did, not one failure per item.
+  if (total === 1 || (reasons.size === 1 && reasons.has('aborted') && items.length === 0)) return failures[0] ? ERROR_TEXT[failures[0].error] : '';
+  return [...reasons].map(([error, count]) => `${count} of ${total}: ${ERROR_TEXT[error]}`).join(' ');
+}
+
+/** What is said when a view closed while its upload was running; empty when there is nothing the person needs to know. */
+export function describeAway(outcome: UploadOutcome): string {
+  if (outcome.sent > 0) return SUCCESS_TEXT;
+  const open = outcome.failures.find(({ error }) => error === 'upload-may-finish' || error === 'uploaded-unconfirmed' || error === 'upload-failed' || error === 'account-changed');
+  return open ? ERROR_TEXT[open.error] : '';
+}

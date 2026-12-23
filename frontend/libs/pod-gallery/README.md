@@ -26,10 +26,18 @@ renders or loads.
   (originals: 25 MiB per file, 4 entries, 2 reads at a time) and `sessionEnded()`.
   The pixel cap: a tile is a few hundred pixels across, so a thumbnail up to 1024 x 1024 is already
   larger than any tile can show, while a 16 MP file (the earlier cap) decodes to about 64 MB and a
-  screen of them is gigabytes. A thumbnail over the cap, or over 512 KiB, is not an error: the tile is
-  the generic tile with the item's name. 512 KiB also keeps a tile that cannot fit the budget from
+  screen of them is gigabytes. A thumbnail over the cap, or over 512 KiB, is not an error: an image's
+  original is drawn instead (next entry), anything else is the generic tile with the item's name. 512 KiB also keeps a tile that cannot fit the budget from
   holding a connection open while it waits (`budgetWaitMs` is 5 s).
-- `savePodOriginal(library, asset, saver)` (in `./media`): "Save to your computer" in the viewer. It
+- `PodTilePicture` (in `./media`): the picture on a grid tile. The thumbnail; or, for an image whose
+  thumbnail is missing or refused, the original through the optional **original tile loader** (images
+  only, 15 MiB and 25 megapixels per file, 45 MiB total, 6 entries). It is drawn once to a canvas of
+  128, 256 or 512 pixels (by tile size and screen density) and the file is let go at once, three at a
+  time (`shrunk.ts`), and a tile scrolled away before its turn is never read. So a pod with no
+  thumbnails at all still costs at most three files and three decoded pictures (a 25 MP picture decodes
+  to about 100 MB) at any moment, plus the small drawings: 32 MB kept per library, least recently used
+  dropped first, all of them cleared when the loader is purged. An animation shows its first frame.
+- `savePodOriginal(library, asset, saver)` (in `./media`): "Save to computer" in the viewer. It
   reads the whole file through the library's **save loader** (any type, inert, 50 MiB
   `POD_SAVE_MAX_BYTES`, one read at a time, nothing kept) and hands the BYTES and a suggested name
   to the app's `PodDiskSaver` (`PodGalleryProvider`'s `diskSaver`). No URL ever reaches the app:
@@ -141,8 +149,8 @@ and reads one description per item; its later pages read only descriptions.
 - Pod bytes reach the screen only as `blob:` URLs from `@jeswr/pod-media-loader`, typed by what the
   loader sniffed in the bytes, never by the pod's declared type or kind. The loader's default type
   list is kept for originals; the grid's loader is narrowed to images.
-- The grid reads **thumbnails only**. An item without a thumbnail is a generic tile with its name;
-  its original is read only when the viewer opens it. A model or video never has its file read for a
+- The grid reads thumbnails, and an image's original only when it has no usable one (see
+  `PodTilePicture`). Anything else without a thumbnail is a generic tile with its icon, name and kind. A model or video never has its file read for a
   tile, and a model's file is never read for display (3D preview is not offered); see `savePodOriginal` above.
 - The grid is drawn by row: only the rows in the view plus one row of overscan are mounted, so the
   view is always full. The tile count follows from the window (12 columns in a 1056 x 1400 view is
@@ -160,8 +168,8 @@ and reads one description per item; its later pages read only descriptions.
 - Media in the viewer and tiles are not draggable and have no context menu, and a `<video>` has no
   download, remote-playback or picture-in-picture entry (an `<audio>` has no download or
   remote-playback entry in its controls list).
-- Closing the gallery frees the pictures: the panel purges and resumes both loaders when it
-  unmounts, so every blob URL is revoked (released holds alone would leave them cached).
+- Closing the gallery frees the pictures: the panel purges and resumes the loaders when it
+  unmounts (the last one, if a picker is open over the gallery), so every blob URL is revoked (released holds alone would leave them cached).
 - With the library's own `library.tileLoader` or `library.viewerLoader`, the render-prop views,
   element props and component output carry no blob URL. Code that holds a loader can already
   call `acquire`, and a supplied loader can see both the requested pod address and the resulting

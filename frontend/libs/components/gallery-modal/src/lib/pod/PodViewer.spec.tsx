@@ -27,27 +27,51 @@ describe("the pod viewer: a refreshed description", () => {
 });
 
 describe("the pod viewer", () => {
-  it("opens an item over the gallery with every hosted-only action off but reachable, each with the reason", async () => {
+  it("shows the item with its prompt first, and what the pod wrote as plain text", async () => {
     const pod = testPod([page([asset(1, { description: "see https://evil.example/x <b>bold</b>", prompt: "<script>alert(1)</script>" })])], { files: pngFiles(1) });
     mount(pod);
     const { dialog } = await openItem("Item 1");
-    for (const name of ["Use in a generation", "Add to a scene or board", "Delete"]) {
-      const button = within(dialog).getByRole("button", { name });
-      expect(button.hasAttribute("disabled")).toBe(false);
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      expect(button.getAttribute("aria-describedby")).toBe("pod-view-only-note");
-      button.focus();
-      expect(document.activeElement).toBe(button);
-      fireEvent.click(button);
-    }
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(within(dialog).getByText(/view-only for now/)).toBeTruthy();
+    expect(within(dialog).getAllByRole("heading").map((node) => node.textContent)).toEqual(["Item 1", "Prompt", "Description", "Information"]);
     // Text from the pod is text: no link, no element, no script.
     expect(within(dialog).getByText("see https://evil.example/x <b>bold</b>")).toBeTruthy();
     expect(within(dialog).getByText("<script>alert(1)</script>")).toBeTruthy();
     expect(dialog.querySelector("a, b, script")).toBeNull();
+    // Nothing is offered that cannot be done: no relay, no saver, no way to delete, so no action at all.
+    expect(dialog.querySelector("[aria-disabled], [disabled]")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Edit|Add|Delete|Save/ })).toBeNull();
     await waitFor(() => expect(dialog.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
     expect(pod.reads).toContain(contentUrl(1));
+  });
+
+  it("copies the prompt, and says so only when it was copied", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    mount(testPod([page([asset(1, { prompt: "a red boat" })])], { files: pngFiles(1) }));
+    const { dialog } = await openItem("Item 1");
+    const copy = within(dialog).getByRole("button", { name: "Copy prompt" });
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy.textContent).toBe("Copied"));
+    expect(writeText).toHaveBeenCalledWith("a red boat");
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy.textContent).toBe("Couldn't copy"));
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("moves to the next and previous item with the arrow keys, and returns focus to the last one shown", async () => {
+    const pod = testPod([page([asset(3), asset(2), asset(1)])], { files: pngFiles(3) });
+    mount(pod);
+    await openItem("Item 2");
+    const at = (name: string) => screen.findByRole("dialog", { name });
+    fireEvent.keyDown(document.body, { key: "ArrowRight" });
+    expect(within(await at("Item 1")).queryByRole("button", { name: "Next item" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "ArrowRight" }); // the end: stays
+    fireEvent.click(within(await at("Item 1")).getByRole("button", { name: "Previous item" }));
+    await at("Item 2");
+    fireEvent.keyDown(document.body, { key: "ArrowLeft" });
+    await at("Item 3");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 3" }));
   });
 
   it("asks the store for the item when it opens it", async () => {
@@ -166,7 +190,7 @@ describe("the pod viewer", () => {
     const pod = testPod([page([asset(1, { kind: "model3d", thumbnail: null })])]);
     mount(pod);
     const { dialog } = await openItem("Item 1");
-    expect(within(dialog).getByText("3D preview isn't available for pod items yet")).toBeTruthy();
+    expect(within(dialog).getByText("No preview for 3D models in your pod yet")).toBeTruthy();
     expect(pod.reads).toEqual([]);
   });
 

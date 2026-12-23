@@ -10,7 +10,7 @@ import type { PodReadErrorKind } from '@storyteller/pod-gallery/relay';
  * - `not-signed-in`: no pod session, or no signed-in ArtCraft account, to attribute the upload to.
  * - `account-changed`: the pod account or the ArtCraft account changed while the import ran.
  * - `unsupported-type`: the bytes are not a type the mirror accepts (sniffed from the bytes, not declared).
- * - `no-hosted-path`: a type the pod holds but ArtCraft has no safe upload for (3D files, audio).
+ * - `no-hosted-path`: a type the pod holds but ArtCraft has no safe upload for (3D files).
  * - `hosted-unavailable`: the hosted side could not be asked whether an earlier import still exists.
  * - `upload-failed`: ArtCraft did not confirm the upload (a refusal or a lost answer); nothing is known to have arrived.
  * - `upload-may-finish`: the upload was cancelled after it had started; it may still have reached ArtCraft.
@@ -43,7 +43,14 @@ export type RelayResult<T> = { ok: true; value: T } | { ok: false; error: RelayE
 export interface HostedItem {
   mediaToken: string;
   url: string;
+  /** What the bytes are (sniffed), not what the pod declares. */
+  kind: HostedKind;
+  /** The hosted thumbnail address with `{WIDTH}` still in it, when the hosted side has one already. */
+  thumbnailTemplate?: string;
 }
+
+/** The kinds ArtCraft has an upload for. */
+export type HostedKind = 'image' | 'video' | 'audio';
 
 /**
  * Where an import has got to. `confirm` is the person's turn; nothing is uploaded before it answers yes.
@@ -55,7 +62,7 @@ export type ImportStage = 'reading' | 'checking' | 'confirming' | 'starting' | '
 
 /** What will be sent to ArtCraft's servers, shown to the person before the first upload. */
 export interface ImportPreview {
-  kind: 'image' | 'video';
+  kind: HostedKind;
   /** Bytes that will be uploaded. */
   size: number;
   /** The type found in the bytes themselves. */
@@ -69,7 +76,10 @@ export interface ImportPreview {
 
 export interface ImportOptions {
   signal?: AbortSignal;
-  /** Asked once, before the first upload, with what will be sent. The import goes on only for `true`. */
+  /**
+   * Asked once, before the first upload, with what will be sent. The import goes on only for `true`.
+   * A caller whose control already said the file is uploaded (the gallery's buttons do) answers yes.
+   */
   confirm(preview: ImportPreview): boolean | Promise<boolean>;
   onStage?(stage: ImportStage): void;
 }
@@ -118,8 +128,9 @@ export interface UploadInput {
 export interface HostedPort {
   uploadImage(input: UploadInput): Promise<{ ok: true; token: string } | { ok: false }>;
   uploadVideo(input: UploadInput): Promise<{ ok: true; token: string } | { ok: false }>;
+  uploadAudio(input: UploadInput): Promise<{ ok: true; token: string } | { ok: false }>;
   /** `gone`: the hosted side says the item does not exist. `unknown`: it could not say. */
-  lookup(token: string, signal?: AbortSignal): Promise<{ state: 'found'; url: string } | { state: 'gone' } | { state: 'unknown' }>;
+  lookup(token: string, signal?: AbortSignal): Promise<{ state: 'found'; url: string; thumbnailTemplate?: string } | { state: 'gone' } | { state: 'unknown' }>;
 }
 
 export interface ImportEntry {

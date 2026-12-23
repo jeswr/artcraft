@@ -2,6 +2,8 @@ import type { PodAsset } from '@storyteller/pod-gallery';
 import { podAssetDescriptionUrl } from '@storyteller/pod-gallery/relay';
 import type {
   HostedItem,
+  HostedKind,
+  HostedPort,
   HostedRelay,
   ImportOptions,
   ImportPreview,
@@ -73,6 +75,16 @@ export function cleanTitle(name: string | null): string | null {
   const plain = name.replace(UNSAFE_TITLE_CHARACTERS, '').replace(/\s+/g, ' ').trim();
   if (!plain) return null;
   return clip(plain, PREVIEW_NAME_LENGTH);
+}
+
+/** What can be uploaded, from the sniffed type; `null` for a type with no hosted upload (3D files). */
+function hostedKindOf(contentType: string): HostedKind | null {
+  const family = contentType.split('/')[0];
+  return family === 'image' || family === 'video' || family === 'audio' ? family : null;
+}
+
+function hostedItem(kind: HostedKind, mediaToken: string, found: Extract<Awaited<ReturnType<HostedPort['lookup']>>, { state: 'found' }>): HostedItem {
+  return { mediaToken, url: found.url, kind, ...(found.thumbnailTemplate ? { thumbnailTemplate: found.thumbnailTemplate } : {}) };
 }
 
 /** One import in progress, shared by every caller asking for the same item. */
@@ -157,7 +169,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
     // The type is found in the bytes. What the pod's description says never picks the endpoint.
     const sniffed = ports.sniff(new Uint8Array(await bytes.slice(0, SNIFF_BYTES).arrayBuffer()));
     if (!sniffed) return fail('unsupported-type');
-    const kind = sniffed.contentType.startsWith('image/') ? 'image' : sniffed.contentType.startsWith('video/') ? 'video' : null;
+    const kind = hostedKindOf(sniffed.contentType);
     if (!kind) return fail('no-hosted-path');
     const hash = await sha256(bytes);
     const afterHash = stop();
@@ -175,7 +187,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
       const there = await ports.hosted.lookup(entry.token, signal);
       const afterLookup = stop();
       if (afterLookup) return afterLookup;
-      if (there.state === 'found') return { ok: true, value: { mediaToken: entry.token, url: there.url } };
+      if (there.state === 'found') return { ok: true, value: hostedItem(kind, entry.token, there) };
       if (there.state === 'unknown') return fail('hosted-unavailable');
       // The hosted copy was deleted: the twin is stale, and the person is asked again before it is sent again.
       // Only the entry for that token is forgotten: the answer may have come from a copy the mirror made,
@@ -230,7 +242,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
         return fail(beforeSend);
       }
       // No await between the last account check and the call: the upload goes out as `account`.
-      const send = kind === 'image' ? ports.hosted.uploadImage : ports.hosted.uploadVideo;
+      const send = kind === 'image' ? ports.hosted.uploadImage : kind === 'video' ? ports.hosted.uploadVideo : ports.hosted.uploadAudio;
       shared.sent = true;
       const uploaded = await send.call(ports.hosted, { blob: bytes, fileName: `pod-item${sniffed.extension}`, title, uuid, signal });
       // Past this point the file may be on ArtCraft's servers: the twin is recorded whatever happens next.
@@ -255,7 +267,7 @@ export function createHostedRelay(ports: RelayPorts): HostedRelay {
             // a subscriber's bug is not an import failure
           }
         }
-        return { ok: true, value: { mediaToken: uploaded.token, url: found.url } };
+        return { ok: true, value: hostedItem(kind, uploaded.token, found) };
       } catch {
         return fail('uploaded-unconfirmed');
       }

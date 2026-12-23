@@ -13,7 +13,7 @@ vi.mock("@storyteller/pod-mirror", () => ({ openCreativeAssetStore: sdk.openCrea
 
 import { MAX_MOUNTED_TILES, POD_SAVE_MAX_BYTES, type PodAsset } from "@storyteller/pod-gallery";
 import { mintPodMediaAddress, savePodOriginal } from "@storyteller/pod-gallery/media";
-import { buildPodLibrary, IMPORT_LIMITS, SAVE_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
+import { buildPodLibrary, IMPORT_LIMITS, ORIGINAL_TILE_LIMITS, SAVE_LIMITS, TILE_LIMITS, VIEWER_LIMITS } from "./gallery-runtime";
 
 const WEB_ID = "https://alice.example/profile/card#me";
 const ROOT = "https://alice.example/";
@@ -66,14 +66,18 @@ describe("opening the pod library for viewing", () => {
     sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: fakeStore() });
     const library = await build(() => someFetch());
     const calls = sdk.createMediaLoader.mock.calls as unknown as [Record<string, unknown>][];
-    expect(calls).toHaveLength(4);
-    const [tile, viewer, reader, saver] = [calls[0]![0], calls[1]![0], calls[2]![0], calls[3]![0]];
+    expect(calls).toHaveLength(5);
+    const [tile, small, viewer, reader, saver] = [calls[0]![0], calls[1]![0], calls[2]![0], calls[3]![0], calls[4]![0]];
     expect(library.tileLoader).toBeDefined();
     expect(library.viewerLoader).not.toBe(library.tileLoader);
     // The grid: image types only, thumbnail-sized reads, entries bounded by the mounted-tile cap.
     expect(tile).toMatchObject({ ...TILE_LIMITS, allow: [...TILE_LIMITS.allow] });
     expect(TILE_LIMITS.maxEntries).toBe(MAX_MOUNTED_TILES * 2);
     expect(TILE_LIMITS.maxBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    // Originals drawn small in the grid: images only, few at once, whole files that fit the budget together.
+    expect(small).toMatchObject({ ...ORIGINAL_TILE_LIMITS, allow: [...TILE_LIMITS.allow] });
+    expect(ORIGINAL_TILE_LIMITS.maxBytes * ORIGINAL_TILE_LIMITS.maxConcurrent).toBeLessThanOrEqual(ORIGINAL_TILE_LIMITS.maxTotalBytes);
+    expect(library.originalTileLoader).toBeDefined();
     // The viewer: the loader's default type list (no allow, no sniffer), a handful of entries.
     expect(viewer).toMatchObject(VIEWER_LIMITS);
     expect(viewer).not.toHaveProperty("allow");
@@ -90,7 +94,7 @@ describe("opening the pod library for viewing", () => {
     expect(SAVE_LIMITS.maxConcurrent).toBe(1);
     expect(library.saveLoader).toBeDefined();
     expect(library.saveLoader).not.toBe(library.viewerLoader);
-    for (const options of [tile, viewer, reader, saver]) {
+    for (const options of [tile, small, viewer, reader, saver]) {
       expect(options).not.toHaveProperty("sniff");
       const scope = options!.scope as (url: string) => boolean;
       expect(scope(`${ROOT}creative-assets/2026/06/a.png`)).toBe(true);

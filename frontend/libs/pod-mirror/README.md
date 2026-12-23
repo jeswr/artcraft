@@ -93,6 +93,25 @@ cursor and continues after an interruption. A missing copy is requeued and writt
 deleted; the check costs one description read per saved item per pass, paced by `podCheckPaceMs`.
 A copy deleted elsewhere is found at the next pass, not at once.
 
+### Deleting a pod item from "My pod"
+
+`deleteFromPod(descriptionUrl)` is the person's own delete, made only after they confirmed it. The
+ArtCraft item stays. In order, under the copy's lock:
+
+1. This account's records of the copy (saved, a twin, or queued to be copied again) become `skipped` /
+   `removed-by-person` with no pod address. From then on no walk, event, import run or pod check copies
+   the item again or calls it missing, and a later hosted delete only drops the record.
+2. If a record of any other hosted account or WebID still pairs with the copy, the records are put back
+   and the answer is `shared`: nothing is deleted.
+3. The store's journalled `remove` deletes the description, the file and its thumbnail.
+4. When that fails, `withdrawPending` says what is true: nothing pending (or withdrawn) means the item is
+   still there, so the records are put back (`failed`); otherwise the delete is journalled and
+   `resumePending` completes it (`finishing`), with the records already out of its way.
+
+A copy that is being written answers `busy`. Another window of the same account learns of the delete from
+the journal before it would queue the missing copy. Another device does not: its pod check copies the item
+again from ArtCraft, as after any delete made elsewhere.
+
 ## Edits of a saved item (write-back)
 
 A rename in ArtCraft is announced as the source event `{ type: 'edited', token }`. The mirror puts a

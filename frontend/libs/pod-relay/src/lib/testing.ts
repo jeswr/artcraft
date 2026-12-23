@@ -1,7 +1,7 @@
 import { defaultSniff } from '@jeswr/pod-media-store';
 import { type PodAsset, mintPodAssetRef } from '@storyteller/pod-gallery';
 import { type PodMediaAddress, mintPodMediaAddress } from '@storyteller/pod-gallery/media';
-import type { HostedPort, ImportEntry, RelayAccount, RelayJournal, RelayPorts, UploadInput } from './types.js';
+import type { HostedKind, HostedPort, ImportEntry, RelayAccount, RelayJournal, RelayPorts, UploadInput } from './types.js';
 
 export const ACCOUNT: RelayAccount = { webId: 'https://alice.example/profile/card#me', username: 'alice_hosted', host: 'https://api.example' };
 
@@ -16,6 +16,12 @@ export function mp4(seed = 0): Uint8Array {
   const bytes = new Uint8Array(32);
   bytes.set([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
   for (let i = 12; i < 32; i++) bytes[i] = (seed * 17 + i) & 0xff;
+  return bytes;
+}
+
+export function mp3(): Uint8Array {
+  const bytes = new Uint8Array(64);
+  bytes.set([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]);
   return bytes;
 }
 
@@ -96,7 +102,7 @@ export interface World {
   account: { current: RelayAccount | null };
   files: Map<number, Uint8Array>;
   journal: ReturnType<typeof memoryJournal>;
-  uploads: { kind: 'image' | 'video'; input: UploadInput; account: RelayAccount | null; sawIntent: boolean }[];
+  uploads: { kind: HostedKind; input: UploadInput; account: RelayAccount | null; sawIntent: boolean }[];
   locks: string[];
   /** Tokens the hosted side has. */
   hosted: Set<string>;
@@ -116,7 +122,7 @@ export function world(): World {
   const locks: string[] = [];
   const w: World = { account, files, journal, uploads, locks, hosted, hostedState: state, reads: 0, readHold: { gate: null }, ports: undefined as unknown as RelayPorts };
   let counter = 0;
-  const upload = (kind: 'image' | 'video'): HostedPort['uploadImage'] =>
+  const upload = (kind: HostedKind): HostedPort['uploadImage'] =>
     async (input) => {
       const sawIntent = [...journal.entries.values()].some((entry) => entry.state === 'uploading');
       uploads.push({ kind, input, account: account.current, sawIntent });
@@ -147,6 +153,7 @@ export function world(): World {
     hosted: {
       uploadImage: upload('image'),
       uploadVideo: upload('video'),
+      uploadAudio: upload('audio'),
       async lookup(token) {
         if (state.lookup === 'unknown') return { state: 'unknown' };
         return hosted.has(token) ? { state: 'found', url: `https://cdn.example/${token}` } : { state: 'gone' };

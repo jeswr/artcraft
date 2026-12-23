@@ -1,10 +1,9 @@
 import type { MediaErrorCode } from "@jeswr/pod-media-loader";
-import type { PodAssetsErrorKind } from "@storyteller/pod-gallery";
+import type { PodAssetsErrorKind, PodDeleteOutcome } from "@storyteller/pod-gallery";
 import type { PodSaveErrorKind } from "@storyteller/pod-gallery/media";
 
-/** Why pod items cannot be used yet. Shown wherever an action is turned off for a pod item. */
-export const VIEW_ONLY_NOTE =
-  "Items from your pod are view-only for now: they can't be used in a generation, dragged into a scene or board, or deleted from here.";
+/** "1 item", "3 items". */
+export const countOf = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /** Short, fixed sentences per closed error code. No pod text, URL or server message is ever shown. */
 export function describeMediaError(code: MediaErrorCode): string {
@@ -55,18 +54,18 @@ export function describeListError(kind: PodAssetsErrorKind): { title: string; de
     case "listing-loop":
       return { title: LISTING_LOOP_TITLE, detail: REFRESH_LIST_DETAIL };
     case "offline":
-      return { title: "Your pod can't be reached", detail: "Check your connection. This list reloads when you're back online, or when you press Retry." };
+      return { title: "Your pod can't be reached", detail: "Check your connection. The list reloads when you're back online." };
     case "sign-in":
-      return { title: "Sign in to your pod again", detail: "Your pod session has ended. Open Settings, under Solid pod, and choose Sign in again; this list reloads when you press Retry." };
+      return { title: "Sign in to your pod again", detail: "Choose Sign in again in Settings, under Solid pod, then press Retry." };
     case "forbidden":
-      return { title: "Your pod refused access", detail: "This account is not allowed to read the library. Settings, under Solid pod, shows which account is connected and lets you sign in again." };
+      return { title: "Your pod refused access", detail: "This account may not read the library. Settings, under Solid pod, shows which account is connected." };
     case "not-connected":
       return { title: "No pod is connected", detail: "Connect a pod from Settings, under Solid pod." };
     case "code-unavailable":
       // Not the pod's fault: nothing was read from it.
       return {
         title: "ArtCraft couldn't load its pod features",
-        detail: "The code that reads your pod could not be loaded, so your pod was not read. Reopen ArtCraft to try again.",
+        detail: "Your pod was not read. Reopen ArtCraft to try again.",
       };
     default:
       return { title: "Couldn't read your pod library", detail: "Try again in a moment." };
@@ -75,14 +74,10 @@ export function describeListError(kind: PodAssetsErrorKind): { title: string; de
 
 /** "My pod" while the session has ended: nothing can be read until the person signs in again. */
 export const SIGNED_OUT_TITLE = "Sign in to your pod again";
-export const SIGNED_OUT_DETAIL =
-  "Your pod session has ended, so ArtCraft stopped reading your pod. Nothing opened your browser. Sign in again to see your pod here; ArtCraft first asks you to confirm in a separate dialog and reloads this window.";
-/**
- * The same while the window is just not connected (a stored sign-in that could not be restored,
- * as when the provider cannot be reached at launch), which the session does not call ended.
- */
-export const NOT_CONNECTED_DETAIL =
-  "ArtCraft is not connected to your pod, so it is not reading your pod. Nothing opened your browser. Sign in to see your pod here; ArtCraft first asks you to confirm in a separate dialog and reloads this window.";
+const SIGN_IN_AGAIN = "ArtCraft asks you to confirm first, then reloads.";
+export const SIGNED_OUT_DETAIL = `Your pod sign-in has ended. ${SIGN_IN_AGAIN}`;
+/** The same after a stored sign-in could not be restored (the provider out of reach at launch): not called ended. */
+export const NOT_CONNECTED_DETAIL = `ArtCraft isn't connected to your pod right now. ${SIGN_IN_AGAIN}`;
 
 /** "My pod" while no pod request can carry the person's credentials; the reason comes from the app. */
 export const STORAGE_UNKNOWN_TITLE = "Your pod can't be read as you";
@@ -96,7 +91,7 @@ export const EMPTY_FOLDER_TITLE = "Nothing in this folder";
 /** The first step of the folder path: the whole pod library. */
 export const LIBRARY_ROOT_LABEL = "Library";
 export const EMPTY_DETAIL =
-  "ArtCraft saves a copy of new generations, uploads and edits to your pod while it is connected. Settings, under Solid pod, shows what has been copied so far.";
+  "New generations, uploads and edits are copied here while your pod is connected.";
 
 const UNDATED = "Undated";
 
@@ -122,16 +117,16 @@ export function dayHeading(createdAt: string | null, now: Date = new Date()): st
   });
 }
 
-/** "Save to your computer" in the pod viewer. Each sentence says plainly whether anything was saved. */
-export const SAVE_LABEL = "Save to your computer";
-export const SAVING_TEXT = "Reading the file from your pod. ArtCraft then asks where to save it";
+/** "Save to computer" in the pod viewer. Each sentence says plainly whether anything was saved. */
+export const SAVE_LABEL = "Save to computer";
+export const SAVING_TEXT = "Reading the file from your pod";
 export const SAVED_TEXT = "Saved to your computer.";
 
 /** What a failed save says, per closed kind. `maxBytes` is the cap the file was measured against. */
 export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): string {
   switch (kind) {
     case "sign-in":
-      return `${SESSION_ENDED_MEDIA}. Your pod session ended, so nothing was saved.`;
+      return `${SESSION_ENDED_MEDIA}. Nothing was saved.`;
     case "too-large":
       return `This file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB, the most ArtCraft saves from your pod. Nothing was saved.`;
     case "offline":
@@ -151,5 +146,27 @@ export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): str
       return "ArtCraft couldn't start this save. Nothing was saved.";
     default:
       return "Couldn't read this file from your pod. Nothing was saved.";
+  }
+}
+
+/** Deleting from the pod. Whether ArtCraft holds a copy is not known here, so it is not claimed. */
+export const DELETE_LABEL = "Delete from pod";
+export const DELETE_TITLE = "Delete this from your pod?";
+export const DELETE_DETAIL = "The file and its details are removed from your pod for good. If your ArtCraft library has a copy, that copy stays.";
+export const DELETING_TEXT = "Deleting from your pod";
+
+/** The viewer has moved on to another item by the time a deletion is reported, so the text names the one that went. */
+export function describeDelete(outcome: PodDeleteOutcome, name: string): string {
+  switch (outcome) {
+    case "deleted":
+      return `Deleted "${name}" from your pod.`;
+    case "finishing":
+      return `Your pod didn't confirm that "${name}" was deleted. ArtCraft will finish it when it can reach your pod.`;
+    case "shared":
+      return "Another ArtCraft account on this computer uses this file, so it was not deleted.";
+    case "busy":
+      return "ArtCraft is still copying this item. Nothing was deleted; try again in a moment.";
+    default:
+      return "Couldn't delete this from your pod. Nothing was deleted.";
   }
 }
