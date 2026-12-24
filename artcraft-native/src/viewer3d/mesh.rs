@@ -2,12 +2,17 @@
 //! the origin and scaled to fit a ball of radius 1.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, TextureRef, Wrap, mat_mul, no_external, transform_normal, transform_point};
+use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, TextureRef, Wrap, mat_mul, transform_normal, transform_point};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 /// More than this takes too long to turn around without a graphics card.
 const MAX_TRIANGLES: usize = 2_000_000;
 const MAX_TEXTURES: usize = 256;
+/// Most pixels of all its pictures together, as stored.
+const MAX_SOURCE_PIXELS: u64 = 16 * 4096 * 4096;
 
 pub const TOO_DETAILED: &str = "This 3D model is too detailed to show here. Download it to open it in a 3D program.";
 pub const OTHER_KIND: &str = "This kind of 3D model can't be shown here. Download it to open it in a 3D program.";
@@ -19,6 +24,8 @@ pub struct Model {
   pub triangles: Vec<Triangle>,
   pub looks: Vec<Look>,
   pub textures: Vec<Texture>,
+  /// Whether colours or pictures are left out because they are in another file or can't be read.
+  pub incomplete: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +56,8 @@ pub struct Look {
   pub flat: bool,
   /// Index into [`Model::textures`].
   pub texture: Option<usize>,
+  /// The same for what makes parts of it glow.
+  pub glow_texture: Option<usize>,
   pub wrap: [Wrap; 2],
 }
 
@@ -65,40 +74,86 @@ pub struct Level {
   pub pixels: Vec<[u8; 4]>,
 }
 
-/// `extension` (no dot) is what the bytes were found to be. The error is fit to show.
-pub fn read(bytes: &[u8], extension: &str) -> Result<Model, &'static str> {
+/// `extension` (no dot) is what the bytes were found to be. The error is fit to show. Gives up soon
+/// after `stop` is set.
+pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &'static str> {
   let limits = Limits { max_vertices: MAX_TRIANGLES * 3, max_triangles: MAX_TRIANGLES, max_data_bytes: 256 << 20, ..Limits::default() };
   let mut upright = craft_mesh::IDENTITY;
+  // Other files a model names, such as an OBJ's materials, aren't kept with it.
+  let mut incomplete = false;
+  let mut elsewhere = |_: &str| {
+    incomplete = true;
+    None
+  };
+  if extension == "glb" {
+    check_tree(bytes)?;
+  }
   let scene = match extension {
-    "glb" => craft_mesh::gltf::read(bytes, &limits, &mut no_external),
-    "obj" => craft_mesh::obj::read(bytes, &limits, &mut no_external),
+    "glb" => craft_mesh::gltf::read(bytes, &limits, &mut elsewhere),
+    "obj" => craft_mesh::obj::read(bytes, &limits, &mut elsewhere),
     "ply" => craft_mesh::ply::read(bytes, &limits),
     "fbx" => craft_mesh::fbx::read_document(bytes, &limits).and_then(|document| {
       upright = document.axes_to_y_up();
-      document.scene(&limits, &mut no_external)
+      document.scene(&limits, &mut elsewhere)
     }),
     _ => return Err(OTHER_KIND),
   };
-  let scene = scene.map_err(|err| match err {
+  let mut scene = scene.map_err(|err| match err {
     Error::TooLarge(_) => TOO_DETAILED,
     Error::Unsupported(_) | Error::Missing(_) => OTHER_KIND,
     Error::Malformed(_) => BROKEN,
   })?;
-  let mut model = Model { looks: scene.materials.iter().map(look).collect(), ..Model::default() };
-  // For faces without a material.
-  model.looks.push(look(&Material::plain("", [0.6, 0.6, 0.6, 1.0])));
-  place(&scene, &upright, &limits, &mut model)?;
+  if matches!(extension, "obj" | "ply") {
+    // These have the colours as a screen shows them.
+    for color in scene.meshes.iter_mut().flat_map(|mesh| &mut mesh.colors) {
+      color.iter_mut().take(3).for_each(|value| *value = craft_mesh::srgb_to_linear(*value));
+    }
+  }
+  let mut model = Model { looks: looks(&scene), incomplete, ..Model::default() };
+  let positions = place(&scene, &upright, &limits, &mut model, stop)?;
   if model.triangles.is_empty() {
     // Points only, such as a scanned cloud.
     return Err(OTHER_KIND);
   }
-  fit(&mut model)?;
-  add_textures(&scene, &mut model);
+  fit(&mut model, &positions)?;
+  add_textures(&scene, &mut model, stop);
   Ok(model)
 }
 
+/// Refuses a GLB whose nodes don't form a tree. `craft_mesh` lists all children again each time it
+/// meets a node, which takes all memory when one names itself a million times.
+fn check_tree(glb: &[u8]) -> Result<(), &'static str> {
+  #[derive(Deserialize)]
+  struct Document {
+    #[serde(default)]
+    nodes: Vec<Children>,
+  }
+  #[derive(Deserialize)]
+  struct Children {
+    #[serde(default)]
+    children: Vec<IgnoredAny>,
+  }
+  let word = |at: usize| glb.get(at..at + 4).and_then(|word| word.try_into().ok()).map(u32::from_le_bytes).ok_or(BROKEN);
+  if word(4)? != 2 {
+    return Err(OTHER_KIND);
+  }
+  if word(16)? != u32::from_le_bytes(*b"JSON") {
+    return Err(BROKEN);
+  }
+  let json = glb.get(20..).and_then(|rest| rest.get(..word(12).ok()? as usize)).ok_or(BROKEN)?;
+  let document: Document = serde_json::from_slice(json).map_err(|_| BROKEN)?;
+  let children: usize = document.nodes.iter().map(|node| node.children.len()).sum();
+  if children > document.nodes.len() { Err(BROKEN) } else { Ok(()) }
+}
+
+/// One for each material, then those of faces without one: with colours of their own, and plain.
+fn looks(scene: &Scene) -> Vec<Look> {
+  let plain = |grey: f32| look(&Material::plain("", [grey, grey, grey, 1.0]));
+  scene.materials.iter().map(look).chain([plain(1.0), plain(0.6)]).collect()
+}
+
 fn look(material: &Material) -> Look {
-  Look { color: material.base_color, glow: material.emissive, shine: (1.0 - material.roughness.clamp(0.0, 1.0)) * 0.6, alpha: material.alpha_mode, flat: material.unlit, texture: None, wrap: [Wrap::Repeat; 2] }
+  Look { color: material.base_color, glow: material.emissive, shine: (1.0 - material.roughness.clamp(0.0, 1.0)) * 0.6, alpha: material.alpha_mode, flat: material.unlit, texture: None, glow_texture: None, wrap: [Wrap::Repeat; 2] }
 }
 
 /// A mesh in its place, or what moves each of its vertices when it hangs on a skeleton.
@@ -108,18 +163,21 @@ struct Placed {
   skin: Option<usize>,
 }
 
-fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model) -> Result<(), &'static str> {
+/// Adds everything that stands somewhere, and returns where the vertices are. They stay in double
+/// precision until they are centred, because some files count from the middle of the Earth.
+fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model, stop: &AtomicBool) -> Result<Vec<[f64; 3]>, &'static str> {
   let mut worlds: Vec<Option<Mat4>> = vec![None; scene.nodes.len()];
   let mut placed = Vec::new();
   let mut open: Vec<(usize, Mat4, usize)> = scene.roots.iter().rev().map(|root| (*root, *upright, 0)).collect();
-  let mut visits = 0;
   while let Some((index, parent, depth)) = open.pop() {
-    visits += 1;
-    // Also ends a hierarchy that contains itself.
-    if visits > limits.max_nodes || depth > limits.max_depth {
+    let node = scene.nodes.get(index).ok_or(BROKEN)?;
+    if depth > limits.max_depth {
       return Err(TOO_DETAILED);
     }
-    let node = scene.nodes.get(index).ok_or(BROKEN)?;
+    // A node has one place. One that is named again could contain itself, or be named a million times.
+    if worlds[index].is_some() {
+      continue;
+    }
     let world = mat_mul(&parent, &node.transform);
     worlds[index] = Some(world);
     if let Some(mesh) = node.mesh.filter(|mesh| *mesh < scene.meshes.len()) {
@@ -127,29 +185,36 @@ fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model) -> R
     }
     open.extend(node.children.iter().rev().map(|child| (*child, world, depth + 1)));
   }
-  let total: usize = placed.iter().filter_map(|placed| scene.meshes.get(placed.mesh)).map(|mesh| mesh.triangle_count()).fold(0, usize::saturating_add);
-  if total > MAX_TRIANGLES {
+  let costs: Vec<(usize, usize)> = scene.meshes.iter().map(|mesh| (mesh.triangle_count(), mesh.parts.len())).collect();
+  let (triangles, parts) = placed.iter().filter_map(|placed| costs.get(placed.mesh)).fold((0usize, 0usize), |sum, cost| (sum.0.saturating_add(cost.0), sum.1.saturating_add(cost.1)));
+  if triangles.max(parts) > MAX_TRIANGLES {
     return Err(TOO_DETAILED);
   }
+  let mut skeletons: HashMap<usize, Vec<Mat4>> = HashMap::new();
+  let mut positions = Vec::new();
   for placed in &placed {
-    let bones = placed.skin.and_then(|skin| scene.skins.get(skin)).map(|skin| {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
+    let bones = placed.skin.and_then(|index| Some((index, scene.skins.get(index)?))).map(|(index, skin)| {
       let bone = |(at, joint): (usize, &usize)| {
         let world = worlds.get(*joint).copied().flatten().unwrap_or(*upright);
         skin.inverse_bind.get(at).map_or(world, |inverse| mat_mul(&world, inverse))
       };
-      skin.joints.iter().enumerate().map(bone).collect::<Vec<Mat4>>()
+      // A vertex can't name more of them than this.
+      &*skeletons.entry(index).or_insert_with(|| skin.joints.iter().take(usize::from(u16::MAX) + 1).enumerate().map(bone).collect())
     });
-    add_mesh(scene, placed, bones.as_deref(), model);
+    add_mesh(scene, placed, bones.map(Vec::as_slice), model, &mut positions);
   }
-  Ok(())
+  Ok(positions)
 }
 
-fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut Model) {
+fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut Model, positions: &mut Vec<[f64; 3]>) {
   let Some(mesh) = scene.meshes.get(placed.mesh) else { return };
-  let plain = model.looks.len() - 1;
+  let plain = scene.materials.len() + usize::from(mesh.colors.is_empty());
   for part in &mesh.parts {
-    let look = part.material.filter(|material| *material < plain).unwrap_or(plain);
-    let texture = scene.materials.get(look).and_then(|material| material.base_color_texture);
+    let look = part.material.filter(|material| *material < scene.materials.len()).unwrap_or(plain);
+    let texture = scene.materials.get(look).and_then(|material| material.base_color_texture.or(material.emissive_texture));
     let uvs = texture.and_then(|texture| mesh.uv_sets.get(texture.uv_set as usize));
     let mut known: HashMap<Corner, u32> = HashMap::new();
     for corners in part.triangles_in(&mesh.positions) {
@@ -173,7 +238,8 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
         }
         *slot = model.vertices.len() as u32;
         known.insert(corner, *slot);
-        model.vertices.push(Vertex { position, normal, uv, color: mesh.colors.get(at).copied().unwrap_or([1.0; 4]) });
+        positions.push(position);
+        model.vertices.push(Vertex { position: [0.0; 3], normal, uv, color: mesh.colors.get(at).copied().unwrap_or([1.0; 4]) });
       }
       if whole {
         model.triangles.push(triangle);
@@ -182,7 +248,7 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
   }
 }
 
-fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], &[f32; 4])>, bones: Option<&[Mat4]>, world: &Mat4) -> ([f32; 3], [f32; 3]) {
+fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], &[f32; 4])>, bones: Option<&[Mat4]>, world: &Mat4) -> ([f64; 3], [f32; 3]) {
   let matrix = match (skin, bones) {
     (Some((joints, weights)), Some(bones)) => {
       let (mut sum, mut total) = ([0.0; 16], 0.0);
@@ -197,13 +263,13 @@ fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], 
     _ => *world,
   };
   let normal = normal.map(|normal| transform_normal(&matrix, normal).map(|value| value as f32)).filter(|normal| normal.iter().all(|value| value.is_finite()));
-  (transform_point(&matrix, position).map(|value| value as f32), normal.unwrap_or_default())
+  (transform_point(&matrix, position), normal.unwrap_or_default())
 }
 
 /// Centres the model and scales it to a radius of 1.
-fn fit(model: &mut Model) -> Result<(), &'static str> {
-  model.triangles.retain(|triangle| triangle.corners.iter().all(|corner| model.vertices.get(*corner as usize).is_some_and(|vertex| vertex.position.iter().all(|value| value.is_finite()))));
-  let used = || model.triangles.iter().flat_map(|triangle| triangle.corners).filter_map(|corner| model.vertices.get(corner as usize)).map(|vertex| vertex.position.map(f64::from));
+fn fit(model: &mut Model, positions: &[[f64; 3]]) -> Result<(), &'static str> {
+  model.triangles.retain(|triangle| triangle.corners.iter().all(|corner| positions.get(*corner as usize).is_some_and(|position| position.iter().all(|value| value.is_finite()))));
+  let used = || model.triangles.iter().flat_map(|triangle| triangle.corners).filter_map(|corner| positions.get(corner as usize));
   let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
   for position in used() {
     for axis in 0..3 {
@@ -216,18 +282,25 @@ fn fit(model: &mut Model) -> Result<(), &'static str> {
   if !radius.is_finite() || radius <= 0.0 {
     return Err(BROKEN);
   }
-  for vertex in &mut model.vertices {
-    for axis in 0..3 {
-      vertex.position[axis] = ((f64::from(vertex.position[axis]) - middle[axis]) / radius) as f32;
-    }
+  for (vertex, position) in model.vertices.iter_mut().zip(positions) {
+    vertex.position = [0, 1, 2].map(|axis| ((position[axis] - middle[axis]) / radius) as f32);
   }
   Ok(())
 }
 
 /// Decodes the pictures that are used, smaller the more there are.
-fn add_textures(scene: &Scene, model: &mut Model) {
-  let slots: Vec<(usize, TextureRef)> = scene.materials.iter().enumerate().filter_map(|(at, material)| Some((at, material.base_color_texture?))).filter(|(at, _)| model.triangles.iter().any(|triangle| triangle.look as usize == *at)).collect();
-  let mut images: Vec<usize> = slots.iter().map(|(_, texture)| texture.image).collect();
+fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
+  let mut seen = vec![false; model.looks.len()];
+  for triangle in &model.triangles {
+    if let Some(seen) = seen.get_mut(triangle.look as usize) {
+      *seen = true;
+    }
+  }
+  let mut images = Vec::new();
+  let used = |at: &usize| seen.get(*at).copied().unwrap_or_default();
+  for material in scene.materials.iter().enumerate().filter(|(at, _)| used(at)).map(|(_, material)| material) {
+    images.extend([material.base_color_texture, material.emissive_texture].into_iter().flatten().map(|texture| texture.image));
+  }
   images.sort_unstable();
   images.dedup();
   let side = match images.len() {
@@ -236,16 +309,35 @@ fn add_textures(scene: &Scene, model: &mut Model) {
     _ => 512,
   };
   let mut known: HashMap<usize, usize> = HashMap::new();
-  for image in images.into_iter().take(MAX_TEXTURES) {
-    let decoded = scene.images.get(image).and_then(|image| image.data.as_deref()).and_then(|data| crate::backend::media_cache::decode_to(data, side));
-    if let Some(texture) = decoded.and_then(Texture::new) {
-      known.insert(image, model.textures.len());
-      model.textures.push(texture);
+  let mut pixels = MAX_SOURCE_PIXELS;
+  for image in images {
+    if stop.load(Ordering::Relaxed) {
+      return;
     }
+    let data = scene.images.get(image).and_then(|image| image.data.as_deref());
+    let size = data.and_then(|data| craft_image_codecs::probe_size(data).ok()).map_or(u64::MAX, |(width, height)| u64::from(width) * u64::from(height));
+    let affordable = size <= pixels && model.textures.len() < MAX_TEXTURES;
+    let texture = data.filter(|_| affordable).and_then(|data| crate::backend::media_cache::decode_to(data, side)).and_then(Texture::new);
+    let Some(texture) = texture else {
+      model.incomplete = true;
+      continue;
+    };
+    pixels -= size;
+    known.insert(image, model.textures.len());
+    model.textures.push(texture);
   }
-  for (at, texture) in slots {
-    if let Some(look) = model.looks.get_mut(at) {
-      (look.texture, look.wrap) = (known.get(&texture.image).copied(), texture.wrap);
+  for (at, material) in scene.materials.iter().enumerate().filter(|(at, _)| used(at)) {
+    let Some(look) = model.looks.get_mut(at) else { continue };
+    let (base, glow) = (material.base_color_texture, material.emissive_texture);
+    if let Some(texture) = base.or(glow) {
+      look.wrap = texture.wrap;
+    }
+    look.texture = base.and_then(|texture| known.get(&texture.image).copied());
+    // Vertices have one place on a picture, so the light needs to be laid out like the colours.
+    look.glow_texture = glow.filter(|glow| base.is_none_or(|base| (base.uv_set, base.transform) == (glow.uv_set, glow.transform))).and_then(|texture| known.get(&texture.image).copied());
+    if glow.is_some() && look.glow_texture.is_none() {
+      // Glowing all over would hide everything else.
+      look.glow = [0.0; 3];
     }
   }
 }
@@ -294,6 +386,8 @@ mod tests {
   use super::*;
   use craft_mesh::{Image, Mesh, Node, Part, Skin};
 
+  const GO: AtomicBool = AtomicBool::new(false);
+
   fn square(size: f64) -> Mesh {
     let positions = vec![[0.0, 0.0, 0.0], [size, 0.0, 0.0], [size, size, 0.0], [0.0, size, 0.0]];
     let part = Part { corners: vec![Corner::at(0), Corner::at(1), Corner::at(2), Corner::at(3)], face_sizes: vec![4], material: Some(0), ..Part::default() };
@@ -319,9 +413,9 @@ mod tests {
     scene.images = vec![Image { mime_type: Some("image/png".into()), data: Some(png), ..Image::default() }];
     let glb = craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap();
 
-    let model = read(&glb, "glb").unwrap();
+    let model = read(&glb, "glb", &GO).unwrap();
     let front = crate::viewer3d::raster::Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
-    let image = crate::viewer3d::raster::draw(&model, front, 60, 60, false);
+    let image = crate::viewer3d::raster::draw(&model, front, 60, 60, false, &GO).unwrap();
     let (left, right) = (image.pixels[30 * 60 + 22], image.pixels[30 * 60 + 38]);
     assert!(left.r() > left.b() && right.b() > right.r(), "{left:?} {right:?}");
   }
@@ -331,7 +425,7 @@ mod tests {
     let mut scene = Scene::from_meshes(vec![square(1.0)], vec![Material::default()]);
     scene.nodes.push(Node { transform: at(9.0), mesh: Some(0), ..Node::default() });
     scene.roots.push(1);
-    let model = read(&craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap(), "glb").unwrap();
+    let model = read(&craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap(), "glb", &GO).unwrap();
     assert_eq!(model.triangles.len(), 4);
     let xs = || model.vertices.iter().map(|vertex| vertex.position[0]);
     assert!(xs().fold(0.0, f32::min) < -0.9 && xs().fold(0.0, f32::max) > 0.9, "ten wide and one high, around the middle");
@@ -347,20 +441,86 @@ mod tests {
     scene.nodes.extend([Node::default(), Node { transform: at(5.0), ..Node::default() }]);
     scene.roots.extend([1, 2]);
     scene.skins = vec![Skin { joints: vec![1, 2], ..Skin::default() }];
-    let mut model = Model { looks: vec![look(&Material::default())], ..Model::default() };
-    place(&scene, &craft_mesh::IDENTITY, &Limits::default(), &mut model).unwrap();
-    let widest = model.vertices.iter().map(|vertex| vertex.position[0]).fold(0.0, f32::max);
+    let mut model = Model { looks: looks(&scene), ..Model::default() };
+    let positions = place(&scene, &craft_mesh::IDENTITY, &Limits::default(), &mut model, &GO).unwrap();
+    let widest = positions.iter().map(|position| position[0]).fold(0.0, f64::max);
     assert_eq!(widest, 6.0, "the second bone carries its side away");
   }
 
   #[test]
   fn what_cannot_be_shown_says_so() {
-    assert_eq!(read(b"PMX ", "pmx").unwrap_err(), OTHER_KIND);
-    assert_eq!(read(b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{{{{", "glb").unwrap_err(), BROKEN);
-    assert_eq!(read(b"ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n1 1 1\n", "ply").unwrap_err(), OTHER_KIND, "points only");
-    assert!(read(b"v 1 1 1\nv 1 1 1\nv 1 1 1\nf 1 2 3\n", "obj").is_err(), "no size at all");
-    let mut loops = Scene::from_meshes(vec![square(1.0)], vec![]);
-    loops.nodes[0].children = vec![0];
-    assert!(place(&loops, &craft_mesh::IDENTITY, &Limits::default(), &mut Model { looks: vec![look(&Material::default())], ..Model::default() }).is_err());
+    assert_eq!(read(b"PMX ", "pmx", &GO).unwrap_err(), OTHER_KIND);
+    assert_eq!(read(b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{{{{", "glb", &GO).unwrap_err(), BROKEN);
+    assert_eq!(read(b"ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n1 1 1\n", "ply", &GO).unwrap_err(), OTHER_KIND, "points only");
+    assert!(read(b"v 1 1 1\nv 1 1 1\nv 1 1 1\nf 1 2 3\n", "obj", &GO).is_err(), "no size at all");
+  }
+
+  /// A file of two megabytes, with a node that names itself a million times, took all memory.
+  #[test]
+  fn a_node_that_contains_itself_stands_once() {
+    let mut loops = Scene::from_meshes(vec![square(1.0)], vec![Material::default()]);
+    loops.nodes[0].children = vec![0; 1_000_000];
+    let mut model = Model { looks: looks(&loops), ..Model::default() };
+    place(&loops, &craft_mesh::IDENTITY, &Limits::default(), &mut model, &GO).unwrap();
+    assert_eq!(model.triangles.len(), 2);
+
+    loops.nodes[0].children.clear();
+    let glb = craft_mesh::gltf::write_glb(&loops, &Limits::default()).unwrap();
+    let size = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + size]).unwrap().replacen("\"nodes\":[{", &format!("\"nodes\":[{{\"children\":[0{}],", ",0".repeat(1_000_000)), 1);
+    let json = json.clone() + &" ".repeat(json.len().next_multiple_of(4) - json.len());
+    let all = [&glb[..8], &((20 + json.len() + glb.len() - 20 - size) as u32).to_le_bytes(), &(json.len() as u32).to_le_bytes(), b"JSON", json.as_bytes(), &glb[20 + size..]].concat();
+    assert_eq!(read(&all, "glb", &GO).unwrap_err(), BROKEN);
+  }
+
+  /// Usual in models from generators: the factor is white and the picture mostly black. They came
+  /// out white all over.
+  #[test]
+  fn only_what_glows_in_the_picture_glows() {
+    let glowing = |factor: f32| {
+      let mut png = Vec::new();
+      image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 4 { [0, 0, 0, 255] } else { [0, 255, 0, 255] })).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+      let mut mesh = square(1.0);
+      mesh.uv_sets = vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]];
+      mesh.parts[0].corners.iter_mut().for_each(|corner| corner.uv = corner.position);
+      let material = Material { emissive: [factor; 3], emissive_texture: Some(TextureRef::default()), ..Material::plain("", [0.3, 0.0, 0.0, 1.0]) };
+      let mut scene = Scene::from_meshes(vec![mesh], vec![material]);
+      scene.images = vec![Image { mime_type: Some("image/png".into()), data: Some(png), ..Image::default() }];
+      let model = read(&craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap(), "glb", &GO).unwrap();
+      let front = crate::viewer3d::raster::Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+      let image = crate::viewer3d::raster::draw(&model, front, 60, 60, false, &GO).unwrap();
+      (image.pixels[30 * 60 + 22], image.pixels[30 * 60 + 38])
+    };
+    let ((dark, unlit), (left, right)) = (glowing(0.0), glowing(1.0));
+    assert_eq!(left, dark);
+    assert!(right.g() > 200 && unlit.g() < 50, "{right:?} {unlit:?}");
+  }
+
+  #[test]
+  fn colours_of_a_scan_are_those_a_screen_shows() {
+    let ply = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 64 64 64\n1 0 0 64 64 64\n0 1 0 64 64 64\n3 0 1 2\n";
+    let mut model = read(ply, "ply", &GO).unwrap();
+    model.looks.iter_mut().for_each(|look| look.flat = true);
+    let front = crate::viewer3d::raster::Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+    let image = crate::viewer3d::raster::draw(&model, front, 60, 60, false, &GO).unwrap();
+    let shown = image.pixels.iter().find(|pixel| pixel.a() > 0).unwrap();
+    assert!(shown.r().abs_diff(64) <= 2, "{shown:?}");
+  }
+
+  /// Scans count from far away, in map coordinates; their points fell together.
+  #[test]
+  fn a_model_far_from_the_middle_keeps_its_shape() {
+    let near = read(b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv .03 .04 1\nf 1 2 3\nf 1 2 4\n", "obj", &GO).unwrap();
+    let far = read(b"v 500000 4649776 0\nv 500001 4649776 0\nv 500001 4649777 0\nv 500000.03 4649776.04 1\nf 1 2 3\nf 1 2 4\n", "obj", &GO).unwrap();
+    for (near, far) in near.vertices.iter().zip(&far.vertices) {
+      assert!(near.position.iter().zip(far.position).all(|(near, far)| (near - far).abs() < 1e-4), "{near:?} {far:?}");
+    }
+  }
+
+  #[test]
+  fn what_is_left_out_is_known() {
+    let plain = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    assert!(!read(plain.as_bytes(), "obj", &GO).unwrap().incomplete);
+    assert!(read(format!("mtllib other.mtl\nusemtl red\n{plain}").as_bytes(), "obj", &GO).unwrap().incomplete);
   }
 }

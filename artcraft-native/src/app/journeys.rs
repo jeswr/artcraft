@@ -72,6 +72,9 @@ fn a_3d_model_opens_and_turns() {
   let turned = person.model_view();
   assert_ne!(turned, first);
   assert!(person.app.get_by_label_contains(slab).is_focused());
+  person.app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+  person.model_stands_still();
+  assert_ne!(person.model_view(), turned, "Shift moves it");
   person.press(egui::Key::Num0);
   person.model_stands_still();
   assert_eq!(person.model_view(), first);
@@ -190,11 +193,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
   person.world.lock().unwrap().recover();
   person.click("Try again");
   person.sees("4 items saved. Up to date.");
-  let start = Instant::now();
-  while person.app.query_all_by_label(PICTURE).count() < 4 {
-    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", person.texts());
-    person.settle();
-  }
+  person.sees_pictures(4);
 }
 
 /// Other trouble with the pod than being out of reach took the page's only way to load away.
@@ -231,7 +230,7 @@ fn an_arrival_does_not_start_a_page_with_pictures_over() {
   person.app.state().backend.pod().nudge();
   person.sees("2 items saved. Up to date.");
   assert_eq!(person.app.state().pod_page.generation, before);
-  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 2);
+  person.sees_pictures(2);
 }
 
 #[test]
@@ -343,7 +342,7 @@ impl Person {
   }
 
   /// What the 3D viewer shows.
-  fn model_view(&self) -> Option<String> {
+  fn model_view(&self) -> Option<Vec<egui::Color32>> {
     self.app.state().lightbox.as_ref().and_then(|lightbox| lightbox.model_picture())
   }
 
@@ -378,6 +377,15 @@ impl Person {
   #[track_caller]
   fn sees(&mut self, text: &str) {
     self.until(text, true);
+  }
+
+  #[track_caller]
+  fn sees_pictures(&mut self, count: usize) {
+    let start = Instant::now();
+    while self.app.query_all_by_label(PICTURE).count() != count {
+      assert!(start.elapsed() < Duration::from_secs(20), "{:?}", self.texts());
+      self.settle();
+    }
   }
 
   #[track_caller]

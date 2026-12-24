@@ -62,12 +62,14 @@ impl PodSearch {
     let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 6));
     egui::Panel::top("pod-search-row").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
       ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // Room for the search, the kinds by name and the count.
+        let wide = ui.available_width() > 940.0;
         self.field(ui);
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 2.0;
         for (kind, icon, label) in KINDS {
           let chosen = self.kind == kind;
-          let button = widgets::ghost(ui, icon, Some(label), label, chosen);
+          let button = widgets::ghost(ui, icon, wide.then_some(label), label, chosen);
           button.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, label));
           if button.clicked() {
             self.kind = kind;

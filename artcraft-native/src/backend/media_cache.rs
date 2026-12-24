@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use craft_image_codecs::{ChannelLayout, DecodeOptions, Format, Image, SampleType};
+use craft_image_codecs::{ChannelLayout, DecodeOptions, Format, Image, Limits, SampleType};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use log::warn;
 use tokio::runtime::Handle;
@@ -36,6 +36,8 @@ const EVICT_ANIMATED_AFTER_FRAMES: u64 = 120;
 
 /// Largest 3D model that is fetched to be shown, as much as a pod file may have.
 const MAX_MODEL_BYTES: usize = 100 * 1024 * 1024;
+/// Most pixels of a picture inside a 3D model.
+const MAX_TEXTURE_PIXELS: u64 = 8192 * 8192;
 
 pub struct MediaCache {
   rt: Handle,
@@ -43,6 +45,7 @@ pub struct MediaCache {
   /// Opens `pod:` addresses.
   pod: Option<PodFiles>,
   limiter: Arc<Semaphore>,
+  reading: Arc<Semaphore>,
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
   entries: HashMap<String, Entry>,
@@ -55,6 +58,8 @@ pub struct MediaFiles {
   pub rt: Handle,
   http: reqwest::Client,
   pod: Option<PodFiles>,
+  /// Lets one 3D model be read at a time: each can take a lot of memory.
+  pub reading: Arc<Semaphore>,
 }
 
 /// What [`MediaCache::get`] knows about an image.
@@ -99,7 +104,7 @@ enum Decoded {
 impl MediaCache {
   pub fn new(rt: Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), tx, rx, entries: HashMap::new(), frame: 0 }
+    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), reading: Arc::new(Semaphore::new(1)), tx, rx, entries: HashMap::new(), frame: 0 }
   }
 
   pub fn with_pod(self, pod: PodFiles) -> Self {
@@ -107,7 +112,7 @@ impl MediaCache {
   }
 
   pub fn files(&self) -> MediaFiles {
-    MediaFiles { rt: self.rt.clone(), http: self.http.clone(), pod: self.pod.clone() }
+    MediaFiles { rt: self.rt.clone(), http: self.http.clone(), pod: self.pod.clone(), reading: self.reading.clone() }
   }
 
   /// The texture for `url`, starting its download the first time it's asked for.
@@ -229,7 +234,7 @@ impl MediaFiles {
     // Some 3D formats can't be told without their name.
     let named = address.split(['?', '#']).next().and_then(|path| path.rsplit_once('.')).map(|(_, extension)| extension);
     let found = solid_pod::identify(&bytes, named).filter(|found| found.kind == solid_pod::asset::Kind::Model3d);
-    let extension = found.ok_or(ReadError { message: "This file isn't a 3D model.", retry: false })?.extension;
+    let extension = found.ok_or(ReadError { message: crate::viewer3d::OTHER_KIND, retry: false })?.extension;
     Ok((bytes, extension.trim_start_matches('.')))
   }
 
@@ -317,9 +322,11 @@ fn image_to_color_image(image: Image, max_side: u32) -> Option<ColorImage> {
   to_rgba(image, max_side).map(to_color_image)
 }
 
-/// A picture no larger than `max_side`, or `None` when it can't be read.
+/// A picture no larger than `max_side`, or `None` when it can't be read or is far too large. For
+/// pictures inside other files.
 pub(crate) fn decode_to(bytes: &[u8], max_side: u32) -> Option<image::RgbaImage> {
-  to_rgba(craft_image_codecs::decode(bytes).ok()?, max_side)
+  let limits = Limits { max_pixels: MAX_TEXTURE_PIXELS, max_alloc: MAX_TEXTURE_PIXELS * 8, ..Limits::default() };
+  to_rgba(craft_image_codecs::decode_with(bytes, &DecodeOptions { limits, ..DecodeOptions::default() }).ok()?, max_side)
 }
 
 fn to_rgba(mut image: Image, max_side: u32) -> Option<image::RgbaImage> {

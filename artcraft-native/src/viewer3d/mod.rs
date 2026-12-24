@@ -6,7 +6,10 @@
 mod mesh;
 mod raster;
 
+pub use mesh::OTHER_KIND;
+
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Color32, ColorImage, EventFilter, FontId, Id, Key, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
@@ -17,13 +20,16 @@ use crate::backend::media_cache::MediaFiles;
 use crate::backend::pod::shelf::ReadError;
 use crate::theme;
 use crate::ui::icons::{self, Icon};
+use crate::ui::toast::announce;
 use crate::ui::widgets;
 use mesh::Model;
-use raster::{Camera, draw};
+use raster::{Camera, Halt, draw};
 
 /// Radians per point the mouse moves, and per press of an arrow key.
 const TURN: f32 = 0.01;
 const KEY_TURN: f32 = 0.2;
+/// Part of half the view that a press of Shift and an arrow key moves the model.
+const KEY_SHIFT: f32 = 0.2;
 const ZOOM_STEP: f32 = 1.2;
 const DISTANCE: std::ops::RangeInclusive<f32> = 0.3..=12.0;
 /// As steep as it can be looked at without turning over.
@@ -39,14 +45,21 @@ pub struct ModelView {
   camera: Camera,
   /// The picture on screen, and what it shows.
   shown: Option<(TextureHandle, Shot)>,
-  drawing: Option<Receiver<(ColorImage, Shot)>>,
+  drawing: Option<Drawing>,
+  /// A smooth picture is too much work.
+  rough_only: bool,
   fetching: JoinHandle<()>,
+  #[cfg(test)]
+  pixels: Vec<Color32>,
+  /// Ends the reading of the file.
+  closed: Arc<AtomicBool>,
 }
 
 /// Going through many models doesn't fetch them all to the end.
 impl Drop for ModelView {
   fn drop(&mut self) {
     self.fetching.abort();
+    self.closed.store(true, Ordering::Relaxed);
   }
 }
 
@@ -54,6 +67,19 @@ enum State {
   Loading(Receiver<Result<Model, ReadError>>),
   Ready(Arc<Model>),
   Failed(ReadError),
+}
+
+/// A picture on its way. It is given up when nobody waits for it any more.
+struct Drawing {
+  shot: Shot,
+  picture: Receiver<Result<ColorImage, Halt>>,
+  stop: Arc<AtomicBool>,
+}
+
+impl Drop for Drawing {
+  fn drop(&mut self) {
+    self.stop.store(true, Ordering::Relaxed);
+  }
 }
 
 /// One picture to draw.
@@ -69,25 +95,35 @@ impl ModelView {
     let (tx, rx) = channel();
     let (ctx, address) = (ctx.clone(), url.to_owned());
     let rt = files.rt.clone();
+    let closed = Arc::new(AtomicBool::new(false));
+    let stop = closed.clone();
     let fetching = rt.spawn(async move {
       let model = match files.model(&address).await {
-        Ok((bytes, extension)) => tokio::task::spawn_blocking(move || mesh::read(&bytes, extension)).await.unwrap_or(Err(mesh::BROKEN)).map_err(|message| ReadError { message, retry: false }),
+        Ok((bytes, extension)) => {
+          let turn = files.reading.acquire_owned().await;
+          let read = move || {
+            // Kept until this ends, also when nobody waits for it any more.
+            let _turn = turn;
+            mesh::read(&bytes, extension, &stop)
+          };
+          tokio::task::spawn_blocking(read).await.unwrap_or(Err(mesh::BROKEN)).map_err(|message| ReadError { message, retry: false })
+        },
         Err(err) => Err(err),
       };
       let _ = tx.send(model);
       ctx.request_repaint();
     });
-    Self { url: url.to_owned(), rt, state: State::Loading(rx), camera: Camera::default(), shown: None, drawing: None, fetching }
+    Self { url: url.to_owned(), rt, state: State::Loading(rx), camera: Camera::default(), shown: None, drawing: None, rough_only: false, fetching, closed, #[cfg(test)] pixels: Vec::new() }
   }
 
   pub fn url(&self) -> &str {
     &self.url
   }
 
-  /// Tells one finished picture from another, once the model stands still.
+  /// The finished picture, once the model stands still.
   #[cfg(test)]
-  pub fn picture(&self) -> Option<String> {
-    self.shown.as_ref().filter(|(_, shot)| shot.smooth && shot.camera == self.camera).map(|(_, shot)| format!("{:?}", shot.camera))
+  pub fn picture(&self) -> Option<Vec<Color32>> {
+    self.shown.as_ref().filter(|(_, shot)| shot.smooth && shot.camera == self.camera).map(|_| self.pixels.clone())
   }
 
   /// `title` is what the model is called; `poster` a picture to show until the model is there.
@@ -114,7 +150,7 @@ impl ModelView {
         }
         let area = Rect::from_min_max(pos2(rect.left() + 56.0, rect.bottom() - 110.0), pos2(rect.right() - 56.0, rect.bottom() - 16.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
-        child.label(egui::RichText::new(*message).size(14.0).color(theme::MUTED));
+        announce(&child.label(egui::RichText::new(*message).size(14.0).color(theme::MUTED)));
         child.add_space(8.0);
         *retry && widgets::button(&mut child, Some(Icon::RotateCw), "Try again", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked()
       },
@@ -130,27 +166,35 @@ impl ModelView {
         };
       }
     }
-    let drawn = self.drawing.as_ref().map(|drawing| drawing.try_recv());
-    if let Some(Err(TryRecvError::Disconnected)) = drawn {
-      (self.drawing, self.state) = (None, State::Failed(ReadError { message: mesh::BROKEN, retry: false }));
+    let Some((shot, drawn)) = self.drawing.as_ref().map(|drawing| (drawing.shot, drawing.picture.try_recv())) else { return };
+    if matches!(drawn, Err(TryRecvError::Empty)) {
+      return;
     }
-    if let Some(Ok((image, shot))) = drawn {
-      self.drawing = None;
-      let texture = match self.shown.take() {
-        Some((mut texture, _)) => {
-          texture.set(image, TextureOptions::LINEAR);
-          texture
-        },
-        None => ctx.load_texture("model-view", image, TextureOptions::LINEAR),
-      };
-      self.shown = Some((texture, shot));
+    self.drawing = None;
+    match drawn {
+      Ok(Ok(image)) => {
+        #[cfg(test)]
+        (self.pixels = image.pixels.clone());
+        let texture = match self.shown.take() {
+          Some((mut texture, _)) => {
+            texture.set(image, TextureOptions::LINEAR);
+            texture
+          },
+          None => ctx.load_texture("model-view", image, TextureOptions::LINEAR),
+        };
+        self.shown = Some((texture, shot));
+      },
+      Ok(Err(Halt::Stopped)) => {},
+      Ok(Err(Halt::TooMuch)) if shot.smooth => self.rough_only = true,
+      Ok(Err(Halt::TooMuch)) => self.state = State::Failed(ReadError { message: mesh::TOO_DETAILED, retry: false }),
+      Err(_) => self.state = State::Failed(ReadError { message: mesh::BROKEN, retry: false }),
     }
   }
 
   fn stage(&mut self, ui: &mut Ui, rect: Rect, title: &str, model: &Arc<Model>) {
     let surface = ui.interact(rect, Id::new(("model-view", &self.url)), Sense::click_and_drag());
     self.steer(ui, &surface);
-    surface.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("{title}. 3D model: the arrow keys turn it, plus and minus zoom, 0 shows it as at first")));
+    surface.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("{title}. 3D model: the arrow keys turn it, with Shift they move it, plus and minus zoom, 0 shows it as at first")));
     let picture = surface.on_hover_cursor(egui::CursorIcon::Grab);
     if picture.dragged() {
       ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -164,7 +208,11 @@ impl ModelView {
     let rough = Shot { camera: self.camera, size: size(MOVING_PIXELS), smooth: false };
     let smooth = Shot { size: size(MAX_PIXELS), smooth: true, ..rough };
     let now = self.shown.as_ref().map(|(_, shot)| *shot);
-    if self.drawing.is_none() && now != Some(smooth) {
+    if self.drawing.as_ref().is_some_and(|drawing| drawing.shot.smooth && drawing.shot != smooth) {
+      self.drawing = None;
+    }
+    let last = if self.rough_only { rough } else { smooth };
+    if self.drawing.is_none() && now != Some(last) {
       // Quickly while it moves, then smoothly once it stands still.
       self.draw(ui.ctx(), model, if now == Some(rough) { smooth } else { rough });
     }
@@ -173,17 +221,24 @@ impl ModelView {
     } else {
       icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Color32::WHITE);
     }
+    if model.incomplete {
+      let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 20.0));
+      let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+      announce(&child.add(egui::Label::new(egui::RichText::new("Some of its colours or pictures are missing: they aren't in this file, or can't be read.").size(12.0).color(theme::INK)).truncate()));
+    }
     self.buttons(ui, rect);
   }
 
   fn draw(&mut self, ctx: &egui::Context, model: &Arc<Model>, shot: Shot) {
     let (tx, rx) = channel();
     let (ctx, model) = (ctx.clone(), model.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
     self.rt.spawn_blocking(move || {
-      let _ = tx.send((draw(&model, shot.camera, shot.size[0], shot.size[1], shot.smooth), shot));
+      let _ = tx.send(draw(&model, shot.camera, shot.size[0], shot.size[1], shot.smooth, &stopped));
       ctx.request_repaint();
     });
-    self.drawing = Some(rx);
+    self.drawing = Some(Drawing { shot, picture: rx, stop });
   }
 
   fn steer(&mut self, ui: &Ui, surface: &egui::Response) {
@@ -194,8 +249,7 @@ impl ModelView {
     } else if surface.dragged() {
       // Stays under the pointer, as far as the middle of the model goes.
       let per_point = self.camera.distance * raster::HALF_VIEW * 2.0 / surface.rect.width().min(surface.rect.height());
-      let shift = &mut self.camera.shift;
-      *shift = [shift[0] + moved.x * per_point, shift[1] - moved.y * per_point].map(|value| value.clamp(-1.5, 1.5));
+      self.shift(moved.x * per_point, -moved.y * per_point);
     }
     if surface.double_clicked() {
       self.camera = Camera::default();
@@ -212,12 +266,28 @@ impl ModelView {
     }
     // The arrows would move on to the next control or item.
     ui.memory_mut(|memory| memory.set_focus_lock_filter(surface.id, EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+    // With Ctrl or Cmd these are the whole app's.
+    if ui.input(|i| i.modifiers.command) {
+      return;
+    }
     let presses = |key: Key| ui.input(|i| i.num_presses(key)) as f32;
-    self.turn((presses(Key::ArrowRight) - presses(Key::ArrowLeft)) * KEY_TURN, (presses(Key::ArrowUp) - presses(Key::ArrowDown)) * KEY_TURN);
+    let (right, up) = (presses(Key::ArrowRight) - presses(Key::ArrowLeft), presses(Key::ArrowUp) - presses(Key::ArrowDown));
+    if shifted {
+      let step = self.camera.distance * raster::HALF_VIEW * KEY_SHIFT;
+      self.shift(right * step, up * step);
+    } else {
+      self.turn(right * KEY_TURN, up * KEY_TURN);
+    }
     self.zoom(ZOOM_STEP.powf(presses(Key::Plus) + presses(Key::Equals) - presses(Key::Minus)));
     if presses(Key::Num0) > 0.0 {
       self.camera = Camera::default();
     }
+  }
+
+  /// Moves the model to the right and up.
+  fn shift(&mut self, right: f32, up: f32) {
+    let [x, y] = self.camera.shift;
+    self.camera.shift = [x + right, y + up].map(|value| value.clamp(-1.5, 1.5));
   }
 
   fn turn(&mut self, around: f32, over: f32) {

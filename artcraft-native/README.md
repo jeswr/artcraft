@@ -87,9 +87,10 @@ before; without a pod nothing changes.
   from the saved prompt and settings. The search
   finds items by name, prompt, model or month (Ctrl/Cmd+F), and the buttons beside it keep one kind.
 - **3D models** open in the viewer (`viewer3d`): drag or the arrow keys turn them, the wheel or plus
-  and minus zoom, Shift+drag moves them. GLB, OBJ, FBX and PLY are read with `craft-mesh` and drawn on
-  the processor, up to two million triangles, with base colour textures and vertex colours but no
-  normal maps, reflections or animation. PMX, PMD, SPZ, point clouds and compressed GLB can only be
+  and minus zoom, Shift+drag or Shift+arrows move them. GLB, OBJ, FBX and PLY are read with `craft-mesh` and drawn on
+  the processor, up to two million triangles, with base colour and glow textures and vertex colours but no
+  normal maps, reflections or animation. Colours and pictures kept in other files, such as an OBJ's
+  `.mtl`, are left out, and the viewer says so. PMX, PMD, SPZ, point clouds and compressed GLB can only be
   downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is

@@ -64,7 +64,7 @@ impl Lightbox {
 
   /// What the 3D model's picture shows once it stands still.
   #[cfg(test)]
-  pub fn model_picture(&self) -> Option<String> {
+  pub fn model_picture(&self) -> Option<Vec<Color32>> {
     self.model.as_ref().and_then(ModelView::picture)
   }
 
