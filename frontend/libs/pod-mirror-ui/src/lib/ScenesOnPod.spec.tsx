@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { PodSceneHandle, PodSceneList, PodSceneRow } from '@storyteller/pod-mirror';
+import { openPodSettings, setPodSettingsOpener } from '@storyteller/pod-session';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SCENES_ON_POD_TEXT as TEXT } from './scene-text.js';
@@ -114,4 +115,19 @@ it('without a pod says what opens here and leads to connecting one, reading noth
   expect(connect).toHaveBeenCalledTimes(1);
   expect(onClose).toHaveBeenCalled();
   expect(view.load).not.toHaveBeenCalled();
+});
+
+// It stayed open underneath, so one Escape closed both this dialog and Settings.
+it.each([
+  ['an address that is not allowed yet', { blocked: 'ArtCraft may not contact pod.example yet.' }, TEXT.openSettings],
+  ['storage that is not known', { storageUnknown: 'ArtCraft cannot find your storage.' }, TEXT.openSettings],
+  ['an address that may be wrong', { signedOut: { signInAgain: vi.fn(), anotherAddress: () => openPodSettings() } }, TEXT.anotherAddress],
+])('closes before it opens Settings: %s', async (_, over: Partial<ScenesOnPodView>, button) => {
+  const order: string[] = [];
+  const stop = setPodSettingsOpener(() => order.push('settings'));
+  const { onClose } = await show(over);
+  onClose.mockImplementation(() => order.push('closed'));
+  await press(button);
+  stop();
+  expect(order).toEqual(['closed', 'settings']);
 });

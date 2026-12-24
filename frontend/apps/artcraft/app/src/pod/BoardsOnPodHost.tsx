@@ -247,7 +247,7 @@ export function BoardsOnPodHost({ open, onOpenChange, addToLibrary }: {
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
       signedOut: signedOut
-        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null }
+        ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null, anotherAddress: signedOut.anotherAddress }
         : null,
       blocked,
       storageUnknown: access?.storageUnknown ?? null,

@@ -312,6 +312,17 @@ describe("what the gallery lets go of", () => {
     expect(signedOut.signInAgain).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(signedOut.signInAgain).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Use another address" })).toBeNull();
+    // Where no sign-in ever worked, the address may be the wrong one, and signing in again repeats it.
+    const anotherAddress = vi.fn();
+    rerender(
+      <PodGalleryProvider access={null} signedOut={{ ...signedOut, anotherAddress }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use another address" }));
+    expect(anotherAddress).toHaveBeenCalledTimes(1);
+    expect(signedOut.signInAgain).toHaveBeenCalledTimes(1);
     // While the app asks, the button waits and says so; an answer is written where the person looks.
     rerender(
       <PodGalleryProvider access={null} signedOut={{ ...signedOut, asking: true }}>

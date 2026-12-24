@@ -106,6 +106,7 @@ export function PodSignedOut({
   asking = false,
   problem = null,
   canPress = true,
+  onAnotherAddress,
   step = null,
   ended = false,
 }: {
@@ -116,6 +117,8 @@ export function PodSignedOut({
   problem?: string | null;
   /** False when pressing again cannot help: no button. */
   canPress?: boolean;
+  /** Leads to typing another address, where the one that was tried may be wrong. */
+  onAnotherAddress?: (() => void) | null;
   /** A sign-in in progress: shown instead of "Sign in again", with its next click when it is the person's. */
   step?: { status: string; action?: { label: string; press(): void } | null } | null;
   /** True only when a connected session ended; otherwise the window is just not connected. */
@@ -149,11 +152,14 @@ export function PodSignedOut({
           {asking ? "Waiting for your answer in ArtCraft's dialog." : problem}
         </div>
         {/* No autofocus: a stray Enter must not start a sign-in. */}
-        {(canPress || asking) && (
-          <PodStateButton onClick={onSignInAgain} disabled={asking}>
-            Sign in again
-          </PodStateButton>
-        )}
+        <div className="flex flex-wrap justify-center gap-2 empty:hidden">
+          {(canPress || asking) && (
+            <PodStateButton onClick={onSignInAgain} disabled={asking}>
+              Sign in again
+            </PodStateButton>
+          )}
+          {onAnotherAddress && !asking && <PodStateButton onClick={onAnotherAddress}>Use another address</PodStateButton>}
+        </div>
       </div>
     </div>
   );

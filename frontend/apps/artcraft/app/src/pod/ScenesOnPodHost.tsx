@@ -49,7 +49,7 @@ export function ScenesOnPodHost({ apply, onClose }: { apply: OpenOnStage; onClos
       load: async (signal) => (await library())?.list(signal) ?? { ok: false, reason: "sign-in" },
       open: async (handle, signal) => (await library())?.open(handle, signal) ?? { ok: false, reason: "sign-in" },
       apply,
-      signedOut: signedOut ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null } : null,
+      signedOut: signedOut ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null, anotherAddress: signedOut.anotherAddress } : null,
       blocked,
       storageUnknown: access?.storageUnknown ?? null,
       notConnected,

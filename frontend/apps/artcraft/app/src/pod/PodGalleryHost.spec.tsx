@@ -30,7 +30,7 @@ const FETCH = vi.fn() as unknown as typeof fetch;
 const READERS: unknown[] = [];
 const INTERACTIVE_FETCH = vi.fn() as unknown as typeof fetch;
 
-function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (state: PodSessionState) => boolean; podWindow?: boolean } = {}) {
+function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (state: PodSessionState) => boolean; canTryAnotherAddress?: (state: PodSessionState) => boolean; podWindow?: boolean } = {}) {
   let state = initial;
   const listeners = new Set<() => void>();
   const signInAgain = vi.fn(async () => undefined);
@@ -47,6 +47,7 @@ function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (s
       return state.kind === "connected" ? FETCH : null;
     },
     canSignInAgain: () => options.canSignInAgain?.(state) ?? false,
+    canTryAnotherAddress: () => options.canTryAnotherAddress?.(state) ?? false,
     signInAgain,
   } as unknown as PodSession;
   return {
@@ -93,6 +94,24 @@ describe("the host that offers the pod library to the gallery", () => {
     expect(pod.signInAgain).not.toHaveBeenCalled();
     signedOut!.signInAgain();
     expect(pod.signInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it("leads to typing another address only where the one that was tried may be wrong", () => {
+    let signedOut = null as ReturnType<typeof usePodGallerySignedOut>;
+    function SignedOutProbe() {
+      signedOut = usePodGallerySignedOut();
+      return null;
+    }
+    const opened = vi.fn();
+    const stop = setPodSettingsOpener(opened);
+    const pod = fakePodSession({ kind: "error", error: "sign-in-failed" }, { podWindow: true, canSignInAgain: () => true, canTryAnotherAddress: (state) => state.kind === "error" && state.error === "sign-in-failed" });
+    render(<PodGalleryHost session={pod.session}><SignedOutProbe /></PodGalleryHost>);
+    signedOut!.anotherAddress!();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(pod.signInAgain).not.toHaveBeenCalled();
+    pod.set({ kind: "error", error: "session-ended" });
+    expect(signedOut!.anotherAddress).toBeNull();
+    stop();
   });
 
   // Webview round 11, R11-2: at launch with the provider unreachable the session reports only

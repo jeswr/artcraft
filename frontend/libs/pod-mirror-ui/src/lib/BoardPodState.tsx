@@ -98,7 +98,7 @@ export function describeBoardCopy(state: BoardCopyState, paused: PauseReason | n
     case 'waiting':
       if (paused) {
         const retry = recheckable && (paused === 'exposure-unknown' || paused === 'exposed');
-        const next = !retry ? '' : paused === 'exposed' ? ' Make it private, then choose Retry.' : ' ArtCraft keeps checking.';
+        const next = !retry ? '' : paused === 'exposed' ? " Change that on your pod's website, then choose Retry." : ' ArtCraft keeps checking.';
         return { short: 'Saving paused', sentence: `${sentenceOf(paused)}${next}`, tone: paused === 'exposed' ? 'problem' : 'paused', action: retry ? 'retry' : IN_SETTINGS.has(paused) ? 'settings' : null };
       }
       return state.attempts > 0

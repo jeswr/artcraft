@@ -28,6 +28,7 @@ const WORDS = {
   notAnAddress: /pod address/i,
   signInFailed: /did not finish/i,
   signInAgain: /sign in again/i,
+  anotherAddress: /^use another address$/i,
   disconnected: /^disconnected/i,
   stopConnecting: /stop connecting/i,
   waitingForPod: /not answer|can.t reach|could not reach|trying again|try again/i,
@@ -229,6 +230,11 @@ export class ArtCraft {
   async expectMayAskAgain(): Promise<void> {
     await expect(this.podStatus).toContainText(WORDS.pressConnect);
   }
+  /** The address the artist typed, still in the box to go on from. */
+  async expectAddressKept(address: string): Promise<void> {
+    await expect(this.pod.getByLabel(WORDS.podAddress)).toHaveValue(address);
+    await expect(this.connectButton).toBeVisible();
+  }
   async expectAskedTooOften(): Promise<void> {
     await expect(this.pod.getByRole("alert")).toContainText(WORDS.stoppedAsking);
   }
@@ -333,6 +339,12 @@ export class ArtCraft {
   async openMyPod(): Promise<void> {
     await this.openLibrary();
     await this.showMyPod();
+  }
+  /** My Library at the pod's page, whatever that has to say. */
+  private async openLibrarySource(): Promise<void> {
+    await this.closeEverything();
+    await this.page.getByRole("button", { name: "My Library" }).click();
+    await this.page.getByRole("group", { name: "Library source" }).getByRole("button", { name: WORDS.myPod }).click();
   }
   /** In whatever gallery is open. */
   async showMyPod(): Promise<void> {
@@ -482,6 +494,32 @@ export class ArtCraft {
   async openVersionOfThisComputer(): Promise<void> {
     await this.page.getByRole("button", { name: "Switch board" }).click();
     await this.page.getByRole("button", { name: WORDS.fromThisComputer }).first().click();
+  }
+  /** From a place that could not reach the pod to where its address is typed. */
+  async useAnotherAddressFromBoards(): Promise<void> {
+    await this.page.getByRole("button", { name: "Switch board" }).click();
+    await this.page.getByRole("button", { name: WORDS.openFromPod }).first().click();
+    const list = this.page.getByRole("dialog", { name: /from your pod/i });
+    await list.getByRole("button", { name: WORDS.anotherAddress }).click();
+    await expect(list).toBeHidden();
+    await expect(this.pod).toBeVisible();
+  }
+  async useAnotherAddressFromMyPod(): Promise<void> {
+    await this.openLibrarySource();
+    await this.page.getByRole("button", { name: WORDS.anotherAddress }).click();
+    await expect(this.pod).toBeVisible();
+  }
+  /** Settings has the keyboard: Tab goes from one of its controls to the next, and one Escape closes it. */
+  async expectKeyboardInSettings(): Promise<void> {
+    const settings = this.page.getByRole("dialog").filter({ has: this.pod });
+    const focused = settings.locator(":focus");
+    await expect(focused).toHaveCount(1);
+    await this.page.keyboard.press("Tab");
+    const first = await focused.evaluate((element) => element.outerHTML);
+    await this.page.keyboard.press("Tab");
+    expect(await focused.evaluate((element) => element.outerHTML)).not.toBe(first);
+    await this.page.keyboard.press("Escape");
+    await expect(this.pod).toBeHidden();
   }
   /** Without a pod the same entry leads to connecting one. */
   async connectFromBoards(): Promise<void> {

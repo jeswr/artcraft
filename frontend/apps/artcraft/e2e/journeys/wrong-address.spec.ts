@@ -23,6 +23,28 @@ test.describe("a site with no pods on it", () => {
     await artcraft.connect();
   });
 
+  // The question comes in a window of its own, which had forgotten the address and had no Connect button.
+  test("leads to a second address that is kept when its question is declined", async ({ artcraft, account }) => {
+    await artcraft.askToConnect();
+    const question = await artcraft.shell.dialog();
+    expect(question.message).toContain(account.address);
+    await question.answer(false);
+    await artcraft.expectMayAskAgain();
+    await artcraft.expectAddressKept(account.address);
+    // ArtCraft waits a little after a refusal.
+    artcraft.shell.waitFor(60_000);
+    await artcraft.tryAgain();
+  });
+
+  // Those places only offered to sign in again, at the same wrong address. The boards kept the keyboard from Settings.
+  test("can be corrected from the boards and from My pod", async ({ artcraft }) => {
+    await artcraft.openMoodBoards();
+    await artcraft.useAnotherAddressFromBoards();
+    await artcraft.expectKeyboardInSettings();
+    await artcraft.useAnotherAddressFromMyPod();
+    await artcraft.connect();
+  });
+
   // Disconnecting never finished after a sign-in that failed: the window said that it was
   // disconnecting for good, because it waited for a second delete that a browser never answers.
   test("can be given up, and leaves no sign-in behind", async ({ artcraft }) => {

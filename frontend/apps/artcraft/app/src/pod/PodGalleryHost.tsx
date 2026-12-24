@@ -78,6 +78,7 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
   }, [webId]);
   // Re-read on every state change: whether the window can sign in again follows the session's state.
   const canSignInAgain = webId === null && session.canSignInAgain();
+  const canTryAnother = webId === null && session.canTryAnotherAddress();
   const followUp = pressed && webId === null ? afterPress(state) : null;
   const step = useMemo(() => (webId === null ? signInStep(state, session) : null), [state, session, webId]);
   const offered = canSignInAgain || followUp !== null || step !== null;
@@ -98,11 +99,12 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
             asking,
             problem,
             canPress: canSignInAgain,
+            anotherAddress: canTryAnother ? openPodSettings : null,
             step,
             ended,
           }
         : null,
-    [session, offered, asking, problem, canSignInAgain, step, ended],
+    [session, offered, asking, problem, canSignInAgain, canTryAnother, step, ended],
   );
 
   return (

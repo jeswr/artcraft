@@ -31,6 +31,8 @@ export interface PodGallerySignedOut {
   readonly problem?: string | null;
   /** False when pressing again cannot help (the app's limit for this run is reached). Default true. */
   readonly canPress?: boolean;
+  /** Set where no sign-in at the window's address ever worked, so it may be the wrong one: leads to typing another. */
+  readonly anotherAddress?: (() => void) | null;
   /**
    * Set while a pod window is part-way through signing in (after "Sign in again" reloaded it, for
    * example). "My pod" then shows this step instead of "Sign in again".

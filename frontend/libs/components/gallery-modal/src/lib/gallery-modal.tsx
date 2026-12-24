@@ -2711,6 +2711,7 @@ export const GalleryModal = React.memo(
                 asking={podSignedOut.asking}
                 problem={podSignedOut.problem}
                 canPress={podSignedOut.canPress}
+                onAnotherAddress={podSignedOut.anotherAddress}
                 step={podSignedOut.step}
                 ended={podSignedOut.ended === true}
               />

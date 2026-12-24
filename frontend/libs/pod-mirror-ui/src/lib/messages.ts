@@ -11,11 +11,20 @@ export interface PodStateText {
   retryable: boolean;
 }
 
+/** The two privacy pauses, in the words Settings uses (`describePause`). */
+const SEEN_BY_OTHERS = 'other people may be able to see the folder where ArtCraft saves in your pod';
+const NOT_KNOWN_WHO_SEES = 'your pod does not say who can see the folder where ArtCraft saves';
+const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+
+/** A read of the pod that got no answer. The person's connection is named only when this computer is offline. */
+export const noAnswerText = (online = globalThis.navigator?.onLine !== false): string =>
+  online ? 'Your pod is not answering. Try again later.' : 'You are offline. Try again when you are back online.';
+
 const FAILURES: Record<FailureReason, string> = {
   conflict: 'a different file already has this name in your pod',
   forbidden: 'your pod refused the write',
   unsupported: 'the file type is not supported',
-  exposed: 'your pod library can be read by others',
+  exposed: SEEN_BY_OTHERS,
   'invalid-description': 'the description could not be written',
   'bytes-unavailable': 'the file could not be downloaded',
   'cdn-blocked': 'the download was blocked before ArtCraft could read it',
@@ -54,8 +63,8 @@ const SKIPS: Record<SkipReason, string> = {
 const PAUSES: Record<PauseReason, string> = {
   offline: 'waiting for a connection',
   session: 'waiting for the pod to reconnect',
-  exposed: 'your pod library can be read by others',
-  'exposure-unknown': 'ArtCraft could not confirm that your pod library is private',
+  exposed: SEEN_BY_OTHERS,
+  'exposure-unknown': NOT_KNOWN_WHO_SEES,
   'storage-unsafe': 'your pod is not set up for private copies',
   'storage-refused': 'your pod could not be read as you',
   'store-unavailable': 'waiting for your pod',
@@ -103,9 +112,9 @@ export function pauseReasonText(reason: PauseReason): string {
 export function describePause(reason: PauseReason): string {
   switch (reason) {
     case 'exposed':
-      return 'Copying is paused. Other people may be able to see the folder where ArtCraft saves in your pod, so nothing new is being put there.';
+      return `Copying is paused. ${sentence(SEEN_BY_OTHERS)}, so nothing new is being put there.`;
     case 'exposure-unknown':
-      return 'Copying is paused. Your pod does not say who can see the folder where ArtCraft saves, so nothing new is being put there.';
+      return `Copying is paused. ${sentence(NOT_KNOWN_WHO_SEES)}, so nothing new is being put there.`;
     case 'storage-unsafe':
       return 'Copying is paused. A new folder in your pod would be open to other people, or ArtCraft could not check, so it has not made one.';
     case 'storage-refused':

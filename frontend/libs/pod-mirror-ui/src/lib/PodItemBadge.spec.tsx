@@ -134,7 +134,7 @@ describe('PodItemBadge', () => {
         <PodItemBadge token="m_2" />
       </PodMirrorViewProvider>,
     );
-    expect(screen.getByRole('img', { name: /^Paused, not yet saved to pod: your pod library can be read by others$/ })).toBeTruthy();
+    expect(screen.getByRole('img', { name: /^Paused, not yet saved to pod: other people may be able to see the folder where ArtCraft saves in your pod$/ })).toBeTruthy();
     expect(screen.getByRole('img', { name: /^Paused, not yet removed from pod/ })).toBeTruthy();
     expect(screen.queryByRole('img', { name: /^Saving/ })).toBeNull();
     expect(container.querySelector('.animate-spin')).toBeNull();

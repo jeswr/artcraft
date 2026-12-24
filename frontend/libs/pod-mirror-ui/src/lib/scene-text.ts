@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { LeftOut, OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary } from '@storyteller/pod-mirror';
-import { describePause } from './messages.js';
+import { describePause, noAnswerText } from './messages.js';
 
 /** Why opening could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
 export type PodScenesUnavailable = { ok: false; reason: 'sign-in' | 'code' };
@@ -23,6 +23,7 @@ export const SCENES_ON_POD_TEXT = {
   },
   openSettings: 'Open Settings',
   signIn: 'Sign in',
+  anotherAddress: 'Use another address',
   tryAgain: 'Try again',
   refresh: 'Refresh',
   close: 'Close',
@@ -32,7 +33,6 @@ export const SCENES_ON_POD_TEXT = {
   keeps: 'The copy on your pod keeps everything.',
   notApplied: 'ArtCraft could not build this scene, and what was on the stage is gone. The copy on your pod was not changed.',
   failures: {
-    offline: 'Your pod did not answer. Check your connection, or try again later.',
     forbidden: 'Your pod did not let ArtCraft read your scenes.',
     failed: 'ArtCraft could not read this from your pod.',
     gone: 'This scene is no longer on your pod.',
@@ -40,8 +40,11 @@ export const SCENES_ON_POD_TEXT = {
     invalid: "This scene's pod copy did not pass ArtCraft's checks, so it was not opened.",
     'sign-in': 'Sign in to your pod to see your scenes.',
     code: 'Part of ArtCraft did not load. Restart ArtCraft and try again.',
-  } satisfies Record<OpenSceneFailure | PodScenesUnavailable['reason'], string>,
+  } satisfies Record<Exclude<OpenSceneFailure | PodScenesUnavailable['reason'], 'offline'>, string>,
 } as const;
+
+/** Why the scenes, or one of them, could not be read. */
+export const sceneFailureText = (reason: OpenSceneFailure | PodScenesUnavailable['reason']): string => (reason === 'offline' ? noAnswerText() : SCENES_ON_POD_TEXT.failures[reason]);
 
 /** `n` and the noun, singular for one. */
 export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

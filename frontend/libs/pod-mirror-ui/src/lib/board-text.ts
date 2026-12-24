@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { RestoreFailure } from '@storyteller/pod-mirror';
+import { noAnswerText } from './messages.js';
 
 /** Why a read could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
 export type BoardRestoreUnavailable = { ok: false; reason: 'sign-in' | 'code' };
@@ -24,6 +25,7 @@ export const BOARDS_ON_POD_TEXT = {
   openSettings: 'Open Settings',
   addToLibrary: 'Add to ArtCraft library',
   signIn: 'Sign in',
+  anotherAddress: 'Use another address',
   tryAgain: 'Try again',
   refresh: 'Refresh',
   close: 'Close',
@@ -34,7 +36,6 @@ export const BOARDS_ON_POD_TEXT = {
     'An opened board is kept on this computer and on your pod, not in your ArtCraft account. ArtCraft saves your changes to the same pod copy. Links come back as plain text: ArtCraft does not visit them.',
   linksInert: 'Its links are shown as text.',
   list: {
-    offline: 'Your pod did not answer. Check your connection, or try again later.',
     forbidden: 'Your pod did not let ArtCraft read your boards.',
     failed: 'ArtCraft could not read your boards.',
     code: 'Part of ArtCraft did not load. Restart ArtCraft and try again.',
@@ -50,7 +51,6 @@ export const BOARDS_ON_POD_TEXT = {
     cancelled: 'Stopped. Nothing was changed.',
     journal: 'ArtCraft could not update its local record, so the board was not opened. Try again or restart ArtCraft.',
     local: 'ArtCraft could not save the board on this computer. Nothing on your pod was changed.',
-    offline: 'Your pod did not answer. Check your connection, or try again later.',
     forbidden: 'Your pod did not let ArtCraft read this board.',
     failed: 'ArtCraft could not read this board.',
   },
@@ -70,11 +70,19 @@ export function plainName(name: string): string {
 /** The notice when a board that was not edited here got the pod's newer version. */
 export const boardUpdatedNotice = (name: string) => ({ level: 'success' as const, message: `“${plainName(name)}” was changed on another computer. You now see that version.` });
 
+/** Why the list of boards could not be read. */
+export function listFailureText(reason: 'offline' | 'forbidden' | 'failed' | BoardRestoreUnavailable['reason']): string {
+  if (reason === 'offline') return noAnswerText();
+  return reason === 'sign-in' ? BOARDS_ON_POD_TEXT.notConnected : BOARDS_ON_POD_TEXT.list[reason];
+}
+
 /** The sentence for a restore that did not happen. Nothing was changed in any of these cases. */
 export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavailable['reason']): string {
   switch (reason) {
     case 'sign-in':
       return BOARDS_ON_POD_TEXT.notConnected;
+    case 'offline':
+      return noAnswerText();
     case 'code':
       return BOARDS_ON_POD_TEXT.list.code;
     case 'no-account':

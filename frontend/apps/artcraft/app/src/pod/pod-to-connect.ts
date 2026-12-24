@@ -1,8 +1,9 @@
 // AUTHORED-BY Claude Opus 5.6
 import { usePodGalleryAccess, usePodGallerySignedOut } from "@storyteller/pod-gallery";
-import { openPodSettings, type PodSession, usePodSessionOrNull } from "@storyteller/pod-session";
+import { openPodSettings, type PodSession, type PodSessionState, usePodSessionOrNull } from "@storyteller/pod-session";
 import { useCallback, useSyncExternalStore } from "react";
 
+const IN_PROGRESS: ReadonlySet<PodSessionState["kind"]> = new Set(["connecting", "signing-in", "connected"]);
 const CONNECT = { connect: openPodSettings };
 
 /**
@@ -25,7 +26,10 @@ function useSessionState(session: PodSession | null): "connecting" | "none" | nu
       if (!session || session.configCheck() !== "ok") return null;
       if (!session.inPodMode()) return session.finishing() ? null : "none";
       const { kind } = session.getState();
-      return kind === "error" || kind === "needs-approval" || kind === "confirm-provider" ? "none" : "connecting";
+      // Only what goes on by itself is waited for; everything else leads to Settings, which says why.
+      if (IN_PROGRESS.has(kind)) return "connecting";
+      // Before the start has settled, "disconnected" only means that it is still looking for a sign-in.
+      return kind === "disconnected" && !session.canSignInAgain() && !session.canTryAnotherAddress() ? "connecting" : "none";
     },
   );
 }

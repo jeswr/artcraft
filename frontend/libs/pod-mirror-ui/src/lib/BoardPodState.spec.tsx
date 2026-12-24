@@ -469,8 +469,8 @@ describe('BoardPodState with the board copier', () => {
   it('tells the person to make an exposed library private before Retry', () => {
     const text = describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'exposed', true);
     expect(text).toMatchObject({ tone: 'problem', action: 'retry' });
-    expect(text.sentence).toBe('Your pod library can be read by others. Make it private, then choose Retry.');
-    expect(describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'exposed', false)).toMatchObject({ action: 'settings', sentence: 'Your pod library can be read by others.' });
+    expect(text.sentence).toBe("Other people may be able to see the folder where ArtCraft saves in your pod. Change that on your pod's website, then choose Retry.");
+    expect(describeBoardCopy({ kind: 'waiting', attempts: 0 }, 'exposed', false)).toMatchObject({ action: 'settings', sentence: 'Other people may be able to see the folder where ArtCraft saves in your pod.' });
   });
 
   it('offers Retry for the copier\'s own privacy pause, not for a pause it only follows (webview round 10, R10-5)', async () => {
@@ -485,7 +485,7 @@ describe('BoardPodState with the board copier', () => {
     );
     openDetail();
     const text = detail().textContent ?? '';
-    expect(text).toMatch(/could not confirm that your pod library is private\./);
+    expect(text).toMatch(/does not say who can see the folder where ArtCraft saves\./);
     expect(text).toMatch(/keeps checking/);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
     expect(boards.retried).toEqual(['b1']);
@@ -493,7 +493,7 @@ describe('BoardPodState with the board copier', () => {
     summary = { ...summary, recheckable: false };
     act(() => boards.set({ kind: 'waiting', attempts: 0 }));
     expect(screen.getByTestId('board-pod-action').textContent).toBe('Open Settings');
-    expect(detail().textContent).toMatch(/is private\./);
+    expect(detail().textContent).toMatch(/who can see the folder where ArtCraft saves\./);
   });
 });
 

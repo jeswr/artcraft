@@ -1,10 +1,12 @@
 // AUTHORED-BY Claude Opus 5.5
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
+import { openPodSettings, setPodSettingsOpener } from '@storyteller/pod-session';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { USE_POD_VERSION_TEXT, usePodVersionConsequence } from './UsePodVersion.js';
-import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredNotes } from './BoardsOnPod.js';
+import { sceneFailureText } from './scene-text.js';
+import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredNotes, restoreFailureText } from './BoardsOnPod.js';
 
 const handle = () => Object.freeze({}) as PodBoardHandle;
 const row = (over: Partial<PodBoardRow> = {}): PodBoardRow => ({ handle: handle(), name: 'Colour studies', savedAt: new Date('2026-12-10T10:00:00Z'), media: 3, state: 'can-restore', ...over });
@@ -314,7 +316,7 @@ describe('Open from my pod', () => {
     cleanup();
     const failing = viewWith({ load: vi.fn(async () => ({ ok: false as const, reason: 'offline' as const })) });
     await openDialog(failing);
-    expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.offline);
+    expect(screen.getByRole('alert').textContent).toMatch(/^Your pod is not answering\./);
     await press(BOARDS_ON_POD_TEXT.tryAgain);
     expect(failing.load).toHaveBeenCalledTimes(2);
     cleanup();
@@ -449,6 +451,40 @@ describe('Open from my pod', () => {
   it('shows the gallery sentence for an address that is not allowed yet', async () => {
     await openDialog(viewWith({ blocked: 'ArtCraft may not contact pod.example yet.' }));
     expect(screen.getAllByRole('alert').some((a) => a.textContent === 'ArtCraft may not contact pod.example yet.')).toBe(true);
+  });
+});
+
+describe('what leads to Settings', () => {
+  // The dialog stayed open underneath, and kept Tab and the first Escape from Settings.
+  it.each([
+    ['an address that is not allowed yet', { blocked: 'ArtCraft may not contact pod.example yet.' }, BOARDS_ON_POD_TEXT.openSettings],
+    ['storage that is not known', { storageUnknown: 'ArtCraft cannot find your storage.' }, BOARDS_ON_POD_TEXT.openSettings],
+    ['an address that may be wrong', { signedOut: { signInAgain: vi.fn(), anotherAddress: () => openPodSettings() } }, BOARDS_ON_POD_TEXT.anotherAddress],
+  ])('closes first and leaves the keyboard to it: %s', async (_, over: Partial<BoardRestoreView>, button) => {
+    const opened = vi.fn();
+    const stop = setPodSettingsOpener(opened);
+    await openDialog(viewWith(over));
+    await press(button);
+    stop();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    for (const key of ['Tab', 'Escape']) expect(fireEvent.keyDown(document.body, { key })).toBe(true);
+  });
+
+  it('offers no other address where the pod was connected before', async () => {
+    await openDialog(viewWith({ signedOut: { signInAgain: vi.fn(), anotherAddress: null } }));
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.anotherAddress })).toBeNull();
+  });
+});
+
+describe('a pod that gives no answer', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it('is blamed on the connection only when this computer is offline', () => {
+    expect(restoreFailureText('offline')).not.toMatch(/connection|offline/i);
+    expect(sceneFailureText('offline')).not.toMatch(/connection|offline/i);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    expect(restoreFailureText('offline')).toMatch(/you are offline/i);
+    expect(sceneFailureText('offline')).toMatch(/you are offline/i);
   });
 });
 
