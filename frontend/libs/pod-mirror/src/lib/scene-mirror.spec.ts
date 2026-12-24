@@ -410,7 +410,7 @@ describe('another ArtCraft account', () => {
     await a.start();
     a.host('m_theirs', 'Theirs', 'x', 'r1');
     let answer: () => void = () => undefined;
-    a.hold = new Promise((resolve) => (answer = resolve));
+    a.hold = new Promise<void>((resolve) => (answer = resolve));
     // The other account signs in while the list is being read.
     const check = a.mirror.checkLibrary();
     a.sameAccount = false;
@@ -626,7 +626,7 @@ function computer(pod: Pod, records = memoryRecords()) {
         },
       },
       session,
-      sameAccount: () => c.sameAccount,
+      sameAccount: (): boolean => c.sameAccount,
       network: fakeNetwork(),
       onSaved: (outcome) => told.push(outcome),
       listIntervalMs: LIST_EVERY,
