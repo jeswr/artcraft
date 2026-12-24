@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::backend::media_cache::{Lookup, MediaCache};
+use crate::backend::pod::shelf::is_pod;
 use crate::backend::wire::MediaFile;
 use crate::feed::types::{FeedItem, MediaKind};
 use crate::prompt_box::deck::cover_uv;
@@ -30,7 +31,8 @@ pub struct LibraryPicker {
   pub next_page: u32,
   /// Already attached: shown but not selectable.
   pub attached: HashSet<String>,
-  selected: Vec<String>,
+  /// Kept whole, because the pod's list is read again when the pod changes.
+  selected: Vec<Choice>,
   /// Showing the pod instead of ArtCraft's library.
   in_pod: bool,
 }
@@ -55,6 +57,7 @@ pub enum PickerAction {
 }
 
 /// One thing to pick, from either place.
+#[derive(Clone)]
 struct Choice {
   token: String,
   thumbnail: Option<String>,
@@ -102,6 +105,7 @@ impl LibraryPicker {
     };
     // The pod can be disconnected meanwhile.
     self.in_pod &= pod.is_some();
+    self.selected.retain(|choice| pod.is_some() || !is_pod(&choice.token));
     let in_pod = pod.filter(|_| self.in_pod);
     let choices = self.choices(in_pod);
     let (loading, has_more) = in_pod.map_or((self.loading, self.has_more), |pod| (pod.loading, pod.has_more && pod.error.is_none()));
@@ -142,13 +146,13 @@ impl LibraryPicker {
           }
           let rect = local.translate(origin.to_vec2());
           let attached = self.attached.contains(&item.token);
-          let order = self.selected.iter().position(|t| *t == item.token);
+          let order = self.selected.iter().position(|choice| choice.token == item.token);
           if tile_ui(ui, rect, item, self.kind, attached, order, cache) {
-            toggled = Some(item.token.clone());
+            toggled = Some(item.clone());
           }
         }
-        if let Some(token) = toggled {
-          self.toggle(token);
+        if let Some(choice) = toggled {
+          self.toggle(choice);
         }
         if choices.is_empty() && !loading && !has_more {
           let text = in_pod.and_then(|pod| pod.error).map_or_else(|| format!("No {noun} in your {} yet", if in_pod.is_some() { "pod" } else { "library" }), str::to_owned);
@@ -163,13 +167,14 @@ impl LibraryPicker {
       ui.add_space(12.0);
       ui.horizontal(|ui| {
         widgets::hud(ui, &format!("{}/{} selected", self.selected.len(), self.max), theme::MUTED);
-        if in_pod.is_some() {
-          ui.label(egui::RichText::new("What you use is uploaded to ArtCraft.").size(12.5).color(theme::MUTED));
+        if let Some(pod) = in_pod {
+          let error = pod.error.filter(|_| !choices.is_empty());
+          ui.label(egui::RichText::new(error.unwrap_or("What you use is uploaded to ArtCraft.")).size(12.5).color(theme::MUTED));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
           let any = !self.selected.is_empty();
           if ui.add_enabled_ui(any, |ui| widgets::button(ui, None, "Use selected", widgets::Kind::Primary, 0.0, theme::CONTROL_H)).inner.clicked() {
-            actions.push(PickerAction::Confirm(self.picks(pod)));
+            actions.push(PickerAction::Confirm(self.picks()));
           }
           if ui.add_enabled_ui(any, |ui| widgets::button(ui, None, "Deselect all", widgets::Kind::Secondary, 0.0, theme::CONTROL_H)).inner.clicked() {
             self.selected.clear();
@@ -183,13 +188,13 @@ impl LibraryPicker {
     actions
   }
 
-  fn toggle(&mut self, token: String) {
-    if let Some(i) = self.selected.iter().position(|t| *t == token) {
+  fn toggle(&mut self, choice: Choice) {
+    if let Some(i) = self.selected.iter().position(|other| other.token == choice.token) {
       self.selected.remove(i);
     } else if self.max == 1 {
-      self.selected = vec![token];
+      self.selected = vec![choice];
     } else if self.selected.len() < self.max {
-      self.selected.push(token);
+      self.selected.push(choice);
     }
   }
 
@@ -208,12 +213,8 @@ impl LibraryPicker {
     items.into_iter().map(|item| Choice { token: item.token.clone(), thumbnail: item.thumbnail.clone(), full_url: item.full_url.clone(), duration_secs: item.duration_secs }).collect()
   }
 
-  fn picks(&self, pod: Option<PodShelf<'_>>) -> Vec<RefMedia> {
-    let mut choices = self.choices(None);
-    if pod.is_some() {
-      choices.extend(self.choices(pod));
-    }
-    self.selected.iter().filter_map(|t| choices.iter().find(|c| c.token == *t)).map(|c| RefMedia::from_library(self.kind, c.token.clone(), c.thumbnail.clone(), Some(c.full_url.clone()), c.duration_secs.unwrap_or(0.0))).collect()
+  fn picks(&self) -> Vec<RefMedia> {
+    self.selected.iter().map(|c| RefMedia::from_library(self.kind, c.token.clone(), c.thumbnail.clone(), Some(c.full_url.clone()), c.duration_secs.unwrap_or(0.0))).collect()
   }
 }
 
@@ -279,9 +280,11 @@ mod tests {
     let mut picker = picker();
     let shown: Vec<String> = picker.choices(Some(shelf)).into_iter().map(|choice| choice.token).collect();
     assert_eq!(shown, [items[2].token.clone(), items[0].token.clone()], "newest first, and no videos");
-    picker.toggle(items[0].token.clone());
-    picker.toggle("m_1".into());
-    let picked: Vec<Option<String>> = picker.picks(Some(shelf)).into_iter().map(|pick| pick.token).collect();
+    let old = picker.choices(Some(shelf)).pop().unwrap();
+    picker.toggle(old);
+    let hosted = picker.choices(None).pop().unwrap();
+    picker.toggle(hosted);
+    let picked: Vec<Option<String>> = picker.picks().into_iter().map(|pick| pick.token).collect();
     assert_eq!(picked, [Some(items[0].token.clone()), Some("m_1".into())]);
   }
 
@@ -312,11 +315,18 @@ mod tests {
     harness.run();
     harness.get_by_label("Show what is in my pod").click();
     harness.run();
+    // The list is empty while it is read again; that must not lose what was picked from it.
+    let picked = item("picked", MediaKind::Image, 1);
+    let choice = Choice { token: picked.token, thumbnail: None, full_url: picked.full_url, duration_secs: None };
+    harness.state_mut().picker.toggle(choice);
+    harness.run();
+    assert_eq!(harness.state().picker.picks().len(), 1);
     let actions = std::mem::take(&mut harness.state_mut().actions);
     assert!(matches!(actions.as_slice(), [PickerAction::ShowPod, PickerAction::LoadMorePod, ..]), "{actions:?}");
     // Disconnected while the picker is open.
     harness.state_mut().pod = false;
     harness.run();
     assert!(!harness.state().picker.in_pod);
+    assert!(harness.state().picker.picks().is_empty(), "it can't be used without the pod");
   }
 }

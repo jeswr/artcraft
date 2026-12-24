@@ -115,6 +115,9 @@ struct Inner {
   wake: Notify,
   /// Rings when [`State::resuming`] ends.
   resumed: Notify,
+  /// Read while a pod item is being uploaded to ArtCraft; copying waits, or it could copy the
+  /// upload back before anyone knows what it is.
+  uploading: tokio::sync::RwLock<()>,
   state: Mutex<State>,
 }
 
@@ -208,7 +211,7 @@ impl Pod {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
     let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
-    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), state: Mutex::new(state) }), rt }
+    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
 
   pub fn view(&self) -> PodView {

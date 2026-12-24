@@ -38,6 +38,8 @@ const REST_FIRST: Duration = Duration::from_secs(60);
 const REST_MOST: Duration = Duration::from_secs(60 * 60);
 /// After this many tries an item is copied without a prompt or thumbnail that can't be fetched.
 const PATIENT_ATTEMPTS: u8 = 4;
+/// After this many items in a row that ArtCraft's servers had trouble with, the rest wait as well.
+const MANY_TROUBLES: u8 = 3;
 
 /// Why a pass ended early.
 #[derive(Debug, PartialEq)]
@@ -144,6 +146,8 @@ pub(super) struct Worker {
   unlucky: bool,
   /// Items the pod didn't take. They go last, so that they can't hold up the others.
   turned_away: HashSet<String>,
+  /// How many items in a row ArtCraft's servers had trouble with.
+  troubles: u8,
 }
 
 struct Rest {
@@ -175,7 +179,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new() }
+    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new(), troubles: 0 }
   }
 
   /// Runs until the connection ends or the session does.
@@ -360,6 +364,8 @@ impl Worker {
   /// Copies one item and records what became of it.
   async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile) -> Result<(), Halt> {
     let (storage, token) = (&connection.storage, &file.token);
+    // An upload from the pod counts as a new item until it is noted what it is.
+    drop(self.inner.uploading.write().await);
     let mut copy = match self.state()?.copies.get(storage, token) {
       Some(known) if known.state != CopyState::Failed => return Ok(()),
       Some(known) => known.clone(),
@@ -370,6 +376,9 @@ impl Worker {
     if let Err(Miss::Halt(Halt::Pod(trouble @ (Trouble::Full | Trouble::Refused | Trouble::Failing)))) = result {
       self.blocked = Some((trouble, Instant::now() + self.block_for));
       self.block_for = (self.block_for * 2).min(RECHECK_MOST);
+    }
+    if !matches!(result, Err(Miss::Later)) {
+      self.troubles = 0;
     }
     let halt = match result {
       Ok(saved) => {
@@ -390,7 +399,11 @@ impl Worker {
       },
       Err(Miss::Later) => {
         self.rest(token);
-        None
+        self.troubles += 1;
+        (self.troubles >= MANY_TROUBLES).then(|| {
+          self.troubles = 0;
+          Halt::ArtCraft
+        })
       },
       Err(Miss::Halt(halt)) => {
         // Only a pod that turns it away can mean the item; other trouble doesn't count as a try.
@@ -474,17 +487,17 @@ impl Worker {
       },
       None => None,
     };
-    // Before the item itself, which can be a hundred times larger.
+    // Before the item itself, which can be a hundred times larger. In the end the item goes without.
+    let waited = self.resting.get(&file.token).is_some_and(|rest| rest.count >= PATIENT_ATTEMPTS);
     let thumbnail = match file.pod_thumbnail(THUMBNAIL_WIDTH) {
       Some(url) => match self.download(&url, MAX_THUMBNAIL).await {
         Ok(bytes) => Some(bytes),
         Err(Lost::Unreachable) => match self.whose_fault(api).await {
-          Miss::Later if !patient => None,
-          // This does cost a try: in the end the item goes without.
-          Miss::Later => return Err(Miss::Failed),
+          Miss::Later if waited => None,
           miss => return Err(miss),
         },
-        Err(Lost::Failed | Lost::Trouble) if patient => return Err(Miss::Failed),
+        Err(Lost::Trouble) if !waited => return Err(Miss::Later),
+        Err(Lost::Failed) if patient => return Err(Miss::Failed),
         Err(_) => None,
       },
       None => None,

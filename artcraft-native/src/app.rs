@@ -481,7 +481,9 @@ impl ArtcraftApp {
       prompt.to_mut().maybe_context_images = None;
       self.toasts.error(format!("This was made from {sources} files that you need to add again. You can pick them from My pod."));
     } else if sources > 1 {
-      self.toasts.success("Reference images added. Check their order: your pod doesn't keep it.");
+      self.toasts.success("Adding the reference images. Check their order: your pod doesn't keep it.");
+    } else if sources == 1 && kind == MediaKind::Video {
+      self.toasts.success("Adding the file this was made from. Check how it is used: your pod doesn't keep that.");
     }
     let prompt = prompt.as_ref();
     match kind {

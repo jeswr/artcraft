@@ -47,9 +47,12 @@ jobs:
         run: |
           # The keychain test is off by default because it writes to the real one.
           run() {
-            if ! "$@" 2>&1 | tee -a "$RUNNER_TEMP/test.log"; then
-              text="$(grep -E '^error|panicked|FAILED|^failures' -A6 "$RUNNER_TEMP/test.log" | head -80 || true)"
-              [ -n "$text" ] || text="$(tail -40 "$RUNNER_TEMP/test.log")"
+            log="$RUNNER_TEMP/test.log"
+            "$@" 2>&1 | tee "$log" && ok=1 || ok=
+            grep '^test result' "$log" >> "$RUNNER_TEMP/results.log" || true
+            if [ -z "$ok" ]; then
+              text="$(grep -E '^error|panicked|FAILED|^failures' -A6 "$log" | head -80 || true)"
+              [ -n "$text" ] || text="$(tail -40 "$log")"
               echo "::error::$(printf '%s' "$text" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
               failed=1
             fi
@@ -57,5 +60,6 @@ jobs:
           run cargo test -p solid_pod --lib
           run cargo test -p artcraft_native --bins
           run cargo test -p artcraft_native --bins real_keychain -- --ignored
-          echo "::notice::$(grep '^test result' "$RUNNER_TEMP/test.log" | awk '{printf "%s%%0A", $0}')"
+          grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/test.log" || { echo "::error::The keychain test didn't run"; failed=1; }
+          echo "::notice::$(cat "$RUNNER_TEMP/results.log" | awk '{printf "%s%%0A", $0}')"
           exit "${failed:-0}"

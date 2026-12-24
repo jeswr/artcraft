@@ -361,6 +361,8 @@ async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_
   let new = NewFile { details: Details { generation: Some(generation), ..picture().details }, ..picture() };
   let mut made = Made::default();
   assert_eq!(library.save(&new, false, &mut made, &|_| {}).await, Err(PodError::Offline));
+  // The first version noted something else here.
+  made.0.values_mut().flatten().for_each(|noted| *noted = "a digest of the bytes".into());
   library.save(&new, false, &mut made, &|_| {}).await.unwrap();
   assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
 }

@@ -312,7 +312,7 @@ impl Lightbox {
     let close = widgets::modal(ctx, Id::new("lightbox-delete"), 420.0, |ui| {
       ui.label(widgets::heading("Delete this media?", 20.0));
       ui.add_space(8.0);
-      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
+      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod unless another app changed it. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
       ui.label(egui::RichText::new(text).color(theme::MUTED));
       ui.add_space(16.0);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

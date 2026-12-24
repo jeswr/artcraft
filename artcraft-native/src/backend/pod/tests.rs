@@ -147,8 +147,8 @@ fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
   }
   rig.fail("GET", "/cdn/small", 500);
   rig.sign_in("alice");
-  rig.until("failed", |rig| rig.copy("a").is_some_and(|copy| copy.attempts == 1));
-  assert_eq!((rig.hits("/cdn/small") > 0, rig.hits("/cdn/a.png")), (true, 0));
+  rig.until("looked", |rig| rig.state("a") == Some(CopyState::Failed) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.copy("a").unwrap().attempts, rig.hits("/cdn/small") > 0, rig.hits("/cdn/a.png")), (0, true, 0));
   // Not there at all: the item goes without.
   rig.recover();
   rig.fail("GET", "/cdn/small", 404);
@@ -339,7 +339,48 @@ fn a_copied_item_is_used_without_uploading_it() {
 
   // Deleted in ArtCraft on another computer, so only the pod has it.
   rig.world.lock().unwrap().items.clear();
-  assert_eq!(rig.bring(&item, RefKind::Image), Ok("upload0".into()));
+  // It is uploaded once, whichever of the two items the app looks at first.
+  for _ in 0..8 {
+    assert_eq!(rig.bring(&item, RefKind::Image), Ok("upload0".into()));
+  }
+  // No answer is not the same as gone.
+  rig.fail("GET", "/v1/media_files/file/", 500);
+  assert!(rig.bring(&item, RefKind::Image).is_err());
+  assert_eq!(rig.hits("/v1/media_files/upload"), 1);
+}
+
+#[test]
+fn an_upload_is_known_for_what_it_is_before_anything_can_copy_it_back() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in("alice");
+  rig.slow_answer("POST", "/v1/media_files/upload", 400);
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.pod.nudge();
+    // Somebody else signs in before the answer arrives, too.
+    std::thread::sleep(Duration::from_millis(200));
+    rig.sign_in("bob");
+    assert_eq!(bringing.join().unwrap(), Ok("upload0".into()));
+  });
+  rig.sign_in("alice");
+  rig.add("later", "one");
+  rig.pod.nudge();
+  rig.until("copied", |rig| rig.state("later") == Some(CopyState::Saved));
+  assert_eq!((rig.pictures(), rig.pod.copy_of("upload0")), (2, Some(false)));
+}
+
+#[test]
+fn an_outage_of_the_media_servers_is_not_tried_item_by_item() {
+  let rig = Rig::start();
+  for n in 0..8 {
+    rig.add(&format!("i{n}"), &format!("{n}"));
+  }
+  rig.fail("GET", "/cdn/", 503);
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::ArtCraft));
+  assert_eq!(rig.hits("/cdn/"), 3);
 }
 
 #[test]
@@ -388,6 +429,8 @@ struct World {
   /// Method, part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
   slow: Vec<(String, String, u64)>,
+  /// The same for answers that take long after the work is done.
+  late: Vec<(String, String, u64)>,
 }
 
 impl World {
@@ -482,7 +525,12 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   if let Some(millis) = wait {
     std::thread::sleep(Duration::from_millis(millis));
   }
-  let (status, kind, answer) = world.lock().unwrap().answer(&method, &path, body);
+  let ((status, kind, answer), wait) = {
+    let mut world = world.lock().unwrap();
+    let wait = world.late.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
+    (world.answer(&method, &path, body), wait)
+  };
+  std::thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
   write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len())?;
   if method != "HEAD" {
     stream.write_all(&answer)?;
@@ -525,13 +573,16 @@ impl Rig {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let world = Arc::new(Mutex::new(World { port, ..Default::default() }));
-    let served = world.clone();
-    std::thread::spawn(move || {
-      for stream in listener.incoming().flatten() {
-        let world = served.clone();
-        std::thread::spawn(move || serve(&world, stream));
-      }
-    });
+    // Windows tries `localhost` over IPv6 first and takes two seconds to notice that nobody answers.
+    for listener in [Some(listener), TcpListener::bind(("::1", port)).ok()].into_iter().flatten() {
+      let served = world.clone();
+      std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+          let world = served.clone();
+          std::thread::spawn(move || serve(&world, stream));
+        }
+      });
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let pod = Pod::with_secrets(rt.handle().clone(), egui::Context::default(), ApiHost::Localhost { port: port.into() }, Arc::default(), reqwest::Client::new(), dir.path(), Arc::new(SlowKeychain(delay)));
@@ -605,6 +656,10 @@ impl Rig {
 
   fn fail(&self, method: &str, part: &str, status: u16) {
     self.world.lock().unwrap().failing.push((method.into(), part.into(), status));
+  }
+
+  fn slow_answer(&self, method: &str, part: &str, millis: u64) {
+    self.world.lock().unwrap().late.push((method.into(), part.into(), millis));
   }
 
   fn slow(&self, method: &str, part: &str, millis: u64) {

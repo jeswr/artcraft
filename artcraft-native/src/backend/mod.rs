@@ -890,7 +890,6 @@ impl Api {
     }
   }
 
-  /// `POST /v1/media_files/upload/audio` (no client function for audio yet).
   /// Uploads a file to use in a prompt; returns its token.
   async fn upload_reference(&self, kind: RefKind, path: &Path) -> Result<String, String> {
     match kind {
@@ -900,6 +899,7 @@ impl Api {
     }
   }
 
+  /// `POST /v1/media_files/upload/audio` (no client function for audio yet).
   async fn upload_audio(&self, path: &Path) -> Result<String, String> {
     let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio").to_owned();
@@ -924,16 +924,23 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    self.find_upload(&token).await.unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
+    self.find_upload(&token).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
   }
 
-  /// The same for a file that may be gone.
-  async fn find_upload(&self, token: &str) -> Result<UploadedMedia, String> {
-    let file = self.get_json::<MediaFileResponse>(&format!("/v1/media_files/file/{token}")).await?.media_file;
-    if file.token != token {
-      return Err("The server doesn't know this file.".to_owned());
+  /// The same for a file that may be gone, which is `None`.
+  async fn find_upload(&self, token: &str) -> Result<Option<UploadedMedia>, String> {
+    let (status, body) = self.request_text(reqwest::Method::GET, &format!("/v1/media_files/file/{token}"), None).await?;
+    if matches!(status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+      return Ok(None);
     }
-    Ok(UploadedMedia { token: token.to_owned(), duration_secs: file.maybe_duration_millis.map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.thumbnail(256), full_url: Some(file.media_links.cdn_url).filter(|url| !url.is_empty()) })
+    if !status.is_success() {
+      return Err(format!("HTTP {status}"));
+    }
+    let file = serde_json::from_str::<MediaFileResponse>(&body).map_err(|e| e.to_string())?.media_file;
+    if file.token != token {
+      return Ok(None);
+    }
+    Ok(Some(UploadedMedia { token: token.to_owned(), duration_secs: file.maybe_duration_millis.map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.thumbnail(256), full_url: Some(file.media_links.cdn_url).filter(|url| !url.is_empty()) }))
   }
 }
 

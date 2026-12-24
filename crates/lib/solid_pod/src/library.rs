@@ -223,6 +223,8 @@ impl Library {
       // app's doing when it was about to write exactly this.
       if found != print {
         maker.disown(&description_url);
+      } else {
+        maker.confirm(&description_url, print);
       }
       if existing.file.url == file_url {
         if !self.session.exists(&file_url).await? {
@@ -298,10 +300,11 @@ impl Library {
       let theirs = match made.0.get(&description) {
         // Noted by a version that kept no fingerprint of a description it knew was its own.
         Some(None) => false,
-        Some(Some(print)) => match self.session.read_bytes(&description, http::MAX_DOCUMENT).await {
-          Ok(found) => rdf::parse(&found, &description).ok().is_none_or(|graph| fingerprint(&graph) != *print),
+        Some(Some(print)) => match self.session.read_graph(&description).await {
+          Ok((found, _)) => fingerprint(&found) != *print,
           Err(PodError::NotFound) => false,
-          Err(PodError::TooLarge) => true,
+          // Not something this app wrote.
+          Err(PodError::TooLarge | PodError::Unexpected(_)) => true,
           Err(error) => return Err(error),
         },
         None => self.session.exists(&description).await?,
@@ -426,6 +429,14 @@ impl Maker<'_> {
   fn disown_unless(&mut self, url: &Url, claimed: bool) {
     if !claimed {
       self.disown(url);
+    }
+  }
+
+  /// Notes what a claimed description says, which an earlier version of the app didn't.
+  fn confirm(&mut self, url: &Url, print: String) {
+    if let Some(noted) = self.made.0.get_mut(url).filter(|noted| noted.as_ref() != Some(&print)) {
+      *noted = Some(print);
+      (self.record)(self.made);
     }
   }
 
