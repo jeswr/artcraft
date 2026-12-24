@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PodGalleryProvider, type PodGalleryAccess, type PodGallerySignedOut } from "@storyteller/pod-gallery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { galleryModalVisibleViewMode } from "./galleryModalSignals";
+import { galleryModalVisibleViewMode, openMyPod } from "./galleryModalSignals";
 import { PodRelayProvider } from "@storyteller/pod-relay";
 import { asset, fakeRelay, page, pngFiles, testPod } from "./pod/podTestKit";
 
@@ -96,6 +96,28 @@ describe("the gallery's source switch", () => {
     expect(screen.queryByRole("button", { name: "Item 1" })).toBeNull();
     expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "ArtCraft library" }));
+  });
+
+  it("opens at My pod when a notice asks for it, once, and at the ArtCraft library when there is no pod", async () => {
+    galleryModalVisibleViewMode.value = false;
+    const pod = testPod([page([asset(1)])], { files: pngFiles(1) });
+    const { rerender } = render(
+      <PodGalleryProvider access={accessFor(pod)}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    act(() => openMyPod());
+    expect(await screen.findByRole("button", { name: "Item 1" })).toBeTruthy();
+    // The person's next choice is theirs.
+    fireEvent.click(screen.getByRole("button", { name: "ArtCraft library" }));
+    expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
+    rerender(
+      <PodGalleryProvider access={null}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    act(() => openMyPod());
+    expect(screen.getByText("All Assets", { selector: "button" })).toBeTruthy();
   });
 
   it("hands a picker's caller the hosted item once the picked pod item is uploaded", async () => {

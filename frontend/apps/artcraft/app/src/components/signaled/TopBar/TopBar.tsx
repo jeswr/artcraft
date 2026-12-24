@@ -20,6 +20,7 @@ import {
   GalleryModal,
   galleryModalLightboxVisible,
   galleryModalVisibleDuringDrag,
+  onMyPodRequested,
   galleryModalVisibleViewMode,
 } from "@storyteller/ui-gallery-modal";
 import {
@@ -64,7 +65,7 @@ import {
   galleryModalDeleteMedia,
   galleryModalSubscribeToMediaEvents,
 } from "~/Helpers/galleryModalTauriBindings";
-import { ConnectPodLink, PodStatusButton } from "~/pod/PodStatus";
+import { ConnectPodLink, EmptyLibraryPodOffer, PodStatusButton } from "~/pod/PodStatus";
 import { AppsQuickMenu } from "./AppsQuickMenu";
 import { SceneTitleInput } from "./SceneTitleInput";
 import { TaskQueue } from "./TaskQueue";
@@ -216,6 +217,8 @@ export const TopBar = ({ pageName }: Props) => {
     setIsSettingsModalOpen(true);
   }, []);
   useEffect(() => setPodSettingsOpener(openPodSettings), [openPodSettings]);
+  // A notice's "See it" opens the library at the pod: Settings makes way for it.
+  useEffect(() => onMyPodRequested(() => setIsSettingsModalOpen(false)), []);
 
   const tabStore = useTabStore();
 
@@ -719,6 +722,7 @@ export const TopBar = ({ pageName }: Props) => {
       <GalleryModal
         mode="view"
         sourceAction={<ConnectPodLink onOpen={openPodSettings} />}
+        emptyAction={<EmptyLibraryPodOffer onOpen={openPodSettings} />}
         onDownloadClicked={downloadFile}
         onEditClicked={handleEditFromGallery}
         onTurnIntoVideoClicked={handleTurnIntoVideoFromGallery}

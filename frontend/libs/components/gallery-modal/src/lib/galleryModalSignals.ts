@@ -4,6 +4,24 @@ import { signal } from "@preact/signals-react";
 export const galleryModalVisibleDuringDrag = signal(true);
 export const galleryReopenAfterDragSignal = signal(false);
 export const galleryModalVisibleViewMode = signal(false);
+const podRequests = signal(0);
+
+/** Calls `listener` each time something asks for "My pod" (`openMyPod`). Returns the undo. */
+export function onMyPodRequested(listener: () => void): () => void {
+  let seen = podRequests.peek();
+  return podRequests.subscribe((count) => {
+    if (count === seen) return;
+    seen = count;
+    listener();
+  });
+}
+
+/** Opens My Library at "My pod" (at the ArtCraft library when no pod is connected). */
+export function openMyPod(): void {
+  podRequests.value++;
+  galleryModalVisibleViewMode.value = true;
+  galleryModalVisibleDuringDrag.value = true;
+}
 // True while an item is being dragged out of the gallery. The modal stays open
 // but goes translucent and pointer-transparent so the drag can pass "under" it
 // onto the canvas; it refocuses (or closes, per the reopen-after-adding setting)

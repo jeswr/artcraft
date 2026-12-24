@@ -1,6 +1,6 @@
 import type { PodAsset, PodDeleter } from "@storyteller/pod-gallery";
 import { podAssetDescriptionUrl } from "@storyteller/pod-gallery/relay";
-import { type BoardSource, boardsShowing, createPublicBytesFetcher, makeThumbnail, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
+import { type BoardSource, boardsShowing, createPublicBytesFetcher, makeThumbnail, type MirrorNotice, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
 import { createTauriMirrorEvents } from "./mirror-events";
@@ -25,6 +25,8 @@ export interface MirrorDeps {
   currentHost?: () => string;
   /** The mood boards on this computer, looked through before the person deletes a pod item. */
   boards?: () => Promise<BoardSource>;
+  /** Shows the person the few things worth a notice (see `MirrorNotice`). */
+  onNotice?: (notice: MirrorNotice) => void;
 }
 
 export interface RunningMirror {
@@ -43,7 +45,7 @@ export interface RunningMirror {
  * the app's start-up path, so a window that never connects a pod never loads any of it. Throws
  * when the durable journal cannot be opened: a copy that cannot be remembered is not started.
  */
-export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards }: MirrorDeps): Promise<RunningMirror> {
+export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards, onNotice }: MirrorDeps): Promise<RunningMirror> {
   const journal = await openMirrorJournal();
   const mirror = new PodMirror({
     account: { webId, username },
@@ -54,6 +56,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
     session: sessionPortFor(session, webId),
     network: browserNetworkPort(),
     events: createTauriMirrorEvents(),
+    onNotice,
     editDescription: editAssetDescription,
     makeThumbnail,
     reconcileIntervalMs: RECONCILE_INTERVAL_MS,

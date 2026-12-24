@@ -7,6 +7,7 @@ import {
 } from "@storyteller/pod-mirror-ui";
 import {
   ERROR_TEXT,
+  originBlockedText,
   type PodSession,
   type PodSessionState,
   STORAGE_UNKNOWN_TEXT,
@@ -21,10 +22,10 @@ import { useEffect, useRef } from "react";
 type Status = { tone: Tone; text: string };
 
 const LOOK = {
-  ok: { icon: CloudCheckIcon, color: "text-white/80" },
-  busy: { icon: CloudUploadIcon, color: "text-white/80" },
-  muted: { icon: CloudOffIcon, color: "text-white/50" },
-  problem: { icon: CloudAlertIcon, color: "text-amber-300" },
+  ok: { icon: CloudCheckIcon, color: "text-base-fg/80" },
+  busy: { icon: CloudUploadIcon, color: "text-base-fg/80" },
+  muted: { icon: CloudOffIcon, color: "text-base-fg/60" },
+  problem: { icon: CloudAlertIcon, color: "text-status-warning" },
 } as const;
 
 /** What the session alone says, or null when there is nothing to show. "connected" is left to the mirror. */
@@ -72,6 +73,8 @@ const StatusButton = ({ session, onOpen }: { session: PodSession; onOpen: () => 
   let status = sessionStatus(session, state);
   if (status === "connected") {
     if (view?.unavailable) status = { tone: "problem", text: MIRROR_UNAVAILABLE_TEXT[view.unavailableReason ?? "journal"] };
+    // The answer to an address is the person's: that is not a pod that does not answer.
+    else if (summary?.paused === "store-unavailable" && state.kind === "connected" && state.approval?.readers.includes("mirror")) status = { tone: "problem", text: originBlockedText(state.approval, "mirror") };
     else status = summary ? describeCopy(summary) : { tone: "ok", text: "Connected to your pod" };
   }
   if (!status) return null;
@@ -85,7 +88,7 @@ const StatusButton = ({ session, onOpen }: { session: PodSession; onOpen: () => 
         variant="secondary"
         icon={icon}
         iconClassName="h-4 w-4 shrink-0"
-        className={`h-8 w-8 border-white/15 bg-transparent p-0 hover:border-white/30 hover:bg-white/10 ${color}`}
+        className={`h-8 w-8 border-base-fg/15 bg-transparent p-0 hover:border-base-fg/30 hover:bg-base-fg/10 ${color}`}
         onClick={onOpen}
       />
     </Tooltip>
@@ -115,17 +118,41 @@ export const ConnectPodLink = ({ onOpen }: { onOpen: () => void }) => {
 };
 
 const ConnectLink = ({ session, onOpen }: { session: PodSession; onOpen: () => void }) => {
-  const { kind } = usePodSessionState(session);
-  const canConnect = kind === "disconnected" || kind === "signed-out-locally" || kind === "error";
-  if (!canConnect || session.inPodMode() || session.finishing() || session.configCheck() !== "ok") return null;
+  if (!useCanConnect(session)) return null;
   return (
     <button
       type="button"
       data-testid="pod-connect-link"
       onClick={onOpen}
+      title="Save a copy of what you make to storage that belongs to you"
       className="relative z-[51] rounded-[3px] px-2 py-1 text-sm text-base-fg/60 transition-colors hover:text-base-fg"
     >
-      Connect a Solid pod
+      Keep your own copy…
     </button>
   );
 };
+
+/** The same way in, in a library with nothing in it yet. */
+export const EmptyLibraryPodOffer = ({ onOpen }: { onOpen: () => void }) => {
+  const session = usePodSessionOrNull();
+  return session && <EmptyOffer session={session} onOpen={onOpen} />;
+};
+
+const EmptyOffer = ({ session, onOpen }: { session: PodSession; onOpen: () => void }) => {
+  if (!useCanConnect(session)) return null;
+  return (
+    <p className="text-base-fg/70">
+      Want your own copy of what you make?{" "}
+      <button type="button" data-testid="pod-empty-offer" onClick={onOpen} className="text-status-link underline underline-offset-2">
+        Set it up
+      </button>
+    </p>
+  );
+};
+
+/** Where connecting can work: an ordinary window of a build that knows its identity. */
+function useCanConnect(session: PodSession): boolean {
+  const { kind } = usePodSessionState(session);
+  const canConnect = kind === "disconnected" || kind === "signed-out-locally" || kind === "error";
+  return canConnect && !session.inPodMode() && !session.finishing() && session.configCheck() === "ok";
+}

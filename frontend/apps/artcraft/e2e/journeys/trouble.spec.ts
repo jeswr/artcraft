@@ -19,7 +19,6 @@ test.describe("the pod's server goes down", () => {
   });
 
   test("ArtCraft says that it waits for the pod", async ({ artcraft }) => {
-    test.fail(true, "B3: it says that it is saving");
     await artcraft.expectWaitingForPod();
   });
 });
