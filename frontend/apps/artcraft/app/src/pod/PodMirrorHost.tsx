@@ -1,11 +1,12 @@
 import { useSignals } from "@preact/signals-react/runtime";
-import type { BoardMirror, PodMirror } from "@storyteller/pod-mirror";
+import type { BoardMirror, PodMirror, SceneMirror } from "@storyteller/pod-mirror";
 import { PodDeleterProvider, type PodDeleter } from "@storyteller/pod-gallery";
 import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authentication } from "~/signals";
 import { moodboardSeamNow, setRunningBoardCopier } from "./board-seams";
+import { setSceneSink } from "./scene-seams";
 
 /**
  * Copies the hosted library to the pod while a pod is connected and its storage is known. Everything under it can read
@@ -27,6 +28,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   // How "My pod" deletes an item; offered only while the mirror runs.
   const [deleter, setDeleter] = useState<PodDeleter | null>(null);
   const [boardCopier, setBoardCopier] = useState<{ boards: BoardMirror; assign(boardId: string): void } | null>(null);
+  // The scene copier; "failed" when it could not start, null until that is known.
+  const [sceneCopier, setSceneCopier] = useState<SceneMirror | "failed" | null>(null);
   // Why copying cannot run here, once a start failed; null while it runs or has not been tried.
   const [unavailable, setUnavailable] = useState<MirrorUnavailableReason | null>(null);
   // Bumped after "forget this account" so a fresh mirror (with a new baseline) takes over.
@@ -70,9 +73,33 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       setMirror(started.mirror);
       const { deleteItem } = started;
       setDeleter(() => deleteItem);
-      // The board copier runs next to the mirror, from the same chunk. If it cannot start, boards are
-      // not copied and the board line says the board itself is not copied; the asset mirror runs on.
       if (!ownerId) return;
+      // The copiers of scenes and of boards run next to the mirror, from the same chunk. Each can fail
+      // to start alone: Settings says that scenes are not copied, and the others run on.
+      let scenes: Awaited<ReturnType<typeof import("./pod-runtimes").startSceneMirror>> | null = null;
+      try {
+        const { startSceneMirror } = await import("./pod-runtimes");
+        scenes = await startSceneMirror({ session, webId, ownerId, username, mirror: started.mirror });
+      } catch {
+        if (!cancelled) setSceneCopier("failed");
+      }
+      if (scenes) {
+        const { scenes: copier, dispose } = scenes;
+        if (cancelled) {
+          await dispose();
+          return;
+        }
+        running = {
+          async dispose() {
+            setSceneSink(null);
+            await dispose();
+            await started.dispose();
+          },
+        };
+        setSceneSink((scene) => copier.sceneSaved(scene));
+        setSceneCopier(copier);
+      }
+      // If the board copier cannot start, boards are not copied and the board line says so.
       let boards: Awaited<ReturnType<typeof import("./pod-runtimes").startBoardMirror>> | null = null;
       try {
         const { startBoardMirror } = await import("./pod-runtimes");
@@ -84,12 +111,12 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
         await boards.dispose();
         return;
       }
-      const assetMirror = started;
+      const others = running;
       running = {
         async dispose() {
           setRunningBoardCopier(null);
           await boards?.dispose();
-          await assetMirror.dispose();
+          await others.dispose();
         },
       };
       setRunningBoardCopier({ ownerId, recordDelete: (id) => boards.boards.recordDelete(id) });
@@ -102,6 +129,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       setMirror(null);
       setDeleter(null);
       setBoardCopier(null);
+      setSceneCopier(null);
       // A start still in flight disposes its own mirror when it finishes (above); either way this
       // run counts as stopped only after its mirror's dispose has settled.
       stopped.current = run.then(() => running?.dispose()).catch(() => undefined);
@@ -109,9 +137,10 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   }, [session, webId, username, ownerId, generation]);
 
   const forgetAccount = useCallback(async () => {
+    if (sceneCopier !== "failed") await sceneCopier?.forget();
     await mirror?.forgetAccount();
     setGeneration((value) => value + 1);
-  }, [mirror]);
+  }, [mirror, sceneCopier]);
 
   const view = useMemo<PodMirrorView | null>(() => {
     if (mirror) {
@@ -133,6 +162,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
           cancel: () => mirror.cancelImport(),
         },
         forgetAccount,
+        ...(sceneCopier ? { scenes: sceneCopier } : {}),
         ...(boardCopier
           ? {
               boards: {
@@ -149,7 +179,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       };
     }
     return unavailable ? { ...UNAVAILABLE_VIEW, unavailableReason: unavailable } : null;
-  }, [mirror, boardCopier, unavailable, forgetAccount]);
+  }, [mirror, boardCopier, sceneCopier, unavailable, forgetAccount]);
 
   return (
     <PodMirrorViewProvider view={view}>

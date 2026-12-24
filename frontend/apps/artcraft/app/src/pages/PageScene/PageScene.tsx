@@ -5,7 +5,7 @@
 // The website host mounts the same Stage3D with a web-built adapter
 // and its own router-flavored equivalents of these effects.
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useSignalEffect } from "@preact/signals-react/runtime";
 import { Stage3D, usePageSceneStore } from "@storyteller/ui-pagescene";
@@ -13,6 +13,12 @@ import { galleryDragHidesImmediately } from "@storyteller/ui-gallery-modal";
 import { useTabStore } from "~/pages/Stores/TabState";
 import { authentication, scene } from "~/signals";
 import { getCurrentLocationWithoutParams } from "~/utilities";
+import {
+  type OpenOnStage,
+  SCENES_ON_POD_LABEL,
+  ScenesOnPodHost,
+  useScenesOnPodOffered,
+} from "~/pod/ScenesOnPodHost";
 import { useTauriPageSceneAdapter } from "./useTauriPageSceneAdapter";
 
 export const PageScene = ({ sceneToken }: { sceneToken?: string }) => {
@@ -29,6 +35,20 @@ export const PageScene = ({ sceneToken }: { sceneToken?: string }) => {
     cacheJsonString,
     onSceneSerialized,
   });
+
+  // "Open from my pod…" in the File menu, while a pod is connected.
+  const [openOnStage, setOpenOnStage] = useState<OpenOnStage | null>(null);
+  const podScenesOffered = useScenesOnPodOffered();
+  const externalScenes = useMemo(
+    () =>
+      podScenesOffered
+        ? {
+            label: SCENES_ON_POD_LABEL,
+            onRequest: (open: OpenOnStage) => setOpenOnStage(() => open),
+          }
+        : undefined,
+    [podScenesOffered],
+  );
 
   // Mirror the host's authentication signal into the lib store so
   // ControlsTopButtons can do ownership permission checks reactively.
@@ -84,7 +104,14 @@ export const PageScene = ({ sceneToken }: { sceneToken?: string }) => {
         cacheJsonString={cacheJsonString}
         onSceneSerialized={onSceneSerialized}
         modelSelectorPlacement="prompt-box"
+        externalScenes={externalScenes}
       />
+      {openOnStage && (
+        <ScenesOnPodHost
+          apply={openOnStage}
+          onClose={() => setOpenOnStage(null)}
+        />
+      )}
     </div>
   );
 };

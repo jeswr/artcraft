@@ -41,6 +41,7 @@ import {
   pageWidth,
   signalScene,
 } from "~/signals";
+import { sceneSaved } from "~/pod/scene-seams";
 import { sceneOutputAdapter } from "./sceneOutputAdapter";
 
 const apiHost = () =>
@@ -201,6 +202,13 @@ export const useTauriPageSceneAdapter = (
           : await uploadNewScene(file, sceneTitle);
 
         if (uploadSceneResponse["success"] === false) return "";
+
+        // ArtCraft has the scene: a connected pod gets a copy, in its own time.
+        sceneSaved({
+          token: uploadSceneResponse["media_file_token"],
+          title: sceneTitle,
+          json: saveJson,
+        });
 
         if (sceneThumbnail) {
           const image_resp = await uploadSceneCoverImage(
