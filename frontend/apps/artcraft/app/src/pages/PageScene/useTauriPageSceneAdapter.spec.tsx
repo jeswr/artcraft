@@ -67,8 +67,26 @@ it("a scene whose load was replaced meanwhile does not become the open scene", a
   load.abort();
   await expect(late).rejects.toThrow();
   expect(world.signalScene).not.toHaveBeenCalled();
-  // jsdom cannot read the file itself; the token is set before that.
-  await loadScene("m_late").catch(() => undefined);
+  await loadScene("m_late");
   expect(world.signalScene).toHaveBeenCalledWith(expect.objectContaining({ token: "m_late" }));
   vi.unstubAllGlobals();
+});
+
+// It used to be set first: saving after a failed load replaced that scene with the one still on the stage.
+it.each([
+  ["cannot be downloaded", () => new Response("", { status: 503 })],
+  ["is not a scene", () => new Response("<html>")],
+])("a scene whose file %s does not become the open scene", async (_name, answer) => {
+  world.signalScene.mockClear();
+  const file = { maybe_title: "X", maybe_creator_user: { user_token: "u" }, public_bucket_path: "/x.json" };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url.includes("/v1/") ? new Response(JSON.stringify({ media_file: file })) : answer(),
+    ),
+  );
+  const { loadScene } = renderHook(() => useTauriPageSceneAdapter()).result.current;
+  await expect(loadScene("m_x")).rejects.toThrow();
+  vi.unstubAllGlobals();
+  expect(world.signalScene).not.toHaveBeenCalled();
 });

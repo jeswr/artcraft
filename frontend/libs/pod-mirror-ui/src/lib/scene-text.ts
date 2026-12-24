@@ -55,7 +55,7 @@ const PROBLEMS: Record<SceneCopyFailure, string> = {
   conflict: 'the copy on your pod was changed by something else, so ArtCraft left it alone',
   'too-large': 'it is larger than 2 MB, the most ArtCraft copies for a scene',
   'unreadable-scene': 'ArtCraft could not read the scene file',
-  'missing-file': 'ArtCraft lists it, but its file could not be found',
+  'missing-file': 'ArtCraft lists it, but its file could not be found yet. ArtCraft keeps checking',
   'file-unreachable': 'its file could not be downloaded from ArtCraft. ArtCraft keeps trying',
   'unreadable-copy': 'your pod has something in its place that ArtCraft cannot read',
   forbidden: 'your pod refused the write',

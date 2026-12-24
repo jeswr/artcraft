@@ -190,6 +190,31 @@ describe('when nothing may be written', () => {
 });
 
 describe('scenes found in the hosted library', () => {
+  it('are not counted as waiting for the library copy once deleted in ArtCraft', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.host('m_1', 'Old', 'x', 'r1');
+    a.host('m_2', 'Older', 'x', 'r1');
+    await a.start();
+    await a.settle();
+    expect(a.mirror.summary().older).toBe(2);
+    a.unhost('m_1');
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary().older).toBe(1);
+  });
+
+  it('are not marked as listed for an account that has gone meanwhile', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    let go = () => {};
+    a.hold = new Promise<void>((resolve) => (go = resolve));
+    await a.mirror.start();
+    a.sameAccount = false;
+    go();
+    await a.settle();
+    expect((await a.records.load()).listed).toBe(false);
+  });
+
   it('older than the connection wait for the library copy; newer and changed ones do not', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -362,10 +387,8 @@ describe('what the pod or ArtCraft refuses', () => {
 
   // A scene without a file was asked for at every check, and never mentioned.
   it.each([
-    ['missing-file', (a: Computer) => void (a.unreadable = new BytesError('gone'))],
-    ['missing-file', (a: Computer) => void (a.unreadable = new BytesError('bad-url'))],
-    ['too-large', (a: Computer) => void (a.unreadable = new BytesError('too-large'))],
-    ['unreadable-scene', (a: Computer) => void (a.broken = true)],
+    ['too-large', (a: Computer): void => void (a.unreadable = new BytesError('too-large'))],
+    ['unreadable-scene', (a: Computer): void => void (a.broken = true)],
   ] as const)('as %s is downloaded once per version, also after a restart, and named each time', async (reason, spoil) => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -384,6 +407,55 @@ describe('what the pod or ArtCraft refuses', () => {
     await a.settle(LIST_EVERY);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
     expect(a.mirror.summary().problems).toEqual([]);
+  });
+
+  it('is named when its file is not there yet, asked for once at each check, and copied when it is', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('gone');
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'missing-file' }]);
+    expect(a.fetched).toHaveLength(1);
+    await a.settle(LIST_EVERY);
+    expect(a.fetched).toHaveLength(2);
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('is no longer held to a problem that a retry disproved, also after a restart', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('too-large');
+    await a.settle(LIST_EVERY);
+    a.unreadable = new BytesError('network');
+    a.mirror.retry('m_1');
+    await a.settle();
+    await a.mirror.stop();
+    a.unreadable = undefined;
+    await a.start();
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('gets its full tries after an outage, which costs none', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = { kind: 'failed', reason: 'storage' } as never;
+    a.save('m_1', 'Harbour', 'first');
+    for (let i = 0; i < 10; i++) await a.settle(LIST_EVERY);
+    const before = pod.puts();
+    pod.refuse = { kind: 'forbidden', reason: 'storage' } as never;
+    pod.beforePut = async () => {
+      if (pod.puts() > before + 1) pod.refuse = undefined;
+    };
+    for (let i = 0; i < 10; i++) await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
   });
 
   it('is named when the file cannot be downloaded, tried at each check, and copied when it can', async () => {
@@ -589,6 +661,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     broken: false,
     /** What reading a scene file fails with. */
     unreadable: undefined as BytesError | undefined,
+    unhost: (token: string) => hosted.delete(token),
     host: (token: string, title: string, prompt: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json: sceneJson(prompt) }),
     save: (token: string, title: string, prompt: string) => c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) }),
     async settle(ms = 1000) {

@@ -1,4 +1,4 @@
-import { checkOwnerOnly, checkOwnerOnlyAuto } from "@jeswr/pod-access";
+import { checkOwnerOnly, checkOwnerOnlyAuto, checkPresetAccess } from "@jeswr/pod-access";
 import { accessModel } from "@jeswr/pod-access/requests-solid";
 import { type DeleteJournal, type ExposureCheck, exposureFromOwnerOnly } from "@jeswr/pod-media-store";
 import { openProjectDocumentStore } from "@jeswr/pod-media-store/documents";
@@ -59,12 +59,14 @@ export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fet
 /**
  * Lets the Type Index create its documents on a pod whose server reports nobody's access
  * (Community Solid Server with ACP): the same check, asked about what a new document in the
- * container would get. Only a clear "private" counts; the person's confirmation of a folder does not.
+ * container would get, and whether access rules already wait for the named private document. Only
+ * a clear "private" counts; the person's confirmation of a folder does not.
  */
-export const ownerOnlyInside =
-  (exposure: ExposureCheck) =>
-  async (container: string, signal: AbortSignal): Promise<boolean> =>
-    (await exposure(container, signal, { forNewMember: true })) === "private";
+const ownerOnlyInside =
+  (exposure: ExposureCheck, storage: Storage, ownerWebId: string) =>
+  async (container: string, signal: AbortSignal, document?: string): Promise<boolean> =>
+    (await exposure(container, signal, { forNewMember: true })) === "private" &&
+    (document === undefined || (await checkPresetAccess({ storage, url: document, ownerWebId, acpDialect: "detect", signal })));
 
 /** Asks the pod what a stranger gets: no session, and no cookies the webview may hold for the pod. */
 const anonymousFetch: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, credentials: "omit" });
@@ -94,7 +96,7 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
       const opened = await openCreativeAssetStore({
         storage,
         features,
-        typeIndex: createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch, ownerOnlyInside: ownerOnlyInside(exposure) }),
+        typeIndex: createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch, ownerOnlyInside: ownerOnlyInside(exposure, storage, deps.webId) }),
         exposure,
         // Pending deletes of copies a record pairs with are stopped by the mirror's own veto (`resumePending`).
         journal: deps.journal.deletesFor(deps.webId, storage.root),
@@ -141,7 +143,7 @@ export function createDocumentsOpener(deps: {
     try {
       const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), signal });
       const exposure = ownerOnlyExposure({ storage, podFetch, ownerWebId: deps.webId, signal });
-      const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch, ownerOnlyInside: ownerOnlyInside(exposure) });
+      const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch, ownerOnlyInside: ownerOnlyInside(exposure, storage, deps.webId) });
       const media = await openCreativeAssetStore({ storage, features, typeIndex, exposure, journal: NO_DELETES, allowUnknownExposureFor: deps.allowUnknownExposureFor, signal });
       if (!media.ok) return { ok: false, reason: refused ? "refused" : media.error.kind === "offline" ? "offline" : "failed" };
       const library = await media.value.ensureLibrary({ signal });

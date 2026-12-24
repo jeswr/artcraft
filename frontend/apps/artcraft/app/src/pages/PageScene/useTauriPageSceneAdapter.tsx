@@ -130,8 +130,16 @@ const loadSceneState = async (
   if (response.status > 200) throw new Error("Failed to load scene");
 
   const json = await response.json();
-  // Another scene is on the stage by now: it must not get this one's token, or
-  // saving it would write over this one.
+  const bucket_path = json["media_file"]["public_bucket_path"];
+  const media_url = `${GetCdnOrigin()}${bucket_path}`;
+
+  const file_response = await fetch(media_url);
+  if (!file_response.ok) throw new Error("Failed to download file");
+
+  const scene: unknown = JSON.parse(await file_response.text());
+  // The stage gets this scene's token only once there is a scene to put on it, and
+  // not when another one is loading by now: saving what is on the stage would
+  // otherwise write over this one.
   init?.signal?.throwIfAborted();
   if (json?.media_file) {
     if (json.media_file.maybe_title === null) {
@@ -144,19 +152,7 @@ const loadSceneState = async (
       isModified: false,
     });
   }
-  const bucket_path = json["media_file"]["public_bucket_path"];
-  const media_url = `${GetCdnOrigin()}${bucket_path}`;
-
-  const file_response = await fetch(media_url);
-  if (!file_response.ok) throw new Error("Failed to download file");
-
-  const blob = await file_response.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(JSON.parse(reader.result as string));
-    reader.onerror = reject;
-    reader.readAsText(blob);
-  });
+  return scene;
 };
 
 // — Hook ──────────────────────────────────────────────────────────────

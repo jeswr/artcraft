@@ -40,7 +40,7 @@ export type SceneCopyFailure =
   | 'conflict'
   | 'too-large'
   | 'unreadable-scene'
-  /** ArtCraft lists the scene, but its file is not there. */
+  /** ArtCraft lists the scene, but its file is not there (or not yet): each check of the library asks once more. */
   | 'missing-file'
   /** The scene file could not be downloaded in several tries; each check of the library tries once more. */
   | 'file-unreachable'
@@ -109,6 +109,8 @@ interface Job {
   revision?: string;
   createdAt?: Date;
   attempts: number;
+  /** Tries the pod refused, apart from those an outage cost. */
+  refusals?: number;
   dueAt: number;
   /** The person's answer to a conflict: this version of the pod copy may be replaced. */
   replace?: ProjectVersion;
@@ -127,6 +129,8 @@ export class SceneMirror {
   private readonly problems = new Map<string, { job: Job; reason: SceneCopyFailure; version?: ProjectVersion }>();
   private records = new Map<string, SceneRecord>();
   private listed = false;
+  /** What the last complete listing named; null before there was one. */
+  private named: ReadonlySet<string> | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
   private lifecycle: AbortController | null = null;
@@ -194,7 +198,10 @@ export class SceneMirror {
     this.liftBlock();
     if (problem) {
       const { job, reason, version } = problem;
-      this.enqueue({ ...job, older: false, attempts: 0, dueAt: 0, ...(action === 'replace' && reason === 'conflict' && version ? { replace: version } : {}) });
+      // What was remembered of this version is asked again; until it is known, the scene counts as changed.
+      const record = this.records.get(token);
+      if (record?.problem) void this.remember(token, { ...record, revision: undefined, problem: undefined }).catch(() => undefined);
+      this.enqueue({ ...job, older: false, attempts: 0, refusals: 0, dueAt: 0, ...(action === 'replace' && reason === 'conflict' && version ? { replace: version } : {}) });
     }
     this.pump();
   }
@@ -214,7 +221,8 @@ export class SceneMirror {
     for (const [token, record] of this.records) {
       if (this.problems.has(token)) continue;
       if (record.state === 'copied') saved++;
-      else if (!record.problem && !this.jobs.has(token)) older++;
+      // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
+      else if (record.revision !== undefined && !record.problem && !this.jobs.has(token) && (this.named?.has(token) ?? true)) older++;
     }
     this.cached = {
       version: this.version,
@@ -283,10 +291,12 @@ export class SceneMirror {
       if (older && !this.importing()) continue;
       const problem = this.problems.get(scene.token);
       const again = problem?.job.revision === scene.revision;
-      if (again && problem?.reason !== 'file-unreachable') continue;
+      if (again && problem?.reason !== 'file-unreachable' && problem?.reason !== 'missing-file') continue;
       this.enqueue({ ...found, older, ...(again ? { attempts: this.o.maxAttempts - 1 } : {}) });
     }
-    if (complete && !this.listed) {
+    if (signal.aborted || !this.sameAccount() || !complete) return;
+    this.named = new Set(scenes.map((scene) => scene.token));
+    if (!this.listed) {
       await this.o.records.setListed();
       this.listed = true;
     }
@@ -369,7 +379,7 @@ export class SceneMirror {
       } else if (outcome.kind === 'problem') {
         const { reason } = outcome;
         // What only another version of the scene can change is remembered with this version.
-        if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene' || reason === 'missing-file')) {
+        if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene')) {
           await this.remember(job.token, { state: 'left', ...this.records.get(job.token), revision: job.revision, problem: reason }).catch(() => undefined);
         }
         if (current && this.jobs.get(job.token) === job) {
@@ -498,7 +508,9 @@ export class SceneMirror {
     if (UNREADABLE.has(error.reason)) return { kind: 'problem', reason: 'unreadable-copy' };
     if (error.kind === 'forbidden') this.store = null; // a refreshed session may help
     // An outage is tried again for as long as it lasts. A copy that changed under this write is read again.
-    if (error.kind === 'offline' || isOutage(error) || job.attempts + 1 < this.o.maxAttempts) return { kind: 'later' };
+    if (error.kind === 'offline' || isOutage(error)) return { kind: 'later' };
+    job.refusals = (job.refusals ?? 0) + 1;
+    if (job.refusals < this.o.maxAttempts) return { kind: 'later' };
     return { kind: 'problem', reason: error.kind === 'forbidden' ? 'forbidden' : 'store' };
   }
 

@@ -18,7 +18,7 @@ is the one a file was last re-packed from: a package that did not change keeps i
 | `jeswr-pod-auth-0.1.0-f4696bc.tgz` | session, DPoP-bound `fetch`, restore, logout | `f4696bc` | `1ae1796d2951e2feefc783cb434c1f6a3562fe66e19522a10bb4fd389ca106f6` |
 | `jeswr-pod-media-loader-0.1.0-b78eb7a.tgz` | session-bound loading of pod media as `blob:` URLs | `b78eb7a` | `2103fb78745ac9348dd45563ee497109dcb36dc4cb26f1cbe70fff5fa47d04d9` |
 | `jeswr-pod-media-store-0.1.0-b78eb7a.tgz` | content-addressed binary plus description store | `b78eb7a` | `23ab143e9cd4816bdf5accea9fb4d171ef5806ff6888dd087319e20d14ceddc9` |
-| `jeswr-pod-type-index-0.1.0-5b7344d.tgz` | Type Index discovery and registration | `5b7344d` | `bce9dbd8bc1b8b59bdb3568fea907183bbeed169d749bc9bd8655b16117584b1` |
+| `jeswr-pod-type-index-0.1.0-c7ccfb2.tgz` | Type Index discovery and registration | `c7ccfb2` | `71dd27ea655909e48eb6235168d180f1f56b8a6bda5b1f25e4a80fc1a62bcedd` |
 | `jeswr-rdf-serialize-0.1.0-d38b4b4.tgz` | `n3.Writer` serialisation helper | `d38b4b4` | `c3e84188c36298731f183d2d0f9e603afa0edc7391ee4da07fd0f2ce4fc787a0` |
 | `jeswr-reactive-authentication-0.1.5-f4696bc.tgz` | OIDC protocol engine under pod-auth | `f4696bc` | `2ea8bbd2f44f605e63e846f1add099791dc5ffb949c812a83cb7a3de515e8f35` |
 | `jeswr-solid-creative-assets-0.1.0-b78eb7a.tgz` | the asset description model (build, parse and preserving edit) | `b78eb7a` | `25e4333f0563fc5555cd08499ecf737364c841e0529b951f5a414b5ccfa961d7` |

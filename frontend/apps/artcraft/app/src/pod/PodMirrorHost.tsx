@@ -148,9 +148,13 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   }, [session, webId, username, ownerId, generation]);
 
   const forgetAccount = useCallback(async () => {
-    if (sceneCopier && sceneCopier !== "failed") await sceneCopier.forget();
-    else if (webId && ownerId) await (await import("./pod-runtimes")).forgetSceneRecords({ webId, ownerId });
-    await mirror?.forgetAccount();
+    try {
+      if (sceneCopier && sceneCopier !== "failed") await sceneCopier.forget();
+      else if (webId && ownerId) await (await import("./pod-runtimes")).forgetSceneRecords({ webId, ownerId });
+    } finally {
+      // Also when the scenes' own database does not open.
+      await mirror?.forgetAccount();
+    }
     setGeneration((value) => value + 1);
   }, [mirror, sceneCopier, webId, ownerId]);
 

@@ -6,11 +6,12 @@ const sdk = vi.hoisted(() => ({
   openCreativeAssetStore: vi.fn(),
   checkOwnerOnly: vi.fn(),
   checkOwnerOnlyAuto: vi.fn(),
+  checkPresetAccess: vi.fn(),
   accessModel: vi.fn(),
 }));
 vi.mock("@jeswr/storage-client", () => ({ createPodClient: sdk.createPodClient }));
 vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }));
-vi.mock("@jeswr/pod-access", () => ({ checkOwnerOnly: sdk.checkOwnerOnly, checkOwnerOnlyAuto: sdk.checkOwnerOnlyAuto }));
+vi.mock("@jeswr/pod-access", () => ({ checkOwnerOnly: sdk.checkOwnerOnly, checkOwnerOnlyAuto: sdk.checkOwnerOnlyAuto, checkPresetAccess: sdk.checkPresetAccess }));
 vi.mock("@jeswr/pod-access/requests-solid", () => ({ accessModel: sdk.accessModel }));
 vi.mock("@storyteller/pod-mirror", async (importActual) => ({ ...(await importActual<typeof import("@storyteller/pod-mirror")>()), openCreativeAssetStore: sdk.openCreativeAssetStore }));
 
@@ -226,7 +227,7 @@ describe("the access model of the pod", () => {
     for (const open of openers) {
       vi.clearAllMocks();
       await open();
-      const [{ ownerOnlyInside }] = sdk.createTypeIndex.mock.calls[0] as unknown as [{ ownerOnlyInside: (url: string, signal: AbortSignal) => Promise<boolean> }];
+      const [{ ownerOnlyInside }] = sdk.createTypeIndex.mock.calls[0] as unknown as [{ ownerOnlyInside: (url: string, signal: AbortSignal, document?: string) => Promise<boolean> }];
       const answers = [
         [{ private: true, reasons: [] }, true],
         [{ private: false, reasons: [{ reason: "non-owner" }] }, false],
@@ -236,6 +237,14 @@ describe("the access model of the pod", () => {
         sdk.checkOwnerOnlyAuto.mockResolvedValueOnce(answer);
         expect(await ownerOnlyInside(ROOT, signal)).toBe(expected);
         expect(sdk.checkOwnerOnlyAuto.mock.lastCall?.[0]).toMatchObject({ url: ROOT, ownerWebId: WEB_ID, forNewMember: true, signal });
+      }
+      // Rules may already wait under the name of the document.
+      sdk.checkOwnerOnlyAuto.mockResolvedValue({ private: true, reasons: [] });
+      const index = `${ROOT}settings/privateTypeIndex.ttl`;
+      for (const clear of [true, false]) {
+        sdk.checkPresetAccess.mockResolvedValueOnce(clear);
+        expect(await ownerOnlyInside(`${ROOT}settings/`, signal, index)).toBe(clear);
+        expect(sdk.checkPresetAccess.mock.lastCall?.[0]).toMatchObject({ url: index, ownerWebId: WEB_ID, acpDialect: "detect", signal });
       }
     }
   });
