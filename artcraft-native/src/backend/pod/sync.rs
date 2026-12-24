@@ -16,6 +16,7 @@ use solid_pod::PodError;
 use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, Saved, Visibility};
 use url::Url;
 
+use super::shelf::shelf_item;
 use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
 use super::{Activity, Inner, State, Trouble, mapping};
 use crate::backend::Api;
@@ -193,7 +194,18 @@ impl Worker {
         Err(Halt::ArtCraft) => Some(Trouble::ArtCraft),
         Err(Halt::Over) => return,
       };
-      self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble) = (Activity::Idle, trouble));
+      if let Some(mut state) = self.inner.at(self.epoch) {
+        if trouble == Some(Trouble::SignedOut) {
+          state.session = None;
+        }
+        if trouble.is_none() || state.view.connected.as_ref().is_some_and(|connected| connected.trouble != trouble) {
+          state.view.error = None;
+        }
+        if let Some(connected) = &mut state.view.connected {
+          (connected.activity, connected.trouble) = (Activity::Idle, trouble);
+        }
+      }
+      self.inner.ctx.request_repaint();
       let wait = match trouble {
         None => {
           retry = RETRY_FIRST;
@@ -201,9 +213,6 @@ impl Worker {
         },
         Some(Trouble::SignedOut) => {
           info!("The pod session has ended");
-          if let Some(mut state) = self.inner.at(self.epoch) {
-            state.session = None;
-          }
           return;
         },
         Some(Trouble::Offline | Trouble::ArtCraft) => {
@@ -250,6 +259,8 @@ impl Worker {
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
       self.copy(&api, &library, &connection, file).await?;
+      // A sign-in that failed earlier no longer says what is going on.
+      self.state()?.view.error = None;
       // The person can change their mind halfway through.
       let now = self.connection()?;
       if now.paused || now.start != connection.start {
@@ -421,17 +432,33 @@ impl Worker {
         Some(halt)
       },
     };
-    let mut state = self.inner.lock();
-    // What happened in the pod is a fact, also when another account took over meanwhile.
-    if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
-      state.copies.finish(copy);
+    let arrived = copy.saved.as_ref().filter(|_| copy.state == CopyState::Saved).map(|saved| saved.description.clone());
+    let arrived = {
+      let mut state = self.inner.lock();
+      // What happened in the pod is a fact, also when another account took over meanwhile.
+      if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
+        state.copies.finish(copy);
+      }
+      if state.epoch == self.epoch {
+        state.refresh_view();
+      }
+      state.arrived.as_ref().and(arrived)
+    };
+    if let Some(description) = arrived {
+      self.show(library, &description).await;
     }
-    if state.epoch == self.epoch {
-      state.refresh_view();
-    }
-    drop(state);
     self.inner.ctx.request_repaint();
     halt.map_or(Ok(()), Err)
+  }
+
+  /// Hands a copied item to whoever is looking at the pod.
+  async fn show(&self, library: &Library, description: &Url) {
+    let item = library.read(description).await.ok().map(|description| shelf_item(&description));
+    if let (Some(item), Ok(mut state)) = (item, self.state()) {
+      if let Some(arrived) = &mut state.arrived {
+        arrived.push(item);
+      }
+    }
   }
 
   async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy) -> Result<Saved, Miss> {

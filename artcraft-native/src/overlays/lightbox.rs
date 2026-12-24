@@ -146,9 +146,13 @@ impl Lightbox {
         }
         icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), theme::MUTED);
       },
+      _ if item.kind == MediaKind::Model => icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(72.0, 72.0)), Icon::Box, theme::FAINT),
       _ => {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Image not available", FontId::new(14.0, egui::FontFamily::Proportional), theme::FAINT);
       },
+    }
+    if item.kind == MediaKind::Model {
+      ui.painter().text(rect.center_bottom() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "3D models can't be turned around here yet. Download it to open it in a 3D program.", FontId::new(14.0, egui::FontFamily::Proportional), theme::MUTED);
     }
     if let (MediaKind::Video, Some(video)) = (item.kind, video) {
       let play = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
@@ -240,6 +244,12 @@ impl Lightbox {
     ui.add_space(14.0);
     widgets::hud(ui, "Information", theme::FAINT);
     ui.add_space(4.0);
+    // Nothing else tells one model from another when it has no picture.
+    if let Some(title) = item.title.as_deref().filter(|_| item.kind == MediaKind::Model) {
+      info_row(ui, "Name", |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(title).size(12.5)).truncate());
+      });
+    }
     if let Some(model) = item.model_id.as_deref() {
       info_row(ui, "Model", |ui| {
         let tex = creator_icons::texture(ui.ctx(), &names.creator(model));
@@ -286,7 +296,7 @@ impl Lightbox {
     ui.add_space(16.0);
     let w = (ui.available_width() - 8.0) / 2.0;
     // Audio can't be recreated yet (`Audio v1`).
-    if item.prompt_token.is_some() && item.kind != MediaKind::Audio && widgets::button(ui, Some(Icon::RotateCw), "Recreate", widgets::Kind::Primary, ui.available_width(), theme::CONTROL_H).clicked() {
+    if item.prompt_token.is_some() && matches!(item.kind, MediaKind::Image | MediaKind::Video) && widgets::button(ui, Some(Icon::RotateCw), "Recreate", widgets::Kind::Primary, ui.available_width(), theme::CONTROL_H).clicked() {
       actions.push(LightboxAction::Recreate);
     }
     ui.horizontal_wrapped(|ui| {

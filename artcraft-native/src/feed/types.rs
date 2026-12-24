@@ -5,6 +5,8 @@ pub enum MediaKind {
   Image,
   Video,
   Audio,
+  /// Only in the pod: the app's own feeds don't have these.
+  Model,
 }
 
 impl MediaKind {
@@ -13,6 +15,7 @@ impl MediaKind {
       MediaKind::Image => "Image",
       MediaKind::Video => "Video",
       MediaKind::Audio => "Audio",
+      MediaKind::Model => "3D model",
     }
   }
 
@@ -21,6 +24,7 @@ impl MediaKind {
       MediaKind::Image => "images",
       MediaKind::Video => "videos",
       MediaKind::Audio => "audio clips",
+      MediaKind::Model => "3D models",
     }
   }
 }

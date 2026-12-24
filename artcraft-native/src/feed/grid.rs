@@ -232,9 +232,28 @@ fn failed_card(ui: &mut Ui, id: Id, rect: Rect, job: &FailedJob, cache: &mut Med
   model_chip(ui, pos2(text.left(), text.bottom() - 12.0), job.model_id.as_deref().unwrap_or_default(), names, 10.0, theme::fade(Color32::WHITE, 0.4));
 }
 
+/// Names an item for screen readers, and keeps it in sight for people who move with Tab.
+fn reachable(resp: &egui::Response, view: &FeedView<'_>, item: &FeedItem) {
+  resp.widget_info(|| {
+    let prompt = item.prompt_token.as_deref().and_then(|token| view.prompts.get(token));
+    let name = match prompt.or(item.title.as_ref()) {
+      Some(text) => format!("{}: {text}", item.kind.label()),
+      None => fallback_title(item),
+    };
+    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+  });
+  if widgets::takes_focus_back(&resp.ctx, &item.token) {
+    resp.request_focus();
+  }
+  if resp.gained_focus() {
+    resp.scroll_to_me(None);
+  }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_card(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache: &mut MediaCache, ratios: &mut RatioCache, audio: &mut AudioPlayer, names: &dyn ModelNames, actions: &mut Vec<FeedAction>) {
   let resp = ui.interact(rect, view.id.with(("item", &item.token)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+  reachable(&resp, view, item);
   // The pointer may be on an action button (or the audio player) rather than the card itself.
   let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
   let is_audio = item.kind == MediaKind::Audio;
@@ -319,6 +338,13 @@ fn visual_face(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, ca
     Some(Lookup::Loading) => shimmer(ui, rect),
     _ => icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(28.0, 28.0)), kind_icon(item.kind), theme::FAINT),
   }
+  if item.kind == MediaKind::Model {
+    // Many have no picture to know them by. At the top, clear of what shows on hover.
+    let inset = if view.selecting { 36.0 } else { 12.0 };
+    edge_fade(ui, rect, 40.0, 153, true);
+    let galley = clamp_lines(ui, &fallback_title(item), 13.0, theme::fade(Color32::WHITE, 0.85), rect.width() - inset - 12.0, 1);
+    ui.painter().galley(pos2(rect.left() + inset, rect.top() + 12.0), galley, Color32::WHITE);
+  }
   if item.kind == MediaKind::Video && !(view.autoplay && item.animated.is_some()) {
     let badge = Rect::from_center_size(rect.center(), vec2(40.0, 40.0));
     ui.painter().circle_filled(badge.center(), 20.0, Color32::from_black_alpha(110));
@@ -356,7 +382,7 @@ fn item_actions<'a>(view: &FeedView<'_>, item: &FeedItem, prompt: Option<&String
   if let Some(text) = prompt {
     buttons.push((Icon::Copy, "Copy prompt", FeedAction::CopyPrompt(text.clone())));
   }
-  if item.prompt_token.is_some() && item.kind != MediaKind::Audio {
+  if item.prompt_token.is_some() && matches!(item.kind, MediaKind::Image | MediaKind::Video) {
     buttons.push((Icon::RotateCw, "Recreate", FeedAction::Recreate(item.token.clone())));
   }
   if view.make_video && item.kind == MediaKind::Image {
@@ -371,7 +397,7 @@ fn item_actions<'a>(view: &FeedView<'_>, item: &FeedItem, prompt: Option<&String
 
 /// What an item is called without its prompt: its title, else "Audio Generation" and the like.
 fn fallback_title(item: &FeedItem) -> String {
-  item.title.clone().unwrap_or_else(|| format!("{} Generation", item.kind.label()))
+  item.title.clone().unwrap_or_else(|| if item.kind == MediaKind::Model { item.kind.label().to_owned() } else { format!("{} Generation", item.kind.label()) })
 }
 
 fn kind_icon(kind: MediaKind) -> Icon {
@@ -379,6 +405,7 @@ fn kind_icon(kind: MediaKind) -> Icon {
     MediaKind::Image => Icon::Image,
     MediaKind::Video => Icon::Video,
     MediaKind::Audio => Icon::Music,
+    MediaKind::Model => Icon::Box,
   }
 }
 
@@ -433,6 +460,7 @@ fn failed_row(ui: &mut Ui, id: Id, rect: Rect, job: &FailedJob, names: &dyn Mode
 #[allow(clippy::too_many_arguments)]
 fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache: &mut MediaCache, audio: &mut AudioPlayer, names: &dyn ModelNames, now: i64, actions: &mut Vec<FeedAction>) {
   let resp = ui.interact(rect, view.id.with(("row", &item.token)), Sense::click());
+  reachable(&resp, view, item);
   let hovered = resp.hovered();
   if hovered {
     ui.painter().rect_filled(rect.expand2(vec2(8.0, 0.0)), 0.0, Color32::from_white_alpha(6));
@@ -444,6 +472,8 @@ fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache
     waveform::music_tile(ui, thumb, false);
   } else if let Some(Lookup::Ready(t)) = item.thumbnail.as_deref().map(|u| cache.get(ui.ctx(), u)) {
     egui::Image::new(&t).uv(crate::prompt_box::deck::cover_uv(t.size_vec2())).corner_radius(theme::RADIUS).paint_at(ui, thumb);
+  } else if item.kind == MediaKind::Model {
+    icons::paint(ui.painter(), Rect::from_center_size(thumb.center(), vec2(28.0, 28.0)), kind_icon(item.kind), theme::FAINT);
   }
   if view.selected.contains(&item.token) {
     ui.painter().rect_stroke(thumb, theme::RADIUS, Stroke::new(2.0, theme::ACCENT_400), egui::StrokeKind::Inside);

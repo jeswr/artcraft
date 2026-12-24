@@ -21,9 +21,11 @@ pub mod asset;
 pub mod auth;
 pub mod library;
 
+mod acp;
 mod dpop;
 mod error;
 mod filetype;
+mod formats;
 mod http;
 mod links;
 mod loopback;

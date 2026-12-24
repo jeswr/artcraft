@@ -33,13 +33,17 @@ struct Pod {
   says_allow: Arc<AtomicBool>,
   /// Whether answers name an access rules document.
   rules: Arc<AtomicBool>,
+  /// Whether the rules are of the other kind, and what somebody who isn't signed in is told then.
+  acp: Arc<Mutex<Option<&'static str>>>,
+  /// The folder that is the root of the pod.
+  root: Arc<Mutex<&'static str>>,
 }
 
 impl Pod {
   async fn start() -> Pod {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)) };
+    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)), acp: Arc::default(), root: Arc::new(Mutex::new("/")) };
     pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/>.", pod.base));
     pod.put("/", "");
     pod.put("/.acl", pod.rules_with(""));
@@ -64,6 +68,18 @@ impl Pod {
   /// The owner's own access, and whatever `more` says.
   fn rules_with(&self, more: &str) -> String {
     format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#o> a acl:Authorization; acl:agent <{}/card#me>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read, acl:Write. {more}", self.base)
+  }
+
+  /// Turns this into a pod with the other kind of rules, private as far as its own ones go.
+  fn use_acp(&self, unsigned: &'static str) {
+    *self.acp.lock().unwrap() = Some(unsigned);
+    self.says_allow.store(false, Ordering::SeqCst);
+    self.put("/.acr", self.acp_rules("", "/card#me"));
+  }
+
+  fn acp_rules(&self, more: &str, agent: &str) -> String {
+    let base = &self.base;
+    format!("@prefix acp: <http://www.w3.org/ns/solid/acp#>. @prefix acl: <http://www.w3.org/ns/auth/acl#>. <#r> acp:resource <./>; acp:accessControl <#o>; acp:memberAccessControl <#o>. <#o> acp:apply [ acp:allow acl:Read, acl:Write, acl:Control; acp:anyOf [ acp:agent <{base}{agent}> ] ]. {more}")
   }
 
   fn share(&self, folder: &str) {
@@ -104,7 +120,10 @@ impl Pod {
     }
     let fault = self.fault.lock().unwrap().as_ref().and_then(|fault| fault(method, path));
     let there = self.has(path);
+    let acp = *self.acp.lock().unwrap();
+    let stranger = acp.filter(|_| method == "HEAD" && !head.to_ascii_lowercase().contains("authorization: "));
     let (status, body) = match (method, fault) {
+      _ if stranger.is_some() => (stranger.unwrap_or(OK), Vec::new()),
       (_, Some((happens, status))) => {
         if happens {
           self.put(path, body);
@@ -131,7 +150,7 @@ impl Pod {
     if status == LOST {
       return;
     }
-    let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.acl>; rel=\"acl\"\r\n") } else { String::new() };
+    let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.{}>; rel=\"acl\"\r\n{}", if acp.is_some() { "acr" } else { "acl" }, if path == *self.root.lock().unwrap() { "Link: <http://www.w3.org/ns/pim/space#Storage>; rel=\"type\"\r\n" } else { "" }) } else { String::new() };
     let allow = if self.says_allow.load(Ordering::SeqCst) { format!("WAC-Allow: user=\"read write control\",public=\"{}\"\r\n", self.public.lock().unwrap()) } else { String::new() };
     let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\n{allow}{link}\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).await;
@@ -211,6 +230,42 @@ async fn a_pod_that_is_open_to_everyone_is_not_private() {
   *pod.public.lock().unwrap() = "read";
   assert_eq!(library.visibility().await.unwrap(), Visibility::Shared);
   assert_eq!(save(&library, &mut Made::default()).await, Err(PodError::Shared));
+}
+
+/// These rules came out as unclear once, and every such pod's owner was asked to vouch for it.
+#[tokio::test]
+async fn a_pod_with_access_policies_is_judged_too() {
+  const REFUSED: &str = "HTTP/1.1 401 Unauthorized";
+  let pod = Pod::start().await;
+  pod.use_acp(REFUSED);
+  assert!(save(&pod.library().await, &mut Made::default()).await.is_ok(), "nobody has to be asked");
+
+  // Rules further down add to the ones above.
+  pod.put("/creative-assets/.acr", pod.acp_rules("", "/bob#me"));
+  assert_eq!(save(&pod.library().await, &mut Made::default()).await, Err(PodError::Shared));
+
+  // The folders above the pod can let people in as well, and only a stranger's own try tells.
+  for (unsigned, expected) in [("HTTP/1.1 404 Not Found", Visibility::Shared), ("HTTP/1.1 405 Method Not Allowed", Visibility::Unknown)] {
+    let pod = Pod::start().await;
+    pod.use_acp(unsigned);
+    assert_eq!(pod.library().await.visibility().await.unwrap(), expected, "{unsigned}");
+  }
+}
+
+/// A server that lets everybody with an account read every pod came out as private: a stranger
+/// without one is turned away, and the server's own rules can't be read.
+#[tokio::test]
+async fn what_the_server_passes_on_to_everybody_with_an_account_counts() {
+  for (above, expected) in [("HTTP/1.1 403 Forbidden", Visibility::Private), ("HTTP/1.1 404 Not Found", Visibility::Unknown), (OK, Visibility::Unknown), ("HTTP/1.1 502 Bad Gateway", Visibility::Unknown)] {
+    let pod = Pod::start().await;
+    pod.use_acp("HTTP/1.1 401 Unauthorized");
+    *pod.root.lock().unwrap() = "/alice/";
+    pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/alice/>.", pod.base));
+    pod.put("/alice/", "");
+    pod.put("/alice/.acr", pod.acp_rules("", "/card#me"));
+    *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "HEAD" && path != "/card" && !path.starts_with("/alice/")).then_some((false, above))));
+    assert_eq!(pod.library().await.visibility().await.unwrap(), expected, "{above}");
+  }
 }
 
 #[tokio::test]

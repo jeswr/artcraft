@@ -224,6 +224,40 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: Kind, width: f3
   }
 }
 
+const FOCUS_RING: &str = "focus ring";
+const FOCUS_BACK: &str = "focus back";
+
+/// Something opened from the item `token` closes: the item gets the keyboard back if it's in use.
+pub fn hand_back_focus(ctx: &egui::Context, token: &str) {
+  if ctx.data(|data| data.get_temp::<bool>(egui::Id::new(FOCUS_RING))).unwrap_or_default() {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(FOCUS_BACK), (token.to_owned(), frame)));
+  }
+}
+
+/// Whether the item `token` is to take the keyboard back in this frame.
+pub fn takes_focus_back(ctx: &egui::Context, token: &str) -> bool {
+  let frame = ctx.cumulative_frame_nr();
+  // An item that isn't there in the next frame has scrolled away or is gone.
+  ctx.data(|data| data.get_temp::<(String, u64)>(egui::Id::new(FOCUS_BACK))).is_some_and(|(wanted, since)| wanted == token && frame == since + 1)
+}
+
+/// A ring around the control that has the keyboard, for people who move with Tab. A click hides it.
+/// Call it last in the frame, when every control is there. Text fields show their own.
+pub fn focus_ring(ctx: &egui::Context) {
+  let shown = egui::Id::new(FOCUS_RING);
+  let (moved, clicked) = ctx.input(|i| (i.key_pressed(egui::Key::Tab), i.pointer.any_pressed()));
+  if moved || clicked {
+    ctx.data_mut(|data| data.insert_temp(shown, moved));
+  }
+  if !ctx.data(|data| data.get_temp::<bool>(shown)).unwrap_or_default() || ctx.text_edit_focused() {
+    return;
+  }
+  let Some(control) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else { return };
+  let painter = ctx.layer_painter(control.layer_id).with_clip_rect(control.interact_rect.expand(4.0));
+  painter.rect_stroke(control.rect.expand(1.0), theme::RADIUS, Stroke::new(2.0, theme::ACCENT_400), egui::StrokeKind::Outside);
+}
+
 /// Fine registration marks at a panel's corners (the landing page's section corners).
 pub fn corner_marks(painter: &Painter, rect: Rect) {
   let stroke = Stroke::new(1.0, theme::LINE_STRONG);

@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::MediaCache;
-use crate::backend::pod::shelf::{LocalFile, is_pod};
+use crate::backend::pod::{Activity, Trouble};
+use crate::backend::pod::shelf::{LocalFile, ShelfItems, is_pod};
 use crate::backend::wire::{Prompt, SessionUser};
 use crate::backend::providers::Provider;
 use crate::backend::{Backend, Event, Modality, SHARE_URL_BASE};
@@ -23,7 +24,7 @@ use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, setting
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction, PodShelf};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
-use crate::overlays::pod::{PodAction, status_text};
+use crate::overlays::pod::{PodAction, forget_typing, needs_attention, status_line};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
@@ -126,13 +127,16 @@ pub struct ArtcraftApp {
 
 impl ArtcraftApp {
   pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    Self::with_backend(cc, Backend::new(cc.egui_ctx.clone()))
+  }
+
+  fn with_backend(cc: &eframe::CreationContext<'_>, backend: Backend) -> Self {
     theme::apply(&cc.egui_ctx);
     egui_extras::install_image_loaders(&cc.egui_ctx);
     let mut saved: Saved = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
     if let Some(page) = std::env::var("ARTCRAFT_PAGE").ok().and_then(|p| Page::from_slug(&p)) {
       saved.page = page;
     }
-    let backend = Backend::new(cc.egui_ctx.clone());
     let cache = MediaCache::new(backend.runtime(), backend.http()).with_pod(backend.pod().files());
     let player = AudioPlayer::new(backend.runtime(), backend.http()).with_pod(backend.pod().files());
     for modality in MODALITIES {
@@ -168,6 +172,8 @@ impl ArtcraftApp {
             feed.reset();
           }
           self.pod_page.reset(None);
+          self.pod_address.clear();
+          forget_typing(ctx);
           self.restore_provider_jobs();
           self.next_poll = 0.0;
         }
@@ -304,17 +310,7 @@ impl ArtcraftApp {
         }
         self.toasts.error(format!("Couldn't load your library: {message}"));
       },
-      Event::PodItems { generation, items } if generation == self.pod_page.generation => {
-        for (item, prompt) in items {
-          if let Some(prompt) = prompt {
-            // The pod has the whole prompt, so ArtCraft is never asked for it.
-            self.requested_prompts.insert(prompt.token.clone());
-            self.prompts.insert(prompt.token.clone(), prompt.maybe_positive_prompt.clone().unwrap_or_default());
-            self.prompt_records.insert(prompt.token.clone(), prompt);
-          }
-          self.pod_page.feed.apply_items([item]);
-        }
-      },
+      Event::PodItems { generation, items } if generation == self.pod_page.generation => self.add_pod_items(items),
       Event::PodPage { generation, page, result } if generation == self.pod_page.generation => match result {
         Ok(has_more) => self.pod_page.feed.finish_page(page, has_more),
         Err(message) => {
@@ -457,6 +453,7 @@ impl ArtcraftApp {
           self.toasts.error(format!("Couldn't open the file: {err}"));
         }
       },
+      AppRequest::Pod(action) => self.pod_action(action),
       AppRequest::LoadMoreLibrary(key) => {
         let Some(user) = &self.user else {
           return;
@@ -497,8 +494,8 @@ impl ArtcraftApp {
         self.bring_pod_items(kind);
         self.navigate(Page::CreateVideo);
       },
-      // Audio isn't recreated yet (no Recreate button offers it).
-      MediaKind::Audio => {},
+      // Neither is recreated yet (no Recreate button offers it).
+      MediaKind::Audio | MediaKind::Model => {},
     }
   }
 
@@ -508,6 +505,8 @@ impl ArtcraftApp {
       MediaKind::Image => &mut self.image.refs,
       MediaKind::Video => &mut self.video.refs,
       MediaKind::Audio => &mut self.audio.refs,
+      // No page makes these yet.
+      MediaKind::Model => return,
     };
     let backend = &self.backend;
     common::bring_pod_items(refs, |id, kind, item| backend.use_pod_item(id, kind, item));
@@ -518,7 +517,7 @@ impl ArtcraftApp {
     match items.as_slice() {
       [] => {},
       [item] => {
-        let name = file_name_for(item);
+        let name = own_name_for(item).unwrap_or_else(|| file_name_for(item));
         if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
           self.backend.save_url(item.full_url.clone(), path);
         }
@@ -574,7 +573,7 @@ impl ArtcraftApp {
     match kind {
       MediaKind::Image => &self.image.refs,
       MediaKind::Video => &self.video.refs,
-      MediaKind::Audio => &self.audio.refs,
+      MediaKind::Audio | MediaKind::Model => &self.audio.refs,
     }
   }
 
@@ -591,8 +590,48 @@ impl ArtcraftApp {
     }
   }
 
+  fn add_pod_items(&mut self, items: ShelfItems) {
+    for (item, prompt) in items {
+      if let Some(prompt) = prompt {
+        // The pod has the whole prompt, so ArtCraft is never asked for it.
+        self.requested_prompts.insert(prompt.token.clone());
+        self.prompts.insert(prompt.token.clone(), prompt.maybe_positive_prompt.clone().unwrap_or_default());
+        self.prompt_records.insert(prompt.token.clone(), prompt);
+      }
+      self.pod_page.feed.apply_items([item]);
+    }
+  }
+
+  /// Shows items as they are copied while the pod is being looked at, and starts over when another
+  /// pod has taken over or one that couldn't be read can be again.
+  fn follow_pod(&mut self) {
+    let looking = self.page == Page::Pod || self.picker.is_some();
+    let arrived = self.backend.pod().arrivals(looking);
+    let connected = self.backend.pod().view().connected;
+    let readable = connected.as_ref().is_some_and(|pod| !pod.trouble.is_some_and(Trouble::hides_the_pod) && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
+    let was_readable = std::mem::replace(&mut self.pod_page.readable, readable);
+    let recovered = readable && !was_readable;
+    if looking {
+      let address = connected.as_ref().map(|pod| &pod.address);
+      let another = address != self.pod_page.shows.as_ref().map(|(address, _)| address);
+      // What stopped the last read is over, and what has arrived is read along.
+      if another || (self.pod_page.error.is_some() && (recovered || (!arrived.is_empty() && !self.pod_page.feed.has_content()))) {
+        self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
+        return;
+      }
+    }
+    if arrived.is_empty() {
+      return;
+    }
+    if let Some((_, count)) = &mut self.pod_page.shows {
+      *count += arrived.len();
+    }
+    self.add_pod_items(arrived);
+  }
+
   /// Reads the pod again if it is another one, holds more by now, or couldn't be read.
   fn refresh_pod_page(&mut self) {
+    self.backend.pod().nudge();
     let shows = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
     if shows != self.pod_page.shows || self.pod_page.error.is_some() {
       self.pod_page.reset(shows);
@@ -650,7 +689,7 @@ impl ArtcraftApp {
 
   /// The title bar and the sidebar (both on the window chrome).
   fn shell(&mut self, ui: &mut Ui) {
-    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_text(&pod), trouble: pod.trouble.is_some() || pod.failed + pod.undeleted > 0 }) };
+    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_line(&pod), trouble: needs_attention(&pod) }) };
     let mark = creator_icons::texture(ui.ctx(), "artcraft");
     let mut actions = Vec::new();
     let chrome = egui::Frame::NONE.fill(theme::CHROME);
@@ -715,12 +754,8 @@ impl ArtcraftApp {
             Page::CreateAudio => self.audio.ui(ui, &mut env),
             Page::Library => other::library(ui, &mut env, &mut self.library),
             Page::Pod => {
-              let connected = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
-              // Another pod can take over while the page is open.
-              if connected.as_ref().map(|(address, _)| address) != self.pod_page.shows.as_ref().map(|(address, _)| address) {
-                self.pod_page.reset(connected.clone());
-              }
-              self.pod_page.ui(ui, &mut env, connected.is_some())
+              let view = self.backend.pod().view();
+              self.pod_page.ui(ui, &mut env, &view, &mut self.pod_address)
             },
             page => other::coming_soon(ui, page),
           }
@@ -790,7 +825,7 @@ impl ArtcraftApp {
               match page {
                 MediaKind::Image => common::attach_from_library(&mut self.image.refs, p.kind, p.slot, picks),
                 MediaKind::Video => common::attach_from_library(&mut self.video.refs, p.kind, p.slot, picks),
-                MediaKind::Audio => self.audio.attach_from_library(&mut self.toasts, &self.catalog, p.kind, picks),
+                MediaKind::Audio | MediaKind::Model => self.audio.attach_from_library(&mut self.toasts, &self.catalog, p.kind, picks),
               }
               self.bring_pod_items(page);
             }
@@ -931,19 +966,26 @@ impl ArtcraftApp {
       PodAction::CancelConnect => pod.cancel_connect(),
       PodAction::Reconnect(address) => pod.connect(address),
       PodAction::Disconnect => {
+        // Ready to connect again.
+        self.pod_address = pod.view().connected.map(|pod| pod.address).unwrap_or_default();
         pod.disconnect();
         self.pod_page.reset(None);
+        self.toasts.success("Disconnected. What was copied is still in your pod.");
       },
       PodAction::CopyWholeLibrary => pod.copy_whole_library(),
       PodAction::SetPaused(paused) => pod.set_paused(paused),
       PodAction::TryAgain => pod.try_again(),
       PodAction::AcceptUnknown => pod.accept_unknown(),
+      PodAction::OpenSettings => self.settings_open = true,
     }
   }
 
   fn lightbox_action(&mut self, ctx: &egui::Context, action: LightboxAction, item: &FeedItem) {
     match action {
-      LightboxAction::Close => self.lightbox = None,
+      LightboxAction::Close => {
+        widgets::hand_back_focus(ctx, &item.token);
+        self.lightbox = None;
+      },
       LightboxAction::Navigate(token) => {
         if let Some(next) = self.find_item(&token).cloned() {
           self.request_prompt(next.prompt_token);
@@ -980,6 +1022,7 @@ impl eframe::App for ArtcraftApp {
     for event in self.backend.drain() {
       self.handle_event(ctx, event);
     }
+    self.follow_pod();
     self.timers(ctx);
   }
 
@@ -998,6 +1041,7 @@ impl eframe::App for ArtcraftApp {
     }
     self.overlays(&ctx, frame);
     self.toasts.show(&ctx);
+    widgets::focus_ring(&ctx);
     window::window_edges(&ctx);
     if let Some(shot) = &mut self.screenshot {
       shot.tick(&ctx);
@@ -1059,15 +1103,48 @@ impl ScreenshotRequest {
   }
 }
 
+/// A pod item's own name as a file name, if it has one: all else it goes by is a digest.
+fn own_name_for(item: &FeedItem) -> Option<String> {
+  let title = item.title.as_deref().filter(|_| is_pod(&item.full_url))?;
+  let name: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')') { c } else { ' ' }).take(80).collect();
+  let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+  let file = file_name_for(item);
+  let (_, extension) = file.rsplit_once('.')?;
+  // Uploads are named after their file.
+  let name = name.strip_suffix(&format!(" {extension}")).unwrap_or(&name);
+  (!name.is_empty()).then(|| format!("{name}.{extension}"))
+}
+
 /// `artcraft_<token>.<ext>`, the extension taken from the URL.
 fn file_name_for(item: &FeedItem) -> String {
   let fallback = match item.kind {
     MediaKind::Image => "png",
     MediaKind::Video => "mp4",
     MediaKind::Audio => "mp3",
+    MediaKind::Model => "glb",
   };
-  let ext = item.full_url.rsplit('.').next().filter(|e| !is_pod(&item.full_url) || ["png", "jpg", "webp", "gif", "avif", "heic", "mp4", "mov", "webm", "wav", "m4a", "ogg", "flac"].contains(e)).filter(|e| e.len() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(fallback);
+  let ext = item.full_url.rsplit('.').next().filter(|e| !is_pod(&item.full_url) || ["png", "jpg", "webp", "gif", "avif", "heic", "mp4", "mov", "webm", "wav", "m4a", "ogg", "flac", "aac", "aiff", "glb", "ply", "spz", "fbx", "obj", "pmx", "pmd"].contains(e)).filter(|e| e.len() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(fallback);
   // A pod item's token is an address; the part after the last slash is its content's digest.
   let name = item.token.rsplit('/').next().unwrap_or_default();
   format!("artcraft_{}.{ext}", name.get(..24).filter(|_| is_pod(&item.token)).unwrap_or(name))
+}
+
+#[cfg(test)]
+mod journeys;
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_pod_item_is_downloaded_under_its_own_name() {
+    let name = |title: &str, url: &str| own_name_for(&FeedItem { token: "t".into(), kind: MediaKind::Model, title: Some(title.into()), thumbnail: None, full_url: url.into(), created_at: 0, model_id: None, prompt_token: None, batch_token: None, duration_secs: None, animated: None });
+    let file = "pod:https://pod.example/creative-assets/2026/12/abc.obj";
+    assert_eq!(name("Stone cube", file).as_deref(), Some("Stone cube.obj"));
+    assert_eq!(name("cube.obj", file).as_deref(), Some("cube.obj"));
+    let escaping = name("../../etc/passwd\\x:y", file).unwrap();
+    assert!(!escaping.contains(['/', '\\', ':']) && !escaping.starts_with('.'), "{escaping}");
+    assert_eq!(name("\u{202e}/..", file), None, "nothing left to call it");
+    assert_eq!(name("Stone cube", "https://cdn.example/m_1.obj"), None, "ArtCraft's own keep the names they have elsewhere");
+  }
 }

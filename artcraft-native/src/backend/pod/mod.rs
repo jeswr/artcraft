@@ -75,6 +75,8 @@ pub enum Activity {
   Idle,
   /// Reaching the pod for the first time.
   Opening,
+  /// Seeing whether what was wrong is over, because the person asked.
+  Checking,
   Copying {
     done: usize,
     total: usize,
@@ -96,6 +98,13 @@ pub enum Trouble {
   Failing,
   /// ArtCraft's own servers can't be reached.
   ArtCraft,
+}
+
+impl Trouble {
+  /// Whether what is in the pod can't be looked at either.
+  pub fn hides_the_pod(self) -> bool {
+    matches!(self, Trouble::Offline | Trouble::SignedOut | Trouble::Refused)
+  }
 }
 
 /// The UI's handle on the pod. Nothing here blocks.
@@ -139,6 +148,8 @@ struct State {
   /// Whether other pod apps were told about the library in this run.
   announced: bool,
   local: shelf::LocalFiles,
+  /// What was copied since it was last asked for, while somebody is looking.
+  arrived: Option<shelf::ShelfItems>,
   signing_in: Option<AbortHandle>,
   syncing: Option<AbortHandle>,
 }
@@ -198,6 +209,7 @@ impl State {
     self.library = None;
     self.announced = false;
     self.local = shelf::LocalFiles::default();
+    self.arrived = None;
     self.view = PodView::default();
   }
 }
@@ -209,7 +221,7 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
+    let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
     Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
@@ -316,9 +328,22 @@ impl Pod {
         state.copies.put(state::Copy { attempts: 0, ..copy });
       }
       state.refresh_view();
+      state.view.error = None;
+      let runs = state.session.is_some() && state.syncing.as_ref().is_some_and(|worker| !worker.is_finished());
+      if let Some(connected) = state.view.connected.as_mut().filter(|_| runs) {
+        (connected.activity, connected.trouble) = (Activity::Checking, None);
+      }
     }
     drop(state);
     self.inner.wake.notify_one();
+  }
+
+  /// What was copied to the pod since the last call. Only kept while somebody is `looking`.
+  pub fn arrivals(&self, looking: bool) -> shelf::ShelfItems {
+    let mut state = self.inner.lock();
+    let arrived = state.arrived.take().unwrap_or_default();
+    state.arrived = looking.then(shelf::ShelfItems::new);
+    arrived
   }
 
   /// Something new may be in the library.
@@ -516,4 +541,4 @@ fn connect_message(err: &PodError) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

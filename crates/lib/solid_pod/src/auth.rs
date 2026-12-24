@@ -271,6 +271,14 @@ impl Session {
     }
   }
 
+  /// Sends one request without saying who asks.
+  pub(crate) async fn ask_unsigned(&self, ask: Ask<'_>) -> Result<Reply> {
+    if !http::is_safe(ask.url) {
+      return Err(PodError::unexpected("an address that isn't secure"));
+    }
+    http::exchange(self.plain(&ask), ask.body.as_ref().map_or(0, |body| body.len()), ask.limit, ask.method != Method::GET).await
+  }
+
   fn plain(&self, ask: &Ask<'_>) -> reqwest::RequestBuilder {
     let mut request = self.inner.http.request(ask.method.clone(), ask.url.clone());
     for (name, value) in &ask.headers {
