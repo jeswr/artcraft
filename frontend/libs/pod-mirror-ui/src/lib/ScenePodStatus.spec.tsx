@@ -1,0 +1,42 @@
+// AUTHORED-BY Claude Opus 5.6
+import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ScenePodStatus } from './ScenePodStatus.js';
+
+afterEach(cleanup);
+
+const SUMMARY: SceneMirrorSummary = { version: 1, paused: null, recheckable: false, saved: 0, waiting: 0, problems: [] };
+function show(over: Partial<SceneMirrorSummary>) {
+  const summary = { ...SUMMARY, ...over };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  return { scenes, ...render(<ScenePodStatus scenes={scenes} />) };
+}
+
+it('says nothing while there are no scenes', () => {
+  expect(show({}).container.textContent).toBe('');
+});
+
+it('says how many scenes are on the pod and how many wait', () => {
+  expect(show({ saved: 3, waiting: 1 }).container.textContent).toMatch(/1 3D scene is waiting.*3 3D scenes saved to your pod/);
+});
+
+it('replaces a copy that something else changed only from the button that says so', () => {
+  const { scenes } = show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }, { token: 'm_2', name: 'Big', reason: 'too-large' }, { token: 'm_3', name: 'Refused', reason: 'forbidden' }] });
+  // A retry changes nothing for a scene that is too large.
+  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Replace pod copy: Harbour', 'Retry: Refused']);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry: Refused' }));
+  expect(scenes.retry).toHaveBeenLastCalledWith('m_3', 'retry');
+  fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy: Harbour' }));
+  expect(scenes.retry).toHaveBeenLastCalledWith('m_1', 'replace');
+});
+
+it('offers to check again only for a pause of its own', () => {
+  const { scenes } = show({ paused: 'exposed', recheckable: true, waiting: 1 });
+  expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/can be read by others/);
+  fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
+  expect(scenes.recheck).toHaveBeenCalled();
+  cleanup();
+  show({ paused: 'exposed', recheckable: false, waiting: 1 });
+  expect(screen.queryByRole('button')).toBeNull();
+});

@@ -4,6 +4,7 @@ import {
   describeNotCopied,
   MIRROR_UNAVAILABLE_TEXT,
   PodLibraryMissingBlock,
+  ScenePodStatus,
   usePodMirrorSummary,
   usePodMirrorView,
 } from "@storyteller/pod-mirror-ui";
@@ -78,6 +79,7 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
           </Button>
         )}
       </div>
+      {view.scenes && <ScenePodStatus scenes={view.scenes} />}
       {/* Only when the pod check found much of the library missing; nothing is queued until Copy again. */}
       <PodLibraryMissingBlock />
       {summary.goneFromArtcraft > 0 && <PodGoneBlock count={summary.goneFromArtcraft} kept={summary.goneButKept ?? 0} remove={() => view.removeGoneFromPod()} />}

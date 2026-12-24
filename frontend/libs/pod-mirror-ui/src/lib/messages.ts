@@ -39,7 +39,7 @@ const UPDATE_FAILURES: Record<FailureReason, string> = {
 
 const SKIPS: Record<SkipReason, string> = {
   'audio-unsupported': 'audio is not supported yet',
-  scene: 'scene files are not copied',
+  scene: 'project files are not copied as media; 3D scenes have their own pod copy',
   intermediate: 'it is a working file',
   'unsupported-type': 'this file type is not supported',
   'too-large': 'the file is larger than 100 MB, the most ArtCraft copies to a pod',
@@ -150,14 +150,15 @@ export function describeCopy({ paused, counts, mediaHostBlocked, import: run }: 
   if (counts.pending > 0) return { tone: 'busy', text: `Saving to your pod: ${done} of ${total} done`, ...progress };
   if (waiting > 0) return { tone: 'busy', text: `Updating ${many(waiting, 'item', 'items')} in your pod…` };
   if (counts.saved === 0) return { tone: 'ok', text: 'Connected. New work is saved to your pod.' };
-  const whole = run.state === 'done' && run.failed === 0 && counts.skipped === 0 && counts.updateNotCopied === 0;
+  const whole = run.state === 'done' && run.failed === 0 && counts.skipped === (counts.projects ?? 0) && counts.updateNotCopied === 0;
   return { tone: 'ok', text: `${whole && counts.saved > 1 ? 'All ' : ''}${many(counts.saved, 'item', 'items')} saved to your pod` };
 }
 
-/** What was deliberately left out of the copy, or null. Information, not a problem. */
+/** What was deliberately left out of the copy, or null. Information, not a problem. Project files are not media: scenes have a line of their own. */
 export function describeNotCopied({ counts }: MirrorSummary): string | null {
+  const skipped = counts.skipped - (counts.projects ?? 0);
   const parts = [
-    counts.skipped > 0 && `${many(counts.skipped, 'item', 'items')} not copied, for example because of type or size, or because you deleted the pod copy.`,
+    skipped > 0 && `${many(skipped, 'item', 'items')} not copied, for example because of type or size, or because you deleted the pod copy.`,
     counts.updateNotCopied > 0 && `${many(counts.updateNotCopied, 'change', 'changes')} not copied; the copy in your pod was left as it is.`,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' ') : null;

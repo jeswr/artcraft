@@ -366,6 +366,17 @@ it("says what was left out, quietly", () => {
   expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items not copied, for example because of type or size/);
 });
 
+it("does not count project files among the items that were left out", () => {
+  renderWithMirror({ ...SUMMARY, counts: { ...NONE, saved: 4, skipped: 2, projects: 2 }, import: { ...SUMMARY.import, state: "done" } });
+  expect(copyLine()).toBe("All 4 items saved to your pod");
+  expect(screen.getByTestId("pod-mirror-status").textContent).not.toMatch(/not copied/);
+});
+
+it("says that 3D scenes are not saved when their copier could not start", () => {
+  renderWithMirror(SUMMARY, { scenes: "failed" });
+  expect(screen.getByTestId("pod-scene-status").textContent).toMatch(/not being saved to your pod/);
+});
+
 it("announces what needs attention, not a count that ticks", () => {
   const live = () => within(screen.getByTestId("pod-mirror-status")).getAllByRole("status")[0];
   renderWithMirror(SUMMARY);
