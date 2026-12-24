@@ -55,6 +55,8 @@ export interface PodMirrorView {
   onSaved?(listener: (descriptionUrl: string) => void): () => void;
   /** How many of these items take their pod copy with them when they are deleted in ArtCraft. */
   copiesDeletedWith?(tokens: readonly string[]): number;
+  /** How many of those stay after all, because another account on this computer uses the same copy. */
+  copiesKeptForOthers?(tokens: readonly string[]): Promise<number>;
   /**
    * After the pod check found much of the library missing from the pod (`summary.libraryMissing`):
    * copies those items again, on the person's say-so; resolves with how many were queued.

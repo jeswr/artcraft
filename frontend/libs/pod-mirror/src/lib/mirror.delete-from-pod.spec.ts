@@ -75,6 +75,29 @@ describe('the question before a delete in ArtCraft', () => {
   });
 });
 
+describe('a copy that another account on this computer uses', () => {
+  it('is counted before the question, and is the one that a delete keeps', async () => {
+    const w = setup();
+    const url = await copied(w);
+    expect(await w.mirror.copiesKeptForOthers([TOKEN])).toBe(0);
+    const other = { ...JOURNAL_ACCOUNT, username: 'someone_else' };
+    await w.journal.create({ ...other, token: 'm_other', state: 'saved', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: url });
+    expect(await w.mirror.copiesKeptForOthers([TOKEN, hostedFile(1).token])).toBe(1);
+    w.events.emit({ type: 'deleted', token: TOKEN });
+    await settle(w.mirror);
+    expect(w.store.removed).toEqual([]);
+  });
+
+  it('is not one that this account holds twice and deletes in one go', async () => {
+    const w = setup();
+    const url = await copied(w);
+    const twice = w.journal.isPairedElsewhere;
+    await w.journal.create({ ...JOURNAL_ACCOUNT, token: 'm_twice', state: 'saved', attempts: 0, createdAt: 1, updatedAt: 1, descriptionUrl: url });
+    expect(await twice(url, { ...JOURNAL_ACCOUNT, token: TOKEN })).toBe(true);
+    expect(await w.mirror.copiesKeptForOthers([TOKEN])).toBe(0);
+  });
+});
+
 describe('deleting a pod item', () => {
   it('deletes through the store, and nothing copies the item again or calls it missing', async () => {
     const w = setup();

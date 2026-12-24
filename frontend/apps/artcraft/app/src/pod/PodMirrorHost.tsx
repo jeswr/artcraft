@@ -173,6 +173,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
         copyAgain: () => mirror.copyAgain(),
         onSaved: (listener) => mirror.onSaved(listener),
         copiesDeletedWith: (tokens) => mirror.copiesDeletedWith(tokens),
+        copiesKeptForOthers: (tokens) => mirror.copiesKeptForOthers(tokens),
         confirmPrivate: () => mirror.confirmPrivate(),
         import: {
           estimate: () => mirror.estimateImport(),

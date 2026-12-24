@@ -1252,16 +1252,30 @@ export class PodMirror {
    * original), and not a copy that another item of this account still uses. For the question asked first.
    */
   copiesDeletedWith(tokens: readonly string[]): number {
+    return this.copiesGoing(tokens).length;
+  }
+
+  /**
+   * How many of `copiesDeletedWith` stay after all, because another account on this computer uses the
+   * same copy: the question `removeCopy` asks the journal before it deletes.
+   */
+  async copiesKeptForOthers(tokens: readonly string[]): Promise<number> {
+    const kept = await Promise.all(this.copiesGoing(tokens).map((url) => this.o.journal.isPairedElsewhere(url, this.o.account)));
+    return kept.filter(Boolean).length;
+  }
+
+  /** The address of each item's copy that goes with it, as far as this account's records tell. */
+  private copiesGoing(tokens: readonly string[]): string[] {
     const going = new Set(tokens);
-    let count = 0;
+    const urls: string[] = [];
     for (const token of going) {
       const record = this.records.get(token);
       const url = record && wroteCopy(record) ? copyToRemove(record) : undefined;
       if (!url) continue;
       const kept = [...(this.pairings.get(canonicalUrl(url)) ?? [])].some((other) => !going.has(other) && !LEAVING_POD.has(this.records.get(other)?.state ?? 'removing'));
-      if (!kept) count++;
+      if (!kept) urls.push(url);
     }
-    return count;
+    return urls;
   }
 
   private async beginRemoval(record: JournalRecord): Promise<void> {

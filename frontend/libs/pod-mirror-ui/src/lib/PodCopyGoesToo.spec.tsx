@@ -7,10 +7,11 @@ import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
 
-function show(tokens: string[], onPod: string[] | null) {
+function show(tokens: string[], onPod: string[] | null, copiesKeptForOthers?: PodMirrorView['copiesKeptForOthers']) {
   const listeners = new Set<() => void>();
   const view = {
     copiesDeletedWith: (asked: readonly string[]) => asked.filter((token) => onPod?.includes(token)).length,
+    copiesKeptForOthers,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -34,6 +35,27 @@ describe('what a delete in ArtCraft says about the pod', () => {
   it('says how many when only some of several have a copy', () => {
     expect(show(['a', 'b', 'c'], ['a', 'b']).text()).toMatch(/^2 of them/);
     expect(show(['a', 'b'], ['a', 'b']).text()).toMatch(/^Their copies/);
+  });
+
+  // The copy stayed for the other account, after ArtCraft had said that it goes.
+  it('does not promise the end of a copy that another account on this computer uses', async () => {
+    const one = show(['a'], ['a'], async () => 1);
+    expect(one.text()).toBe('');
+    await act(async () => undefined);
+    expect(one.text()).toMatch(/stays: another account/);
+    expect(one.text()).not.toMatch(/deleted/);
+    const some = show(['a', 'b', 'c'], ['a', 'b', 'c'], async () => 1);
+    await act(async () => undefined);
+    expect(some.text()).toMatch(/^2 of them .*deleted too\. 1 copy in your pod stays/);
+    const none = show(['a'], ['a'], async () => 0);
+    await act(async () => undefined);
+    expect(none.text()).toBe('Its copy in your pod is deleted too.');
+  });
+
+  it('says that a copy may stay when it cannot tell', async () => {
+    const { text } = show(['a'], ['a'], () => Promise.reject(new Error('journal')));
+    await act(async () => undefined);
+    expect(text()).toMatch(/deleted too\. A copy that another account on this computer uses stays/);
   });
 
   it('follows a copy that is finished while the question is open', () => {

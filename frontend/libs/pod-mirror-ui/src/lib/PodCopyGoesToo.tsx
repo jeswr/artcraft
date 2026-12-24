@@ -1,20 +1,34 @@
 // AUTHORED-BY Claude Opus 5.6
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { usePodMirrorView } from './view.js';
 
 const none = () => () => undefined;
 
-/** What a delete in ArtCraft does to the pod: `going` of the `total` items have a copy there that goes too. */
-export function describeCopiesGoing(going: number, total: number): string | null {
+/**
+ * What a delete in ArtCraft does to the pod: `going` of the `total` items have a copy there that goes too,
+ * and `kept` more have one that stays for another account. `kept` is null when that could not be told.
+ */
+export function describeCopiesGoing(going: number, total: number, kept: number | null = 0): string | null {
+  const parts = [goingText(going, total), kept ? keptText(kept, total) : null].filter((part) => part !== null);
+  if (kept === null && going > 0) parts.push('A copy that another account on this computer uses stays.');
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
+function goingText(going: number, total: number): string | null {
   if (going === 0) return null;
   if (total === 1) return 'Its copy in your pod is deleted too.';
   if (going === total) return 'Their copies in your pod are deleted too.';
   return going === 1 ? '1 of them has a copy in your pod. That copy is deleted too.' : `${going} of them have a copy in your pod. Those copies are deleted too.`;
 }
 
+function keptText(kept: number, total: number): string {
+  if (total === 1) return 'Its copy in your pod stays: another account on this computer uses it.';
+  return kept === 1 ? '1 copy in your pod stays: another account on this computer uses it.' : `${kept} copies in your pod stay: another account on this computer uses them.`;
+}
+
 /**
- * The line a delete question of the ArtCraft library adds when pod copies go with the items. It follows the
- * mirror while the question is open. Nothing without a connected pod, or when no copy goes.
+ * The line a delete question of the ArtCraft library adds about the pod copies of the items. It follows the
+ * mirror while the question is open. Nothing without a connected pod, or when there is no copy.
  */
 export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
   const view = usePodMirrorView();
@@ -23,6 +37,22 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
     () => view?.copiesDeletedWith?.(tokens) ?? 0,
     () => 0,
   );
-  const text = describeCopiesGoing(going, tokens.length);
+  const asked = JSON.stringify([going, ...tokens]);
+  const [answer, setAnswer] = useState<{ asked: string; kept: number | null } | null>(null);
+  const askOthers = going > 0 && view?.copiesKeptForOthers !== undefined;
+  useEffect(() => {
+    if (!askOthers) return undefined;
+    let current = true;
+    const settle = (kept: number | null) => current && setAnswer({ asked, kept });
+    view?.copiesKeptForOthers?.(tokens).then(settle, () => settle(null));
+    return () => {
+      current = false;
+    };
+    // `asked` stands for the tokens, which are a new array at every render.
+  }, [view, asked, askOthers]);
+  // A look in this computer's own record: nothing is claimed for the moment it takes.
+  if (askOthers && answer?.asked !== asked) return null;
+  const kept = askOthers ? (answer?.kept ?? null) : 0;
+  const text = describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
   return text ? <p className="text-sm font-medium text-base-fg">{text}</p> : null;
 }
