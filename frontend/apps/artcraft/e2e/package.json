@@ -1,0 +1,14 @@
+{
+  "name": "artcraft-solid-journeys",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end journeys for the Solid pod features. Kept out of the frontend workspaces, so ArtCraft's own install does not gain a Solid server.",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "build:app": "node build-app.mjs",
+    "test": "node ../../../node_modules/@playwright/test/cli.js test"
+  },
+  "dependencies": {
+    "@solid/community-server": "7.2.0"
+  }
+}
