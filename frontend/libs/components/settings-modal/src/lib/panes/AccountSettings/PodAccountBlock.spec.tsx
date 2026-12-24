@@ -347,11 +347,11 @@ const NONE: MirrorSummary["counts"] = { saved: 0, pending: 0, failed: 0, skipped
 const POD_LIBRARY = "https://pod.example/alice/creative-assets/";
 
 it.each<[string, Partial<MirrorSummary["counts"]>, Partial<MirrorSummary["import"]>, string]>([
-  ["nothing yet", { saved: 0 }, {}, "Connected. New work is saved to your pod."],
-  ["new work saved", { saved: 4 }, {}, "4 items saved to your pod"],
-  ["the whole library saved", { saved: 128 }, { state: "done" }, "All 128 items saved to your pod"],
-  // Never "all" when something was left out or could not be copied.
-  ["all but one that is not copied", { saved: 128, skipped: 1 }, { state: "done" }, "128 items saved to your pod"],
+  ["nothing yet", { saved: 0 }, {}, "New work is copied to your pod."],
+  ["new work saved", { saved: 4 }, {}, "4 items saved to your pod. New work is copied too."],
+  ["the whole library saved", { saved: 128 }, { state: "done" }, "Your library is in your pod: 128 items."],
+  // Never the whole library when something was left out or could not be copied.
+  ["all but one that is not copied", { saved: 128, skipped: 1 }, { state: "done" }, "128 items saved to your pod. New work is copied too."],
   ["some still waiting", { saved: 3, pending: 125 }, {}, "Saving to your pod: 3 of 128 done"],
   ["the library being copied", { saved: 20, pending: 8 }, { state: "running", walked: 30, total: 120, pending: 8 }, "Copying your library: 22 of 120 done"],
   ["one failed", { saved: 4, failed: 1 }, {}, "1 item couldn't be saved or removed."],
@@ -363,12 +363,12 @@ it.each<[string, Partial<MirrorSummary["counts"]>, Partial<MirrorSummary["import
 
 it("says what was left out, quietly", () => {
   renderWithMirror(SUMMARY);
-  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items not copied, for example because of type or size/);
+  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items were not copied/);
 });
 
 it("does not count project files among the items that were left out", () => {
   renderWithMirror({ ...SUMMARY, counts: { ...NONE, saved: 4, skipped: 2, projects: 2 }, import: { ...SUMMARY.import, state: "done" } });
-  expect(copyLine()).toBe("All 4 items saved to your pod");
+  expect(copyLine()).toBe("Your library is in your pod: 4 items.");
   expect(screen.getByTestId("pod-mirror-status").textContent).not.toMatch(/not copied/);
 });
 
@@ -411,15 +411,15 @@ it("announces a change that is being saved, or that could not be, and offers the
   expect(second.retryAllFailed).toHaveBeenCalledTimes(1);
   cleanup();
   renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0, updateNotCopied: 1 } });
-  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/1 change not copied/);
+  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/1 change was not copied/);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 it("says why copying is paused when the pod library is readable by others, and checks again on request", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "exposed", exposureTarget: POD_LIBRARY });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/can be read by others/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/Other people may be able to see the folder/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -427,8 +427,8 @@ it("says why copying is paused when the pod library is readable by others, and c
 it("names what could not be verified and lets the person confirm the container is private", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "exposure-unknown", exposureTarget: POD_LIBRARY });
-  expect(screen.getByTestId("pod-mirror-unverified").textContent).toContain(POD_LIBRARY);
-  await user.click(screen.getByRole("button", { name: "Only I can read it" }));
+  expect(screen.getByTestId("pod-folder").textContent).toContain(POD_LIBRARY);
+  await user.click(screen.getByRole("button", { name: "Only I can see it" }));
   expect(view.confirmPrivate).toHaveBeenCalledTimes(1);
   expect(view.recheckExposure).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
@@ -480,7 +480,7 @@ const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, tota
 it("says what copying the existing library will do before it starts, and starts only on a second click", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror(SUMMARY);
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   const disclosure = await screen.findByTestId("pod-import-disclosure");
   expect(disclosure.textContent).toMatch(/the 120 items in your ArtCraft library/);
   expect(disclosure.textContent).toMatch(/take a while/);
@@ -495,7 +495,7 @@ it("says what copying the existing library will do before it starts, and starts 
 it("names the whole library when the number is not known, and Not now starts nothing", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror(SUMMARY, { import: { ...renderlessControls(), estimate: async () => ({ total: null }) } });
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   expect((await screen.findByTestId("pod-import-disclosure")).textContent).toMatch(/everything in your ArtCraft library/);
   await user.click(screen.getByRole("button", { name: "Not now" }));
   expect(view.import?.start).not.toHaveBeenCalled();
@@ -526,7 +526,7 @@ it("keeps the counts out of the live region and shows no bar value when the tota
 it("explains a pause for lack of pod space and offers resume", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "paused", pausedBy: "quota" } });
-  expect(screen.getByTestId("pod-import-state").textContent).toMatch(/pod is full/);
+  expect(copyLine()).toMatch(/pod is full/);
   await user.click(screen.getByRole("button", { name: "Resume" }));
   expect(view.import?.resume).toHaveBeenCalledTimes(1);
 });
@@ -534,7 +534,7 @@ it("explains a pause for lack of pod space and offers resume", async () => {
 it("offers the copy as the main action until it is done, then only under Advanced", () => {
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "cancelled" } });
   expect(screen.getByTestId("pod-import-state").textContent).toMatch(/already copied stay in your pod/);
-  expect(within(screen.getByTestId("pod-import")).getByRole("button", { name: "Copy my library to my pod" })).toBeTruthy();
+  expect(within(screen.getByTestId("pod-import")).getByRole("button", { name: "Copy my library" })).toBeTruthy();
   cleanup();
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done" } });
   expect(within(screen.getByTestId("pod-import")).queryByRole("button")).toBeNull();
@@ -602,9 +602,8 @@ it("says so when ArtCraft's media host cannot be reached", () => {
 it("explains a pod where a new folder would be open to others or cannot be checked, offers only Check again, and never offers to confirm it", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "storage-unsafe", exposureTarget: "https://pod.example/alice/" });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/a new folder in your pod would be open to others, or ArtCraft could not check/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
-  expect(screen.queryByTestId("pod-mirror-unverified")).toBeNull();
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/A new folder in your pod would be open to other people, or ArtCraft could not check/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -614,8 +613,8 @@ it("says the pod could not be read as the person, not that it is public, when it
   const view = renderWithMirror({ ...SUMMARY, paused: "storage-refused", exposureTarget: "https://pod.example/" });
   const text = screen.getByTestId("pod-copy-line").textContent ?? "";
   expect(text).toMatch(/did not accept your sign-in/);
-  expect(text).not.toMatch(/can be read by others/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
+  expect(text).not.toMatch(/Other people/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -737,11 +736,11 @@ it("says the copy waits for the address, in the gallery's words, only when the m
 it("moves focus into the import confirmation, back to its button on Not now, and to the status line once copying starts", async () => {
   const user = userEvent.setup();
   const summary = renderWithSummary(SUMMARY);
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   expect(document.activeElement).toBe(screen.getByRole("alertdialog"));
   await user.click(screen.getByRole("button", { name: "Not now" }));
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy my library to my pod" }));
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy my library" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   await user.click(screen.getByRole("button", { name: "Start copying" }));
   (document.activeElement as HTMLElement).blur();
   summary.rerender({ ...SUMMARY, import: RUNNING });

@@ -85,8 +85,12 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
     // A 401 means the pod did not read the request as the person: their sign-in was refused, or the
     // request went out without credentials (the session could not tell that the URL is in their pod).
     let refused = false;
+    // Whether the last request got an answer: a pod that answers with errors is not "not answering".
+    let answered = false;
     const podFetch: typeof fetch = async (input, init) => {
+      answered = false;
       const response = await sessionFetch(input, init);
+      answered = true;
       if (response.status === 401) refused = true;
       return response;
     };
@@ -108,7 +112,7 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
       return { ok: false, reason: opened.error.kind === "offline" ? "offline" : "failed" };
     } catch {
       if (refused && !signal.aborted) return { ok: false, reason: "refused" };
-      return { ok: false, reason: signal.aborted ? "failed" : "offline" };
+      return { ok: false, reason: signal.aborted || answered ? "failed" : "offline" };
     }
   };
 }

@@ -1,4 +1,4 @@
-import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, SceneMirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, NotCopiedItem, SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -52,7 +52,9 @@ export interface PodMirrorView {
    * copies those items again, on the person's say-so; resolves with how many were queued.
    */
   copyAgain?(): Promise<number>;
-  /** Lifts an exposure pause and asks the pod again. */
+  /** The items that are not in the pod, or not up to date there, with their names and why. */
+  notCopied?(): Promise<readonly NotCopiedItem[]>;
+  /** Asks the pod again now, and lifts an exposure pause. */
   recheckExposure(): void;
   /** The person says the container is private, for a pod that cannot say; resolves false if nothing was waiting. */
   confirmPrivate(): Promise<boolean>;
