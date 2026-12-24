@@ -303,8 +303,9 @@ impl Library {
         Some(Some(print)) => match self.session.read_graph(&description).await {
           Ok((found, _)) => fingerprint(&found) != *print,
           Err(PodError::NotFound) => false,
-          // Not something this app wrote.
-          Err(PodError::TooLarge | PodError::Unexpected(_)) => true,
+          Err(PodError::TooLarge) => true,
+          // Either it isn't a description any more, or the server has trouble.
+          Err(PodError::Unexpected(_)) => self.session.read_bytes(&description, http::MAX_DOCUMENT).await.map(|_| true)?,
           Err(error) => return Err(error),
         },
         None => self.session.exists(&description).await?,

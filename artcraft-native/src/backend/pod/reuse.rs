@@ -1,6 +1,8 @@
 //! Using what is in the pod in new creations. ArtCraft makes things from files it has, so a pod
 //! item is found in its library, or else uploaded, when the person picks it.
 
+use std::time::Duration;
+
 use solid_pod::PodError;
 use solid_pod::asset::{Description, Kind};
 use solid_pod::library::{Made, Saved};
@@ -10,6 +12,9 @@ use super::shelf::{PodFiles, SCHEME, trouble_text, write_temp};
 use super::state::{Copy, CopyState};
 use crate::backend::{Api, UploadedMedia};
 use crate::prompt_box::refs::RefKind;
+
+/// Copying waits for an upload, so one that never ends must not hold it up for good.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 impl PodFiles {
   /// Makes the pod item at `address` (its token in the feed) something ArtCraft can use. The error
@@ -26,10 +31,13 @@ impl PodFiles {
         return Ok(media);
       }
     }
+    // Until it is noted what the upload is, it looks like any other new item; and the pod's file
+    // must not be deleted while it is being used.
+    let using = self.inner().uploading.read().await;
     let library = self.inner().library(epoch).await.map_err(|halt| trouble_text(&halt))?;
     let description = library.read(&url).await.map_err(|err| plain(&err))?;
     if ref_kind(description.kind) != Some(kind) {
-      return Err(format!("it isn't {}", if kind == RefKind::Video { "a video".to_owned() } else { format!("an {}", noun(kind)) }));
+      return Err(format!("it isn't {}, so add it from My pod yourself", if kind == RefKind::Video { "a video".to_owned() } else { format!("an {}", noun(kind)) }));
     }
     let bytes = library.open_file(&description.file.url).await.map_err(|err| plain(&err))?;
     // Any app can write to a pod, so what a file is comes from its bytes.
@@ -39,13 +47,10 @@ impl PodFiles {
     }
     let extension = found.extension;
     let file = tokio::task::spawn_blocking(move || write_temp(&bytes, extension)).await.ok().and_then(Result::ok).ok_or("it couldn't be stored on this computer")?;
-    let token = {
-      // Until it is noted what the upload is, it looks like any other new item.
-      let _uploading = self.inner().uploading.read().await;
-      let token = api.upload_reference(kind, &file).await?;
-      self.note_upload(&storage, owner, &description, &token);
-      token
-    };
+    let token = tokio::time::timeout(UPLOAD_TIMEOUT, api.upload_reference(kind, &file)).await.map_err(|_| "it took too long")??;
+    self.note_upload(&storage, owner, &description, &token);
+    drop(using);
+    self.inner().wake.notify_one();
     Ok(api.describe_upload(token).await)
   }
 

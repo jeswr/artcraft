@@ -383,6 +383,9 @@ async fn a_description_somebody_changed_later_is_kept() {
     let saved = save(&library, &mut made).await.unwrap();
     let old = String::from_utf8(library.session.read_bytes(&saved.description, http::MAX_DOCUMENT).await.unwrap()).unwrap();
     pod.put(saved.description.path(), change(&old));
+    *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (method == "GET" && is_description(path)).then_some((false, "HTTP/1.1 501 Not Now"))));
+    assert!(library.delete(&made).await.is_err(), "an odd answer says nothing about what is there");
+    *pod.fault.lock().unwrap() = None;
     assert_eq!(library.delete(&made).await.unwrap(), expected, "{what}");
     assert_eq!((pod.has(saved.file.path()), pod.has(saved.description.path())), (expected == Removed::Kept, expected == Removed::Kept), "{what}");
   }

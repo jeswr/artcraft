@@ -246,6 +246,7 @@ impl Worker {
     let api = self.inner.api();
     let found = self.look(&api, &connection).await?;
     let total = found.waiting.len();
+    self.troubles = 0;
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
       self.copy(&api, &library, &connection, file).await?;
@@ -299,7 +300,15 @@ impl Worker {
   async fn finish_deletes(&mut self, library: &Library) -> Result<bool, Halt> {
     let mut any = false;
     let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !(copy.attempts > 0 && self.is_resting(copy))).cloned().collect();
-    for mut copy in deletes {
+    let inner = self.inner.clone();
+    for copy in deletes {
+      // A file that is being used goes later, or not at all when what it is used for needs it.
+      let Ok(_unused) = inner.uploading.try_write() else {
+        break;
+      };
+      let Some(mut copy) = self.state()?.copies.get(&copy.storage, &copy.token).filter(|now| now.state == CopyState::Deleting).cloned() else {
+        continue;
+      };
       match library.delete(&copy.made).await {
         Ok(removed) => {
           match removed {
@@ -339,6 +348,8 @@ impl Worker {
         break;
       }
     }
+    // What was just uploaded from the pod may be listed; wait until it is noted what it is.
+    drop(self.inner.uploading.write().await);
     let retries: Vec<String> = {
       let state = self.state()?;
       let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
@@ -364,8 +375,6 @@ impl Worker {
   /// Copies one item and records what became of it.
   async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile) -> Result<(), Halt> {
     let (storage, token) = (&connection.storage, &file.token);
-    // An upload from the pod counts as a new item until it is noted what it is.
-    drop(self.inner.uploading.write().await);
     let mut copy = match self.state()?.copies.get(storage, token) {
       Some(known) if known.state != CopyState::Failed => return Ok(()),
       Some(known) => known.clone(),
@@ -398,12 +407,10 @@ impl Worker {
         None
       },
       Err(Miss::Later) => {
+        copy.waits = copy.waits.saturating_add(1);
         self.rest(token);
         self.troubles += 1;
-        (self.troubles >= MANY_TROUBLES).then(|| {
-          self.troubles = 0;
-          Halt::ArtCraft
-        })
+        (self.troubles >= MANY_TROUBLES).then_some(Halt::ArtCraft)
       },
       Err(Miss::Halt(halt)) => {
         // Only a pod that turns it away can mean the item; other trouble doesn't count as a try.
@@ -416,7 +423,7 @@ impl Worker {
     };
     let mut state = self.inner.lock();
     // What happened in the pod is a fact, also when another account took over meanwhile.
-    if halt.is_none() || copy.attempts > 0 || state.copies.get(storage, token).is_some() {
+    if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
       state.copies.finish(copy);
     }
     if state.epoch == self.epoch {
@@ -438,7 +445,7 @@ impl Worker {
     })?;
     let new = match self.held.take().filter(|(token, _)| *token == file.token) {
       Some((_, new)) => new,
-      None => self.download_item(api, connection, file, copy.attempts).await?,
+      None => self.download_item(api, connection, file, copy).await?,
     };
     let item = copy.clone();
     let record = |made: &Made| self.inner.lock().copies.note_made(&item, made);
@@ -475,8 +482,8 @@ impl Worker {
     Miss::Halt(Halt::Pod(trouble))
   }
 
-  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, attempts: u8) -> Result<NewFile, Miss> {
-    let patient = attempts < PATIENT_ATTEMPTS;
+  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &Copy) -> Result<NewFile, Miss> {
+    let patient = copy.attempts < PATIENT_ATTEMPTS;
     let prompt = match &file.maybe_prompt_token {
       Some(token) => match fetch::<PromptResponse>(api, &format!("/v1/prompts/{token}")).await {
         Ok(Some(response)) if response.success => Some(response.prompt),
@@ -488,7 +495,7 @@ impl Worker {
       None => None,
     };
     // Before the item itself, which can be a hundred times larger. In the end the item goes without.
-    let waited = self.resting.get(&file.token).is_some_and(|rest| rest.count >= PATIENT_ATTEMPTS);
+    let waited = copy.waits >= PATIENT_ATTEMPTS;
     let thumbnail = match file.pod_thumbnail(THUMBNAIL_WIDTH) {
       Some(url) => match self.download(&url, MAX_THUMBNAIL).await {
         Ok(bytes) => Some(bytes),

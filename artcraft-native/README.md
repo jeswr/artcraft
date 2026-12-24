@@ -85,7 +85,8 @@ before; without a pod nothing changes.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. The upload is not copied back to the pod
-  by this computer; the app on another computer with the same pod sees it as a new item.
+  by this computer; the app on another computer with the same pod sees it as a new item, and so does this
+  one if the app is closed or the connection lost halfway through the upload.
 
 3D models are copied but not shown yet. Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.

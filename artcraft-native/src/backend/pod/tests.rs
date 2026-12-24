@@ -372,6 +372,45 @@ fn an_upload_is_known_for_what_it_is_before_anything_can_copy_it_back() {
 }
 
 #[test]
+fn a_slow_upload_holds_up_no_item_that_was_listed_before_it() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.add("slow", "one");
+  rig.add("next", "two");
+  rig.slow("GET", "/cdn/slow", 300);
+  rig.slow_answer("POST", "/v1/media_files/upload", 1500);
+  rig.sign_in("alice");
+  rig.until("busy", |rig| rig.hits("/cdn/slow") > 0);
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.until("copied", |rig| rig.state("next") == Some(CopyState::Saved));
+    assert_eq!(rig.state("upload0"), None, "while the upload is still going");
+    assert!(bringing.join().unwrap().is_ok());
+  });
+}
+
+#[test]
+fn a_file_stays_when_its_deleted_item_is_being_used_again() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let item = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  rig.slow_answer("POST", "/v1/media_files/upload", 300);
+  rig.world.lock().unwrap().items.clear();
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.delete("a");
+    assert!(bringing.join().unwrap().is_ok());
+  });
+  rig.until("settled", |rig| rig.state("a") == Some(CopyState::Deleted));
+  std::thread::sleep(Duration::from_millis(200));
+  assert_eq!((rig.pictures(), rig.pod.copy_of("upload0")), (1, Some(true)));
+}
+
+#[test]
 fn an_outage_of_the_media_servers_is_not_tried_item_by_item() {
   let rig = Rig::start();
   for n in 0..8 {
@@ -381,6 +420,7 @@ fn an_outage_of_the_media_servers_is_not_tried_item_by_item() {
   rig.sign_in("alice");
   rig.until("noticed", |rig| rig.trouble() == Some(Trouble::ArtCraft));
   assert_eq!(rig.hits("/cdn/"), 3);
+  assert_eq!((0..8).filter(|n| rig.copy(&format!("i{n}")).is_some_and(|copy| copy.waits == 1)).count(), 3, "all three rest");
 }
 
 #[test]
