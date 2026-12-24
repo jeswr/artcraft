@@ -216,6 +216,30 @@ describe("the access model of the pod", () => {
     expect(sdk.checkOwnerOnly.mock.calls[0][0]).toMatchObject({ url: ROOT, ownerWebId: WEB_ID, forNewMember: true });
   });
 
+  // Community Solid Server with ACP says nothing about the person's own access, and a new pod there got no Type Index.
+  it("vouches for the pod to the Type Index only on a clear answer that a new document would be private", async () => {
+    sdk.accessModel.mockResolvedValue("acp");
+    const openers = [
+      () => probe(),
+      () => createDocumentsOpener({ podFetch: () => vi.fn() as unknown as typeof fetch, webId: WEB_ID, allowUnknownExposureFor: () => true })(signal),
+    ];
+    for (const open of openers) {
+      vi.clearAllMocks();
+      await open();
+      const [{ ownerOnlyInside }] = sdk.createTypeIndex.mock.calls[0] as unknown as [{ ownerOnlyInside: (url: string, signal: AbortSignal) => Promise<boolean> }];
+      const answers = [
+        [{ private: true, reasons: [] }, true],
+        [{ private: false, reasons: [{ reason: "non-owner" }] }, false],
+        [{ private: false, reasons: [{ reason: "unknown" }] }, false],
+      ] as const;
+      for (const [answer, expected] of answers) {
+        sdk.checkOwnerOnlyAuto.mockResolvedValueOnce(answer);
+        expect(await ownerOnlyInside(ROOT, signal)).toBe(expected);
+        expect(sdk.checkOwnerOnlyAuto.mock.lastCall?.[0]).toMatchObject({ url: ROOT, ownerWebId: WEB_ID, forNewMember: true, signal });
+      }
+    }
+  });
+
   it("stops the check's own reads when the store cancels the question", async () => {
     const exposure = await probe();
     const cancel = new AbortController().signal;
