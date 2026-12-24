@@ -60,7 +60,8 @@ pub struct NewFile {
 /// taken out again when it turns out that the file wasn't made, or that somebody else made it. When
 /// two computers of the same person write the very same description, both count it as theirs.
 ///
-/// Until the pod confirms a file, its address comes with the digest of what was sent.
+/// A description's address comes with the [`fingerprint`] of what it said, so that one that was
+/// changed since can be told apart.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Made(BTreeMap<Url, Option<String>>);
@@ -76,9 +77,9 @@ impl Made {
 
   /// Takes over what `other` lists.
   pub fn absorb(&mut self, other: Made) {
-    for (url, sent) in other.0 {
-      // One confirmation is enough.
-      self.0.entry(url).and_modify(|mine| *mine = mine.take().and(sent.clone())).or_insert(sent);
+    for (url, print) in other.0 {
+      let mine = self.0.entry(url).or_default();
+      *mine = mine.take().or(print);
     }
   }
 }
@@ -88,7 +89,7 @@ impl Made {
 pub enum Removed {
   /// Everything this app made is gone.
   All,
-  /// Another app or computer described the file, so it stays.
+  /// Another app or computer described the file, or changed its description, so it stays.
   Kept,
 }
 
@@ -214,14 +215,18 @@ impl Library {
       details.duration = None;
     }
     let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail: small.as_ref().map(|(_, link, _)| link.clone()), details };
+    let turtle = description.to_turtle()?;
+    let print = fingerprint(&rdf::parse(&turtle, &description_url)?);
 
-    if let Some(existing) = self.existing(&description_url).await? {
+    if let Some((existing, found)) = self.existing(&description_url).await? {
       // Somebody, perhaps this app on another computer, already described this file. It is only this
       // app's doing when it was about to write exactly this.
-      maker.settle(&description_url, self.is_same(&existing, &description)?);
+      if found != print {
+        maker.disown(&description_url);
+      }
       if existing.file.url == file_url {
         if !self.session.exists(&file_url).await? {
-          maker.make(&file_url, file_type.mime, new.bytes.clone()).await?;
+          maker.make(&file_url, file_type.mime, new.bytes.clone(), None).await?;
         }
       } else if !existing.file.url.as_str().starts_with(&format!("{description_url}.")) || !self.session.exists(&existing.file.url).await? {
         // It describes some other file, so this one would not be saved.
@@ -231,23 +236,19 @@ impl Library {
     }
 
     // The name promises the content, so make sure it is true before relying on it.
-    if maker.make(&file_url, file_type.mime, new.bytes.clone()).await? == Making::Found && sha256(&self.session.read_bytes(&file_url, MAX_FILE).await?) != hash {
+    if maker.make(&file_url, file_type.mime, new.bytes.clone(), None).await? == Making::Found && sha256(&self.session.read_bytes(&file_url, MAX_FILE).await?) != hash {
       maker.disown(&file_url);
       return Err(PodError::Conflict);
     }
     if let Some((bytes, link, mime)) = small
-      && maker.make(&link.url, mime, bytes.clone()).await? == Making::Found
+      && maker.make(&link.url, mime, bytes.clone(), None).await? == Making::Found
       && maker.made.contains(&link.url)
       && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes)
     {
       maker.disown(&link.url);
     }
-    if maker.make(&description_url, "text/turtle", description.to_turtle()?.into()).await? == Making::Found {
-      let same = match self.existing(&description_url).await? {
-        Some(existing) => self.is_same(&existing, &description)?,
-        None => false,
-      };
-      maker.settle(&description_url, same);
+    if maker.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found && self.existing(&description_url).await?.is_none_or(|(_, found)| found != print) {
+      maker.disown(&description_url);
     }
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
   }
@@ -278,15 +279,9 @@ impl Library {
     }
   }
 
-  /// Whether `existing` is what comes back after writing `written`.
-  fn is_same(&self, existing: &Description, written: &Description) -> Result<bool> {
-    let graph = rdf::parse(&written.to_turtle()?, &written.url)?;
-    Ok(Description::from_graph(&written.url, &graph).as_ref() == Some(existing))
-  }
-
-  async fn existing(&self, description: &Url) -> Result<Option<Description>> {
+  async fn existing(&self, description: &Url) -> Result<Option<(Description, String)>> {
     match self.session.read_graph(description).await {
-      Ok((graph, _)) => Description::from_graph(description, &graph).map(Some).ok_or(PodError::Conflict),
+      Ok((graph, _)) => Description::from_graph(description, &graph).map(|found| Some((found, fingerprint(&graph)))).ok_or(PodError::Conflict),
       Err(PodError::NotFound) => Ok(None),
       Err(error) => Err(error),
     }
@@ -301,11 +296,12 @@ impl Library {
       let hash = name.get(..64).filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && url.as_str().starts_with(self.root.as_str())).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
       let description = Url::parse(&format!("{folder}/{hash}")).map_err(|_| PodError::unexpected("an address outside the library"))?;
       let theirs = match made.0.get(&description) {
+        // Noted by a version that kept no fingerprint of a description it knew was its own.
         Some(None) => false,
-        // Never confirmed, so somebody else's may be there instead.
-        Some(Some(sent)) => match self.session.read_bytes(&description, http::MAX_DOCUMENT).await {
-          Ok(found) => sha256(&found) != *sent,
+        Some(Some(print)) => match self.session.read_bytes(&description, http::MAX_DOCUMENT).await {
+          Ok(found) => rdf::parse(&found, &description).ok().is_none_or(|graph| fingerprint(&graph) != *print),
           Err(PodError::NotFound) => false,
+          Err(PodError::TooLarge) => true,
           Err(error) => return Err(error),
         },
         None => self.session.exists(&description).await?,
@@ -358,7 +354,7 @@ impl Library {
 
   pub async fn read(&self, description: &Url) -> Result<Description> {
     self.require_inside(description)?;
-    self.existing(description).await?.ok_or(PodError::NotFound)
+    self.existing(description).await?.map(|(found, _)| found).ok_or(PodError::NotFound)
   }
 
   /// A stored file. Descriptions can be written by any app, so only files in this pod are opened.
@@ -396,13 +392,13 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
-  async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes) -> Result<Making> {
+  async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes, print: Option<String>) -> Result<Making> {
     // Asked first because some servers ignore the condition that keeps `create` from replacing.
     if self.session.exists(url).await? {
       return Ok(Making::Found);
     }
     // From an earlier try that never got an answer, and that can still arrive.
-    let claimed = self.made.0.insert(url.clone(), Some(sha256(&bytes))).is_some();
+    let claimed = self.made.0.insert(url.clone(), print).is_some();
     (self.record)(self.made);
     let status = match self.session.put_new(url, mime, bytes).await {
       Ok(status) => status,
@@ -414,7 +410,6 @@ impl Maker<'_> {
       },
     };
     if status.is_success() {
-      self.settle(url, true);
       return Ok(Making::New);
     }
     let error = http::failure(status);
@@ -434,20 +429,18 @@ impl Maker<'_> {
     }
   }
 
-  /// Whether a file this app claims turned out to be its own.
-  fn settle(&mut self, url: &Url, ours: bool) {
-    if !ours {
-      self.disown(url);
-    } else if let Some(sent) = self.made.0.get_mut(url) {
-      *sent = None;
-    }
-  }
-
   fn disown(&mut self, url: &Url) {
     if self.made.0.remove(url).is_some() {
       (self.record)(self.made);
     }
   }
+}
+
+/// What a document says, whatever way and order it is written in.
+fn fingerprint(graph: &oxrdf::Graph) -> String {
+  let mut statements: Vec<String> = graph.iter().map(|statement| statement.to_string()).collect();
+  statements.sort_unstable();
+  sha256(statements.join("\n").as_bytes())
 }
 
 fn sha256(bytes: &[u8]) -> String {
