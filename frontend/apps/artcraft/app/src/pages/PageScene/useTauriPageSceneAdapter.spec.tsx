@@ -60,7 +60,7 @@ it("hands the scene to the copier only once ArtCraft has it, under the token it 
 // The late answer gave its token to the scene that had taken its place, and the next save wrote over it.
 it("a scene whose load was replaced meanwhile does not become the open scene", async () => {
   const file = { maybe_title: "Late", maybe_creator_user: { user_token: "u" }, public_bucket_path: "/late.json" };
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ media_file: file }))));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ media_file: file, scene: [] }))));
   const { loadScene } = renderHook(() => useTauriPageSceneAdapter()).result.current;
   const load = new AbortController();
   const late = loadScene("m_late", { signal: load.signal });
@@ -75,7 +75,8 @@ it("a scene whose load was replaced meanwhile does not become the open scene", a
 // It used to be set first: saving after a failed load replaced that scene with the one still on the stage.
 it.each([
   ["cannot be downloaded", () => new Response("", { status: 503 })],
-  ["is not a scene", () => new Response("<html>")],
+  ["is not JSON", () => new Response("<html>")],
+  ["is not a scene", () => new Response("{}")],
 ])("a scene whose file %s does not become the open scene", async (_name, answer) => {
   world.signalScene.mockClear();
   const file = { maybe_title: "X", maybe_creator_user: { user_token: "u" }, public_bucket_path: "/x.json" };

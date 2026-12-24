@@ -104,3 +104,18 @@ it("forgets scenes with the account", async () => {
   await act(async () => view?.forgetAccount());
   expect(world.order.slice(0, 2)).toEqual(["forget scenes", "forget media"]);
 });
+
+// The old mirror had stopped, and no new one started: nothing was copied until a restart.
+it("starts copying afresh even when the scenes could not be forgotten", async () => {
+  show();
+  await waitFor(() => expect(view?.scenes).toBe(world.copier));
+  const before = view;
+  world.copier.forget.mockRejectedValueOnce(new Error("no database"));
+  await act(async () => void (await view?.forgetAccount().catch(() => undefined)));
+  expect(world.order).toContain("forget media");
+  await waitFor(() => {
+    expect(world.order).toContain("stop media");
+    expect(view?.scenes).toBe(world.copier);
+    expect(view).not.toBe(before);
+  });
+});

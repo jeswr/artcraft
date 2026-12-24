@@ -154,8 +154,9 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     } finally {
       // Also when the scenes' own database does not open.
       await mirror?.forgetAccount();
+      // The old mirror has stopped for good, whatever became of the scenes.
+      setGeneration((value) => value + 1);
     }
-    setGeneration((value) => value + 1);
   }, [mirror, sceneCopier, webId, ownerId]);
 
   const view = useMemo<PodMirrorView | null>(() => {

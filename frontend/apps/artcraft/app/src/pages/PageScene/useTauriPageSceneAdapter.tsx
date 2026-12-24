@@ -136,7 +136,8 @@ const loadSceneState = async (
   const file_response = await fetch(media_url);
   if (!file_response.ok) throw new Error("Failed to download file");
 
-  const scene: unknown = JSON.parse(await file_response.text());
+  const scene = JSON.parse(await file_response.text());
+  if (!Array.isArray(scene?.scene)) throw new Error("Failed to read scene");
   // The stage gets this scene's token only once there is a scene to put on it, and
   // not when another one is loading by now: saving what is on the stage would
   // otherwise write over this one.

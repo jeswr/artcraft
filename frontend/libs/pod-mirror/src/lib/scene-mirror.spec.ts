@@ -425,6 +425,24 @@ describe('what the pod or ArtCraft refuses', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
   });
 
+  it('is still asked for after a retry when it is older and the library copy was stopped', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.host('m_1', 'Old', 'first', 'r1');
+    await a.start();
+    a.unreadable = new BytesError('gone');
+    a.assets.set({ importState: 'running' });
+    await a.settle();
+    a.assets.set({ importState: 'cancelled' });
+    await a.settle(LIST_EVERY);
+    expect(a.fetched).toHaveLength(1);
+    a.mirror.retry('m_1');
+    await a.settle();
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Old', prompt: 'first' }]);
+  });
+
   it('is no longer held to a problem that a retry disproved, also after a restart', async () => {
     const pod = await memoryPod();
     const a = computer(pod);

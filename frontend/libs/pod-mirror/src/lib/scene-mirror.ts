@@ -287,11 +287,12 @@ export class SceneMirror {
         continue;
       }
       if (record?.state === 'copied' && unchanged) continue;
-      const older = record?.state === 'left' && unchanged;
-      if (older && !this.importing()) continue;
       const problem = this.problems.get(scene.token);
       const again = problem?.job.revision === scene.revision;
       if (again && problem?.reason !== 'file-unreachable' && problem?.reason !== 'missing-file') continue;
+      // An older one the person asked for by name (`retry`) does not wait for the library copy.
+      const older = record?.state === 'left' && unchanged && !(again && problem?.job.older === false);
+      if (older && !this.importing()) continue;
       this.enqueue({ ...found, older, ...(again ? { attempts: this.o.maxAttempts - 1 } : {}) });
     }
     if (signal.aborted || !this.sameAccount() || !complete) return;
