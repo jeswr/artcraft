@@ -215,8 +215,6 @@ export function usePodActions({
       reminderType: "default",
       // The name is pod text: a text node, never markup.
       title: deleteTitle(assets.map(assetLabel)),
-      // A file name may have no place to break.
-      modalClassName: "[overflow-wrap:anywhere]",
       message: createElement(
         "div",
         { className: "space-y-3 break-words text-sm text-base-fg/80" },
