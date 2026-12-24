@@ -7,6 +7,7 @@ use crate::feed::store::FeedStore;
 use crate::overlays::pod::{PodAction, pod_bar, pod_section};
 use crate::pages::common::{AppRequest, Env, FeedKey};
 use crate::pages::other;
+use crate::pages::pod_search::PodSearch;
 use crate::theme;
 use crate::ui::widgets;
 
@@ -21,15 +22,32 @@ pub struct PodPage {
   pub shows: Option<(String, usize)>,
   /// Whether the pod could be read when last looked at.
   pub readable: bool,
+  search: PodSearch,
 }
 
 impl PodPage {
   /// Starts over, for another pod or because there is more in this one.
   pub fn reset(&mut self, shows: Option<(String, usize)>) {
     self.feed.reset();
+    if self.address() != shows.as_ref().map(|(address, _)| address) {
+      self.search.clear();
+    }
     self.error = None;
     self.generation += 1;
     self.shows = shows;
+  }
+
+  fn address(&self) -> Option<&String> {
+    self.shows.as_ref().map(|(address, _)| address)
+  }
+
+  /// The items on the page, newest first.
+  pub fn ordered_tokens(&self) -> Vec<String> {
+    let mut tokens = self.feed.ordered_tokens();
+    if let Some(found) = self.search.found() {
+      tokens.retain(|token| found.contains(token));
+    }
+    tokens
   }
 
   /// `address` is what the person is typing to connect a pod.
@@ -69,8 +87,7 @@ impl PodPage {
         // When the pod is out of reach, the bar has the button that helps, and the page is read again after that.
         let button = (!connected.trouble.is_some_and(Trouble::hides_the_pod)).then_some(other::PlaceholderButton::Retry);
         if other::placeholder(ui, area, "My pod", error, button) {
-          let shows = self.shows.take();
-          self.reset(shows);
+          self.reset(self.shows.clone());
         }
         return;
       }
@@ -89,6 +106,18 @@ impl PodPage {
       // Also when a whole month held nothing this app can show.
       env.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Pod));
     }
-    other::media_feed(ui, env, &mut self.feed, FeedKey::Pod);
+    if self.feed.has_content() {
+      self.search.ui(ui, &self.feed, env.prompts, env.catalog, self.error.is_some(), self.generation);
+      if self.search.found().is_some_and(|found| found.is_empty()) && !self.feed.loading && !self.feed.has_more {
+        let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
+        if self.search.nothing(&mut rest, self.error.is_some()) {
+          self.reset(self.shows.clone());
+        }
+        return;
+      }
+    }
+    let rest = ui.available_rect_before_wrap();
+    let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(rest));
+    other::media_feed(&mut rest, env, &mut self.feed, FeedKey::Pod, Some(&self.search));
   }
 }

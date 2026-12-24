@@ -39,6 +39,7 @@ pub enum Icon {
   Maximize,
   Mic,
   MicOff,
+  Minus,
   Music,
   PanelLeft,
   Pause,
@@ -299,6 +300,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
       let pts = [g.p(7.0, 4.0), g.p(20.0, 12.0), g.p(7.0, 20.0)];
       p.add(Shape::convex_polygon(pts.to_vec(), color, Stroke::NONE));
     },
+    Icon::Minus => g.line(p, &[(5.0, 12.0), (19.0, 12.0)]),
     Icon::Plus => {
       g.line(p, &[(5.0, 12.0), (19.0, 12.0)]);
       g.line(p, &[(12.0, 5.0), (12.0, 19.0)]);

@@ -12,6 +12,7 @@ mod prompt_box;
 mod shell;
 mod theme;
 mod ui;
+mod viewer3d;
 
 const APP_ID: &str = "ai.artcraft.native";
 

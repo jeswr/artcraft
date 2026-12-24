@@ -16,7 +16,7 @@ use log::warn;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
-use super::pod::shelf::{PodFiles, RETRY_AFTER, is_pod};
+use super::pod::shelf::{PodFiles, RETRY_AFTER, ReadError, is_pod};
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +34,9 @@ const SOFT_CAPACITY: usize = 160;
 const EVICT_AFTER_FRAMES: u64 = 600;
 const EVICT_ANIMATED_AFTER_FRAMES: u64 = 120;
 
+/// Largest 3D model that is fetched to be shown, as much as a pod file may have.
+const MAX_MODEL_BYTES: usize = 100 * 1024 * 1024;
+
 pub struct MediaCache {
   rt: Handle,
   http: reqwest::Client,
@@ -44,6 +47,14 @@ pub struct MediaCache {
   rx: Receiver<Loaded>,
   entries: HashMap<String, Entry>,
   frame: u64,
+}
+
+/// Fetches whole files for a viewer of their own. Cheap to clone.
+#[derive(Clone)]
+pub struct MediaFiles {
+  pub rt: Handle,
+  http: reqwest::Client,
+  pod: Option<PodFiles>,
 }
 
 /// What [`MediaCache::get`] knows about an image.
@@ -93,6 +104,10 @@ impl MediaCache {
 
   pub fn with_pod(self, pod: PodFiles) -> Self {
     Self { pod: Some(pod), ..self }
+  }
+
+  pub fn files(&self) -> MediaFiles {
+    MediaFiles { rt: self.rt.clone(), http: self.http.clone(), pod: self.pod.clone() }
   }
 
   /// The texture for `url`, starting its download the first time it's asked for.
@@ -204,6 +219,37 @@ impl MediaCache {
   }
 }
 
+impl MediaFiles {
+  /// A 3D model's bytes, with the extension (no dot) that belongs to them.
+  pub async fn model(&self, address: &str) -> Result<(Vec<u8>, &'static str), ReadError> {
+    let bytes = match &self.pod {
+      Some(pod) if is_pod(address) => pod.read(address).await?,
+      _ => self.hosted_model(address).await?,
+    };
+    // Some 3D formats can't be told without their name.
+    let named = address.split(['?', '#']).next().and_then(|path| path.rsplit_once('.')).map(|(_, extension)| extension);
+    let found = solid_pod::identify(&bytes, named).filter(|found| found.kind == solid_pod::asset::Kind::Model3d);
+    let extension = found.ok_or(ReadError { message: "This file isn't a 3D model.", retry: false })?.extension;
+    Ok((bytes, extension.trim_start_matches('.')))
+  }
+
+  async fn hosted_model(&self, address: &str) -> Result<Vec<u8>, ReadError> {
+    let failed = |err: reqwest::Error| {
+      warn!("3D model download failed: {}", err.without_url());
+      ReadError { message: "This 3D model couldn't be downloaded.", retry: true }
+    };
+    let mut response = self.http.get(address).send().await.and_then(|response| response.error_for_status()).map_err(failed)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+      if bytes.len() + chunk.len() > MAX_MODEL_BYTES {
+        return Err(ReadError { message: "This 3D model is too large to show here.", retry: false });
+      }
+      bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+  }
+}
+
 /// Sets `retry` when a pod may have the file later.
 async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str, retry: &mut bool) -> Option<Vec<u8>> {
   if is_pod(url) {
@@ -267,15 +313,23 @@ fn decode_frames(bytes: &[u8]) -> Option<Vec<(ColorImage, f32)>> {
   Some(out)
 }
 
-fn image_to_color_image(mut image: Image, max_side: u32) -> Option<ColorImage> {
+fn image_to_color_image(image: Image, max_side: u32) -> Option<ColorImage> {
+  to_rgba(image, max_side).map(to_color_image)
+}
+
+/// A picture no larger than `max_side`, or `None` when it can't be read.
+pub(crate) fn decode_to(bytes: &[u8], max_side: u32) -> Option<image::RgbaImage> {
+  to_rgba(craft_image_codecs::decode(bytes).ok()?, max_side)
+}
+
+fn to_rgba(mut image: Image, max_side: u32) -> Option<image::RgbaImage> {
   if image.width().max(image.height()) > max_side && image.sample_type() == SampleType::U16 && matches!(image.layout(), ChannelLayout::Gray | ChannelLayout::GrayA | ChannelLayout::Rgb | ChannelLayout::Rgba) {
     image = thumbnail_u16(&image, max_side)?;
   }
   let (w, h) = image.dimensions();
   let rgba_bytes = if image.layout() == ChannelLayout::Rgba && image.sample_type() == SampleType::U8 { image.into_data() } else { image.to_rgba8() };
   let rgba = image::RgbaImage::from_raw(w, h, rgba_bytes)?;
-  let rgba = if w.max(h) > max_side { image::DynamicImage::ImageRgba8(rgba).thumbnail(max_side, max_side).into_rgba8() } else { rgba };
-  Some(to_color_image(rgba))
+  Some(if w.max(h) > max_side { image::DynamicImage::ImageRgba8(rgba).thumbnail(max_side, max_side).into_rgba8() } else { rgba })
 }
 
 /// Keep the original 16-bit sample precision while averaging each source rectangle.

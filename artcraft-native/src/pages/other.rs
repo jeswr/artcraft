@@ -6,6 +6,7 @@ use egui::{Color32, Id, Rect, Sense, Ui, pos2, vec2};
 use crate::feed::grid::{self, FeedAction, FeedView};
 use crate::feed::store::FeedStore;
 use crate::feed::types::MediaKind;
+use crate::pages::pod_search::PodSearch;
 use crate::pages::common::{AppRequest, Env, FeedKey};
 use crate::shell::{Page, WEB_APP_URL};
 use crate::theme;
@@ -74,13 +75,16 @@ pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
     placeholder(ui, area, "Library", "Your generations will appear here.", None);
     return;
   }
-  media_feed(ui, env, feed, FeedKey::Library);
+  media_feed(ui, env, feed, FeedKey::Library, None);
 }
 
 /// A page-filling feed of finished media: the library's or the pod's.
-pub(super) fn media_feed(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore, key: FeedKey) {
+pub(super) fn media_feed(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore, key: FeedKey, search: Option<&PodSearch>) {
   let area = ui.max_rect();
-  let view = FeedView { id: Id::new((key.name(), "feed")), mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: true, share: key == FeedKey::Library, autoplay: env.autoplay, bottom_padding: 24.0 };
+  // Every search starts at the top, and leaves the place in the whole feed as it was.
+  let id = Id::new((key.name(), "feed"));
+  let id = search.filter(|search| search.active()).map_or(id, |search| id.with(search.id()));
+  let view = FeedView { id, mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, only: search.and_then(PodSearch::found), has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: true, share: key == FeedKey::Library, autoplay: env.autoplay, bottom_padding: 24.0 };
   let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0)).with_min_y(area.top() + 2.0)));
   for action in grid::show(&mut child, &view, env.cache, env.ratios, env.audio, env.catalog) {
     match action {
