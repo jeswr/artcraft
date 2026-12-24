@@ -88,6 +88,7 @@ import {
   usePrompts,
 } from "@storyteller/ui-generation-list";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
+import { PodCopyGoesToo } from "@storyteller/pod-mirror-ui";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import {
   showActionReminder,
@@ -1734,7 +1735,7 @@ export const GalleryModal = React.memo(
         title: `Delete ${count} item${count > 1 ? "s" : ""}?`,
         message: (
           <>
-            <p className="text-sm text-white/70">
+            <p className="text-sm text-base-fg/70">
               This will permanently remove {count} item{count > 1 ? "s" : ""}{" "}
               from your library. This action cannot be undone.
             </p>
@@ -2144,7 +2145,7 @@ export const GalleryModal = React.memo(
           reminderType: "default",
           title: `Delete "${folder.name}"?`,
           message: (
-            <p className="text-sm text-white/70">
+            <p className="text-sm text-base-fg/70">
               {hasSubfolders
                 ? "This folder will be deleted and its subfolders moved to the top level. "
                 : "This folder will be deleted. "}

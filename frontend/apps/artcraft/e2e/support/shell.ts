@@ -30,6 +30,8 @@ export class Shell {
   readonly unanswered = new Set<string>();
   /** Addresses the page asked to open in the artist's own browser. */
   readonly opened: string[] = [];
+  /** The files the artist was asked for a place for, in order; the shell saves each. */
+  readonly savedFiles: { name: string; bytes: Buffer }[] = [];
   /** What the page asked to have generated. */
   readonly asked: Record<string, unknown>[] = [];
 
@@ -179,6 +181,11 @@ export class Shell {
         throw "ArtCraft could not be reached";
       case "generate_image_command":
         return this.generate(args.request);
+      case "pod_save_file_command": {
+        const { bytes, headers } = args as unknown as { bytes: string; headers: Record<string, string> };
+        this.savedFiles.push({ name: decodeURIComponent(headers["x-pod-name"] ?? ""), bytes: Buffer.from(bytes, "base64") });
+        return "saved";
+      }
       case "media_file_delete_command": {
         const token = (args.request as { media_file_token: string }).media_file_token;
         if (!this.hosted.remove(token)) throw { status: "server_error", error_message: "delete failed" };

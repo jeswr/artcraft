@@ -541,6 +541,7 @@ export const PromptBox2D = ({
               <button
                 type="button"
                 onClick={toggleExpand}
+                aria-label={isExpanded ? "Collapse" : "Expand"}
                 className="text-base-fg/30 hover:text-base-fg/90 transition-colors px-3 py-0.5"
               >
                 <DynamicIcon

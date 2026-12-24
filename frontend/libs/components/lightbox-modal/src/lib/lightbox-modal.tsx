@@ -399,7 +399,7 @@ export function LightboxModal({
         title: "Delete this media?",
         message: (
           <>
-            <p className="text-sm text-white/70">
+            <p className="text-sm text-base-fg/70">
               This will permanently remove the media from your library. This
               action cannot be undone.
             </p>
