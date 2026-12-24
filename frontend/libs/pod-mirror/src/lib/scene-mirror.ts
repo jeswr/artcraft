@@ -62,7 +62,7 @@ export interface SceneMirrorSummary {
   paused: PauseReason | null;
   /** The pause is this copier's own privacy check, which `retry` asks again. */
   recheckable: boolean;
-  /** Scenes whose copy is on the pod, as far as this computer knows. */
+  /** Scenes whose copy is on the pod as they are now, as far as this computer knows. */
   saved: number;
   waiting: number;
   /** Scenes older than the connection, which only "Copy my library" copies. */
@@ -219,10 +219,10 @@ export class SceneMirror {
     let saved = 0;
     let older = 0;
     for (const [token, record] of this.records) {
-      if (this.problems.has(token)) continue;
+      if (this.problems.has(token) || this.jobs.has(token)) continue;
       if (record.state === 'copied') saved++;
       // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
-      else if (record.revision !== undefined && !record.problem && !this.jobs.has(token) && (this.named?.has(token) ?? true)) older++;
+      else if (record.revision !== undefined && !record.problem && (this.named?.has(token) ?? true)) older++;
     }
     this.cached = {
       version: this.version,
