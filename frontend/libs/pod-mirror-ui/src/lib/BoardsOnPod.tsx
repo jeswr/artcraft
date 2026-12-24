@@ -243,7 +243,7 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
         {shown && card && (
           <div className="flex justify-end gap-2">
             {!shown.open && (
-              <Button variant="primary" onClick={() => openBoard(shown.boardId)}>
+              <Button variant="primary" className="border border-ui-divider" onClick={() => openBoard(shown.boardId)}>
                 {BOARDS_ON_POD_TEXT.openBoard}
               </Button>
             )}
@@ -449,7 +449,7 @@ function Action({ children, label, onPress }: { children: ReactNode; label: stri
   return (
     <div className="flex items-center justify-between gap-3">
       {children}
-      {onPress && <Button variant="primary" className="shrink-0" onClick={onPress}>{label}</Button>}
+      {onPress && <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={onPress}>{label}</Button>}
     </div>
   );
 }

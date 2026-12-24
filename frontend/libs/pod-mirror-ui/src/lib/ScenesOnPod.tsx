@@ -104,7 +104,7 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             <div role="status" className="text-base-fg/70 empty:hidden">{applying ? TEXT.opening : null}</div>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={applying} onClick={() => setState((now) => (now.kind === 'listed' ? { ...now, ask: undefined } : now))}>{TEXT.back}</Button>
-              <Button variant="primary" aria-disabled={applying} className="aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
+              <Button variant="primary" aria-disabled={applying} className="border border-ui-divider aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
             </div>
           </div>
         ) : (
@@ -112,7 +112,7 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             {view.signedOut && (
               <div className="flex items-center justify-between gap-3">
                 <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{TEXT.notConnected}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => view.signedOut?.signInAgain()}>{TEXT.signIn}</Button>
+                <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={() => view.signedOut?.signInAgain()}>{TEXT.signIn}</Button>
               </div>
             )}
             {notConnected === 'connecting' && <p role="status">{TEXT.connect.waiting}</p>}
@@ -136,7 +136,7 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             {state.kind === 'failed' && reads && (
               <div className="flex items-center justify-between gap-3">
                 <p role="alert">{state.message}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => void load()}>{TEXT.tryAgain}</Button>
+                <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={() => void load()}>{TEXT.tryAgain}</Button>
               </div>
             )}
             {state.kind === 'listed' && <Listed state={state} onOpen={(row) => void open(row)} />}
@@ -164,7 +164,7 @@ function Step({ children, label, onPress }: { children: ReactNode; label: string
   return (
     <div className="flex items-center justify-between gap-3">
       {children}
-      <Button variant="primary" className="shrink-0" onClick={onPress}>{label}</Button>
+      <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={onPress}>{label}</Button>
     </div>
   );
 }
