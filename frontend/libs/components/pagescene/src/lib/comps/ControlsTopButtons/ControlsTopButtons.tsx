@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useState } from "react";
+import React, { useContext, useState } from "react";
 import { FileIcon, KeyboardIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { ButtonDropdown } from "@storyteller/ui-button-dropdown";
 import { Input } from "@storyteller/ui-input";
@@ -17,6 +17,11 @@ import { getSceneGenerationMetaData } from "../../sceneMetadata";
 import { LoadUserScenes } from "./LoadUserScenes";
 
 import { TOOLBAR_BUTTON_CLASS_NAME } from "../toolbarStyles";
+
+const SAVE_FAILED =
+  "Your scene was not saved. Check your connection and try again.";
+const sceneSavedText = (title: string) =>
+  title.trim() ? `“${title.trim()}” is saved.` : "Your scene is saved.";
 
 const isNumberString = (s: string): boolean => /^\d+$/.test(s);
 
@@ -60,40 +65,42 @@ export const ControlsTopButtons = ({
     );
   };
 
-  const handleButtonSave = async () => {
-    if (!editor) {
-      // No-op without an editor; the toast is informational only.
-      return;
-    }
+  // Saves the stage and says how it went. Returns the token of the saved
+  // scene, or null when it was not saved.
+  const saveScene = async (title: string, sceneToken: string | undefined) => {
+    // No-op without an editor; the notice is informational only.
+    if (!editor) return null;
     if (!currentUserToken && editor.adapter.promptSignup) {
       editor.adapter.promptSignup("save");
-      return;
+      return null;
     }
-    const sceneGenerationMetadata = getSceneGenerationMetaData(editor);
-
-    const retSceneMediaToken = await editor.saveScene({
-      sceneTitle: sceneMeta.title || "",
-      sceneToken: sceneMeta.token,
-      sceneGenerationMetadata,
-    });
-
-    if (retSceneMediaToken === "") {
-      editor.adapter.showToast(
-        ToastTypes.ERROR,
-        "Failed to Save Scene Try again Later!",
-      );
+    let token = "";
+    try {
+      token = await editor.saveScene({
+        sceneTitle: title,
+        sceneToken,
+        sceneGenerationMetadata: getSceneGenerationMetaData(editor),
+      });
+    } catch (error) {
+      console.error("Saving the scene failed", error);
     }
+    if (!token) {
+      editor.adapter.showToast(ToastTypes.ERROR, SAVE_FAILED);
+      return null;
+    }
+    editor.adapter.showToast(ToastTypes.SUCCESS, sceneSavedText(title));
+    return token;
+  };
 
-    if (retSceneMediaToken) {
-      editor.adapter.showToast(ToastTypes.SUCCESS, retSceneMediaToken);
-      if (!sceneMeta.token) {
-        editor.adapter.onSceneTitleChange?.({
-          title: sceneMeta.title || "",
-          token: retSceneMediaToken,
-          ownerToken: sceneMeta.ownerToken,
-          isModified: false,
-        });
-      }
+  const handleButtonSave = async () => {
+    const token = await saveScene(sceneMeta.title || "", sceneMeta.token);
+    if (token && !sceneMeta.token) {
+      editor?.adapter.onSceneTitleChange?.({
+        title: sceneMeta.title || "",
+        token,
+        ownerToken: sceneMeta.ownerToken,
+        isModified: false,
+      });
     }
   };
 
@@ -103,59 +110,28 @@ export const ControlsTopButtons = ({
   // real title. Mirrors the saved meta back through onSceneTitleChange
   // so the store/header pick up the new name + token.
   const handleButtonSaveWithName = async () => {
-    if (!editor) return;
-    if (!currentUserToken && editor.adapter.promptSignup) {
-      editor.adapter.promptSignup("save");
-      return;
-    }
-    const sceneGenerationMetadata = getSceneGenerationMetaData(editor);
-    const retSceneMediaToken = await editor.saveScene({
-      sceneTitle: sceneTitleInput,
-      sceneToken: sceneMeta.token,
-      sceneGenerationMetadata,
-    });
-
-    if (retSceneMediaToken === "") {
-      editor.adapter.showToast(
-        ToastTypes.ERROR,
-        "Failed to Save Scene Try again Later!",
-      );
-      return;
-    }
-
-    if (retSceneMediaToken) {
-      editor.adapter.showToast(ToastTypes.SUCCESS, retSceneMediaToken);
-      editor.adapter.onSceneTitleChange?.({
+    const token = await saveScene(sceneTitleInput, sceneMeta.token);
+    if (token) {
+      editor?.adapter.onSceneTitleChange?.({
         title: sceneTitleInput,
-        token: retSceneMediaToken,
+        token,
         ownerToken: sceneMeta.ownerToken ?? currentUserToken,
         isModified: false,
       });
     }
   };
 
-  const handleButtonSaveAsCopy = useCallback(async () => {
-    if (!editor) return;
-    if (!currentUserToken && editor.adapter.promptSignup) {
-      editor.adapter.promptSignup("save");
-      return;
-    }
-    const sceneGenerationMetadata = getSceneGenerationMetaData(editor);
-    const retSceneMediaToken = await editor.saveScene({
-      sceneTitle: sceneTitleInput,
-      sceneToken: undefined,
-      sceneGenerationMetadata,
-    });
-    if (retSceneMediaToken) {
-      editor.adapter.showToast(ToastTypes.SUCCESS, retSceneMediaToken);
-      editor.adapter.onSceneTitleChange?.({
+  const handleButtonSaveAsCopy = async () => {
+    const token = await saveScene(sceneTitleInput, undefined);
+    if (token) {
+      editor?.adapter.onSceneTitleChange?.({
         title: sceneTitleInput,
-        token: retSceneMediaToken,
+        token,
         ownerToken: currentUserToken,
         isModified: false,
       });
     }
-  }, [sceneTitleInput, editor, currentUserToken]);
+  };
 
   const handleButtonLoadScene = () => {
     handleResetScene();

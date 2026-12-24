@@ -105,6 +105,50 @@ describe("Boards on my pod: reads", () => {
     expect(getFetch).not.toHaveBeenCalled();
   });
 
+  it("brings the board on screen up to the pod's version by itself, never over an edit, and with reads only", async () => {
+    const pod = await podWithBoard();
+    const library = new Map<string, LocalBoardParts>();
+    const { opened, getFetch } = runtimeOver(pod, [], {
+      insert: (parts) => Boolean(library.set(parts.board.id, parts)),
+      boards: { get: (id) => library.get(id)?.board },
+      local: (id) => library.get(id) as never,
+      replace: (parts) => library.has(parts.board.id) && Boolean(library.set(parts.board.id, parts)),
+    });
+    const runtime = await opened;
+    const listed = await runtime.list();
+    if (!listed.ok) throw new Error(listed.reason);
+    const restored = await runtime.restore(listed.rows[0]!.handle);
+    if (!restored.ok || !("boardId" in restored)) throw new Error("restore");
+    const boardId = restored.boardId!;
+    const signal = new AbortController().signal;
+    expect(await runtime.checkPodVersion(boardId, signal)).toMatchObject({ ok: true, outcome: "same" });
+    await pod.rename("Changed elsewhere");
+    const before = pod.requests.length;
+    expect(await runtime.checkPodVersion(boardId, signal)).toMatchObject({ ok: true, outcome: "updated", name: "Changed elsewhere" });
+    expect(library.get(boardId)!.board.name).toBe("Changed elsewhere");
+    expect(pod.requests.slice(before).filter((r) => !READ_ONLY.has(r.method))).toEqual([]);
+    // Edited here, then changed there again: nothing here is replaced.
+    const mine = library.get(boardId)!;
+    library.set(boardId, { ...mine, board: { ...mine.board, name: "Mine" } });
+    await pod.rename("Theirs");
+    expect(await runtime.checkPodVersion(boardId, signal)).not.toMatchObject({ outcome: "updated" });
+    expect(library.get(boardId)!.board.name).toBe("Mine");
+    runtime.close();
+    expect(getFetch).not.toHaveBeenCalled();
+  });
+
+  it("sees a library that was made after the pod was first read", async () => {
+    const empty = await scenario("empty");
+    let now: { fetch: typeof fetch } = empty;
+    const { opened } = runtimeOver({ fetch: (input, init) => now.fetch(input, init) });
+    const runtime = await opened;
+    expect(await runtime.list()).toMatchObject({ ok: true, rows: [] });
+    now = await podWithBoard();
+    const later = await runtime.list();
+    runtime.close();
+    expect(later).toMatchObject({ ok: true, rows: [{ name: "Colour studies" }] });
+  });
+
   it("says sign in again when the session has ended", async () => {
     const pod = await podWithBoard();
     const ended = { getBackgroundFetch: vi.fn(() => null), getFetch: vi.fn() } as unknown as PodSession;
@@ -138,13 +182,15 @@ async function podWithBoard() {
   if (!built.ok) throw new Error("built");
   const put = await documents.value.put({ localId: "copy-1234-abcd", name: built.name, hasPart: built.hasPart, json: built.json, schemaVersion: "artcraft-mood-board/1", dateCreated: new Date(), dateModified: new Date() });
   if (!put.ok) throw new Error(put.error.reason);
+  let { version } = put.value;
   return Object.assign(httpPod(data), {
     /** Another computer saves the board under a new name. */
     async rename(name: string) {
       const renamed = await buildPodBoardContent({ ...board, name }, null, () => undefined, HTTP_POD_ROOT, "copy-1234-abcd");
       if (!renamed.ok) throw new Error("built");
-      const saved = await documents.value.put({ localId: "copy-1234-abcd", name, hasPart: renamed.hasPart, json: renamed.json, schemaVersion: "artcraft-mood-board/1", dateCreated: new Date(), dateModified: new Date(), ifMatch: put.value.version });
+      const saved = await documents.value.put({ localId: "copy-1234-abcd", name, hasPart: renamed.hasPart, json: renamed.json, schemaVersion: "artcraft-mood-board/1", dateCreated: new Date(), dateModified: new Date(), ifMatch: version });
       if (!saved.ok) throw new Error(saved.error.reason);
+      version = saved.value.version;
     },
   });
 }

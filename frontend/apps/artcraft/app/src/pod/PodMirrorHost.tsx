@@ -190,6 +190,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
                 retry: (boardId: string, action: "retry" | "replace") => boardCopier.boards.retry(boardId, action),
                 confirmDelete: (boardId, copyId) => boardCopier.boards.confirmDelete(boardId, copyId),
                 keepPodCopy: (boardId, copyId) => boardCopier.boards.keepPodCopy(boardId, copyId),
+                noteConflict: (boardId: string) => boardCopier.boards.noteConflict(boardId),
+                saveAgain: (boardId: string) => boardCopier.boards.saveAgain(boardId),
                 assign: (boardId: string) => boardCopier.assign(boardId),
               },
             }

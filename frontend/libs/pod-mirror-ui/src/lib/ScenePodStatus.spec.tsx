@@ -1,7 +1,8 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { SCENE_VERSIONS_TEXT } from './scene-text.js';
 import { ScenePodStatus } from './ScenePodStatus.js';
 
 afterEach(cleanup);
@@ -25,14 +26,26 @@ it('names the scenes that only copying the library brings', () => {
   expect(show({ older: 2 }).container.textContent).toMatch(/2 3D scenes from before you connected are not on your pod/);
 });
 
-it('replaces a copy that something else changed only from the button that says so', () => {
+it('changes nothing about two versions of a scene until its question is answered', () => {
   const { scenes } = show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }, { token: 'm_2', name: 'Big', reason: 'too-large' }, { token: 'm_3', name: 'Refused', reason: 'forbidden' }] });
   // A retry changes nothing for a scene that is too large.
-  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Replace pod copy: Harbour', 'Retry: Refused']);
+  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([`${SCENE_VERSIONS_TEXT.replace}: Harbour`, `${SCENE_VERSIONS_TEXT.leave}: Harbour`, 'Retry: Refused']);
   fireEvent.click(screen.getByRole('button', { name: 'Retry: Refused' }));
   expect(scenes.retry).toHaveBeenLastCalledWith('m_3', 'retry');
-  fireEvent.click(screen.getByRole('button', { name: 'Replace pod copy: Harbour' }));
-  expect(scenes.retry).toHaveBeenLastCalledWith('m_1', 'replace');
+  scenes.retry.mockClear();
+  for (const [button, title, action] of [
+    [SCENE_VERSIONS_TEXT.replace, SCENE_VERSIONS_TEXT.title, 'replace'],
+    [SCENE_VERSIONS_TEXT.leave, SCENE_VERSIONS_TEXT.leaveTitle, 'leave'],
+  ] as const) {
+    const press = () => fireEvent.click(screen.getByRole('button', { name: `${button}: Harbour`, hidden: true }));
+    press();
+    fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: 'Cancel' }));
+    expect(scenes.retry).not.toHaveBeenCalled();
+    press();
+    fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: button }));
+    expect(scenes.retry.mock.calls).toEqual([['m_1', action]]);
+    scenes.retry.mockClear();
+  }
 });
 
 it('offers to check again only for a pause of its own', () => {

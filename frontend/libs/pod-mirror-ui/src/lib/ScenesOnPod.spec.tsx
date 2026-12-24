@@ -105,3 +105,13 @@ it('shows a name from the pod as text', async () => {
   await show({ load: async () => list([row('<img src=x onerror=alert(1)>')]) });
   expect(document.querySelector('img')).toBeNull();
 });
+
+it('without a pod says what opens here and leads to connecting one, reading nothing', async () => {
+  const connect = vi.fn();
+  const { view, onClose } = await show({ notConnected: { connect } });
+  expect(screen.getByText(TEXT.connect.text)).toBeTruthy();
+  await press(TEXT.connect.action);
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(onClose).toHaveBeenCalled();
+  expect(view.load).not.toHaveBeenCalled();
+});

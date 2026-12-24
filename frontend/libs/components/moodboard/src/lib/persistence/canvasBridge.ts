@@ -236,6 +236,40 @@ export function replaceBoard({
   return true;
 }
 
+// Adds a copy of a board, grid and canvas as they are now, under another id and
+// name. The copy is a board of its own: it has no pod copy and no hosted
+// document yet. Does not switch to it. False, with nothing added, when the
+// board is not in the library or the copy could not be saved to this
+// computer's storage. Synchronous, like replaceBoard.
+export function copyBoard(
+  boardId: string,
+  as: { id: string; name: string },
+): boolean {
+  const { boards, insertBoard } = useBoardLibraryStore.getState();
+  const board = boards[boardId];
+  if (!board || boards[as.id]) return false;
+  const canvas = getCanvasSnapshotForBoard(boardId);
+  if (canvas) {
+    canvasByBoard.set(as.id, structuredClone(canvas));
+    if (!writeToStorage()) {
+      canvasByBoard.delete(as.id);
+      schedulePersist();
+      return false;
+    }
+  }
+  const { podCopyId: _podCopy, remoteToken: _hosted, ...rest } =
+    structuredClone(board);
+  const added = insertBoard({ ...rest, ...as, needsSync: board.origin !== "pod" });
+  if (!added && canvas) dropCanvasForBoard(as.id);
+  return added;
+}
+
+// Takes back a copy made a moment ago (copyBoard).
+export function dropBoardCopy(boardId: string): void {
+  useBoardLibraryStore.getState().deleteBoard(boardId);
+  dropCanvasForBoard(boardId);
+}
+
 // Records the copy id of a board's pod copy (the pod copier calls it). Not an
 // edit: the hosted sync does not mark the board dirty for it.
 export function recordBoardPodCopyId(boardId: string, copyId: string): void {

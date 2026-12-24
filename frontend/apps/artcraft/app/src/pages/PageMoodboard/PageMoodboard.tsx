@@ -5,7 +5,11 @@ import {
   BOARD_DELETE_NOT_RECORDED,
   MoodboardWorkspace,
   dispatchGalleryMoodboardDrop,
+  externalTargetsOf,
+  getCanvasSnapshotForBoard,
   setBoardPodHooks,
+  useActiveBoard,
+  useBoardLibraryStore,
 } from "@storyteller/ui-moodboard";
 import { BOARDS_ON_POD_TEXT } from "@storyteller/pod-mirror-ui";
 import {
@@ -20,7 +24,7 @@ import { podSession } from "../../pod/pod-session";
 import { moodboardSeam } from "./moodboardBoardSource";
 import { ActiveBoardPodState } from "./ActiveBoardPodState";
 import { useBoardPodMedia } from "../../pod/BoardPodMedia";
-import { BoardsOnPodHost, useBoardsOnPodOffered, useTakePodVersionOfBoard } from "../../pod/BoardsOnPodHost";
+import { BoardsOnPodHost, useBoardsOnPodOffered, useBoardOnScreen } from "../../pod/BoardsOnPodHost";
 
 // Pod board copier seams (design phase 3, D1 and D2): new boards are stamped
 // with the signed-in ArtCraft account, and a delete first records that the
@@ -45,12 +49,25 @@ export const PageMoodboard = () => {
     [offered, openPodBoards],
   );
   const podMedia = useBoardPodMedia();
-  const takePodVersion = useTakePodVersionOfBoard();
+  const { add } = podMedia.host;
+  const addToLibrary = useMemo(
+    () =>
+      add &&
+      ((boardId: string) => {
+        const targets = externalTargetsOf(
+          useBoardLibraryStore.getState().boards[boardId]?.items ?? {},
+          getCanvasSnapshotForBoard(boardId)?.nodes ?? {},
+        ).filter((target) => add.canAdd(target));
+        if (targets.length > 0) add.run(targets);
+      }),
+    [add],
+  );
+  const onScreen = useBoardOnScreen(useActiveBoard()?.id ?? null);
   // The pod state of the active board, its pictures and videos included, in Grid
   // and Canvas view (D4), and any question about a changed or deleted board's pod copy.
   const renderBoardPodState = useCallback(
-    (board: Board | null) => <ActiveBoardPodState board={board} takePodVersion={takePodVersion} />,
-    [takePodVersion],
+    (board: Board | null) => <ActiveBoardPodState board={board} {...onScreen} />,
+    [onScreen],
   );
   return (
     <>
@@ -60,7 +77,11 @@ export const PageMoodboard = () => {
         boardStatusSlot={renderBoardPodState}
         externalMedia={podMedia.host}
       />
-      <BoardsOnPodHost open={podBoardsOpen} onOpenChange={setPodBoardsOpen} />
+      <BoardsOnPodHost
+        open={podBoardsOpen}
+        onOpenChange={setPodBoardsOpen}
+        addToLibrary={addToLibrary}
+      />
       {podMedia.dialog}
     </>
   );

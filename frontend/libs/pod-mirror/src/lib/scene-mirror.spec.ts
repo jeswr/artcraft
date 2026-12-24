@@ -121,6 +121,32 @@ describe('a pod copy that something else changed', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
   });
 
+  it('stays when the person keeps it, without asking again, until the scene is changed', async () => {
+    const { pod, a } = await edited();
+    a.mirror.retry('m_1', 'leave');
+    expect(a.mirror.summary()).toMatchObject({ problems: [], saved: 0, older: 0 });
+    // The next looks through the library, and the same save once more, ask nothing.
+    a.host('m_1', 'Harbour', 'second', 'r9');
+    const puts = pod.puts();
+    await vi.advanceTimersByTimeAsync(2 * LIST_EVERY);
+    await a.settle();
+    a.save('m_1', 'Harbour', 'second');
+    await a.settle();
+    expect(a.mirror.summary().problems).toEqual([]);
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+    // Another change of the scene, or of the pod copy, is a new question.
+    a.save('m_1', 'Harbour', 'third');
+    await a.settle();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'leave');
+    await editOnPod(pod, 'm_1', 'edited twice');
+    a.save('m_1', 'Harbour', 'third');
+    await a.settle();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited twice' }]);
+  });
+
   it('that changed again after the question is asked about again', async () => {
     const { pod, a } = await edited();
     await editOnPod(pod, 'm_1', 'edited twice');

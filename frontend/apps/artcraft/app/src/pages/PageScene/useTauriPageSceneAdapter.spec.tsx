@@ -57,6 +57,18 @@ it("hands the scene to the copier only once ArtCraft has it, under the token it 
   expect(sink).toHaveBeenCalledTimes(1);
 });
 
+// It was reported as a failed save: saving again made a second scene.
+it.each([
+  ["cannot be uploaded", () => Promise.reject(new Error("offline"))],
+  ["is refused", async () => new Response(JSON.stringify({ success: false }))],
+])("a scene whose cover %s is still saved", async (_how, answer) => {
+  vi.stubGlobal("fetch", vi.fn(answer));
+  const { saveScene } = renderHook(() => useTauriPageSceneAdapter()).result.current;
+  expect(await saveScene({ saveJson: '{"scene":[]}', sceneTitle: "Harbour", sceneThumbnail: new Blob(["png"]) })).toBe("m_saved");
+  expect(fetch).toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
 // The late answer gave its token to the scene that had taken its place, and the next save wrote over it.
 it("a scene whose load was replaced meanwhile does not become the open scene", async () => {
   const file = { maybe_title: "Late", maybe_creator_user: { user_token: "u" }, public_bucket_path: "/late.json" };

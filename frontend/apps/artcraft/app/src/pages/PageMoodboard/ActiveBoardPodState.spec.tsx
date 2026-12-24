@@ -107,7 +107,7 @@ describe("ActiveBoardPodState (D4)", () => {
       </PodMirrorViewProvider>,
     );
     fireEvent.click(screen.getByTestId("board-pod-state"));
-    fireEvent.click(screen.getByRole("button", { name: "Use the pod version" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep the one in my pod" }));
     expect(take).toHaveBeenCalledWith({ boardId: id }, undefined, expect.any(AbortSignal));
   });
 });

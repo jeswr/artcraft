@@ -1,3 +1,4 @@
+import { backoffDelay } from './backoff.js';
 import {
   type AttachThumbnailInput,
   type Current,
@@ -43,6 +44,8 @@ import type {
   VerifyResult,
 } from './types.js';
 import { UPDATE_LEFT_ALONE } from './types.js';
+
+export { backoffDelay };
 
 /** The part of `@jeswr/pod-media-store`'s store the mirror uses. */
 export interface PodStorePort {
@@ -336,11 +339,6 @@ interface PodCheck {
 }
 
 type Policy = 'transient' | 'terminal' | number;
-
-export function backoffDelay(attempts: number, baseMs: number, maxMs: number, random: () => number): number {
-  const exponential = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
-  return Math.round(exponential * (0.8 + 0.4 * random()));
-}
 
 /** The journal's account for a hosted user on one API origin. */
 export function journalAccount(account: MirrorAccount, host: string): MirrorAccount {

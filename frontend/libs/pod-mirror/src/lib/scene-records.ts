@@ -1,4 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
+import type { ProjectVersion } from '@jeswr/pod-media-store/documents';
 import { JournalError } from './journal.js';
 
 /**
@@ -14,6 +15,8 @@ export interface SceneRecord {
   hash?: string;
   /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
   problem?: 'too-large' | 'unreadable-scene';
+  /** The person keeps this version of the pod copy beside this content of the scene (`sceneHash`): not asked about again. */
+  kept?: { hash: string; version: ProjectVersion };
 }
 
 export interface SceneRecords {

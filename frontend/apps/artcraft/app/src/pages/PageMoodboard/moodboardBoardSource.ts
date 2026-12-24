@@ -4,6 +4,8 @@ import {
   type Board,
   type BoardItem,
   type MoodboardCanvasDocument,
+  copyBoard,
+  dropBoardCopy,
   EMPTY_CANVAS_DOCUMENT,
   getCanvasSnapshotForBoard,
   importBoard,
@@ -74,6 +76,8 @@ export function moodboardSeam(): MoodboardSeam {
     assign: (boardId, ownerId) => useBoardLibraryStore.getState().assignBoardOwner(boardId, ownerId),
     restore: (parts) => importBoard(toMoodboard(parts)),
     replace: (parts) => replaceBoard(toMoodboard(parts)),
+    copy: (boardId, as) => copyBoard(boardId, as),
+    discard: (boardId) => dropBoardCopy(boardId),
     open: (boardId) => switchActiveBoard(boardId),
   };
 }

@@ -1,8 +1,9 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { OpenedPodScene, OpenSceneFailure, PodSceneHandle, PodSceneList, PodSceneRow } from '@storyteller/pod-mirror';
+import { openPodSettings } from '@storyteller/pod-session';
 import { Button } from '@storyteller/ui-button';
 import { Modal } from '@storyteller/ui-modal';
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { count, type PodScenesUnavailable, sceneLosses, SCENES_ON_POD_TEXT as TEXT } from './scene-text.js';
 
 /**
@@ -24,6 +25,8 @@ export interface ScenesOnPodView {
   apply(scene: { title: string; json: string }): Promise<boolean>;
   /** Set when there is no pod session and the person can sign in (their click only). */
   signedOut: { signInAgain(): void; problem?: string | null } | null;
+  /** Set when no pod is connected: how to connect one, or that it is on its way. */
+  notConnected?: { connect(): void } | 'connecting' | null;
   /** The sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The sentence for an account whose storage is not known. */
@@ -41,7 +44,8 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
   const [applying, setApplying] = useState(false);
   const life = useRef<AbortController | null>(null);
   const question = useRef<HTMLDivElement>(null);
-  const reads = !view.signedOut && !view.storageUnknown;
+  const { notConnected = null } = view;
+  const reads = !view.signedOut && !view.storageUnknown && !notConnected;
 
   const load = useCallback(async () => {
     const signal = life.current?.signal;
@@ -100,7 +104,7 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             <div role="status" className="text-base-fg/70 empty:hidden">{applying ? TEXT.opening : null}</div>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={applying} onClick={() => setState((now) => (now.kind === 'listed' ? { ...now, ask: undefined } : now))}>{TEXT.back}</Button>
-              <Button variant="primary" aria-disabled={applying} className="aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
+              <Button variant="primary" aria-disabled={applying} className="border border-ui-divider aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
             </div>
           </div>
         ) : (
@@ -108,11 +112,23 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             {view.signedOut && (
               <div className="flex items-center justify-between gap-3">
                 <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{TEXT.notConnected}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => view.signedOut?.signInAgain()}>{TEXT.signIn}</Button>
+                <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={() => view.signedOut?.signInAgain()}>{TEXT.signIn}</Button>
               </div>
             )}
-            {view.storageUnknown && <p>{view.storageUnknown}</p>}
-            {view.blocked && <p role="alert">{view.blocked}</p>}
+            {notConnected === 'connecting' && <p role="status">{TEXT.connect.waiting}</p>}
+            {notConnected && notConnected !== 'connecting' && (
+              <Step
+                label={TEXT.connect.action}
+                onPress={() => {
+                  onClose();
+                  notConnected.connect();
+                }}
+              >
+                <p>{TEXT.connect.text}</p>
+              </Step>
+            )}
+            {view.storageUnknown && <Step label={TEXT.openSettings} onPress={openPodSettings}><p>{view.storageUnknown}</p></Step>}
+            {view.blocked && <Step label={TEXT.openSettings} onPress={openPodSettings}><p role="alert">{view.blocked}</p></Step>}
             {/* Mounted empty, so screen readers announce what is put in it. */}
             <div role="status" className="text-base-fg/70 empty:hidden">
               {state.kind === 'loading' ? TEXT.loading : state.kind === 'listed' && state.opening ? TEXT.opening : null}
@@ -120,14 +136,14 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             {state.kind === 'failed' && reads && (
               <div className="flex items-center justify-between gap-3">
                 <p role="alert">{state.message}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => void load()}>{TEXT.tryAgain}</Button>
+                <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={() => void load()}>{TEXT.tryAgain}</Button>
               </div>
             )}
             {state.kind === 'listed' && <Listed state={state} onOpen={(row) => void open(row)} />}
-            <details className="text-xs text-base-fg/70">
+            {!notConnected && <details className="text-xs text-base-fg/70">
               <summary className="w-fit cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">{TEXT.how}</summary>
               <p className="mt-1">{TEXT.howDetail}</p>
-            </details>
+            </details>}
             <div className="flex justify-end gap-2">
               {reads && (
                 <Button variant="ghost" disabled={state.kind === 'loading' || (state.kind === 'listed' && state.opening !== undefined)} onClick={() => void load()}>
@@ -140,6 +156,16 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
         )}
       </div>
     </Modal>
+  );
+}
+
+/** A sentence and the one thing to do about it. */
+function Step({ children, label, onPress }: { children: ReactNode; label: string; onPress(): void }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      {children}
+      <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={onPress}>{label}</Button>
+    </div>
   );
 }
 

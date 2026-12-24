@@ -29,3 +29,18 @@ it("tells a hosted load that another scene took its place, and reports no error 
 it("reports a hosted load that failed by itself", async () => {
   await expect(manager(() => Promise.reject(new Error("no such scene"))).loadScene("m_1")).rejects.toThrow("no such scene");
 });
+
+// A save that threw used to leave "Loading Editor Engine" over the stage for ever.
+it("takes the loader away when a save fails, and lets the caller know of the failure", async () => {
+  const loader: boolean[] = [];
+  const deps = {
+    bus: { emit: (event: { visible: boolean }) => loader.push(event.visible) },
+    getRenderer: () => null,
+    getCameras: () => [],
+    saveSceneState: () => Promise.reject(new Error("upload failed")),
+  } as Record<string, unknown>;
+  const saves = new SaveManager(new Proxy(deps, { get: (target, key) => target[key as string] ?? (() => undefined) }) as unknown as SaveManagerDeps);
+  vi.spyOn(saves, "getSceneJson").mockReturnValue({} as never);
+  await expect(saves.saveScene({ sceneTitle: "Harbour", sceneGenerationMetadata: {} as never })).rejects.toThrow("upload failed");
+  expect(loader).toEqual([true, false]);
+});

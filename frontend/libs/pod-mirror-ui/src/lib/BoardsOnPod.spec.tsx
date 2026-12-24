@@ -62,7 +62,7 @@ afterEach(() => {
 
 describe('a board of this computer that was changed on the pod (finding 2)', () => {
   const changed = () => row({ state: 'here', boardId: 'local-1', changed: true });
-  const useIt = `${USE_POD_VERSION_TEXT.action}: Colour studies`;
+  const useIt = `${USE_POD_VERSION_TEXT.openPod}: Colour studies`;
   const question = { ok: true, outcome: 'confirm', name: 'Colour studies', edits: Object.freeze({}) };
   const asked = () => screen.getByRole('dialog', { name: USE_POD_VERSION_TEXT.title });
   const answer = (name: string) => act(async () => { fireEvent.click(within(asked()).getByRole('button', { name })); });
@@ -449,5 +449,52 @@ describe('Open from my pod', () => {
   it('shows the gallery sentence for an address that is not allowed yet', async () => {
     await openDialog(viewWith({ blocked: 'ArtCraft may not contact pod.example yet.' }));
     expect(screen.getAllByRole('alert').some((a) => a.textContent === 'ArtCraft may not contact pod.example yet.')).toBe(true);
+  });
+});
+
+describe('without a pod (finding 8)', () => {
+  it('says what opens here and leads to connecting one, reading nothing', async () => {
+    const connect = vi.fn();
+    const view = viewWith({ notConnected: { connect } });
+    const dialog = await openDialog(view);
+    expect(dialog.textContent).toContain(BOARDS_ON_POD_TEXT.connect.text);
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.refresh })).toBeNull();
+    await press(BOARDS_ON_POD_TEXT.connect.action);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(view.load).not.toHaveBeenCalled();
+  });
+
+  it('lists the boards by itself once the pod has connected', async () => {
+    const view = viewWith({ notConnected: 'connecting' });
+    const at = (v: BoardRestoreView) => <BoardsOnPod view={v} open onOpenChange={() => undefined} />;
+    const page = render(at(view));
+    expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.connect.waiting);
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.connect.action })).toBeNull();
+    await act(async () => page.rerender(at({ ...view, notConnected: null })));
+    expect(screen.getByText('Colour studies')).toBeTruthy();
+  });
+});
+
+describe('the pictures of an opened board that are only on the pod (finding 22)', () => {
+  const add = BOARDS_ON_POD_TEXT.addToLibrary;
+  it('can be added from the notice, for the board it is about', async () => {
+    const addToLibrary = vi.fn();
+    await openDialog(viewWith({ addToLibrary }));
+    await press('Open Colour studies');
+    await press(add);
+    expect(addToLibrary).toHaveBeenCalledWith('local-1');
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
+  });
+
+  it('offers it only where it can be done and there is something to add', async () => {
+    await openDialog(viewWith());
+    await press('Open Colour studies');
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
+    cleanup();
+    await openDialog(viewWith({ addToLibrary: vi.fn(), restore: vi.fn(async () => ({ ...restored, report: { ...restored.report, placeholders: 0 } })) as never }));
+    await press('Open Colour studies');
+    expect(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.dismiss })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
   });
 });

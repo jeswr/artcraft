@@ -23,6 +23,10 @@ export interface BoardCopyView {
   retry(boardId: string, action: 'retry' | 'replace'): Promise<BoardRetryResult>;
   keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
+  /** Shows the question at once when a check of the pod found another version (`checkPodVersion`). */
+  noteConflict?(boardId: string): Promise<void>;
+  /** Saves a board again whose copy is gone from the pod; only the person decides that. */
+  saveAgain?(boardId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */
   assign?(boardId: string): void;
 }
@@ -31,8 +35,8 @@ export interface BoardCopyView {
 export interface SceneCopyView {
   summary(): SceneMirrorSummary;
   subscribe(listener: () => void): () => void;
-  /** Only `replace` authorizes overwriting a pod copy that something else changed. */
-  retry(token: string, action: 'retry' | 'replace'): void;
+  /** Only `replace` authorizes overwriting a pod copy that something else changed; `leave` keeps that copy. */
+  retry(token: string, action: 'retry' | 'replace' | 'leave'): void;
   /** Asks the pod again whether the library is private. */
   recheck(): void;
 }

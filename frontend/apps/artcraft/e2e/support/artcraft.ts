@@ -40,8 +40,13 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   uploadAndUse: /^upload/i,
   openFromPod: /open from my pod/i,
-  // The board's own button; the top bar speaks of the pod too.
+  // Not the pod button of the top bar, whose name also ends so. The second is a board whose pictures are not on the pod.
   boardSaved: /^(saved to your pod|board saved)/i,
+  boardUpdated: /changed on another computer/i,
+  twoVersions: /two versions of this board/i,
+  keepBoth: /^keep both/i,
+  fromThisComputer: /from this computer/i,
+  connectAPod: /connect a pod/i,
   sceneSaved: (name: string) => new RegExp(`${name}.*on your pod`, "i"),
   setItUp: /^set it up$/i,
   seeIt: /^see it$/i,
@@ -409,6 +414,37 @@ export class ArtCraft {
     const list = this.page.getByRole("dialog", { name: /from your pod/i });
     await list.getByRole("button", { name: /^open/i }).click();
     await expect(list).toBeHidden();
+  }
+
+  /** Away from the board and back to it. */
+  async comeBackToBoard(): Promise<void> {
+    await this.goHome();
+    await this.openMoodBoards();
+  }
+  /** ArtCraft says by itself that the board now shows the newer version. */
+  async expectBoardUpdated(): Promise<void> {
+    await expect(this.page.getByText(WORDS.boardUpdated)).toBeVisible();
+  }
+  async expectTwoVersions(): Promise<void> {
+    await expect(this.page.getByRole("button", { name: WORDS.twoVersions })).toBeVisible({ timeout: 40_000 });
+  }
+  async keepBothVersions(): Promise<void> {
+    await this.page.getByRole("button", { name: WORDS.twoVersions }).click();
+    await this.page.getByRole("button", { name: WORDS.keepBoth }).click();
+    await expect(this.page.getByRole("status").filter({ hasText: WORDS.fromThisComputer })).toBeVisible();
+    await this.page.keyboard.press("Escape");
+  }
+  /** The board that "Keep both" made of the version of this computer. */
+  async openVersionOfThisComputer(): Promise<void> {
+    await this.page.getByRole("button", { name: "Switch board" }).click();
+    await this.page.getByRole("button", { name: WORDS.fromThisComputer }).first().click();
+  }
+  /** Without a pod the same entry leads to connecting one. */
+  async connectFromBoards(): Promise<void> {
+    await this.page.getByRole("button", { name: "Switch board" }).click();
+    await this.page.getByRole("button", { name: WORDS.openFromPod }).first().click();
+    await this.page.getByRole("dialog", { name: /from your pod/i }).getByRole("button", { name: WORDS.connectAPod }).click();
+    await expect(this.pod).toBeVisible();
   }
 
   // The 3D stage
