@@ -17,7 +17,25 @@ const WORDS = {
   notConnected: /not connected/i,
   waitingForBrowser: /sign in at .* browser/i,
   cancelled: /cancelled/i,
+  notAnAddress: /address/i,
+  signInFailed: /did not finish/i,
+  signInAgain: /sign in again/i,
+  disconnected: /^disconnected/i,
+  waitingForPod: /not answer|can.t reach|could not reach|trying again|try again/i,
+  sessionEnded: /has ended/i,
+  copyLibrary: /copy my library/i,
+  startCopying: /start copying/i,
+  copying: /copying your library/i,
+  finishedCopying: /finished copying/i,
+  myPod: /^my pod/i,
+  moreActions: /^more actions/i,
+  deleteFromPod: /delete from pod/i,
+  uploadAndUse: /^upload/i,
+  openFromPod: /open from my pod/i,
+  boardSaved: /saved to your pod/i,
+  sceneSaved: (name: string) => new RegExp(`${name}.*on your pod`, "i"),
   topBarPod: /^solid pod:/i,
+  ready: /new work is saved/i,
   savedAll: (n: number) => new RegExp(`\\b${n} items? saved`, "i"),
   savedBadge: /^saved to pod/i,
   savingBadge: /saving to pod|not yet saved|try again to save/i,
@@ -93,6 +111,12 @@ export class ArtCraft {
     await expect(this.podStatus).toContainText(this.account.address);
   }
 
+  /** ArtCraft has made its library on the pod and waits for work. */
+  async expectReady(): Promise<void> {
+    await this.closeEverything();
+    await expect(this.podInTopBar).toHaveAccessibleName(WORDS.ready);
+  }
+
   /** The whole way from an ordinary window to a connected pod. */
   async connect(): Promise<void> {
     await this.openPodSettings();
@@ -100,6 +124,63 @@ export class ArtCraft {
     await this.agree(`https://${this.account.address}`);
     await this.signInInBrowser();
     await this.expectConnected();
+  }
+
+  /** Stops waiting for the browser. */
+  async cancelSignIn(): Promise<void> {
+    await this.pod.getByRole("button", { name: /cancel/i }).click();
+    await expect(this.podStatus).toContainText(WORDS.cancelled);
+  }
+  async signInAgain(): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.signInAgain }).click();
+    await this.agree(`https://${this.account.address}`);
+    await this.signInInBrowser();
+    await this.expectConnected();
+  }
+
+  /** Presses Disconnect and means it. */
+  async disconnect(): Promise<void> {
+    await this.openPodSettings();
+    await this.pod.getByRole("button", { name: "Disconnect" }).click();
+    await this.pod.getByRole("alertdialog").getByRole("button", { name: "Disconnect" }).click();
+  }
+  /** What Settings says once nothing of the pod is left on this computer. */
+  async expectDisconnected(): Promise<void> {
+    // The window is built again, twice, and comes back on Home.
+    await expect.poll(() => this.shell.finishedWithPod).toBe(true);
+    await this.openPodSettings();
+    await expect(this.podStatus).toContainText(WORDS.disconnected);
+    await expect(this.connectButton).toBeVisible();
+  }
+
+  async expectAddressRefused(): Promise<void> {
+    await expect(this.pod.getByRole("alert")).toContainText(WORDS.notAnAddress);
+    await expect(this.connectButton).toBeVisible();
+  }
+  async expectSignInFailed(): Promise<void> {
+    await expect(this.pod.getByRole("alert").or(this.podStatus).filter({ hasText: WORDS.signInFailed })).toBeVisible();
+  }
+  async expectNotConnected(): Promise<void> {
+    await expect(this.podInTopBar).toHaveAccessibleName(WORDS.notConnected);
+  }
+  async expectSessionEnded(): Promise<void> {
+    await expect(this.pod).toContainText(WORDS.sessionEnded);
+  }
+  /** Either place that speaks of the copy to the pod says that the pod is what it waits for. */
+  async expectWaitingForPod(): Promise<void> {
+    await expect(this.podInTopBar).toHaveAccessibleName(WORDS.waitingForPod);
+  }
+
+  async copyLibrary(): Promise<void> {
+    await this.openPodSettings();
+    await this.pod.getByRole("button", { name: WORDS.copyLibrary }).click();
+    await this.pod.getByRole("alertdialog").getByRole("button", { name: WORDS.startCopying }).click();
+  }
+  get copyProgress(): Locator {
+    return this.pod.getByRole("progressbar");
+  }
+  async expectLibraryCopied(): Promise<void> {
+    await expect(this.pod.getByRole("status").filter({ hasText: WORDS.finishedCopying })).toBeVisible();
   }
 
   // Making and finding work
@@ -111,6 +192,16 @@ export class ArtCraft {
       await this.page.keyboard.press("Escape");
       await expect.poll(() => dialogs.count()).toBeLessThan(before);
     }
+  }
+
+  /** The way to Home is the first of six icons without a name (A2). */
+  private async goHome(): Promise<void> {
+    await this.closeEverything();
+    await this.page.getByRole("navigation").getByRole("button").first().click();
+  }
+  private async openFromHome(tool: RegExp): Promise<void> {
+    await this.goHome();
+    await this.page.getByRole("main").getByRole("button", { name: tool }).click();
   }
 
   async openLibrary(): Promise<void> {
@@ -128,16 +219,149 @@ export class ArtCraft {
   async createImage(prompt: string): Promise<void> {
     await this.closeEverything();
     const box = this.page.getByRole("textbox", { name: /describe what you want/i });
-    if (!(await box.isVisible())) await this.page.getByRole("button", { name: /^create image/i }).click();
+    if (!(await box.isVisible())) await this.openFromHome(/^create image/i);
     await box.fill(prompt);
     await this.generateButton.click();
   }
 
+  // What is on the pod
+
+  /** My Library, turned to the pod's own page. */
+  async openMyPod(): Promise<void> {
+    await this.openLibrary();
+    await this.showMyPod();
+  }
+  /** In whatever gallery is open. */
+  async showMyPod(): Promise<void> {
+    await this.page.getByRole("group", { name: "Library source" }).getByRole("button", { name: WORDS.myPod }).click();
+    await expect(this.page.getByRole("search", { name: WORDS.myPod })).toBeVisible();
+  }
+  /** Every item on the page has a menu of its own. */
+  get podItems(): Locator {
+    return this.page.getByRole("button", { name: WORDS.moreActions });
+  }
+  podItem(name: string): Locator {
+    return this.page.getByRole("button", { name, exact: true });
+  }
+  /** The large view of one item. */
+  viewer(name: string): Locator {
+    return this.page.getByRole("dialog", { name, exact: true });
+  }
+  async deleteFromPod(viewer: Locator): Promise<void> {
+    await viewer.getByRole("button", { name: WORDS.deleteFromPod }).click();
+    const question = this.page.getByRole("alertdialog").or(this.page.getByRole("dialog")).filter({ hasText: /delete this from your pod/i }).last();
+    await question.getByRole("button", { name: /^delete/i }).click();
+  }
+
+  /** Every picture of the library can be ticked. */
+  get pictures(): Locator {
+    return this.library.getByRole("checkbox", { name: /^select/i });
+  }
   /** The mark on each picture of the library that is on the pod. */
   get savedMarks(): Locator {
     return this.library.getByRole("img", { name: WORDS.savedBadge });
   }
+  /** Pictures in My Library whose mark says that the pod does not have them yet. */
+  async expectNotYetSaved(count: number): Promise<void> {
+    await this.openLibrary();
+    await expect(this.library.getByRole("img", { name: WORDS.savingBadge })).toHaveCount(count);
+  }
   async expectSaved(count: number): Promise<void> {
+    // A dialog hides the top bar from anyone who reads the page by role and name.
+    await this.closeEverything();
     await expect(this.podInTopBar).toHaveAccessibleName(WORDS.savedAll(count));
+  }
+
+  // References
+
+  /** Opens the library to choose a picture the next generation starts from. */
+  async pickReference(): Promise<void> {
+    await this.closeEverything();
+    await this.page.getByRole("button", { name: "Reference", exact: true }).hover();
+    await this.page.getByRole("button", { name: /from library/i }).click();
+    await expect(this.library).toBeVisible();
+  }
+  async usePodPicture(name: string): Promise<void> {
+    await this.podItem(name).click();
+    await this.page.getByRole("button", { name: WORDS.uploadAndUse }).click();
+    await expect(this.library).toBeHidden();
+  }
+
+  // Mood boards
+
+  async openMoodBoards(): Promise<void> {
+    await this.openFromHome(/^moodboard/i);
+    await expect(this.page.getByRole("button", { name: "Switch board" })).toBeVisible();
+  }
+  async addToBoard(names: string[]): Promise<void> {
+    await this.page.getByRole("button", { name: "From library" }).first().click();
+    for (const name of names) await this.library.getByRole("button", { name, exact: true }).click();
+    await this.library.getByRole("button", { name: /^use selected/i }).click();
+    await expect(this.library).toBeHidden();
+  }
+  async writeNote(text: string): Promise<void> {
+    await this.page.getByRole("button", { name: "Add note" }).click();
+    // It is a card that says "Note" until it is opened.
+    await this.page.getByText("Note", { exact: true }).dblclick();
+    const note = this.page.getByPlaceholder(/write a note/i);
+    await note.fill(text);
+    await note.press("Enter");
+    await expect(this.page.getByText(text)).toBeVisible();
+  }
+  async expectBoardSaved(): Promise<void> {
+    await expect(this.page.getByRole("button", { name: WORDS.boardSaved })).toBeVisible();
+  }
+  /** From the list of boards on the pod. */
+  async openBoardFromPod(): Promise<void> {
+    await this.page.getByRole("button", { name: WORDS.openFromPod }).first().click();
+    const list = this.page.getByRole("dialog", { name: /from your pod/i });
+    await list.getByRole("button", { name: /^open/i }).click();
+    await expect(list).toBeHidden();
+  }
+
+  // The 3D stage
+
+  async openStage(): Promise<void> {
+    await this.openFromHome(/^3d stage/i);
+    await expect(this.sceneMenu).toBeVisible();
+  }
+  private get sceneMenu(): Locator {
+    return this.page.getByRole("button", { name: "File", exact: true });
+  }
+  /** The scene's own list of what stands on the stage. */
+  onStage(name: string): Locator {
+    return this.page.getByRole("button", { name: new RegExp(`^${name}`) });
+  }
+  /** Presets come onto the stage by dragging only (A6). */
+  async dragOntoStage(name: string): Promise<void> {
+    await this.page.getByRole("button", { name: "Add", exact: true }).click();
+    const preset = this.page.getByRole("gridcell").filter({ has: this.page.getByRole("img", { name, exact: true }) }).first();
+    await preset.scrollIntoViewIfNeeded();
+    await preset.hover();
+    await this.page.mouse.down();
+    await this.page.mouse.move(900, 600, { steps: 15 });
+    await this.page.mouse.up();
+    await this.closeEverything();
+    await expect(this.onStage(name)).toBeVisible();
+  }
+  async saveScene(name: string): Promise<void> {
+    await this.sceneMenu.click();
+    await this.page.getByRole("menuitem", { name: /^save scene ctrl/i }).click();
+    const dialog = this.page.getByRole("dialog", { name: /save scene/i });
+    await dialog.getByRole("textbox").fill(name);
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    // The scene takes its new name when ArtCraft has it.
+    await expect(this.page.getByRole("navigation").getByRole("button", { name })).toBeVisible();
+    // Drawn without a graphics card, the open stage slows every request; the artist goes on elsewhere.
+    await this.goHome();
+    await expect(this.page.getByText(WORDS.sceneSaved(name))).toBeVisible();
+  }
+  async openSceneFromPod(name: string): Promise<void> {
+    await this.sceneMenu.click();
+    await this.page.getByRole("menuitem", { name: WORDS.openFromPod }).click();
+    const list = this.page.getByRole("dialog", { name: /from your pod/i });
+    await list.getByRole("button", { name: new RegExp(`^open ${name}`, "i") }).click();
+    await expect(list).toBeHidden();
   }
 }

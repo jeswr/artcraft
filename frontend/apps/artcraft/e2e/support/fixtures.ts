@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, chromium, test as base } from "@playwright/test";
@@ -101,8 +101,13 @@ export const test = base.extend<Story, { suite: Suite }>({
           const failed = testInfo.status !== testInfo.expectedStatus || problems.length > 0;
           if (failed) {
             log.push(`Commands nothing answered: ${[...shell.unanswered].join(", ") || "none"}`);
-            await testInfo.attach(`console-${n}.txt`, { body: log.join("\n"), contentType: "text/plain" });
-            if (!page.isClosed()) await testInfo.attach(`window-${n}.png`, { body: await page.screenshot(), contentType: "image/png" });
+            const [text, picture] = [testInfo.outputPath(`console-${n}.txt`), testInfo.outputPath(`window-${n}.png`)];
+            writeFileSync(text, log.join("\n"));
+            await testInfo.attach(`console-${n}`, { path: text, contentType: "text/plain" });
+            if (!page.isClosed()) {
+              await page.screenshot({ path: picture });
+              await testInfo.attach(`window-${n}`, { path: picture, contentType: "image/png" });
+            }
           }
           const trace = testInfo.outputPath(`trace-${n}.zip`);
           await window.tracing.stop(failed ? { path: trace } : {});

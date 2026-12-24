@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +38,7 @@ export class PodServer {
   }
 
   async start(): Promise<void> {
+    if (this.process) return;
     const port = await freePort();
     const env: NodeJS.ProcessEnv = { ...process.env, E2E_FRONT_PORT: String(this.front.port), NODE_EXTRA_CA_CERTS: this.front.certificate };
     for (const name of Object.keys(env)) if (/_proxy$/i.test(name) || name === "NODE_OPTIONS") delete env[name];
@@ -115,6 +116,12 @@ export class PodServer {
         return entry.isDirectory() ? [`${at}/`, ...walk(path.join(directory, entry.name), `${at}/`)] : [at];
       });
     return walk(path.join(this.data, account.name), account.root);
+  }
+
+  /** Whether any file of the pod has this text in it. */
+  mentions(account: PodAccount, text: string): boolean {
+    const root = path.join(this.data, account.name);
+    return readdirSync(root, { recursive: true, withFileTypes: true }).some((entry) => entry.isFile() && readFileSync(path.join(entry.parentPath, entry.name)).includes(text));
   }
 
   private async untilAnswering(port: number, child: ChildProcess): Promise<void> {

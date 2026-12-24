@@ -30,6 +30,8 @@ export class Shell {
   readonly unanswered = new Set<string>();
   /** Addresses the page asked to open in the artist's own browser. */
   readonly opened: string[] = [];
+  /** What the page asked to have generated. */
+  readonly asked: Record<string, unknown>[] = [];
 
   private readonly podMode = new PodMode((dialog) => this.show(dialog), () => this.buildWindow(), () => Date.now() + this.skipped);
   private readonly requests = new Map<number, HttpRequest>();
@@ -37,6 +39,7 @@ export class Shell {
   private readonly addresses = new Waiting<string>();
   private nextId = 1;
   private windows = 0;
+  private building = false;
   private script: { dispose(): Promise<void> } | null = null;
   /** Time the artist spent reading or waiting, which the test does not. */
   private skipped = 0;
@@ -80,6 +83,11 @@ export class Shell {
     await this.emit("deep-link://new-url", [link]);
   }
 
+  /** An ordinary window stands, with nothing of a pod's sign-in left to clear. */
+  get finishedWithPod(): boolean {
+    return !this.podMode.restricted && !this.building;
+  }
+
   /** Lets time pass for the shell's own waits between dialogs. */
   waitFor(ms: number): void {
     this.skipped += ms;
@@ -95,10 +103,12 @@ export class Shell {
   }
 
   private async buildWindow(): Promise<void> {
+    this.building = true;
     await this.script?.dispose();
     this.script = await this.page.addInitScript(installBridge, this.podMode.facts(String(++this.windows)));
     this.front.policy = this.podMode.policy();
     await this.page.goto(`https://${APP_HOST}/`, { waitUntil: "domcontentloaded" });
+    this.building = false;
   }
 
   private show(dialog: NativeDialog): Promise<{ accepted: boolean; shownFor: number }> {
@@ -183,6 +193,7 @@ export class Shell {
 
   /** A generation that finishes at once: the picture is in the library when the app hears of it. */
   private generate(request: Record<string, unknown>): unknown {
+    this.asked.push(request);
     const finish = async () => {
       await this.announce("generation-enqueue-success-event", IMAGE_BY_ARTCRAFT);
       const made = this.hosted.addPicture();
