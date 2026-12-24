@@ -21,6 +21,7 @@ test("disconnecting leaves the pictures in both places and no sign-in behind; co
   expect(databases.filter((name) => name.includes("pod-auth"))).toEqual([]);
 
   // Without typing the address again.
+  await artcraft.openPodSettings();
   await artcraft.connectAgain();
   await artcraft.expectSaved(1);
   await artcraft.createImage("a second lantern");

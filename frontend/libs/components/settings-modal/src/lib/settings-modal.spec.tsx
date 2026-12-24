@@ -1,7 +1,12 @@
 import { type PodSession, PodSessionProvider } from "@storyteller/pod-session";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import SettingsModal from "./settings-modal";
+
+// The other accounts ask the desktop app about themselves.
+vi.mock("@tauri-apps/api/core", async (original) => ({ ...(await original<object>()), invoke: async () => ({ status: "success", payload: {} }) }));
+vi.mock("@tauri-apps/api/event", async (original) => ({ ...(await original<object>()), listen: async () => () => undefined }));
+vi.stubGlobal("fetch", async () => new Response("{}"));
 
 afterEach(cleanup);
 

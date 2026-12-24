@@ -25,9 +25,14 @@ describe('noticeFor', () => {
     expect(notice?.message).toMatch(/could not be told/);
   });
 
-  it('gives every error kind its own sentence', () => {
-    for (const [error, text] of Object.entries(ERROR_TEXT)) {
-      expect(noticeFor(null, { kind: 'error', error: error as keyof typeof ERROR_TEXT })).toEqual({ level: 'error', message: text });
+  it('leaves to Settings what follows at once from a press there', () => {
+    expect(noticeFor({ kind: 'disconnected' }, { kind: 'error', error: 'invalid-issuer' })).toBeNull();
+  });
+
+  it('announces an error the person may not be looking at, in its own sentence', () => {
+    for (const error of ['session-ended', 'sign-in-failed', 'wipe-failed', 'request-failed'] as const) {
+      const text = ERROR_TEXT[error];
+      expect(noticeFor(null, { kind: 'error', error })).toEqual({ level: 'error', message: text });
     }
   });
 

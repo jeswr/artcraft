@@ -102,6 +102,9 @@ export function originBlockedText(approval: OriginApproval, reader: BackgroundRe
 export const SIGNED_OUT_HERE_TEXT =
   'Disconnected on this computer. Your pod could not be told, so it may still count you as signed in there for a while. Everything in it is still there.';
 
+/** What follows at once from a press in Settings, which says it beside the button: not said twice. */
+const SAID_IN_THE_FORM: ReadonlySet<PodSessionErrorKind> = new Set<PodSessionErrorKind>(['invalid-issuer', 'approval-wait', 'approval-too-fast', 'sign-in-again-wait']);
+
 export type Notice = { level: 'success' | 'error'; message: string };
 
 /**
@@ -125,6 +128,7 @@ export function noticeFor(previous: PodSessionState | null, next: PodSessionStat
         message: SIGNED_OUT_HERE_TEXT,
       };
     case 'error':
+      if (SAID_IN_THE_FORM.has(next.error)) return null;
       return { level: 'error', message: ERROR_TEXT[next.error] };
     default:
       return null;

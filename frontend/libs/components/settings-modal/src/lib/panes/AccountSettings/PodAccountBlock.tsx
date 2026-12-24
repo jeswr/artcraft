@@ -49,7 +49,7 @@ const PodAccountBlockInner = ({ session }: { session: PodSession }) => {
   return (
     <section className="flex flex-col gap-3" aria-labelledby={POD_HEADING_ID} data-testid="pod-account">
       {/* Settings opened for the pod puts the focus here (see `settings-modal.tsx`). */}
-      <h3 id={POD_HEADING_ID} tabIndex={-1} className="scroll-mt-3 text-base font-semibold text-base-fg outline-none">
+      <h3 id={POD_HEADING_ID} tabIndex={-1} className="scroll-mt-3 text-base font-semibold text-base-fg focus-visible:!outline-none">
         Your own copy (Solid pod)
       </h3>
       {/* A change that happens away from focus is announced here. */}
@@ -380,7 +380,8 @@ const ConnectForm = ({ session, error, draft }: { session: PodSession; error?: P
         {PATHS.map(([id, label]) => (
           <Button
             key={id}
-            variant={shown === id ? "primary" : "secondary"}
+            variant="secondary"
+            className={shown === id ? "border-base-fg bg-base-fg/10" : undefined}
             disabled={unavailable}
             aria-expanded={shown === id}
             aria-controls={panel}
