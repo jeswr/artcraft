@@ -217,6 +217,10 @@ body {
   --st-status-error: #b91c1c;
   --st-status-link: #1d4ed8;
   --st-status-progress: #1d4ed8;
+  /* The main button is white on the dark themes; on white it has to be dark. */
+  --st-primary: #111827;
+  --st-primary-hover: #374151;
+  --st-on-primary: #ffffff;
   --st-color-scheme: light;
   --st-photo-tint-rgb: 0 0 0;
   --st-photo-tint-alpha: 0;

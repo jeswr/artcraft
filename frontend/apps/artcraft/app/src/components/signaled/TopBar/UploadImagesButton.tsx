@@ -21,7 +21,7 @@ export const UploadImagesButton = ({ className }: Props) => {
           icon={UploadIcon}
           iconClassName="h-4 w-4 shrink-0"
           className={twMerge(
-            "h-8 w-8 rounded-[3px] border border-white/15 bg-transparent p-0 text-white/80 shadow-none hover:border-white/30 hover:bg-white/10",
+            "h-8 w-8 rounded-[3px] border border-ui-controls-border bg-transparent p-0 text-base-fg/80 shadow-none hover:border-base-fg/30 hover:bg-base-fg/10",
             className,
           )}
           onClick={() => setIsOpen(true)}

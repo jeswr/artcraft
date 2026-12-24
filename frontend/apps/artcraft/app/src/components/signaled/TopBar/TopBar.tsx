@@ -561,7 +561,7 @@ export const TopBar = ({ pageName }: Props) => {
                     {sumTotalCredits.toLocaleString()}
                   </span>
                 }
-                buttonClassName="h-8 px-3 ps-2.5 bg-transparent hover:bg-white/10 border border-white/15 hover:border-white/30 shadow-none text-white/80 rounded-[3px] gap-1.5"
+                buttonClassName="h-8 px-3 ps-2.5 bg-transparent hover:bg-base-fg/10 border border-ui-controls-border hover:border-base-fg/30 shadow-none text-base-fg/80 rounded-[3px] gap-1.5"
                 panelClassName="mt-2 bg-[#101014] border border-white/15 text-white rounded-[3px]"
               >
                 {(close) => (
@@ -640,7 +640,7 @@ export const TopBar = ({ pageName }: Props) => {
                 type="button"
                 onClick={handleOpenGalleryModal}
                 aria-label="My Library"
-                className="flex h-8 items-center gap-1.5 rounded-[3px] border border-white/15 px-3 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-white/80 transition-colors hover:border-white/30 hover:bg-white/10"
+                className="flex h-8 items-center gap-1.5 rounded-[3px] border border-ui-controls-border px-3 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-base-fg/80 transition-colors hover:border-base-fg/30 hover:bg-base-fg/10"
               >
                 <ImagesIcon className="text-[11px]" />
                 <span className="hidden whitespace-nowrap xl:block">
@@ -658,7 +658,7 @@ export const TopBar = ({ pageName }: Props) => {
                   variant="secondary"
                   icon={SettingsIcon}
                   iconClassName="h-4 w-4 shrink-0"
-                  className="h-8 w-8 border-white/15 bg-transparent p-0 text-white/80 hover:border-white/30 hover:bg-white/10"
+                  className="h-8 w-8 border-ui-controls-border bg-transparent p-0 text-base-fg/80 hover:border-base-fg/30 hover:bg-base-fg/10"
                   onClick={() => {
                     setSettingsSection("general");
                     setIsSettingsModalOpen(true);

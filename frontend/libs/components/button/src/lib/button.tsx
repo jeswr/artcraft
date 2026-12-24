@@ -57,7 +57,7 @@ export const Button = ({
       }
       case "primary":
       default: {
-        return "bg-white hover:bg-white/90 text-black font-bold";
+        return "bg-[var(--st-primary,#fff)] hover:bg-[var(--st-primary-hover,rgba(255,255,255,0.9))] text-[color:var(--st-on-primary,#000)] font-bold";
       }
     }
   }
