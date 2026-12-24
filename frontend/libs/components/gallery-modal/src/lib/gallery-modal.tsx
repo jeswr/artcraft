@@ -1732,10 +1732,13 @@ export const GalleryModal = React.memo(
         reminderType: "default",
         title: `Delete ${count} item${count > 1 ? "s" : ""}?`,
         message: (
-          <p className="text-sm text-white/70">
-            This will permanently remove {count} item{count > 1 ? "s" : ""} from
-            your library. This action cannot be undone.
-          </p>
+          <>
+            <p className="text-sm text-white/70">
+              This will permanently remove {count} item{count > 1 ? "s" : ""}{" "}
+              from your library. This action cannot be undone.
+            </p>
+            <PodCopyGoesToo tokens={Array.from(bulkSelectedIds)} />
+          </>
         ),
         primaryActionText: "Delete",
         secondaryActionText: "Cancel",

@@ -45,7 +45,7 @@ import {
   clickOnEnterOrSpace,
 } from "@storyteller/common";
 import { TagsSection } from "./tags/TagsSection";
-import { PodItemStatusRow } from "@storyteller/pod-mirror-ui";
+import { PodCopyGoesToo, PodItemStatusRow } from "@storyteller/pod-mirror-ui";
 
 interface LightboxModalProps {
   isOpen: boolean;
@@ -398,10 +398,13 @@ export function LightboxModal({
         reminderType: "default",
         title: "Delete this media?",
         message: (
-          <p className="text-sm text-white/70">
-            This will permanently remove the media from your library. This
-            action cannot be undone.
-          </p>
+          <>
+            <p className="text-sm text-white/70">
+              This will permanently remove the media from your library. This
+              action cannot be undone.
+            </p>
+            <PodCopyGoesToo tokens={[mediaToken]} />
+          </>
         ),
         primaryActionText: "Delete",
         secondaryActionText: "Cancel",

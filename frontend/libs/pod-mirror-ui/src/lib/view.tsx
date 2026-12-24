@@ -47,6 +47,8 @@ export interface PodMirrorView {
   retryAllFailed(): Promise<number>;
   /** Removes the pod copies of items ArtCraft no longer lists, after the person confirmed; resolves with how many. */
   removeGoneFromPod(): Promise<number>;
+  /** How many of these items take their pod copy with them when they are deleted in ArtCraft. */
+  copiesDeletedWith?(tokens: readonly string[]): number;
   /**
    * After the pod check found much of the library missing from the pod (`summary.libraryMissing`):
    * copies those items again, on the person's say-so; resolves with how many were queued.

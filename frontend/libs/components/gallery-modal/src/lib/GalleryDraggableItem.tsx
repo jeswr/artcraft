@@ -14,7 +14,7 @@ import {
 } from "@storyteller/ui-action-reminder-modal";
 import { toast } from "@storyteller/ui-toaster";
 import { clickOnEnterOrSpace } from "@storyteller/common";
-import { PodItemBadge } from "@storyteller/pod-mirror-ui";
+import { PodCopyGoesToo, PodItemBadge } from "@storyteller/pod-mirror-ui";
 
 type ModalMode = "select" | "view";
 
@@ -129,10 +129,13 @@ export const GalleryDraggableItem: React.FC<GalleryDraggableItemProps> = ({
       reminderType: "default",
       title: "Delete this media?",
       message: (
-        <p className="text-sm text-white/70">
-          This will permanently remove the media from your library. This action
-          cannot be undone.
-        </p>
+        <>
+          <p className="text-sm text-white/70">
+            This will permanently remove the media from your library. This
+            action cannot be undone.
+          </p>
+          <PodCopyGoesToo tokens={[item.id]} />
+        </>
       ),
       primaryActionText: "Delete",
       secondaryActionText: "Cancel",
