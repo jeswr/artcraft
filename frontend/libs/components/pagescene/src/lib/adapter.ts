@@ -94,6 +94,22 @@ export interface PageSceneSavePayload {
   sceneThumbnail: Blob | undefined;
 }
 
+// A place other than the ArtCraft library that scenes can be opened from. A
+// Stage3D prop rather than part of the adapter, which is read once: the host
+// can offer it and take it away while the editor runs.
+export interface ExternalScenes {
+  /** The File menu item. */
+  label: string;
+  /**
+   * The person chose the item. `open` replaces the stage with a serialized
+   * scene, as a new unsaved scene; it resolves false when that did not happen.
+   * The host has checked the JSON: the scene loader trusts what it gets.
+   */
+  onRequest(
+    open: (scene: { title: string; json: string }) => Promise<boolean>,
+  ): void;
+}
+
 // ─── Adapter ───────────────────────────────────────────────────────────
 
 // A still (Capture) or video (Record) produced by Record mode, cached

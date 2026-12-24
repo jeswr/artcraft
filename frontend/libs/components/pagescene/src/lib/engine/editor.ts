@@ -914,12 +914,13 @@ class Editor {
   // original flow so the user can't "undo" the reset back into their
   // edits. Delegates to save_manager.loadCache which already owns the
   // JSON-string deserialization path used on initial mount.
-  public async applyJson(jsonString: string) {
+  public async applyJson(jsonString: string): Promise<{ applied: boolean }> {
     const result = await this.save_manager.loadCache(jsonString);
-    if (!result.applied) return;
+    if (!result.applied) return result;
     this.history.clear();
     this.bus.emit(new SceneResetEvent());
     this.selection.refreshOutliner();
+    return result;
   }
 
   public async saveScene({
