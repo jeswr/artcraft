@@ -1,6 +1,6 @@
 import type { PodAsset, PodFolderRef } from "@storyteller/pod-gallery";
 import { setPodSettingsOpener } from "@storyteller/pod-session";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MOUNTED_TILES, podAssetKey, PodLibraryOpenError } from "@storyteller/pod-gallery";
 import { asset, contentUrl, fakeMirror, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, stubDrawing, testPod, thumbUrl } from "./podTestKit";
@@ -188,10 +188,16 @@ describe("the My pod panel: the grid", () => {
     online.mockRestore();
   });
 
-  it("says to sign in again when the session has ended, points at the reconnect path, and never says offline", async () => {
-    mount(testPod([{ ok: false, error: "sign-in" }]));
-    await screen.findAllByText("Sign in to your pod again");
-    expect(screen.getByText(/Settings, under Solid pod/)).toBeTruthy();
+  it("says so when the person has been signed out, leads to Settings, and never says offline", async () => {
+    const onSettings = vi.fn();
+    const off = setPodSettingsOpener(onSettings);
+    const { onClose } = mount(testPod([{ ok: false, error: "sign-in" }]));
+    await screen.findAllByText("You have been signed out of your pod");
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    // In place of the gallery, not over it.
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    off();
     expect(screen.queryAllByText(/offline/i)).toHaveLength(0);
     expect(screen.getByRole("alert")).toBeTruthy();
   });
@@ -331,7 +337,8 @@ describe("an ended session is 'sign in again' on every path", () => {
       fireEvent.scroll(scroller);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(SIGN_IN);
+    expect(alert.textContent).toContain("signed out of your pod");
+    expect(within(alert).getByRole("button", { name: "Open Settings" })).toBeTruthy();
     expect(alert.textContent).not.toMatch(/Couldn't load more|offline/i);
   });
 
@@ -465,7 +472,8 @@ describe("the My pod panel: a read refused for an address the window may not con
   it("says so above what could be listed, and speaks it through the live region that was already there", async () => {
     mount(testPod([page([asset(1)])], { files: pngFiles(1) }), { blocked: BLOCKED });
     await screen.findByRole("button", { name: "Item 1" });
-    expect(screen.getByTestId("pod-blocked").textContent).toBe(BLOCKED);
+    expect(screen.getByTestId("pod-blocked").textContent).toContain(BLOCKED);
+    expect(within(screen.getByTestId("pod-blocked")).getByRole("button", { name: "Open Settings" })).toBeTruthy();
     // A status line that mounts already filled is not reliably announced, so it is not one.
     expect(screen.getByTestId("pod-blocked").getAttribute("role")).toBeNull();
     expect(screen.getByTestId("pod-announcement").textContent).toContain(BLOCKED);

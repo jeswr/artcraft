@@ -1,7 +1,7 @@
 import { CloseButton } from "@storyteller/ui-close-button";
 import { Modal } from "@storyteller/ui-modal";
-import type { ReactNode } from "react";
-import { NOT_CONNECTED_DETAIL, SIGN_IN_STEP_TITLE, SIGNED_OUT_DETAIL, SIGNED_OUT_TITLE, STORAGE_UNKNOWN_TITLE } from "./podMessages";
+import { type ReactNode, useState } from "react";
+import { NOT_CONNECTED_DETAIL, NOT_CONNECTED_TITLE, SETTINGS_LABEL, SIGN_IN_STEP_TITLE, SIGNED_OUT_DETAIL, SIGNED_OUT_TITLE, STORAGE_UNKNOWN_TITLE } from "./podMessages";
 
 /**
  * The header of the "My pod" view (source switch, title, controls, close) around its body. The
@@ -41,17 +41,56 @@ export function PodSkeleton({ columns }: { columns: number }) {
   );
 }
 
+/** A button in the middle of "My pod": what to do about what it says. */
+export function PodStateButton({ children, onClick, disabled }: { children: ReactNode; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      className="rounded-[3px] bg-ui-controls px-3 py-1.5 text-sm font-medium text-base-fg hover:bg-ui-controls/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60"
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Copies a message for the people who run the pod, and says whether it worked. */
+function CopySupportMessage({ message }: { message: string }) {
+  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopied("yes");
+    } catch {
+      setCopied("failed");
+    }
+  };
+  return (
+    <>
+      <PodStateButton onClick={() => void copy()}>Copy message for support</PodStateButton>
+      <span role="status" className="w-full text-xs text-base-fg/70">
+        {copied === "yes" ? "Copied. Send it to the people who run your pod." : copied === "failed" ? <>It could not be copied. This is the message: <span className="select-text">{message}</span></> : ""}
+      </span>
+    </>
+  );
+}
+
 /**
  * The body of "My pod" while the account is connected but no pod request can carry its credentials
  * (no storage was found for the WebID). The sentence is the one Settings shows, passed in by the
- * app. No button: neither retrying nor signing in again helps.
+ * app, with a message for the pod's support where they can cure it. No sign-in: it would not help.
  */
-export function PodStorageUnknown({ sentence }: { sentence: string }) {
+export function PodStorageUnknown({ sentence, supportMessage, onSettings }: { sentence: string; supportMessage?: string; onSettings: () => void }) {
   return (
     <div className="flex h-64 items-center justify-center px-6" data-testid="pod-storage-unknown">
       <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center text-sm">
         <div className="text-base-fg/70">{STORAGE_UNKNOWN_TITLE}</div>
         <div className="text-xs text-base-fg/60">{sentence}</div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <PodStateButton onClick={onSettings}>{SETTINGS_LABEL}</PodStateButton>
+          {supportMessage && <CopySupportMessage message={supportMessage} />}
+        </div>
       </div>
     </div>
   );
@@ -92,15 +131,7 @@ export function PodSignedOut({
             {step.status}
           </div>
           {/* No autofocus: a stray Enter must not move the sign-in on. */}
-          {step.action && (
-            <button
-              type="button"
-              className="rounded-[3px] bg-ui-controls px-3 py-1.5 text-sm font-medium text-base-fg hover:bg-ui-controls/80"
-              onClick={step.action.press}
-            >
-              {step.action.label}
-            </button>
-          )}
+          {step.action && <PodStateButton onClick={step.action.press}>{step.action.label}</PodStateButton>}
         </div>
       </div>
     );
@@ -109,24 +140,19 @@ export function PodSignedOut({
     <div className="flex h-64 items-center justify-center px-6" data-testid="pod-signed-out">
       <div className="flex max-w-sm flex-col items-center gap-3 text-center text-sm">
         <div role="alert" className="flex flex-col items-center gap-3">
-          <div className="text-base-fg/70">{SIGNED_OUT_TITLE}</div>
+          <div className="text-base-fg/70">{ended ? SIGNED_OUT_TITLE : NOT_CONNECTED_TITLE}</div>
           <div className="text-xs text-base-fg/60">{ended ? SIGNED_OUT_DETAIL : NOT_CONNECTED_DETAIL}</div>
         </div>
         {/* Announced when it changes: the answer to a press is shown here, where the person is looking.
             Outside the alert, so a change re-announces only this line, not the whole alert. */}
-        <div role="status" aria-live="polite" className="text-xs text-amber-300" data-testid="pod-signed-out-status">
+        <div role="status" aria-live="polite" className="text-xs text-status-warning" data-testid="pod-signed-out-status">
           {asking ? "Waiting for your answer in ArtCraft's dialog." : problem}
         </div>
         {/* No autofocus: a stray Enter must not start a sign-in. */}
         {(canPress || asking) && (
-          <button
-            type="button"
-            className="rounded-[3px] bg-ui-controls px-3 py-1.5 text-sm font-medium text-base-fg hover:bg-ui-controls/80 disabled:opacity-60"
-            onClick={onSignInAgain}
-            disabled={asking}
-          >
+          <PodStateButton onClick={onSignInAgain} disabled={asking}>
             Sign in again
-          </button>
+          </PodStateButton>
         )}
       </div>
     </div>

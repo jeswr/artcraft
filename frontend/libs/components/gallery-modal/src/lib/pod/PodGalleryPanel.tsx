@@ -10,14 +10,14 @@ import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRe
 import { PodEmptyDetail } from "./PodEmpty";
 import { PodItemMenu } from "./PodItemMenu";
 import { PodJobLine } from "./PodJobLine";
-import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
+import { PodPanelFrame, PodSkeleton, PodStateButton } from "./PodPanelFrame";
 import { type PodPicker, PodPickerFooter, usePodSelection } from "./PodPicker";
 import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
 import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { describeFiltered, filterAssets, KIND_LABELS, type KindFilter } from "./podFilter";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
-import { describeListError, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, NEW_ITEMS_TEXT, REFRESH_LIST_DETAIL } from "./podMessages";
+import { describeListError, EMPTY_FOLDER_TITLE, EMPTY_TITLE, isForSettings, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, NEW_ITEMS_TEXT, REFRESH_LIST_DETAIL, SETTINGS_LABEL, SIGNED_OUT_TITLE } from "./podMessages";
 import { type PodHostedHandlers, usePodActions } from "./usePodActions";
 import { useOnline } from "./useOnline";
 
@@ -402,8 +402,11 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           {announcement}
         </span>
         {blocked && state.status !== "error" && (
-          <p className="px-4 pt-2 text-xs text-amber-300" data-testid="pod-blocked">
-            {blocked}
+          <p className="px-4 pt-2 text-xs text-status-warning" data-testid="pod-blocked">
+            {blocked}{" "}
+            <button type="button" className="text-status-link underline hover:no-underline" onClick={toSettings}>
+              {SETTINGS_LABEL}
+            </button>
           </p>
         )}
         {newWaiting && (
@@ -433,7 +436,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           </ul>
         )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
-        {state.status === "error" && <ListError kind={state.error} online={online} blocked={blocked} onRetry={retry} />}
+        {state.status === "error" && <ListError kind={state.error} online={online} blocked={blocked} onRetry={retry} onSettings={toSettings} />}
         {ready && searchHeld && items.length === 0 && (
           <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-base-fg/70 outline-none" tabIndex={-1} data-pod-focus-target>
             <span>Nothing found in the {checked} items checked so far.</span>
@@ -501,10 +504,15 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             )}
             {ready.loadMoreFailed && (
               <div className="flex items-center justify-center gap-3 py-4 text-xs text-base-fg/70" role="alert" tabIndex={-1} data-pod-focus-target>
-                <span>{ready.loadMoreError === "sign-in" ? "Sign in to your pod again (Settings, under Solid pod), then retry." : ready.loadMoreError === "forbidden" ? "Your pod refused access." : "Couldn't load more."}</span>
+                <span>{ready.loadMoreError === "sign-in" ? `${SIGNED_OUT_TITLE}.` : ready.loadMoreError === "forbidden" ? "Your pod refused access." : "Couldn't load more."}</span>
+                {ready.loadMoreError === "sign-in" && (
+                  <button type="button" className="text-status-link underline hover:no-underline" onClick={toSettings}>
+                    {SETTINGS_LABEL}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="text-blue-400 underline hover:text-blue-300"
+                  className="text-status-link underline hover:no-underline"
                   onClick={(event) => {
                     if (items.length === 0) focusPending.current = event.currentTarget;
                     loadMore({ force: true });
@@ -571,7 +579,7 @@ function stopShowing(library: PodLibrary): void {
 }
 
 /** A failed listing. While a read was refused for an address, that is the reason given, not a generic one. */
-function ListError({ kind, online, blocked, onRetry }: { kind: Parameters<typeof describeListError>[0]; online: boolean; blocked: string | null; onRetry: () => void }) {
+function ListError({ kind, online, blocked, onRetry, onSettings }: { kind: Parameters<typeof describeListError>[0]; online: boolean; blocked: string | null; onRetry: () => void; onSettings: () => void }) {
   const { title, detail } = describeListError(kind, online);
   return (
     <div className="flex h-64 items-center justify-center px-6" role="alert">
@@ -586,11 +594,10 @@ function ListError({ kind, online, blocked, onRetry }: { kind: Parameters<typeof
             <div className="text-xs text-base-fg/60">{detail}</div>
           </>
         )}
-        {kind !== "listing-loop" && (
-          <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={onRetry}>
-            Retry
-          </button>
-        )}
+        <div className="flex gap-2">
+          {(blocked || isForSettings(kind)) && <PodStateButton onClick={onSettings}>{SETTINGS_LABEL}</PodStateButton>}
+          {kind !== "listing-loop" && kind !== "not-connected" && <PodStateButton onClick={onRetry}>Retry</PodStateButton>}
+        </div>
       </div>
     </div>
   );
@@ -599,7 +606,7 @@ function ListError({ kind, online, blocked, onRetry }: { kind: Parameters<typeof
 /** What the live region says about a loaded list: folders and items, or that it is empty. */
 function KeepSearching({ onClick }: { onClick: (event: MouseEvent<HTMLButtonElement>) => void }) {
   return (
-    <button type="button" className="text-blue-400 underline hover:text-blue-300" onClick={onClick}>
+    <button type="button" className="text-status-link underline hover:no-underline" onClick={onClick}>
       Keep searching
     </button>
   );
@@ -616,7 +623,7 @@ function describeListed(folders: number, items: number, hasMore: boolean, emptyT
 
 /** The way back: the library, then each folder opened; the last one is where the person is. */
 function FolderPath({ path, onGo }: { path: readonly PodFolder[]; onGo: (path: readonly PodFolder[]) => void }) {
-  const crumb = "rounded-[3px] px-1 text-blue-400 underline hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
+  const crumb = "rounded-[3px] px-1 text-status-link underline hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
   return (
     <nav aria-label="Folder path" className="px-4 pt-3 text-sm" data-testid="pod-folder-path">
       <ol className="flex flex-wrap items-center gap-1">

@@ -14,6 +14,8 @@ export interface PodGalleryAccess {
    * the library, reads nothing and offers no sign-in, which would not help.
    */
   readonly storageUnknown?: string;
+  /** With `storageUnknown`: a message the person can send to the people who run the pod, where they can cure it. */
+  readonly supportMessage?: string;
 }
 
 /**

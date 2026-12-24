@@ -22,7 +22,7 @@ export class PodPanelBoundary extends Component<{ children: ReactNode; frame: (b
         <div className="flex max-w-xs flex-col items-center gap-3 text-center text-sm">
           <div className="text-base-fg/70">My pod couldn't be shown</div>
           <div className="text-xs text-base-fg/60">Something went wrong while loading this view. Your pod was not changed.</div>
-          <button type="button" className="text-xs text-blue-400 underline hover:text-blue-300" onClick={this.props.onBack}>
+          <button type="button" className="text-xs text-status-link underline hover:no-underline" onClick={this.props.onBack}>
             Back to the ArtCraft library
           </button>
         </div>

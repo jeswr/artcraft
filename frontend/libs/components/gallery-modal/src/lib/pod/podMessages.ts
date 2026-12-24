@@ -59,11 +59,11 @@ export function describeListError(kind: PodAssetsErrorKind, online = true): { ti
         ? { title: "Your pod is not answering", detail: "Your work is safe in ArtCraft, and new work is copied when your pod is back. ArtCraft keeps trying to open this list." }
         : { title: "You are offline", detail: "Your pod opens here again when you are back online." };
     case "sign-in":
-      return { title: "Sign in to your pod again", detail: "Choose Sign in again in Settings, under Solid pod, then press Retry." };
+      return { title: SIGNED_OUT_TITLE, detail: "Sign in again in Settings to see what is in it." };
     case "forbidden":
-      return { title: "Your pod refused access", detail: "This account may not read the library. Settings, under Solid pod, shows which account is connected." };
+      return { title: "Your pod refused access", detail: "The account you are signed in with may not open this library. Settings shows which account that is." };
     case "not-connected":
-      return { title: "No pod is connected", detail: "Connect a pod from Settings, under Solid pod." };
+      return { title: "No pod is connected", detail: "Connect your pod in Settings." };
     case "code-unavailable":
       // Not the pod's fault: nothing was read from it.
       return {
@@ -75,15 +75,22 @@ export function describeListError(kind: PodAssetsErrorKind, online = true): { ti
   }
 }
 
+/** Failures that Settings can explain or cure: a button leads there. */
+export function isForSettings(kind: PodAssetsErrorKind): boolean {
+  return kind === "sign-in" || kind === "forbidden" || kind === "not-connected";
+}
+export const SETTINGS_LABEL = "Open Settings";
+
 /** "My pod" while the session has ended: nothing can be read until the person signs in again. */
-export const SIGNED_OUT_TITLE = "Sign in to your pod again";
-const SIGN_IN_AGAIN = "ArtCraft asks you to confirm first, then reloads.";
-export const SIGNED_OUT_DETAIL = `Your pod sign-in has ended. ${SIGN_IN_AGAIN}`;
-/** The same after a stored sign-in could not be restored (the provider out of reach at launch): not called ended. */
-export const NOT_CONNECTED_DETAIL = `ArtCraft isn't connected to your pod right now. ${SIGN_IN_AGAIN}`;
+export const SIGNED_OUT_TITLE = "You have been signed out of your pod";
+const SIGN_IN_AGAIN = "Sign in again to see what is in it. ArtCraft asks you to confirm first, then reloads, so save your work.";
+export const SIGNED_OUT_DETAIL = SIGN_IN_AGAIN;
+/** The same after a stored sign-in could not be restored (the provider out of reach at launch): not called signed out. */
+export const NOT_CONNECTED_TITLE = "ArtCraft is not connected to your pod right now";
+export const NOT_CONNECTED_DETAIL = SIGN_IN_AGAIN;
 
 /** "My pod" while no pod request can carry the person's credentials; the reason comes from the app. */
-export const STORAGE_UNKNOWN_TITLE = "Your pod can't be read as you";
+export const STORAGE_UNKNOWN_TITLE = "ArtCraft cannot find your pod's storage";
 
 /** "My pod" while a pod window is part-way through signing in. */
 export const SIGN_IN_STEP_TITLE = "Finish signing in to your pod";

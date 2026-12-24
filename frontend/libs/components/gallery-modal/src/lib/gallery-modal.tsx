@@ -101,6 +101,7 @@ import {
   type GallerySource,
 } from "@storyteller/pod-gallery";
 import { usePodRelayAccess } from "@storyteller/pod-relay";
+import { openPodSettings } from "@storyteller/pod-session";
 import { kindsForPicker } from "./pod/podHosted";
 import { PodPanelBoundary } from "./pod/PodPanelBoundary";
 import { PodPanelFrame, PodSignedOut, PodSkeleton, PodStorageUnknown } from "./pod/PodPanelFrame";
@@ -2711,7 +2712,14 @@ export const GalleryModal = React.memo(
                 galleryModalVisibleViewMode.value = false;
               }}
             >
-              <PodStorageUnknown sentence={podAccess.storageUnknown} />
+              <PodStorageUnknown
+                sentence={podAccess.storageUnknown}
+                supportMessage={podAccess.supportMessage}
+                onSettings={() => {
+                  handleCloseGallery();
+                  openPodSettings();
+                }}
+              />
             </PodPanelFrame>
           ) : showPod && podAccess ? (
             (() => {
