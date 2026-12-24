@@ -15,6 +15,9 @@ export interface MoodboardSeam {
   restore?(parts: LocalBoardParts): boolean;
   /** Puts the pod's version over the board with the same id, all or nothing; false when it was not replaced. */
   replace?(parts: LocalBoardParts): boolean;
+  /** Adds a copy of a board as it is now, without a pod copy; false when it could not. `discard` takes it back. */
+  copy?(boardId: string, as: { id: string; name: string }): boolean;
+  discard?(boardId: string): void;
   /** Shows a board of the library. */
   open?(boardId: string): void;
 }

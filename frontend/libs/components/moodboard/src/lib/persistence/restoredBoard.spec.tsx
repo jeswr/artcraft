@@ -8,7 +8,7 @@ import { BoardCard } from "../grid/BoardCard";
 import { ItemInspector } from "../grid/ItemInspector";
 import { PresentationView } from "../grid/PresentationView";
 import { useMoodboardStore } from "../canvas/MoodboardStore";
-import { getCanvasSnapshotForBoard, importBoard, persistCanvasReplicaNow, replaceBoard, switchActiveBoard } from "./canvasBridge";
+import { copyBoard, dropBoardCopy, getCanvasSnapshotForBoard, importBoard, persistCanvasReplicaNow, replaceBoard, switchActiveBoard } from "./canvasBridge";
 import { carryPodRefs, EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC, type MoodboardCanvasDocument, serializeMoodboardDocument } from "./documents";
 
 const ASSET = "https://pod.example/alice/creative-assets/2026/12/a#it";
@@ -117,6 +117,27 @@ describe("the pod's version put over a board that is here", () => {
     if (onScreen) switchActiveBoard(other);
     expect(before.canvas?.nodes).not.toEqual({});
     expect(getCanvasSnapshotForBoard(id)?.nodes).toEqual(before.canvas?.nodes);
+  });
+
+  it("copies the board on screen as a board of its own, and takes the copy back without a trace", () => {
+    const { id } = boardsHere();
+    useBoardLibraryStore.setState((s) => ({ boards: { ...s.boards, [id]: { ...s.boards[id], podCopyId: "copy-1" } } }));
+    const before = now(id);
+    expect(copyBoard(id, { id: "kept", name: "Here (kept)" })).toBe(true);
+    const copy = library().boards.kept;
+    expect(copy).toMatchObject({ name: "Here (kept)", items: before.board.items, itemOrder: before.board.itemOrder });
+    expect(copy.podCopyId).toBeUndefined();
+    expect(copy.remoteToken).toBeUndefined();
+    expect(getCanvasSnapshotForBoard("kept")?.nodes).toEqual(before.canvas?.nodes);
+    expect(library().activeBoardId).toBe(id);
+    // What replaces the board afterwards does not reach the copy.
+    expect(replaceBoard({ board: restored(id), canvas })).toBe(true);
+    expect(library().boards.kept).toBe(copy);
+    expect(getCanvasSnapshotForBoard("kept")?.nodes).toEqual(before.canvas?.nodes);
+    dropBoardCopy("kept");
+    expect(library().boards.kept).toBeUndefined();
+    expect(getCanvasSnapshotForBoard("kept")).toBeNull();
+    expect(copyBoard("gone", { id: "x", name: "x" })).toBe(false);
   });
 
   it("refuses a board that is not in the library", () => {

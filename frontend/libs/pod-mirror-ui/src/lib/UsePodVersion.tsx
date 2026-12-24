@@ -6,19 +6,20 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { type BoardRestoreUnavailable, plainName, restoreFailureText } from './board-text.js';
 
 export const USE_POD_VERSION_TEXT = {
-  action: 'Use the pod version',
-  title: 'Use the pod version?',
-  changed: 'Changed on your pod',
+  action: 'Keep the one in my pod',
+  title: 'Keep the one in your pod?',
+  changed: 'Changed in your pod',
+  openPod: 'Open the one in my pod',
   openLocal: 'Open the one on this computer',
-  checking: 'Reading the board from your pod…',
+  checking: 'Reading the board in your pod…',
   cancel: 'Cancel',
   again: 'You changed this board again, so nothing was replaced.',
-  done: 'This board now shows the version from your pod.',
+  done: 'This board now shows the one from your pod.',
 } as const;
 
 /** What the person loses, by name. */
 export const usePodVersionConsequence = (name: string) =>
-  `The changes you made to “${plainName(name)}” on this computer that are not on your pod will be lost. You cannot undo this.`;
+  `The changes you made to “${plainName(name)}” on this computer that are not in your pod will be lost. You cannot undo this.`;
 
 /** Asks for the pod's version of one board (`takePodVersion`), first without and then with the person's answer. */
 export type TakePodVersion<Target> = (
@@ -32,7 +33,7 @@ export type PodVersionTaken = Extract<TakePodVersionResult, { outcome: 'replaced
 type Asking = { name: string; edits: LocalBoardEdits; again: boolean; busy: boolean; failure: string | null };
 
 /**
- * "Use the pod version": the other answer than "Replace pod copy" when a board differs from its pod
+ * "Keep the one in my pod": the other answer than "Keep this one" when a board differs from its pod
  * copy. Reads the pod first; asks only when edits made here would be lost, and asks again when the
  * board was edited while the question was open. `dialog` is the question, to render outside anything
  * that closes on a press elsewhere. A result that comes after `cancel` is still reported: past its

@@ -14,7 +14,7 @@ import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } fr
  * the hosted lists are looked through for scenes that changed elsewhere, or while nothing ran.
  *
  * - A pod copy is replaced only when it is ArtCraft's own, untouched (`isUntouchedScene`), always
- *   on the validators just read. Anything else waits for the person ("Replace pod copy").
+ *   on the validators just read. Anything else waits for the person, who replaces it or leaves it.
  * - Nothing here deletes from the pod.
  * - Scenes older than the connection wait for "Copy my library" (the asset mirror's import).
  */
@@ -112,6 +112,8 @@ interface Job {
   /** Tries the pod refused, apart from those an outage cost. */
   refusals?: number;
   dueAt: number;
+  /** The conflict of this job, for the person's answer: the scene's hash. */
+  hash?: string;
   /** The person's answer to a conflict: this version of the pod copy may be replaced. */
   replace?: ProjectVersion;
 }
@@ -121,7 +123,7 @@ const MAX_SCENE_BYTES = 2 * 1024 * 1024;
 
 const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
 
-type Outcome = { kind: 'done'; hash: string } | { kind: 'stopped' } | { kind: 'later'; dueAt?: number } | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion };
+type Outcome = { kind: 'done'; hash: string } | { kind: 'kept' } | { kind: 'stopped' } | { kind: 'later'; dueAt?: number } | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion; hash?: string };
 
 export class SceneMirror {
   private readonly o: typeof DEFAULTS & { now: () => number; random: () => number } & SceneMirrorOptions;
@@ -192,9 +194,21 @@ export class SceneMirror {
     this.pump();
   }
 
-  /** The person's retry. For a conflict only `replace` permits overwriting, and only the copy they were asked about. */
-  retry(token: string, action: 'retry' | 'replace' = 'retry'): void {
+  /**
+   * The person's retry. For a conflict only `replace` permits overwriting, and only the copy they were
+   * asked about; `leave` keeps that copy and stops asking, until either version changes.
+   */
+  retry(token: string, action: 'retry' | 'replace' | 'leave' = 'retry'): void {
     const problem = this.problems.get(token);
+    if (action === 'leave') {
+      const { job, reason, version } = problem ?? {};
+      if (reason !== 'conflict' || !version || !job?.hash) return;
+      this.problems.delete(token);
+      const { revision, hash } = job;
+      void this.remember(token, { ...this.records.get(token), state: 'left', problem: undefined, revision, kept: { hash, version } }).catch(() => undefined);
+      this.changed();
+      return;
+    }
     this.liftBlock();
     if (problem) {
       const { job, reason, version } = problem;
@@ -222,7 +236,7 @@ export class SceneMirror {
       if (this.problems.has(token) || this.jobs.has(token)) continue;
       if (record.state === 'copied') saved++;
       // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
-      else if (record.revision !== undefined && !record.problem && (this.named?.has(token) ?? true)) older++;
+      else if (record.revision !== undefined && !record.problem && !record.kept && (this.named?.has(token) ?? true)) older++;
     }
     this.cached = {
       version: this.version,
@@ -286,7 +300,7 @@ export class SceneMirror {
         if (!this.problems.has(scene.token)) this.problems.set(scene.token, { job: { ...found, older: false }, reason: record.problem });
         continue;
       }
-      if (record?.state === 'copied' && unchanged) continue;
+      if ((record?.state === 'copied' || record?.kept) && unchanged) continue;
       const problem = this.problems.get(scene.token);
       const again = problem?.job.revision === scene.revision;
       if (again && problem?.reason !== 'file-unreachable' && problem?.reason !== 'missing-file') continue;
@@ -374,6 +388,10 @@ export class SceneMirror {
         // The copy is on the pod even if that cannot be remembered.
         await this.remember(job.token, { state: 'copied', hash: outcome.hash, ...(revision !== undefined ? { revision } : {}) }).catch(() => undefined);
         if (current) this.tell(job, null);
+      } else if (outcome.kind === 'kept') {
+        if (current) this.jobs.delete(job.token);
+        const record = this.records.get(job.token);
+        if (record && job.revision !== undefined) await this.remember(job.token, { ...record, revision: job.revision }).catch(() => undefined);
       } else if (outcome.kind === 'stopped') {
         this.changed();
         return;
@@ -385,7 +403,7 @@ export class SceneMirror {
         }
         if (current && this.jobs.get(job.token) === job) {
           this.jobs.delete(job.token);
-          this.problems.set(job.token, { job: { ...job, replace: undefined, ...(job.url ? { json: undefined } : {}) }, reason: outcome.reason, ...(outcome.version ? { version: outcome.version } : {}) });
+          this.problems.set(job.token, { job: { ...job, replace: undefined, hash: outcome.hash, ...(job.url ? { json: undefined } : {}) }, reason: outcome.reason, ...(outcome.version ? { version: outcome.version } : {}) });
           this.tell(job, outcome.reason);
         }
       } else {
@@ -462,7 +480,11 @@ export class SceneMirror {
     let hash = await sceneHash(sceneName(title), scene);
     if (existing) {
       const untouched = await isUntouchedScene(existing.content, existing.description, copyId);
-      if (!untouched && !(job.replace && sameProjectVersion(job.replace, existing.version))) return { kind: 'problem', reason: 'conflict', version: existing.version };
+      if (!untouched && !(job.replace && sameProjectVersion(job.replace, existing.version))) {
+        const kept = this.records.get(job.token)?.kept;
+        if (kept && kept.hash === hash && sameProjectVersion(kept.version, existing.version)) return { kind: 'kept' };
+        return { kind: 'problem', reason: 'conflict', version: existing.version, hash };
+      }
       if (untouched && title.trim() === '') {
         // ArtCraft has no name for it (a later save does not send one): keep the one it was saved under.
         title = existing.description.name ?? '';
