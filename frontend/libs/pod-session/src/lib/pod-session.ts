@@ -195,6 +195,8 @@ export interface PodSession {
    * typed the wrong address, so they can type another one without disconnecting from anything.
    */
   canTryAnotherAddress(): boolean;
+  /** What was typed for the pod window's last sign-in, or the address the window is for, to correct it. */
+  triedAddress(): string | null;
   /** The service the person last signed in with (a bare origin), to offer it again after a disconnect. */
   lastService(): string | null;
   forgetLastService(): void;
@@ -300,6 +302,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    */
   type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; openedAt?: string; cancelled?: boolean; unrevoked?: boolean; ended?: Promise<void> };
   let attempt: Attempt | null = null;
+  /** What the person typed for the latest attempt of this window. */
+  let tried: string | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
   let settled = false;
@@ -516,6 +520,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     abort = controller;
     const mine: Attempt = { signInAt, controller, authorized: false, browserOpened: false };
     attempt = mine;
+    tried = hint.kind === 'webid' ? hint.webId : hint.issuer;
     signingFor = { hint, issuer: origin };
     set({ kind: 'signing-in', issuer: origin });
     try {
@@ -1024,6 +1029,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       if (!settled || !podMode.isPodMode() || signedIn.get() !== null) return false;
       return state.kind === 'disconnected' || (state.kind === 'error' && ANOTHER_ADDRESS_FROM.has(state.error));
     },
+
+    triedAddress: () => tried ?? (podMode.isPodMode() ? podMode.recordedIssuer() : null),
 
     lastService: () => lastService.get(),
 

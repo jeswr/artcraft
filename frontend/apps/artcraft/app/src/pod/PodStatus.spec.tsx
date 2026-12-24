@@ -110,6 +110,12 @@ it("brings the person back to Settings once when the reloaded window signs in", 
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
+it("opens Settings when an address typed before the window was built again is asked about", () => {
+  const { onOpen, set } = show({ kind: "disconnected" }, { podWindow: false });
+  set({ kind: "connecting", issuer: "https://right.example" });
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});
+
 it("offers connecting from the library only where connecting can work", async () => {
   const user = userEvent.setup();
   const { onOpen } = show({ kind: "disconnected" }, { podWindow: false });

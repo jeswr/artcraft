@@ -12,17 +12,26 @@ import type { SystemBrowser } from "./system-browser.js";
 const WORDS = {
   connectLink: /connect a solid pod/i,
   podSection: /solid pod/i,
+  havePod: /i have a pod/i,
+  needPod: /i need a pod/i,
+  signUp: /^sign up at/i,
+  connectTo: /^connect to/i,
+  connectAgain: /^connect to .* again$/i,
+  forgetService: /^forget it/i,
   podAddress: /pod's address/i,
   connected: /^connected to/i,
-  notConnected: /not connected/i,
+  notConnected: /not connected|signed out of/i,
   waitingForBrowser: /sign in at .* browser/i,
   cancelled: /cancelled/i,
-  notAnAddress: /address/i,
+  pressConnect: /press connect/i,
+  stoppedAsking: /stopped asking/i,
+  notAnAddress: /pod address/i,
   signInFailed: /did not finish/i,
   signInAgain: /sign in again/i,
   disconnected: /^disconnected/i,
+  stopConnecting: /stop connecting/i,
   waitingForPod: /not answer|can.t reach|could not reach|trying again|try again/i,
-  sessionEnded: /has ended/i,
+  sessionEnded: /signed out of your pod/i,
   copyLibrary: /copy my library/i,
   startCopying: /start copying/i,
   finishedCopying: /finished copying/i,
@@ -86,6 +95,7 @@ export class ArtCraft {
 
   /** Types an address and presses Connect. */
   async askToConnect(address = this.account.address): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.havePod }).click();
     await this.pod.getByLabel(WORDS.podAddress).fill(address);
     await this.connectButton.click();
   }
@@ -130,6 +140,13 @@ export class ArtCraft {
     await this.pod.getByRole("button", { name: /cancel/i }).click();
     await expect(this.podStatus).toContainText(WORDS.cancelled);
   }
+  /** Tries once more at an address that never got as far as a connection: it is still in the box. */
+  async tryAgain(): Promise<void> {
+    await this.connectButton.click();
+    await this.agree(`https://${this.account.address}`);
+    await this.signInInBrowser();
+    await this.expectConnected();
+  }
   async signInAgain(): Promise<void> {
     await this.pod.getByRole("button", { name: WORDS.signInAgain }).click();
     await this.agree(`https://${this.account.address}`);
@@ -145,16 +162,48 @@ export class ArtCraft {
   }
   /** What Settings says once nothing of the pod is left on this computer. */
   async expectDisconnected(): Promise<void> {
-    // The window is built again, twice, and comes back on Home.
+    // The window is built again, twice, and comes back on Home, which says so.
     await expect.poll(() => this.shell.finishedWithPod).toBe(true);
+    await expect(this.page.getByText(WORDS.disconnected).first()).toBeVisible();
     await this.openPodSettings();
     await expect(this.podStatus).toContainText(WORDS.disconnected);
-    await expect(this.connectButton).toBeVisible();
+    await expect(this.pod.getByRole("button", { name: WORDS.havePod })).toBeVisible();
+  }
+  /** After a disconnect: the service of last time, without typing it. */
+  get connectAgainButton(): Locator {
+    return this.pod.getByRole("button", { name: WORDS.connectAgain });
+  }
+  async connectAgain(): Promise<void> {
+    await this.connectAgainButton.click();
+    await this.agree(`https://${this.account.address}`);
+    await this.signInInBrowser();
+    await this.expectConnected();
+  }
+  async forgetService(): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.forgetService }).click();
+    await expect(this.connectAgainButton).toHaveCount(0);
+  }
+  /** For an artist without a pod: opens the first service's own sign-up page. */
+  async signUpSomewhere(): Promise<Locator> {
+    await this.pod.getByRole("button", { name: WORDS.needPod }).click();
+    await this.pod.getByRole("button", { name: WORDS.signUp }).first().click();
+    return this.pod.getByRole("button", { name: WORDS.connectTo });
+  }
+  /** A person who never got connected goes back to ArtCraft without a pod. */
+  async stopConnecting(): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.stopConnecting }).click();
+    await this.pod.getByRole("alertdialog").getByRole("button", { name: WORDS.stopConnecting }).click();
   }
 
   async expectAddressRefused(): Promise<void> {
     await expect(this.pod.getByRole("alert")).toContainText(WORDS.notAnAddress);
     await expect(this.connectButton).toBeVisible();
+  }
+  async expectMayAskAgain(): Promise<void> {
+    await expect(this.podStatus).toContainText(WORDS.pressConnect);
+  }
+  async expectAskedTooOften(): Promise<void> {
+    await expect(this.pod.getByRole("alert")).toContainText(WORDS.stoppedAsking);
   }
   async expectSignInFailed(): Promise<void> {
     await expect(this.pod.getByRole("alert").or(this.podStatus).filter({ hasText: WORDS.signInFailed })).toBeVisible();

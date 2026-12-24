@@ -20,9 +20,22 @@ test("disconnecting leaves the pictures in both places and no sign-in behind; co
   const databases = await artcraft.page.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name ?? ""));
   expect(databases.filter((name) => name.includes("pod-auth"))).toEqual([]);
 
-  await artcraft.connect();
+  // Without typing the address again.
+  await artcraft.connectAgain();
   await artcraft.expectSaved(1);
   await artcraft.createImage("a second lantern");
   await artcraft.expectSaved(2);
   expect(provider.contents(account).filter((url) => url.endsWith(".png"))).toHaveLength(2 * saved.length);
+});
+
+test("the service of last time is offered until it is forgotten", async ({ artcraft }) => {
+  await artcraft.connect();
+  await artcraft.disconnect();
+  await artcraft.expectDisconnected();
+  await artcraft.forgetService();
+  await artcraft.shell.launch();
+  await artcraft.openPodSettings();
+  await expect(artcraft.connectAgainButton).toHaveCount(0);
+  const kept = await artcraft.page.evaluate(() => Object.values(localStorage).join(" "));
+  expect(kept).not.toContain(`https://${artcraft.account.address}"`);
 });

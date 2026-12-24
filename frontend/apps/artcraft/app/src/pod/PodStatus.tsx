@@ -98,9 +98,10 @@ const StatusButton = ({ session, onOpen }: { session: PodSession; onOpen: () => 
  */
 function useOpenForSignIn(session: PodSession, state: PodSessionState, onOpen: () => void) {
   const done = useRef(false);
-  const signingIn =
-    session.inPodMode() &&
-    (state.kind === "signing-in" || state.kind === "confirm-provider" || (state.kind === "needs-approval" && state.phase === "sign-in"));
+  // In an ordinary window: ArtCraft asks about an address typed before the window was built again.
+  const signingIn = session.inPodMode()
+    ? state.kind === "signing-in" || state.kind === "confirm-provider" || (state.kind === "needs-approval" && state.phase === "sign-in")
+    : state.kind === "connecting";
   useEffect(() => {
     if (!signingIn || done.current) return;
     done.current = true;
