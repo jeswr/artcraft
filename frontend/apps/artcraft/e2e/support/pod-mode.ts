@@ -19,6 +19,7 @@ const MIN_DIALOG_DISPLAY_MS = 800;
 const COOLDOWN_MS = 5_000;
 const MAX_COOLDOWN_MS = 5 * 60_000;
 const MAX_ENTER_PROMPTS = 6;
+const MAX_ISSUER_DECLINES = 3;
 const MAX_STORAGE_PROMPTS = 12;
 const MAX_STORAGE_ORIGINS = 8;
 const MAX_SIGN_IN_AGAIN_PROMPTS = 6;
@@ -31,6 +32,7 @@ interface PodModeRecord {
   storagePrompts: number;
   refusedOrigins: string[];
   enterPrompts: number;
+  /** Once for each refusal. */
   declinedIssuers: string[];
 }
 const ordinary = (): PodModeRecord => ({
@@ -45,10 +47,10 @@ const ordinary = (): PodModeRecord => ({
 });
 
 const PROMPTS: Record<Purpose, { title: string; accept: string; about: string }> = {
-  storage: { title: "Connect to another server?", accept: "Allow", about: "ArtCraft is asking to connect to:" },
-  profile: { title: "Read your profile from another address?", accept: "Allow", about: "ArtCraft needs to read your Solid profile from:" },
-  "sign-in": { title: "Sign in at another address?", accept: "Allow", about: "ArtCraft was told that your Solid account signs in at:" },
-  "app-identity": { title: "Contact ArtCraft's identity page?", accept: "Allow", about: "ArtCraft needs to read its own identity document from:" },
+  storage: { title: "Is this where your pod is?", accept: "Allow", about: "ArtCraft wants to connect to:" },
+  profile: { title: "Is this where your profile is?", accept: "Allow", about: "ArtCraft needs to read your profile, the page that says where your pod is, from:" },
+  "sign-in": { title: "Is this where you sign in?", accept: "Allow", about: "ArtCraft was told that you sign in to your pod at:" },
+  "app-identity": { title: "Let your pod check that this is ArtCraft?", accept: "Allow", about: "ArtCraft needs to read its own page at:" },
 };
 
 const TAURI_CONFIG = JSON.parse(readFileSync(fileURLToPath(new URL("../../../../../crates/desktop/artcraft/tauri.conf.json", import.meta.url)), "utf8")) as {
@@ -134,15 +136,15 @@ export class PodMode {
         if (record.credentialsMayExist) throw "credentials_pending";
         const issuer = parseOrigin(args.issuer);
         if (!issuer) throw "invalid_origin";
-        if (record.declinedIssuers.includes(issuer)) throw "refused_origin";
+        if (record.declinedIssuers.filter((declined) => declined === issuer).length >= MAX_ISSUER_DECLINES) throw "refused_origin";
         if (record.enterPrompts >= MAX_ENTER_PROMPTS) throw "too_many_prompts";
         this.checkWait();
         record.enterPrompts++;
         const identity = new URL(CLIENT_ID).origin;
         return this.confirm(
           {
-            title: "Connect your Solid pod?",
-            message: `ArtCraft will connect to:\n\n${issuer}\n\nIt may also read ${identity}, the page that tells your provider what ArtCraft is.`,
+            title: "Connect to your pod?",
+            message: `ArtCraft will connect to:\n\n${issuer}\n\nArtCraft also reads its own page at ${identity}.`,
             accept: "Connect",
           },
           () => {
@@ -181,7 +183,7 @@ export class PodMode {
         this.checkWait();
         this.signInAgainPrompts++;
         const { issuer } = record;
-        return this.confirm({ title: "Sign in to your Solid pod again?", message: `ArtCraft will sign you in again at:\n\n${issuer}`, accept: "Sign in again" }, () => {
+        return this.confirm({ title: "Sign in to your pod again?", message: `ArtCraft will sign you in again at:\n\n${issuer}`, accept: "Sign in again" }, () => {
           this.signInAt = [issuer];
           this.fresh = issuer;
         });

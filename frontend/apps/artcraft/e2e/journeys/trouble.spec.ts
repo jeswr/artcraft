@@ -40,7 +40,6 @@ test.describe("the provider has forgotten the sign-in", () => {
   });
 
   test("ArtCraft says that the sign-in ended", async ({ artcraft }) => {
-    test.fail(true, "B2: it says only that the pod is not connected");
     await artcraft.expectSessionEnded();
   });
 });

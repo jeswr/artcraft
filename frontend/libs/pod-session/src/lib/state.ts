@@ -35,7 +35,7 @@ export type PodSessionErrorKind =
   /** ArtCraft has asked about signing in again as often as it does in one run. */
   | 'sign-in-again-limit'
   /**
-   * The person declined pod mode for this address earlier in this run of ArtCraft, so the app does
+   * The person declined pod mode for this address several times in this run of ArtCraft, so the app does
    * not ask again until it is restarted.
    */
   | 'connect-declined-earlier'

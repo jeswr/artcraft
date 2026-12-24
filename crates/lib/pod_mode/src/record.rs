@@ -21,6 +21,12 @@ pub const MAX_STORAGE_PROMPTS: u32 = 12;
 /// types an address once, perhaps again after a typing mistake.
 pub const MAX_ENTER_PROMPTS: u32 = 6;
 
+/// How often the person may decline to enter pod mode for one issuer before the app stops asking
+/// about it in this run. More than once, because Cancel is also how a person goes and saves their
+/// work first, as the dialog tells them to. The wait after each refusal and `MAX_ENTER_PROMPTS`
+/// hold all the same.
+pub const MAX_ISSUER_DECLINES: usize = 3;
+
 /// The persisted pod-mode state. Written only by the app after a native confirmation; the
 /// page never writes it. It holds origins, never credentials.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,8 +52,8 @@ pub struct PodModeRecord {
   /// (counted before the dialog opens). Kept by leaving. At most `MAX_ENTER_PROMPTS`.
   #[serde(default)]
   pub enter_prompts: u32,
-  /// Issuers the person declined to enter pod mode for. Never asked about again until the app is
-  /// restarted outside pod mode. Kept by leaving. At most `MAX_ENTER_PROMPTS` entries.
+  /// Issuers the person declined to enter pod mode for, once for each refusal. One that is here
+  /// `MAX_ISSUER_DECLINES` times is not asked about again until the app is restarted outside pod mode. Kept by leaving. At most `MAX_ENTER_PROMPTS` entries.
   #[serde(default)]
   pub declined_issuers: Vec<String>,
   /// Wall-clock time (ms since the epoch) before which no dialog is shown: the back-off after a
@@ -175,7 +181,7 @@ pub fn is_valid(record: &PodModeRecord, loopback: Loopback) -> bool {
     && record.refused_origins.iter().all(|s| parse_origin(s, loopback).is_some())
     && record.declined_issuers.iter().all(|s| parse_origin(s, loopback).is_some())
     && !has_duplicates(&record.refused_origins)
-    && !has_duplicates(&record.declined_issuers);
+    && record.declined_issuers.iter().all(|s| times_declined(record, s) <= MAX_ISSUER_DECLINES);
   if !record.enabled {
     return record.issuer.is_none() && record.storage_origins.is_empty() && record.refused_origins.is_empty() && counters_ok;
   }
@@ -187,6 +193,11 @@ pub fn is_valid(record: &PodModeRecord, loopback: Loopback) -> bool {
     && record.storage_origins.iter().all(|s| parse_origin(s, loopback).is_some())
     && !has_duplicates(&record.storage_origins);
   issuer_ok && storage_ok && counters_ok
+}
+
+/// How often the person declined to enter pod mode for `issuer` in this run.
+pub fn times_declined(record: &PodModeRecord, issuer: &str) -> usize {
+  record.declined_issuers.iter().filter(|o| *o == issuer).count()
 }
 
 fn has_duplicates(values: &[String]) -> bool {

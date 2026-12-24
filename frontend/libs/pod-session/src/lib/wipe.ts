@@ -12,13 +12,18 @@ export function podAuthDatabaseNames(all: readonly string[]): string[] {
   return all.filter((name) => name.startsWith(KEY_VALUE_PREFIX) && name.includes(escaped));
 }
 
-/** `wiped`: every database is gone. `deferred`: a delete is only queued behind an open connection. */
+/** `wiped`: every database is gone. `deferred`: a delete is only queued, or has not answered yet. */
 export type WipeOutcome = 'wiped' | 'deferred';
+
+/** How long the deletes may take together before they count as deferred. */
+const ANSWER_WITHIN_MS = 5_000;
 
 /**
  * Deletes pod-auth's databases for this configuration. A delete that is `blocked` by a
  * connection pod-auth still holds counts as deferred: the request stays queued and completes
  * when the window reloads, and the stored sessions were already purged by pod-auth's logout.
+ * So does one that has not answered in time: a browser handles the requests for one database in
+ * order, and a delete behind another queued one hears nothing at all, not even that it is blocked.
  * A database that cannot be deleted at all rejects.
  */
 export async function deletePodAuthDatabases(
@@ -28,15 +33,24 @@ export async function deletePodAuthDatabases(
   if (!idb || typeof idb.databases !== 'function') throw new Error('cannot list databases');
   const listed = await idb.databases();
   const names = podAuthDatabaseNames(listed.flatMap((d) => (typeof d.name === 'string' ? [d.name] : [])));
-  let outcome: WipeOutcome = 'wiped';
-  for (const name of names) {
-    const result = await new Promise<WipeOutcome>((resolve, reject) => {
-      const req = idb.deleteDatabase(name);
-      req.onsuccess = () => resolve('wiped');
-      req.onerror = () => reject(new Error('delete failed'));
-      req.onblocked = () => resolve('deferred');
-    });
-    if (result === 'deferred') outcome = 'deferred';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<WipeOutcome>((resolve) => {
+    timer = setTimeout(() => resolve('deferred'), ANSWER_WITHIN_MS);
+  });
+  // All are asked for at once, so one that does not answer keeps no other from being deleted.
+  const deletes = names.map(
+    (name) =>
+      new Promise<WipeOutcome>((resolve, reject) => {
+        const req = idb.deleteDatabase(name);
+        req.onsuccess = () => resolve('wiped');
+        req.onerror = () => reject(new Error('delete failed'));
+        req.onblocked = () => resolve('deferred');
+      }),
+  );
+  try {
+    const outcomes = await Promise.all(deletes.map((one) => Promise.race([one, late])));
+    return outcomes.every((outcome) => outcome === 'wiped') ? 'wiped' : 'deferred';
+  } finally {
+    clearTimeout(timer);
   }
-  return outcome;
 }

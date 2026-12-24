@@ -1,14 +1,17 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   APPROVAL_RETRY_TEXT,
   ERROR_TEXT,
   type OriginApproval,
   originApprovalText,
   POD_PROVIDERS,
+  type PodProvider,
   type PodSession,
   type PodSessionErrorKind,
   type PodSessionState,
+  SIGNED_OUT_HERE_TEXT,
   STORAGE_UNKNOWN_TEXT,
+  UNSUPPORTED_SENTENCE,
   UNSUPPORTED_TEXT,
   usePodSessionOrNull,
   usePodSessionState,
@@ -18,6 +21,9 @@ import { Button } from "@storyteller/ui-button";
 import { Input } from "@storyteller/ui-input";
 import { ConfirmAction } from "./ConfirmAction";
 import { PodCopyStatus } from "./PodCopyStatus";
+
+/** The heading of the pod's part of Settings. */
+export const POD_HEADING_ID = "pod-account-heading";
 
 /** Settings block for the Solid pod session. Renders nothing without a session provider. */
 export const PodAccountBlock = () => {
@@ -41,14 +47,21 @@ const PodAccountBlockInner = ({ session }: { session: PodSession }) => {
   }, [session]);
 
   return (
-    <section className="flex flex-col gap-3" aria-labelledby="pod-account-heading" data-testid="pod-account">
-      <h3 id="pod-account-heading" className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em]">
-        Solid pod
+    <section className="flex flex-col gap-3" aria-labelledby={POD_HEADING_ID} data-testid="pod-account">
+      {/* Settings opened for the pod puts the focus here (see `settings-modal.tsx`). */}
+      <h3 id={POD_HEADING_ID} tabIndex={-1} className="scroll-mt-3 text-base font-semibold text-base-fg focus-visible:!outline-none">
+        Your own copy (Solid pod)
       </h3>
       {/* A change that happens away from focus is announced here. */}
       <div role="status" aria-live="polite" className="text-sm text-base-fg/80">
-        {finishing ? "Disconnecting did not finish: your sign-in may still be stored on this computer." : <StatusText state={state} podWindow={session.inPodMode()} />}
+        {finishing ? "Disconnecting did not finish: your sign-in may still be stored on this computer." : <StatusText session={session} state={state} />}
       </div>
+      {state.kind === "connected" && (
+        <Details>
+          Your address: <span className="break-all" data-testid="pod-webid">{state.webId}</span>
+        </Details>
+      )}
+      {state.kind === "unsupported" && <Details>Why: {UNSUPPORTED_TEXT[state.reason]}.</Details>}
       {state.kind === "connected" && !state.storageUnknown && <PodCopyStatus approval={state.approval} />}
       <PodControls session={session} state={state} finishing={finishing} />
       {!finishing && <HowThisWorks />}
@@ -61,13 +74,21 @@ const HowThisWorks = () => (
   <details className="text-xs text-base-fg/70" data-testid="pod-how">
     <summary className="w-fit cursor-pointer">How this works</summary>
     <ul className="mt-2 flex list-disc flex-col gap-1 pl-4">
-      <li>New generations, uploads and edits are copied to your pod, with their prompt and settings.</li>
-      <li>ArtCraft's servers still receive your work, as they do without a pod.</li>
-      <li>Deleting an item in ArtCraft while connected also deletes its pod copy. Items deleted at other times stay in your pod until you remove them here.</li>
-      <li>3D scenes, files over 100 MB and a few less common formats are not copied.</li>
-      <li>While connected, usage analytics are off, and ArtCraft can reach only its own services, your provider, your pod, and Google Fonts and unpkg.com for fonts and graphics settings.</li>
-      <li>Connecting and disconnecting reload ArtCraft, so save your work first.</li>
+      <li>New pictures, videos, sounds, 3D files, mood boards and saved 3D scenes are copied to your pod. Pictures keep their prompt and settings.</li>
+      <li>ArtCraft's servers still get your work, just as before.</li>
+      <li>ArtCraft never changes who can see your pod.</li>
+      <li>If you delete something in ArtCraft while connected, its copy in your pod is deleted too. What you delete at other times stays in your pod until you remove it here.</li>
+      <li>Files over 100 MB, 3D scenes over 2 MB and a few rare formats are not copied.</li>
+      <li>While connected, ArtCraft sends no usage statistics. It can reach only its own services, your pod and where you sign in to it, and Google Fonts and unpkg.com for fonts and graphics settings.</li>
+      <li>Connecting and disconnecting reload ArtCraft. Save your work first.</li>
     </ul>
+  </details>
+);
+
+const Details = ({ children }: { children: ReactNode }) => (
+  <details className="text-xs text-base-fg/70">
+    <summary className="w-fit cursor-pointer">Details</summary>
+    <p className="mt-1">{children}</p>
   </details>
 );
 
@@ -98,7 +119,7 @@ const NeededFor = ({ state }: { state: Extract<PodSessionState, { kind: "needs-a
         <>You sign in at {origin}.</>
       );
     case "app-identity":
-      return <>Your provider recognises ArtCraft by a document at {origin}, ArtCraft's own address.</>;
+      return <>Your pod recognises ArtCraft by a page at {origin}, ArtCraft's own address.</>;
     case "profile":
       return <>Your profile is at {origin}.</>;
     default:
@@ -106,24 +127,22 @@ const NeededFor = ({ state }: { state: Extract<PodSessionState, { kind: "needs-a
   }
 };
 
-const StatusText = ({ state, podWindow }: { state: PodSessionState; podWindow: boolean }) => {
+const StatusText = ({ session, state }: { session: PodSession; state: PodSessionState }) => {
+  const podWindow = session.inPodMode();
   switch (state.kind) {
     case "unsupported":
-      return <>Connecting a pod is not available: {UNSUPPORTED_TEXT[state.reason]}.</>;
+      return <>{UNSUPPORTED_SENTENCE}</>;
     case "connected":
       return (
         <div className="flex flex-col gap-1">
           <span className="text-base font-semibold text-base-fg">Connected to {hostOf(state.webId)}</span>
-          <span className="break-all text-xs text-base-fg/60" data-testid="pod-webid">
-            {state.webId}
-          </span>
           {state.storageUnknown && (
-            <span className="text-amber-300" data-testid="pod-storage-unknown">
+            <span className="text-status-warning" data-testid="pod-storage-unknown">
               {STORAGE_UNKNOWN_TEXT[state.storageUnknown]}
             </span>
           )}
           {state.approval && (
-            <span className="text-amber-300 outline-none" data-testid="pod-origin-approval" data-pod-approval-text="" tabIndex={-1}>
+            <span className="text-status-warning outline-none" data-testid="pod-origin-approval" data-pod-approval-text="" tabIndex={-1}>
               {originApprovalText(state.approval)}
             </span>
           )}
@@ -167,12 +186,14 @@ const StatusText = ({ state, podWindow }: { state: PodSessionState; podWindow: b
     case "leaving":
       return <>Disconnecting and removing your sign-in from this computer…</>;
     case "signed-out-locally":
-      return <>Disconnected on this computer, but your provider could not be told, so it may keep you signed in there for a while.</>;
+      return <>{SIGNED_OUT_HERE_TEXT}</>;
     case "error":
       return podWindow ? <>Your pod is not connected.</> : <Value />;
     case "disconnected":
-      if (state.outcome === "disconnected") return <>Disconnected. Your sign-in was removed from this computer.</>;
-      if (state.outcome === "declined") return <>Not connected. You declined the confirmation.</>;
+      if (state.outcome === "disconnected") return <>Disconnected. Everything in your pod is still there. Your sign-in was removed from this computer.</>;
+      if (state.outcome === "declined") {
+        return <>Not connected. Press {podWindow && !session.canTryAnotherAddress() ? "Sign in again" : "Connect"} when you are ready.</>;
+      }
       if (state.outcome === "cancelled") {
         // The browser only when the attempt had opened the provider's page.
         return <>Sign-in cancelled.{state.browserOpened ? " You can close the sign-in page in your browser." : ""}</>;
@@ -181,18 +202,24 @@ const StatusText = ({ state, podWindow }: { state: PodSessionState; podWindow: b
   }
 };
 
-const Value = () => <>Keep your own copy of everything you make, in storage you control.</>;
+/** What a pod is and what it is for: the only place that explains the word. */
+const Value = () => (
+  <>Keep a copy of what you make in a pod: online storage that belongs to you, not to ArtCraft. You choose who runs it.</>
+);
 
 /** Errors that left the stored sign-in alone, so reconnecting can simply run again. */
 const RETRYABLE: ReadonlySet<PodSessionErrorKind> = new Set(["origin-declined", "restore-failed"]);
 
-/** The address typed in the form, and its setter. */
-type Typed = readonly [string, (address: string) => void];
+/** What the form remembers while it is away: it goes while the app asks, and comes back when nothing changed. */
+type Draft = { address: string | null; path: Path | null };
+/** The answer to the one question a new person is asked first. */
+type Path = "need" | "have";
+type DraftState = readonly [Draft, (change: Partial<Draft>) => void];
 
 /** What can be pressed. Nothing here takes focus by itself: a stray Enter must not open the browser. */
 const PodControls = ({ session, state, finishing }: { session: PodSession; state: PodSessionState; finishing: boolean }) => {
-  // Kept here, not in the form: the form goes while the app asks, and comes back when nothing changed.
-  const typed = useState("");
+  const [draft, setDraft] = useState<Draft>({ address: null, path: null });
+  const form: DraftState = [draft, (change) => setDraft((before) => ({ ...before, ...change }))];
   const error = state.kind === "error" ? state.error : undefined;
   if (finishing) {
     return (
@@ -225,7 +252,16 @@ const PodControls = ({ session, state, finishing }: { session: PodSession; state
     case "connected":
       return <ConnectedActions session={session} approval={state.approval} />;
   }
-  if (!session.inPodMode()) return state.kind === "unsupported" ? null : <ConnectForm session={session} error={error} typed={typed} />;
+  if (!session.inPodMode()) return state.kind === "unsupported" ? null : <ConnectForm session={session} error={error} draft={form} />;
+  // Nothing was ever connected here: the address may be the wrong one, so another can be typed at once.
+  if (session.canTryAnotherAddress()) {
+    return (
+      <>
+        <ConnectForm session={session} error={error} draft={form} />
+        <StopConnecting session={session} />
+      </>
+    );
+  }
   return (
     <>
       {error && <ErrorText error={error} />}
@@ -253,6 +289,13 @@ const CancelButton = ({ session }: { session: PodSession }) => (
 const Disconnect = ({ session }: { session: PodSession }) => (
   <ConfirmAction label="Disconnect" confirm="Disconnect" title="Confirm disconnecting your pod" run={() => session.leave()}>
     ArtCraft stops saving to your pod and reloads, so save your work first. Everything already in your pod stays there.
+  </ConfirmAction>
+);
+
+/** The way out for a person who never got connected. It does what Disconnect does. */
+const StopConnecting = ({ session }: { session: PodSession }) => (
+  <ConfirmAction label="Stop connecting" confirm="Stop connecting" title="Confirm to stop connecting" run={() => session.leave()}>
+    ArtCraft forgets this address and reloads, so save your work first. Your pod is not changed.
   </ConfirmAction>
 );
 
@@ -307,84 +350,175 @@ const ConnectedActions = ({ session, approval }: { session: PodSession; approval
   );
 };
 
-const ErrorText = ({ error }: { error: PodSessionErrorKind }) => (
-  <p id="pod-error" role="alert" className="text-sm text-red-300">
-    {ERROR_TEXT[error]}
+const ErrorText = ({ error, starting = false }: { error: PodSessionErrorKind; /** In the form, where Connect starts over. */ starting?: boolean }) => (
+  <p id="pod-error" role="alert" className="text-sm text-status-error">
+    {starting && error === "origin-declined" ? "Your pod is not connected: you did not allow an address it needs. Press Connect to be asked again." : ERROR_TEXT[error]}
   </p>
 );
 
-const ConnectForm = ({ session, error, typed }: { session: PodSession; error?: PodSessionErrorKind; typed: Typed }) => {
-  const [address, setAddress] = typed;
+/** A service as a person knows it: its name when it is one of the known ones, otherwise its host. */
+const serviceName = (origin: string): string => POD_PROVIDERS.find(({ issuer }) => new URL(issuer).origin === origin)?.name ?? hostOf(origin);
+
+const PATHS: readonly (readonly [Path, string])[] = [
+  ["need", "I need a pod"],
+  ["have", "I have a pod"],
+];
+
+/** Getting connected: the service of last time, then one question, then only what the answer needs. */
+const ConnectForm = ({ session, error, draft }: { session: PodSession; error?: PodSessionErrorKind; draft: DraftState }) => {
+  const [{ path }, change] = draft;
+  const panel = useId();
   const check = session.configCheck();
   const unavailable = check !== "ok";
-  const invalid = error === "invalid-issuer";
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    void session.connect(address);
-  };
+  const last = session.lastService();
+  // Something was typed before, here or in the window before this one: go on from there.
+  const shown = path ?? (session.inPodMode() || error === "invalid-issuer" ? "have" : null);
   return (
-    <form className="flex flex-col gap-3" onSubmit={submit} noValidate>
-      <div role="group" aria-label="Pod providers" className="flex flex-wrap gap-2">
-        {POD_PROVIDERS.map(({ id, name, issuer }) => (
-          <Button key={id} type="button" variant="secondary" className="normal-case tracking-normal" disabled={unavailable} onClick={() => void session.connect(issuer)}>
-            {name}
+    <div className="flex flex-col gap-3">
+      {last && !session.inPodMode() && <LastService session={session} service={last} disabled={unavailable} />}
+      <div role="group" aria-label="Do you have a pod?" className="flex flex-wrap gap-2">
+        {PATHS.map(([id, label]) => (
+          <Button
+            key={id}
+            variant="secondary"
+            className={shown === id ? "border-base-fg bg-base-fg/10" : undefined}
+            disabled={unavailable}
+            aria-expanded={shown === id}
+            aria-controls={panel}
+            onClick={() => change({ path: id })}
+          >
+            {label}
           </Button>
         ))}
       </div>
-      <div className="flex items-end gap-2">
-        <Input
-          id="pod-issuer"
-          className="grow"
-          label="Or enter your pod's address"
-          inputMode="url"
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          placeholder="solidcommunity.net"
-          value={address}
-          disabled={unavailable}
-          isError={invalid}
-          aria-invalid={invalid}
-          aria-describedby={error ? "pod-error" : unavailable ? "pod-unavailable" : undefined}
-          onChange={(e) => setAddress(e.target.value)}
-        />
-        <Button type="submit" className="h-10" disabled={unavailable || address.trim().length === 0}>
-          Connect
-        </Button>
+      <div id={panel} className="empty:hidden">
+        {shown === "need" && <GetAPod session={session} />}
+        {shown === "have" && <WhereIsIt session={session} error={error} draft={draft} />}
       </div>
-      {error && <ErrorText error={error} />}
+      {error && <ErrorText error={error} starting />}
       {unavailable && (
         <p id="pod-unavailable" className="text-xs text-base-fg/70">
           {ERROR_TEXT[check === "invalid" ? "invalid-config" : "not-configured"]}
         </p>
       )}
-      <GetAPod />
+    </div>
+  );
+};
+
+/** After a disconnect: the same service again in one press. Only its address was kept, and it can go. */
+const LastService = ({ session, service, disabled }: { session: PodSession; service: string; disabled: boolean }) => (
+  <div className="flex flex-col gap-1">
+    <div className="flex flex-wrap items-center gap-3">
+      <Button className="normal-case tracking-normal" disabled={disabled} onClick={() => void session.connect(service)}>
+        Connect to {serviceName(service)} again
+      </Button>
+      <TextButton
+        onClick={() => {
+          session.forgetLastService();
+          // This button goes: keep the person's place.
+          document.getElementById(POD_HEADING_ID)?.focus();
+        }}
+      >
+        Forget it
+      </TextButton>
+    </div>
+    <p className="text-xs text-base-fg/70">The address of this service is kept on this computer until you press Forget it.</p>
+  </div>
+);
+
+const TextButton = ({ children, onClick }: { children: ReactNode; onClick: () => void }) => (
+  <button type="button" className="w-fit text-sm text-status-link underline" onClick={onClick}>
+    {children}
+  </button>
+);
+
+/** For a person with a pod: the known services in one press, or an address. */
+const WhereIsIt = ({ session, error, draft: [{ address }, change] }: { session: PodSession; error?: PodSessionErrorKind; draft: DraftState }) => {
+  const invalid = error === "invalid-issuer";
+  // What was typed before the window was built again, to correct rather than type anew.
+  const value = address ?? session.triedAddress()?.replace(/^https:\/\//, "") ?? "";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void session.connect(value);
+  };
+  return (
+    <form className="flex flex-col gap-3" onSubmit={submit} noValidate>
+      <div role="group" aria-label="Where is it?" className="flex flex-col gap-2">
+        <p aria-hidden="true">Where is it?</p>
+        <div className="flex flex-wrap gap-2">
+          {POD_PROVIDERS.map(({ id, name, issuer }) => (
+            <Button key={id} type="button" variant="secondary" className="normal-case tracking-normal" onClick={() => void session.connect(issuer)}>
+              {name}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-end gap-2">
+        <Input
+          id="pod-issuer"
+          className="grow"
+          label="Somewhere else: your pod's address"
+          inputMode="url"
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          placeholder="solidcommunity.net"
+          value={value}
+          isError={invalid}
+          aria-invalid={invalid}
+          aria-describedby={error ? "pod-error" : undefined}
+          onChange={(e) => change({ address: e.target.value })}
+        />
+        <Button type="submit" className="h-10" disabled={value.trim().length === 0}>
+          Connect
+        </Button>
+      </div>
     </form>
   );
 };
 
-/** Where a person without a pod gets one: the providers' own sign-up pages, in the browser. */
-const GetAPod = () => {
+/** For a person without one: who gives pods away, and the way back from their website. */
+const GetAPod = ({ session }: { session: PodSession }) => {
+  const [visited, setVisited] = useState<PodProvider | null>(null);
   const [failed, setFailed] = useState(false);
+  const signUp = (provider: PodProvider) => {
+    setFailed(false);
+    OpenUrl(provider.signUpUrl!).then(
+      () => setVisited(provider),
+      () => setFailed(true),
+    );
+  };
   return (
-    <p className="text-xs text-base-fg/70">
-      No pod yet? Get one from{" "}
-      {POD_PROVIDERS.filter((p) => p.signUpUrl).map(({ id, name, signUpUrl }, i) => (
-        <span key={id}>
-          {i > 0 && " or "}
-          <button
-            type="button"
-            className="underline hover:text-base-fg"
-            onClick={() => {
-              setFailed(false);
-              OpenUrl(signUpUrl!).catch(() => setFailed(true));
-            }}
-          >
-            {name}
-          </button>
-        </span>
-      ))}
-      .{failed && <span role="alert"> Your browser could not be opened.</span>}
-    </p>
+    <div className="flex flex-col gap-3">
+      <p>Pick a service to keep your pod. You sign up on its website. These services are not run by ArtCraft.</p>
+      <ul className="flex flex-col gap-2">
+        {POD_PROVIDERS.filter((provider) => provider.signUpUrl).map((provider) => (
+          <li key={provider.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-ui-panel-border p-2">
+            <span className="flex flex-col">
+              <span className="font-medium text-base-fg">{provider.name}</span>
+              {provider.description && <span className="text-xs text-base-fg/70">{provider.description}</span>}
+            </span>
+            <span className="flex flex-wrap gap-2">
+              <Button variant="secondary" aria-label={`Sign up at ${provider.name}`} onClick={() => signUp(provider)}>
+                Sign up
+              </Button>
+              {visited?.id === provider.id && (
+                <Button className="normal-case tracking-normal" onClick={() => void session.connect(provider.issuer)}>
+                  Connect to {provider.name}
+                </Button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p role="status" aria-live="polite" className="empty:hidden">
+        {visited && !failed && `Sign up in your browser. When you have finished, come back and press Connect to ${visited.name}.`}
+      </p>
+      {failed && (
+        <p role="alert" className="text-sm text-status-error">
+          Your browser could not be opened.
+        </p>
+      )}
+    </div>
   );
 };

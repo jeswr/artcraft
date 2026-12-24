@@ -10,15 +10,26 @@ test("something that is no address is answered in place, without a question", as
   await artcraft.connect();
 });
 
-test("a site with no pods on it leads back to the right address", async ({ artcraft }) => {
-  test.fail(true, "B1: Disconnect never finishes after a sign-in that failed");
-  await artcraft.openPodSettings();
-  await artcraft.askToConnect("blog.example");
-  await artcraft.agree("https://blog.example");
-  await artcraft.expectSignInFailed();
-  expect(artcraft.shell.opened).toEqual([]);
+test.describe("a site with no pods on it", () => {
+  test.beforeEach(async ({ artcraft }) => {
+    await artcraft.openPodSettings();
+    await artcraft.askToConnect("blog.example");
+    await artcraft.agree("https://blog.example");
+    await artcraft.expectSignInFailed();
+    expect(artcraft.shell.opened).toEqual([]);
+  });
 
-  await artcraft.disconnect();
-  await artcraft.expectDisconnected();
-  await artcraft.connect();
+  test("leads to the right address, typed in the same place", async ({ artcraft }) => {
+    await artcraft.connect();
+  });
+
+  // Disconnecting never finished after a sign-in that failed: the window said that it was
+  // disconnecting for good, because it waited for a second delete that a browser never answers.
+  test("can be given up, and leaves no sign-in behind", async ({ artcraft }) => {
+    await artcraft.stopConnecting();
+    await artcraft.expectDisconnected();
+    const databases = await artcraft.page.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name ?? ""));
+    expect(databases.filter((name) => name.includes("pod-auth"))).toEqual([]);
+    await artcraft.connect();
+  });
 });
