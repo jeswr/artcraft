@@ -8,6 +8,7 @@ use egui::{Align2, Color32, Id, Mesh, Order, Rect, Ui, pos2, vec2};
 use serde_json::{Map, Value};
 
 use crate::backend::audio::AudioPlayer;
+use crate::backend::pod::shelf::is_pod;
 use crate::backend::media_cache::MediaCache;
 use crate::backend::{Backend, Modality, UploadedMedia};
 use crate::feed::grid::{self, FeedAction, FeedView, RatioCache, ViewMode};
@@ -307,7 +308,9 @@ pub fn apply_upload(toasts: &mut Toasts, refs: &mut References, ref_id: u64, res
       if let Some(r) = refs.find_mut(ref_id) {
         r.status = RefStatus::Ready;
         r.token = Some(media.token);
-        r.duration_secs = media.duration_secs;
+        if media.duration_secs > 0.0 || r.pod_item.is_none() {
+          r.duration_secs = media.duration_secs;
+        }
         r.full_url = media.full_url;
         if r.preview.is_none() {
           r.preview = media.thumbnail;
@@ -327,9 +330,21 @@ pub fn apply_upload(toasts: &mut Toasts, refs: &mut References, ref_id: u64, res
 /// Picked library media, ready to attach.
 pub fn attach_from_library(refs: &mut References, kind: RefKind, slot: ImageSlot, picks: Vec<RefMedia>) {
   for pick in picks {
-    let already = refs.list(kind).iter().chain(refs.first_frame.iter()).chain(refs.last_frame.iter()).any(|r| r.token == pick.token);
+    let already = refs.list(kind).iter().chain(refs.first_frame.iter()).chain(refs.last_frame.iter()).any(|r| r.token == pick.token || r.pod_item == pick.token);
     if !already {
       place(refs, RefMedia { kind, ..pick }, slot);
+    }
+  }
+}
+
+/// Starts making references that are still pod items into ones ArtCraft can use.
+pub fn bring_pod_items(refs: &mut References, mut bring: impl FnMut(u64, RefKind, String)) {
+  for item in refs.iter_mut() {
+    if let Some(address) = item.token.take_if(|token| is_pod(token)) {
+      item.status = RefStatus::Uploading;
+      item.full_url = item.full_url.take().filter(|url| !url.is_empty());
+      item.pod_item = Some(address.clone());
+      bring(item.id, item.kind, address);
     }
   }
 }
@@ -403,5 +418,28 @@ impl CostState {
     if key == self.key {
       self.credits = credits;
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_pod_item_is_brought_over_once_and_keeps_its_length() {
+    let pick = || vec![RefMedia::from_library(RefKind::Audio, "pod:https://pod.example/a".into(), None, Some("pod:https://pod.example/a.mp3".into()), 7.0)];
+    let (mut refs, mut asked) = (References::default(), Vec::new());
+    for _ in 0..2 {
+      attach_from_library(&mut refs, RefKind::Audio, ImageSlot::Reference, pick());
+      bring_pod_items(&mut refs, |id, kind, item| asked.push((id, kind, item)));
+    }
+    let id = refs.audios[0].id;
+    assert_eq!((refs.audios.len(), asked), (1, vec![(id, RefKind::Audio, "pod:https://pod.example/a".to_owned())]));
+    assert!(refs.any_uploading(), "nothing can be made from it yet");
+
+    apply_upload(&mut Toasts::default(), &mut refs, id, Ok(UploadedMedia { token: "m_1".into(), duration_secs: 0.0, thumbnail: None, full_url: None }));
+    assert_eq!((refs.audios[0].token.as_deref(), refs.audios[0].duration_secs), (Some("m_1"), 7.0));
+    attach_from_library(&mut refs, RefKind::Audio, ImageSlot::Reference, pick());
+    assert_eq!(refs.audios.len(), 1, "still the same item");
   }
 }

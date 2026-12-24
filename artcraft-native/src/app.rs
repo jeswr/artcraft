@@ -1,6 +1,7 @@
 //! The app: owns the backend, the pages and the overlays; routes backend events to whoever is
 //! waiting for them and page requests to the services that fulfil them.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use crate::models::Catalog;
 use crate::backend::wire::{Character, JobPhase};
 use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, settings_dialog};
 use crate::overlays::characters::{CharactersAction, CharactersModal};
-use crate::overlays::library_picker::{LibraryPicker, PickerAction};
+use crate::overlays::library_picker::{LibraryPicker, PickerAction, PodShelf};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
 use crate::overlays::pod::{PodAction, status_text};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
@@ -403,8 +404,7 @@ impl ArtcraftApp {
           self.open_login();
           return;
         };
-        let refs = self.refs(page);
-        let attached: HashSet<String> = refs.list(kind).iter().chain(refs.first_frame.iter()).chain(refs.last_frame.iter()).filter_map(|r| r.token.clone()).collect();
+        let attached: HashSet<String> = self.refs(page).iter().flat_map(|r| [r.token.clone(), r.pod_item.clone()]).flatten().collect();
         let mut picker = LibraryPicker::new(kind, slot, page, max, attached);
         picker.loading = true;
         self.backend.load_library("picker".to_owned(), user.username.clone(), picker.media_class(), 0);
@@ -416,6 +416,7 @@ impl ArtcraftApp {
         };
         let image = RefMedia::from_library(RefKind::Image, item.token.clone(), item.thumbnail.clone(), Some(item.full_url.clone()), 0.0);
         self.video.set_start_image(image);
+        self.bring_pod_items(MediaKind::Video);
         self.navigate(Page::CreateVideo);
       },
       AppRequest::Recreate { kind, token } => {
@@ -473,18 +474,41 @@ impl ArtcraftApp {
   }
 
   fn apply_recreate(&mut self, kind: MediaKind, prompt: &Prompt) {
+    let mut prompt = Cow::Borrowed(prompt);
+    let sources = prompt.maybe_context_images.as_ref().map_or(0, |images| images.iter().filter(|image| is_pod(&image.media_token)).count());
+    if sources > 1 && kind == MediaKind::Video {
+      // The pod doesn't say which was the first frame, which the last, and which a reference.
+      prompt.to_mut().maybe_context_images = None;
+      self.toasts.error(format!("This was made from {sources} files that you need to add again. You can pick them from My pod."));
+    } else if sources > 1 {
+      self.toasts.success("Reference images added. Check their order: your pod doesn't keep it.");
+    }
+    let prompt = prompt.as_ref();
     match kind {
       MediaKind::Image => {
         self.image.apply_prompt(prompt);
+        self.bring_pod_items(kind);
         self.navigate(Page::CreateImage);
       },
       MediaKind::Video => {
         self.video.apply_prompt(prompt);
+        self.bring_pod_items(kind);
         self.navigate(Page::CreateVideo);
       },
       // Audio isn't recreated yet (no Recreate button offers it).
       MediaKind::Audio => {},
     }
+  }
+
+  /// Has the references on the page that makes `kind` uploaded when they come from the pod.
+  fn bring_pod_items(&mut self, kind: MediaKind) {
+    let refs = match kind {
+      MediaKind::Image => &mut self.image.refs,
+      MediaKind::Video => &mut self.video.refs,
+      MediaKind::Audio => &mut self.audio.refs,
+    };
+    let backend = &self.backend;
+    common::bring_pod_items(refs, |id, kind, item| backend.use_pod_item(id, kind, item));
   }
 
   fn download(&mut self, tokens: &[String]) {
@@ -561,10 +585,15 @@ impl ArtcraftApp {
     self.page = page;
     self.lightbox = None;
     if page == Page::Pod {
-      let shows = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
-      if shows != self.pod_page.shows || self.pod_page.error.is_some() {
-        self.pod_page.reset(shows);
-      }
+      self.refresh_pod_page();
+    }
+  }
+
+  /// Reads the pod again if it is another one, holds more by now, or couldn't be read.
+  fn refresh_pod_page(&mut self) {
+    let shows = self.backend.pod().view().connected.map(|pod| (pod.address, pod.saved));
+    if shows != self.pod_page.shows || self.pod_page.error.is_some() {
+      self.pod_page.reset(shows);
     }
   }
 
@@ -739,8 +768,11 @@ impl ArtcraftApp {
       }
     }
     if let Some(picker) = &mut self.picker {
-      for action in picker.show(ctx, &mut self.cache) {
+      let shelf = self.backend.pod().view().connected.is_some().then_some(PodShelf { items: &self.pod_page.feed.items, loading: self.pod_page.feed.loading, has_more: self.pod_page.feed.has_more || !self.pod_page.feed.library_started(), error: self.pod_page.error.as_deref() });
+      for action in picker.show(ctx, &mut self.cache, shelf) {
         match action {
+          PickerAction::ShowPod => self.refresh_pod_page(),
+          PickerAction::LoadMorePod => self.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Pod)),
           PickerAction::Close => self.picker = None,
           PickerAction::LoadMore => {
             if let (Some(p), Some(user)) = (self.picker.as_mut(), self.user.as_ref()) {
@@ -752,11 +784,13 @@ impl ArtcraftApp {
           },
           PickerAction::Confirm(picks) => {
             if let Some(p) = self.picker.take() {
-              match p.page {
+              let page = p.page;
+              match page {
                 MediaKind::Image => common::attach_from_library(&mut self.image.refs, p.kind, p.slot, picks),
                 MediaKind::Video => common::attach_from_library(&mut self.video.refs, p.kind, p.slot, picks),
                 MediaKind::Audio => self.audio.attach_from_library(&mut self.toasts, &self.catalog, p.kind, picks),
               }
+              self.bring_pod_items(page);
             }
           },
         }

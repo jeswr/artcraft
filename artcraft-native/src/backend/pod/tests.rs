@@ -13,6 +13,7 @@ use url::Url;
 use super::shelf::LocalFile;
 use super::*;
 use crate::overlays::pod::status_text;
+use crate::prompt_box::refs::RefKind;
 
 #[test]
 fn a_new_item_is_copied_with_its_prompt_and_deleted_again() {
@@ -114,6 +115,25 @@ fn an_item_on_a_dead_server_holds_up_nobody() {
   rig.sign_in("alice");
   rig.until("moved on", |rig| rig.state("b") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
   assert_eq!((rig.state("a"), rig.trouble()), (Some(CopyState::Failed), None));
+}
+
+#[test]
+fn trouble_at_the_media_servers_costs_no_item_its_tries() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.add("gone", "two");
+  rig.fail("GET", "/cdn/a.png", 502);
+  rig.fail("GET", "/cdn/gone.png", 403);
+  rig.sign_in("alice");
+  rig.until("looked", |rig| rig.state("gone") == Some(CopyState::Failed) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.copy("a").unwrap().attempts, rig.copy("gone").unwrap().attempts), (0, 1), "only a refusal is about the item");
+  let downloads = rig.hits("/cdn/a.png");
+  rig.pod.nudge();
+  std::thread::sleep(Duration::from_millis(200));
+  assert_eq!(rig.hits("/cdn/a.png"), downloads, "but it rests before the next one");
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
 }
 
 #[test]
@@ -307,6 +327,54 @@ fn a_program_posing_as_a_video_is_never_handed_to_the_computer() {
   assert_eq!(path.extension().unwrap(), "mp4", "whatever it was called");
 }
 
+#[test]
+fn a_copied_item_is_used_without_uploading_it() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let item = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok("a".into()));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 0);
+
+  // Deleted in ArtCraft on another computer, so only the pod has it.
+  rig.world.lock().unwrap().items.clear();
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok("upload0".into()));
+}
+
+#[test]
+fn another_apps_item_is_uploaded_once_and_never_copied_back_or_deleted() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in("alice");
+  let token = rig.bring(&item, RefKind::Image).unwrap();
+  assert!(rig.world.lock().unwrap().uploads[0].windows(6).any(|part| part == b"sunset"), "the pod's file is what was sent");
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok(token.clone()));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 1);
+
+  rig.pod.nudge();
+  rig.add("later", "one");
+  rig.until("copied", |rig| rig.state("later") == Some(CopyState::Saved));
+  assert_eq!((rig.pictures(), rig.view().saved), (2, 2), "the upload is not a new item");
+  assert_eq!(rig.pod.copy_of(&token), Some(false));
+  rig.delete(&token);
+  rig.until("settled", |rig| rig.state(&token) == Some(CopyState::Deleted));
+  assert!(rig.has("/alice/creative-assets/2026/11/sunset.png"));
+}
+
+#[test]
+fn only_the_kind_that_was_asked_for_is_uploaded() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  let fake = rig.put_picture("fake");
+  rig.put("/alice/creative-assets/2026/11/fake.png", b"MZ a program");
+  rig.sign_in("alice");
+  assert!(rig.bring(&item, RefKind::Video).unwrap_err().contains("isn't a video"));
+  assert!(rig.bring(&fake, RefKind::Image).is_err());
+  assert!(rig.bring("creative-assets/2026/11/gone", RefKind::Image).unwrap_err().contains("any more"));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 0);
+}
+
 /// ArtCraft and the pods. Pods are `/alice/` and `/bob/`.
 #[derive(Default)]
 struct World {
@@ -315,6 +383,7 @@ struct World {
   files: BTreeMap<String, Vec<u8>>,
   cdn: BTreeMap<String, Vec<u8>>,
   items: Vec<Value>,
+  uploads: Vec<Vec<u8>>,
   requests: Vec<String>,
   /// Method, part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
@@ -333,6 +402,15 @@ impl World {
     }
     if path.starts_with("/v1/media_files/list") {
       return json(json!({ "success": true, "results": self.items, "pagination": { "current": 0, "total_page_count": 1 } }));
+    }
+    if path.starts_with("/v1/media_files/upload/") {
+      let token = format!("upload{}", self.items.len());
+      let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+      bytes.extend(b"uploaded");
+      self.cdn.insert(format!("/cdn/{token}.png"), bytes);
+      self.uploads.push(body);
+      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
+      return json(json!({ "success": true, "media_file_token": token }));
     }
     if path.starts_with("/v1/prompts/") {
       return json(json!({ "success": true, "prompt": { "token": "p", "maybe_positive_prompt": "a prompt" } }));
@@ -496,6 +574,21 @@ impl Rig {
   fn delete(&self, token: &str) {
     self.world.lock().unwrap().items.retain(|item| item["token"] != token);
     self.pod.deleted(token);
+  }
+
+  /// Uses the item described at `path` in Alice's pod as a reference of `kind`.
+  fn bring(&self, path: &str, kind: RefKind) -> Result<String, String> {
+    let address = format!("pod:{}{path}", self.storage("alice"));
+    self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind)).map(|media| media.token)
+  }
+
+  /// Puts a picture in Alice's pod as another app would; returns where it is described.
+  fn put_picture(&self, name: &str) -> String {
+    let path = format!("creative-assets/2026/11/{name}");
+    self.put(&format!("/alice/{path}.png"), &[b"\x89PNG\r\n\x1a\n", name.as_bytes()].concat());
+    let description = format!("<#it> a <https://schema.org/ImageObject>; <https://schema.org/contentUrl> <{name}.png>.");
+    self.put(&format!("/alice/{path}"), description.as_bytes());
+    path
   }
 
   fn put(&self, path: &str, body: &[u8]) {
