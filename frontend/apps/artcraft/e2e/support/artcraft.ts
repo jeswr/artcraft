@@ -31,7 +31,8 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   uploadAndUse: /^upload/i,
   openFromPod: /open from my pod/i,
-  boardSaved: /saved to your pod/i,
+  // The board's own button; the top bar speaks of the pod too.
+  boardSaved: /^(saved to your pod|board saved)/i,
   sceneSaved: (name: string) => new RegExp(`${name}.*on your pod`, "i"),
   setItUp: /^set it up$/i,
   seeIt: /^see it$/i,
