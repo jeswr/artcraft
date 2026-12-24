@@ -49,6 +49,22 @@ async function copied(w: World): Promise<string> {
 
 const GONE = { kind: 'skipped', reason: 'removed-by-person' };
 
+describe('news of a saved item', () => {
+  it('names the address once it is on the pod, once, and a listener that throws or left changes nothing', async () => {
+    const w = setup();
+    const heard: string[] = [];
+    w.mirror.onSaved(() => {
+      throw new Error('faulty');
+    });
+    w.mirror.onSaved((url) => heard.push(url));
+    w.mirror.onSaved((url) => heard.push(`left ${url}`))();
+    const url = await copied(w);
+    w.events.emit({ type: 'edited', token: TOKEN });
+    await settle(w.mirror);
+    expect(heard).toEqual([url]);
+  });
+});
+
 describe('the question before a delete in ArtCraft', () => {
   it('counts the items whose pod copy goes too: not one that was never copied, nor one already deleted from the pod', async () => {
     const w = setup();

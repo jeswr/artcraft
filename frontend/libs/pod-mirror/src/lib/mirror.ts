@@ -360,6 +360,7 @@ export class PodMirror {
   private readonly legacyNames = new Map<string, string>();
   private readonly deleted = new Set<string>();
   private readonly listeners = new Set<() => void>();
+  private readonly savedListeners = new Set<(descriptionUrl: string) => void>();
   private readonly unsubscribers: (() => void)[] = [];
   private readonly confirmed = new Set<string>();
 
@@ -632,6 +633,12 @@ export class PodMirror {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Called with the description's address each time an item has just been saved to the pod. */
+  onSaved(listener: (descriptionUrl: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => void this.savedListeners.delete(listener);
   }
 
   /** A snapshot that is the same object until something visible changes. */
@@ -2748,6 +2755,15 @@ export class PodMirror {
     this.work.delete(token);
     this.schedule(next);
     this.changed();
+    if (next.state === 'saved' && current.state !== 'saved' && next.descriptionUrl) {
+      for (const listener of [...this.savedListeners]) {
+        try {
+          listener(next.descriptionUrl);
+        } catch {
+          // a faulty subscriber must not stop the mirror
+        }
+      }
+    }
     try {
       await this.o.journal.update(this.o.account, token, patch, now);
       if (this.journalFailing) {

@@ -1,10 +1,13 @@
+import { usePodMirrorView } from "@storyteller/pod-mirror-ui";
 import { Button } from "@storyteller/ui-button";
 import { LoadingSpinner } from "@storyteller/ui-loading-spinner";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodAssetKind, type PodFolder, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
-import { ChevronRightIcon, FolderIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
+import { openPodSettings } from "@storyteller/pod-session";
+import { ArrowUpIcon, ChevronRightIcon, FolderIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { PodEmptyDetail } from "./PodEmpty";
 import { PodItemMenu } from "./PodItemMenu";
 import { PodJobLine } from "./PodJobLine";
 import { PodPanelFrame, PodSkeleton } from "./PodPanelFrame";
@@ -14,8 +17,9 @@ import { PodViewer } from "./PodViewer";
 import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { describeFiltered, filterAssets, KIND_LABELS, type KindFilter } from "./podFilter";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
-import { describeListError, EMPTY_DETAIL, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, REFRESH_LIST_DETAIL } from "./podMessages";
+import { describeListError, EMPTY_FOLDER_TITLE, EMPTY_TITLE, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, NEW_ITEMS_TEXT, REFRESH_LIST_DETAIL } from "./podMessages";
 import { type PodHostedHandlers, usePodActions } from "./usePodActions";
+import { useOnline } from "./useOnline";
 
 export interface PodGalleryPanelProps {
   access: PodGalleryAccess;
@@ -46,6 +50,10 @@ const showing = new WeakMap<PodLibrary, number>();
 const LOAD_MORE_DISTANCE = 100;
 /** Items a search goes through without a new match before it asks whether to go on. */
 const SEARCH_STRETCH = 500;
+/** So many just-saved items are read one by one into an open list; more are left to a fresh listing. */
+const ADD_AT_ONCE = 12;
+/** Items saved together are added together. */
+const GATHER_MS = 700;
 /** Sizes assumed before the view has been measured (and where nothing can be measured). */
 const FALLBACK_WIDTH = 1000;
 const FALLBACK_HEIGHT = 600;
@@ -75,9 +83,15 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     setPathAccess(access);
     setPath([]);
   }
-  const { state, loadMore, refresh, remove } = usePodAssets(access, folder);
+  const { state, loadMore, refresh, lacks, add, remove } = usePodAssets(access, folder);
   // A read was refused for an address this window may not contact yet: said here, allowed in Settings.
   const blocked = usePodGalleryBlocked();
+  const online = useOnline();
+  // Settings opens in place of the gallery, never over it.
+  const toSettings = useCallback(() => {
+    onClose();
+    openPodSettings();
+  }, [onClose]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ scrollTop: 0, width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT });
   const [open, setOpen] = useState<PodAsset | null>(null);
@@ -117,6 +131,11 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     setView((current) => (current.scrollTop === 0 ? current : { ...current, scrollTop: 0 }));
     setPath(next);
   }, []);
+  // The button goes with the failure it stands under; focus follows to what comes in its place.
+  const retry = () => {
+    focusPending.current = document.activeElement;
+    refresh();
+  };
   useEffect(() => {
     if (!focusPending.current || state.status === "loading") return;
     const node = scrollRef.current;
@@ -133,6 +152,36 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   }, [state]);
 
   const ready = state.status === "ready" ? state : null;
+
+  // What the copier saves while the list is open. At the top it goes in by itself; for someone further
+  // down nothing moves, and a button brings it.
+  const { onSaved } = usePodMirrorView() ?? {};
+  const [arrived, setArrived] = useState<readonly string[]>([]);
+  useEffect(() => onSaved?.((url) => setArrived((current) => [...current, url])), [onSaved]);
+  // A list that starts again reads everything afresh.
+  useEffect(() => {
+    if (state.status === "loading") setArrived([]);
+  }, [state.status]);
+  const missing = useMemo(() => (ready ? arrived.filter(lacks) : []), [ready, arrived, lacks]);
+  const [unread, setUnread] = useState(false);
+  const atTop = view.scrollTop < GRID_PADDING;
+  useEffect(() => {
+    if (missing.length === 0 || missing.length > ADD_AT_ONCE || !atTop || unread) return;
+    const timer = setTimeout(() => void add(missing).then((all) => (all ? setArrived((current) => current.filter((url) => !missing.includes(url))) : setUnread(true))), GATHER_MS);
+    return () => clearTimeout(timer);
+  }, [missing, atTop, unread, add]);
+  useEffect(() => {
+    if (missing.length === 0) setUnread(false);
+  }, [missing]);
+  const newWaiting = missing.length > 0 && (!atTop || unread || missing.length > ADD_AT_ONCE);
+  const showNew = () => {
+    focusPending.current = document.activeElement;
+    const node = scrollRef.current;
+    if (node) node.scrollTop = 0;
+    // At the top the few are added by themselves; otherwise the list is read again.
+    if (unread || missing.length > ADD_AT_ONCE) refresh();
+    else measure();
+  };
   const kinds = picker?.kinds ?? null;
   const items = useMemo(() => (ready ? filterAssets(ready.items, kinds, kind, text) : []), [ready?.items, kinds, kind, text]);
   const filtering = kind !== "all" || text.trim() !== "";
@@ -270,10 +319,10 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         ? `Opening ${folder.name}`
         : "Loading your pod library"
       : state.status === "error"
-        ? where + (blocked ?? describeListError(state.error).title)
+        ? where + (blocked ?? describeListError(state.error, online).title)
         : blocked && listed
           ? `${where}${listed}${stopped ? "" : "."} ${blocked}`
-          : where + listed;
+          : where + listed + (newWaiting ? `${listed && !stopped ? "." : ""} ${NEW_ITEMS_TEXT}` : "");
 
   const controls = (
     <>
@@ -357,6 +406,13 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             {blocked}
           </p>
         )}
+        {newWaiting && (
+          <div className="pointer-events-none sticky top-2 z-10 flex h-0 justify-center">
+            <Button variant="primary" icon={ArrowUpIcon} className="pointer-events-auto h-8 shadow-lg" onClick={showNew}>
+              Show new items
+            </Button>
+          </div>
+        )}
         {path.length > 0 && <FolderPath path={path} onGo={go} />}
         {ready && ready.folders.length > 0 && (
           <ul aria-label="Folders" className="flex flex-wrap gap-2 px-4 pt-3" data-testid="pod-folders">
@@ -377,7 +433,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           </ul>
         )}
         {state.status === "loading" && <PodSkeleton columns={gridColumns} />}
-        {state.status === "error" && <ListError kind={state.error} blocked={blocked} onRetry={refresh} />}
+        {state.status === "error" && <ListError kind={state.error} online={online} blocked={blocked} onRetry={retry} />}
         {ready && searchHeld && items.length === 0 && (
           <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-base-fg/70 outline-none" tabIndex={-1} data-pod-focus-target>
             <span>Nothing found in the {checked} items checked so far.</span>
@@ -390,23 +446,24 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
             <span className="sr-only">Loading more items</span>
           </div>
         )}
-        {ready && items.length === 0 && !ready.hasMore && !ready.pagingStopped && (filtering || kinds !== null || ready.folders.length === 0) && folder?.kind !== "year" && (
+        {ready && items.length === 0 && !ready.hasMore && !ready.pagingStopped && !(folder?.kind === "year" && ready.folders.length > 0) && (
           <div className="flex h-64 items-center justify-center px-6">
             <div className="flex max-w-sm flex-col items-center gap-2 text-center outline-none" tabIndex={-1} data-pod-focus-target>
               <div className="text-sm text-base-fg/70">{emptyTitle}</div>
-              {!folder && ready.items.length === 0 && <div className="text-xs text-base-fg/60">{EMPTY_DETAIL}</div>}
+              {!folder && !picker && ready.items.length === 0 && <PodEmptyDetail onSettings={toSettings} />}
               {ready.unreadable > 0 && <UnreadableNote count={ready.unreadable} />}
             </div>
           </div>
         )}
         {ready && items.length > 0 && (
           <div className="relative" style={{ height: layout.total }} data-testid="pod-grid">
-            {rows.map((row) =>
-              row.kind === "heading" ? (
+            {/* One flat list: a tile keeps its element, picture and focus when items are added above it. */}
+            {rows.flatMap((row) =>
+              row.kind === "heading" ? [
                 <h3 key={row.key} className="text-md absolute font-medium text-base-fg/70" style={{ top: row.top, left: GRID_PADDING, height: row.height }}>
                   {row.label}
                 </h3>
-              ) : (
+              ] : (
                 row.assets.map((asset, column) => (
                   <PodTile
                     key={podAssetKey(asset.ref)}
@@ -514,8 +571,8 @@ function stopShowing(library: PodLibrary): void {
 }
 
 /** A failed listing. While a read was refused for an address, that is the reason given, not a generic one. */
-function ListError({ kind, blocked, onRetry }: { kind: Parameters<typeof describeListError>[0]; blocked: string | null; onRetry: () => void }) {
-  const { title, detail } = describeListError(kind);
+function ListError({ kind, online, blocked, onRetry }: { kind: Parameters<typeof describeListError>[0]; online: boolean; blocked: string | null; onRetry: () => void }) {
+  const { title, detail } = describeListError(kind, online);
   return (
     <div className="flex h-64 items-center justify-center px-6" role="alert">
       <div className="flex max-w-xs flex-col items-center gap-3 text-center text-sm outline-none" tabIndex={-1} data-pod-focus-target>

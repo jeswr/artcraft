@@ -2,6 +2,8 @@ import { createMediaLoader, type MediaLoader } from "@jeswr/pod-media-loader";
 import type { HostedItem, HostedKind, HostedRelay, ImportOptions, RelayResult } from "@storyteller/pod-relay";
 import { mintPodAssetRef, type PodAsset, type PodLibrary, type PodListPage, type PodSourceResult } from "@storyteller/pod-gallery";
 import { mintPodMediaAddress } from "@storyteller/pod-gallery/media";
+import type { MirrorSummary } from "@storyteller/pod-mirror";
+import type { PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { vi } from "vitest";
 
 /** A pod for tests: files by URL, the real media loader over them, and a count of every read. */
@@ -238,6 +240,22 @@ export function fakeRelay({ answer, already = false }: { answer?: (asset: PodAss
     subscribe: () => () => undefined,
   };
   return { relay, imports };
+}
+
+/** The copier as the panel sees it: how the copy of the ArtCraft library stands, and `saved()` for an item that just arrived. */
+export function fakeMirror({ library = 0, copying = "idle", paused = null }: { library?: number; copying?: MirrorSummary["import"]["state"]; paused?: MirrorSummary["paused"] } = {}) {
+  const listeners = new Set<(descriptionUrl: string) => void>();
+  const summary = { version: 1, running: true, paused, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: copying, pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } } as unknown as MirrorSummary;
+  const view = {
+    summary: () => summary,
+    subscribe: () => () => undefined,
+    import: { estimate: async () => ({ total: library }) },
+    onSaved: (listener: (descriptionUrl: string) => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  } as unknown as PodMirrorView;
+  return Object.assign(view, { saved: (n: number) => listeners.forEach((listener) => listener(`${POD}d${n}`)) });
 }
 
 /** Lets jsdom decode and draw: `decode()` resolves and a canvas has a 2D context that does nothing. */

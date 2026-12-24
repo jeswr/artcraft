@@ -47,6 +47,8 @@ export interface PodMirrorView {
   retryAllFailed(): Promise<number>;
   /** Removes the pod copies of items ArtCraft no longer lists, after the person confirmed; resolves with how many. */
   removeGoneFromPod(): Promise<number>;
+  /** Calls the listener with the description's address of each item that was just saved to the pod. */
+  onSaved?(listener: (descriptionUrl: string) => void): () => void;
   /** How many of these items take their pod copy with them when they are deleted in ArtCraft. */
   copiesDeletedWith?(tokens: readonly string[]): number;
   /**

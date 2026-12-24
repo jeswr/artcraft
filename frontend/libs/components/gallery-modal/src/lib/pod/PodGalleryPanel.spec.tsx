@@ -1,8 +1,9 @@
-import type { PodAsset } from "@storyteller/pod-gallery";
+import type { PodAsset, PodFolderRef } from "@storyteller/pod-gallery";
+import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_MOUNTED_TILES, PodLibraryOpenError } from "@storyteller/pod-gallery";
-import { asset, contentUrl, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, stubDrawing, testPod, thumbUrl } from "./podTestKit";
+import { MAX_MOUNTED_TILES, podAssetKey, PodLibraryOpenError } from "@storyteller/pod-gallery";
+import { asset, contentUrl, fakeMirror, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, stubDrawing, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
 
 afterEach(() => {
@@ -124,16 +125,67 @@ describe("the My pod panel: the grid", () => {
   it("says in the empty state how items get here", async () => {
     mount(testPod([page([])]));
     await screen.findAllByText("Nothing in your pod yet");
-    expect(screen.getByText(/copied here while your pod is connected/)).toBeTruthy();
+    expect(screen.getByText(/from now on appears here/)).toBeTruthy();
   });
 
-  it("names an offline pod and retries on request", async () => {
+  it("offers to copy what is already in ArtCraft while the pod is empty, and leads to where it is started", async () => {
+    const onSettings = vi.fn();
+    const off = setPodSettingsOpener(onSettings);
+    const { onClose } = mount(testPod([page([])]), { mirror: fakeMirror({ library: 3 }) });
+    fireEvent.click(await screen.findByRole("button", { name: /copy my library/i }));
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it("offers no copy of an empty library, nor while one is running, and says why nothing can arrive", async () => {
+    const button = () => screen.queryByRole("button", { name: /copy my library/i });
+    mount(testPod([page([])]), { mirror: fakeMirror({ library: 0 }) });
+    await screen.findByText(/from now on appears here/);
+    expect(button()).toBeNull();
+    cleanup();
+    mount(testPod([page([])]), { mirror: fakeMirror({ library: 3, copying: "running" }) });
+    await screen.findByText(/is being copied/);
+    expect(button()).toBeNull();
+    cleanup();
+    mount(testPod([page([])]), { mirror: fakeMirror({ library: 0, paused: "exposed" }) });
+    await screen.findByText(/^Paused|paused/);
+    expect(screen.queryByText(/from now on appears here/)).toBeNull();
+  });
+
+  it("is never a blank page: a year whose last picture is gone leaves the empty message", async () => {
+    const pod = testPod([page([])]);
+    const year = { ref: Object.freeze({}) as PodFolderRef, kind: "year" as const, name: "2026" };
+    Object.assign(pod.source, { folders: async (parent: unknown) => ({ ok: true, value: parent === null ? [year] : [] }) });
+    mount(pod);
+    // Nothing can be told about this folder, so it stays; the page still says how things are.
+    fireEvent.click(await screen.findByRole("button", { name: "2026, folder" }));
+    await screen.findAllByText("Nothing in this folder");
+    fireEvent.click(screen.getByRole("button", { name: "Library" }));
+    await screen.findAllByText("Nothing in your pod yet");
+  });
+
+  it("says that the pod does not answer when this computer is online, and retries on request with focus kept", async () => {
     const pod = testPod([{ ok: false, error: "offline" }, page([asset(1)])], { files: pngFiles(1) });
     mount(pod);
-    await screen.findAllByText("Your pod can't be reached");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByRole("button", { name: "Item 1" });
+    await screen.findAllByText("Your pod is not answering");
+    expect(screen.queryByText(/connection|online/)).toBeNull();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    fireEvent.click(retry);
+    const item = await screen.findByRole("button", { name: "Item 1" });
+    await waitFor(() => expect(document.activeElement).toBe(item));
     expect(pod.source.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("says that the person is offline when this computer is, and follows a change", async () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    mount(testPod([{ ok: false, error: "offline" }]));
+    await screen.findAllByText("You are offline");
+    online.mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("online")));
+    await screen.findAllByText("Your pod is not answering");
+    online.mockRestore();
   });
 
   it("says to sign in again when the session has ended, points at the reconnect path, and never says offline", async () => {
@@ -440,5 +492,64 @@ describe("the My pod panel: the pod code could not be loaded", () => {
     mount(testPod([]), { openError: new PodLibraryOpenError("code-unavailable") });
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/couldn't load its pod features/));
     expect(screen.getByRole("alert").textContent).not.toMatch(/Couldn't read your pod library/);
+  });
+});
+
+describe("the My pod panel: what is saved while it is open", () => {
+  const byRef = (count: number) => (ref: PodAsset["ref"]) => Array.from({ length: count }, (_, i) => asset(i + 1)).find((one) => podAssetKey(one.ref) === podAssetKey(ref))!;
+
+  it("goes in by itself at the top, and the tile that has focus keeps it", async () => {
+    const mirror = fakeMirror();
+    const pod = testPod([page([asset(1)])], { files: pngFiles(2), get: byRef(2) });
+    mount(pod, { mirror, gridColumns: 1 });
+    const first = await screen.findByRole("button", { name: "Item 1" });
+    first.focus();
+    act(() => mirror.saved(2));
+    const second = await screen.findByRole("button", { name: "Item 2" });
+    expect(document.activeElement).toBe(first);
+    expect(first.isConnected && second.isConnected).toBe(true);
+    expect(screen.getByTestId("pod-announcement").textContent).toBe("2 items loaded");
+    expect(pod.source.list).toHaveBeenCalledTimes(1);
+  });
+
+  it("fills an empty page", async () => {
+    const mirror = fakeMirror();
+    mount(testPod([page([])], { files: pngFiles(1), get: byRef(1) }), { mirror });
+    await screen.findAllByText("Nothing in your pod yet");
+    act(() => mirror.saved(1));
+    await screen.findByRole("button", { name: "Item 1" });
+    expect(screen.queryAllByText("Nothing in your pod yet")).toHaveLength(0);
+  });
+
+  it("moves nothing for someone further down: it says so and offers to show it", async () => {
+    const mirror = fakeMirror();
+    const pod = testPod([page(Array.from({ length: 30 }, (_, i) => asset(i + 1)))], { files: pngFiles(31), get: byRef(31) });
+    const { container } = mount(pod, { mirror, gridColumns: 1 });
+    await screen.findByRole("button", { name: "Item 1" });
+    const scroller = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    scroller.scrollTop = 3000;
+    fireEvent.scroll(scroller);
+    act(() => mirror.saved(31));
+    const button = await screen.findByRole("button", { name: "Show new items" });
+    expect(screen.getByTestId("pod-announcement").textContent).toMatch(/There are new items/);
+    expect(pod.source.get).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(scroller.scrollTop).toBe(0);
+    await waitFor(() => expect(pod.source.get).toHaveBeenCalledTimes(1));
+    await screen.findByText(/No more items/);
+    expect(screen.queryByRole("button", { name: "Show new items" })).toBeNull();
+  });
+
+  it("leaves a crowd to a fresh listing instead of reading each", async () => {
+    const mirror = fakeMirror();
+    const pod = testPod([page([asset(1)]), page([asset(2), asset(1)])], { files: pngFiles(2), get: byRef(40) });
+    mount(pod, { mirror });
+    await screen.findByRole("button", { name: "Item 1" });
+    act(() => Array.from({ length: 30 }, (_, i) => mirror.saved(i + 2)));
+    fireEvent.click(await screen.findByRole("button", { name: "Show new items" }));
+    await screen.findByRole("button", { name: "Item 2" });
+    expect(pod.source.get).not.toHaveBeenCalled();
+    expect(pod.source.list).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Show new items" })).toBeNull());
   });
 });

@@ -49,12 +49,15 @@ export function isRetryable(code: MediaErrorCode | undefined): boolean {
 export const LISTING_LOOP_TITLE = "Your pod's listing of this folder repeats itself, so loading stopped";
 export const REFRESH_LIST_DETAIL = "Use Refresh list to try again.";
 
-export function describeListError(kind: PodAssetsErrorKind): { title: string; detail: string } {
+/** `online`: whether this computer has a network, so that a pod that is down is not blamed on the person's internet. */
+export function describeListError(kind: PodAssetsErrorKind, online = true): { title: string; detail: string } {
   switch (kind) {
     case "listing-loop":
       return { title: LISTING_LOOP_TITLE, detail: REFRESH_LIST_DETAIL };
     case "offline":
-      return { title: "Your pod can't be reached", detail: "Check your connection. The list reloads when you're back online." };
+      return online
+        ? { title: "Your pod is not answering", detail: "Your work is safe in ArtCraft, and new work is copied when your pod is back. ArtCraft keeps trying to open this list." }
+        : { title: "You are offline", detail: "Your pod opens here again when you are back online." };
     case "sign-in":
       return { title: "Sign in to your pod again", detail: "Choose Sign in again in Settings, under Solid pod, then press Retry." };
     case "forbidden":
@@ -68,7 +71,7 @@ export function describeListError(kind: PodAssetsErrorKind): { title: string; de
         detail: "Your pod was not read. Reopen ArtCraft to try again.",
       };
     default:
-      return { title: "Couldn't read your pod library", detail: "Try again in a moment." };
+      return { title: "Couldn't read your pod library", detail: "ArtCraft keeps trying by itself." };
   }
 }
 
@@ -90,8 +93,11 @@ export const EMPTY_TITLE = "Nothing in your pod yet";
 export const EMPTY_FOLDER_TITLE = "Nothing in this folder";
 /** The first step of the folder path: the whole pod library. */
 export const LIBRARY_ROOT_LABEL = "Library";
-export const EMPTY_DETAIL =
-  "New generations, uploads and edits are copied here while your pod is connected.";
+/** Said when something was saved to the pod and is not in the list on screen yet. */
+export const NEW_ITEMS_TEXT = "There are new items in your pod.";
+export const EMPTY_DETAIL = "What you make from now on appears here.";
+export const COPYING_LIBRARY_DETAIL = "Your ArtCraft library is being copied. The first items appear here soon.";
+export const COPY_LIBRARY_LABEL = "Copy my library to my pod";
 
 const UNDATED = "Undated";
 
