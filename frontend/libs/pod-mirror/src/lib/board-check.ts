@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.6
+import { backoffDelay } from './backoff.js';
 import type { BoardMirror } from './board-mirror.js';
 import type { PodVersionCheck } from './board-restore.js';
-import { backoffDelay } from './mirror.js';
 import type { PauseReason } from './types.js';
 
 /** What is known of the pod copy of a board since it came on screen. */
@@ -78,22 +78,17 @@ export class BoardChecker {
     this.go();
   }
 
-  /** The person asks. */
+  /** The person asks, or has put a board back that was gone from the pod. */
   again(): void {
     this.due = true;
     this.wait(null);
+    // Put back by the person: what was known of the copy no longer holds.
+    if (this.shown !== null && this.known.get(this.shown)?.state === 'gone') this.known.delete(this.shown);
     this.go();
   }
 
   stateOf(boardId: string): BoardCheckState {
     return this.known.get(boardId)?.state ?? (this.shown === boardId && this.unreadable() ? 'unreached' : 'checking');
-  }
-
-  /** The person put a board back that was gone from the pod. */
-  forget(boardId: string): void {
-    this.known.delete(boardId);
-    if (this.shown === boardId) this.due = true;
-    this.changed();
   }
 
   subscribe(listener: () => void): () => void {

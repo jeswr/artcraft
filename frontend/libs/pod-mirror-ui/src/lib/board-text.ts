@@ -67,6 +67,9 @@ export function plainName(name: string): string {
   return plain.trim() === '' ? 'Untitled board' : plain;
 }
 
+/** The notice when a board that was not edited here got the pod's newer version. */
+export const boardUpdatedNotice = (name: string) => ({ level: 'success' as const, message: `“${plainName(name)}” was changed on another computer. You now see that version.` });
+
 /** The sentence for a restore that did not happen. Nothing was changed in any of these cases. */
 export function restoreFailureText(reason: RestoreFailure | BoardRestoreUnavailable['reason']): string {
   switch (reason) {

@@ -151,8 +151,7 @@ it('hands two versions to the copier, and tells of a copy that is gone until it 
   await tick();
   expect(s.checker.stateOf('b2')).toBe('gone');
   s.world.answer = same;
-  s.checker.forget('b2');
-  s.emit();
+  s.checker.again();
   await tick();
   expect(s.checker.stateOf('b2')).toBe('current');
 });

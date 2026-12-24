@@ -1,23 +1,30 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.5
 import { PodGalleryProvider, type PodGalleryAccess } from "@storyteller/pod-gallery";
-import { BOARDS_ON_POD_TEXT } from "@storyteller/pod-mirror-ui";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { BOARDS_ON_POD_TEXT, type PodMirrorView, PodMirrorViewProvider } from "@storyteller/pod-mirror-ui";
+import { setPodSettingsOpener, type PodSession, PodSessionProvider } from "@storyteller/pod-session";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { BoardChecker } from "@storyteller/pod-mirror";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMoodboardSeam } from "./board-seams";
-import { BoardsOnPodHost, useBoardsOnPodOffered, useTakePodVersionOfBoard } from "./BoardsOnPodHost";
+import { BoardsOnPodHost, useBoardsOnPodOffered, useBoardOnScreen } from "./BoardsOnPodHost";
 
 const world = vi.hoisted(() => ({
   user: { value: { username: "alice_hosted", user_token: "U:alice" } as { username: string; user_token: string } | null },
   taken: [] as unknown[],
+  checked: [] as string[],
+  answer: { ok: true, outcome: "same" } as unknown,
+  notices: [] as { message: string }[],
   opened: [] as { deps: Record<string, unknown>; close: ReturnType<typeof import("vitest").vi.fn> }[],
 }));
 vi.mock("~/signals", () => ({ authentication: { userInfo: world.user } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
 vi.mock("./pod-session", () => ({ podSession: { getBackgroundFetch: () => null } }));
 vi.mock("@storyteller/ui-moodboard", () => ({ EXTERNAL_MEDIA_SRC: "data:image/svg+xml,placeholder" }));
+vi.mock("./pod-notice", () => ({ notifyPodNotice: (notice: { message: string }) => world.notices.push(notice) }));
 const runtimes = () => ({
+  BoardChecker,
   openBoardRestore: async (deps: Record<string, unknown>) => {
     const close = vi.fn();
     world.opened.push({ deps, close });
@@ -27,6 +34,10 @@ const runtimes = () => ({
       takePodVersion: async (target: unknown) => {
         world.taken.push(target);
         return { ok: false, reason: "gone" };
+      },
+      checkPodVersion: async (boardId: string) => {
+        world.checked.push(boardId);
+        return world.answer;
       },
       close,
     };
@@ -39,12 +50,33 @@ const access: PodGalleryAccess = { sessionKey: "https://alice.example/profile#me
 beforeEach(() => {
   world.opened.length = 0;
   world.taken.length = 0;
+  world.checked.length = 0;
+  world.notices.length = 0;
+  world.answer = { ok: true, outcome: "same" };
   world.user.value = { username: "alice_hosted", user_token: "U:alice" };
 });
 afterEach(() => {
   cleanup();
   vi.resetModules();
 });
+
+/** A session where pods can be used and none is connected. */
+const noPodSession = () => ({
+  configCheck: () => "ok",
+  inPodMode: () => false,
+  finishing: () => false,
+  getState: () => ({ kind: "disconnected" }),
+  subscribe: () => () => undefined,
+}) as unknown as PodSession;
+
+/** A copier whose boards are all saved. */
+function savedBoards(): PodMirrorView {
+  const summary = { version: 0, paused: null, pendingDeletes: 0, deleteConflicts: [] };
+  return {
+    stateOf: () => undefined,
+    boards: { stateOf: () => ({ kind: "saved" }), summary: () => summary, subscribe: () => () => undefined, noteConflict: async () => undefined },
+  } as unknown as PodMirrorView;
+}
 
 /** The page's part: the board menu's entry, offered while the host says so, and the host. */
 function Page() {
@@ -59,13 +91,30 @@ function Page() {
 }
 
 describe("BoardsOnPodHost", () => {
-  it("shows nothing without a connected pod or a session to sign in to again", () => {
+  it("shows nothing where ArtCraft cannot use pods", () => {
     render(
       <PodGalleryProvider access={null}>
         <Page />
       </PodGalleryProvider>,
     );
     expect(screen.queryByRole("button", { name: BOARDS_ON_POD_TEXT.menu })).toBeNull();
+  });
+
+  it("is offered without a pod, reads nothing, and leads to connecting one", async () => {
+    const settings = vi.fn();
+    const stop = setPodSettingsOpener(settings);
+    render(
+      <PodSessionProvider session={noPodSession()} startNow={false}>
+        <PodGalleryProvider access={null}>
+          <Page />
+        </PodGalleryProvider>
+      </PodSessionProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: BOARDS_ON_POD_TEXT.menu }));
+    fireEvent.click(await screen.findByRole("button", { name: BOARDS_ON_POD_TEXT.connect.action }));
+    expect(settings).toHaveBeenCalledTimes(1);
+    expect(world.opened).toHaveLength(0);
+    stop();
   });
 
   it("reads the connected account through one runtime, adds through the page's seam, and closes it when the page goes", async () => {
@@ -95,7 +144,7 @@ describe("BoardsOnPodHost", () => {
     const replace = vi.fn(() => true);
     registerMoodboardSeam({ source: { list: () => [board], get: () => board, canvasFor: () => null, subscribe: () => () => undefined } as never, assign: () => undefined, replace });
     function Conflict() {
-      const take = useTakePodVersionOfBoard();
+      const take = useBoardOnScreen(null).takePodVersion;
       return take ? <button type="button" onClick={() => void take({ boardId: "b1" }, undefined, new AbortController().signal)}>take</button> : <p>none</p>;
     }
     const at = (value: PodGalleryAccess | null) => <PodGalleryProvider access={value}><Conflict /></PodGalleryProvider>;
@@ -112,6 +161,51 @@ describe("BoardsOnPodHost", () => {
     expect(deps.local("b1")).toEqual({ board, canvas: null });
     expect(deps.replace({ board })).toBe(true);
     expect(replace).toHaveBeenCalledWith({ board });
+  });
+
+  it("asks the pod once about the board that comes on screen, and says so when the newer version took its place", async () => {
+    world.answer = { ok: true, outcome: "updated", name: "Forest" };
+    const mirror = savedBoards();
+    function OnScreen({ id }: { id: string | null }) {
+      return <p>{useBoardOnScreen(id).check?.state ?? "no pod"}</p>;
+    }
+    const at = (id: string | null) => (
+      <PodGalleryProvider access={access}>
+        <PodMirrorViewProvider view={mirror}><OnScreen id={id} /></PodMirrorViewProvider>
+      </PodGalleryProvider>
+    );
+    const view = render(at(null));
+    await act(async () => undefined);
+    expect(world.checked).toEqual([]);
+    view.rerender(at("b1"));
+    expect(await screen.findByText("current")).toBeTruthy();
+    expect(world.notices.map((n) => n.message).join()).toContain("“Forest”");
+    // Back and forth within a minute, and back to the window: no second read.
+    view.rerender(at(null));
+    view.rerender(at("b1"));
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await act(async () => undefined);
+    expect(world.checked).toEqual(["b1"]);
+  });
+
+  it("notes two different versions as a conflict, and never calls an unanswered board current", async () => {
+    const mirror = savedBoards();
+    const noted = vi.spyOn(mirror.boards!, "noteConflict" as never);
+    function OnScreen({ id }: { id: string }) {
+      return <p>{useBoardOnScreen(id).check?.state}</p>;
+    }
+    const at = (id: string) => (
+      <PodGalleryProvider access={access}>
+        <PodMirrorViewProvider view={mirror}><OnScreen id={id} /></PodMirrorViewProvider>
+      </PodGalleryProvider>
+    );
+    world.answer = { ok: false, reason: "network" };
+    const view = render(at("b1"));
+    expect(await screen.findByText("unreached")).toBeTruthy();
+    expect(noted).not.toHaveBeenCalled();
+    world.answer = { ok: true, outcome: "differs" };
+    view.rerender(at("b2"));
+    await waitFor(() => expect(noted).toHaveBeenCalledWith("b2"));
   });
 
   it("says the reading code did not load, and tries to load it again on the next read", async () => {

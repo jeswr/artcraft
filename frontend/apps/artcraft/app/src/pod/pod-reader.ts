@@ -57,10 +57,17 @@ export function createPodReader(session: PodSession, webId: string) {
         const documents = openProjectDocumentStore({ storage, typeIndex, exposure: unknown, libraryUrl: library.value.url });
         if (!documents.ok) throw documents.error;
         return { store: documents.value, storageRoot: storage.root };
-      })().catch((error: unknown) => {
-        opened = null; // a failed open is not remembered
-        throw error;
-      });
+      })().then(
+        (pod) => {
+          // The library may be made a moment later: a pod without one is opened afresh next time.
+          if (pod.store === null) opened = null;
+          return pod;
+        },
+        (error: unknown) => {
+          opened = null; // a failed open is not remembered
+          throw error;
+        },
+      );
       return opened;
     },
     failure(error: unknown): PodOpenFailure {

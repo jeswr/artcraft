@@ -211,17 +211,22 @@ export const useTauriPageSceneAdapter = (
           json: saveJson,
         });
 
+        // The scene is saved, with or without a cover: a cover that fails
+        // must not make it look unsaved, or the next save makes a second one.
         if (sceneThumbnail) {
-          const image_resp = await uploadSceneCoverImage(
-            sceneThumbnail,
-            "render.png",
-          );
-          if (image_resp["success"] === false) return "";
-          if (image_resp["media_file_token"]) {
-            await setSceneCoverImage(
-              uploadSceneResponse["media_file_token"],
-              image_resp["media_file_token"],
+          try {
+            const cover = await uploadSceneCoverImage(
+              sceneThumbnail,
+              "render.png",
             );
+            if (cover["media_file_token"]) {
+              await setSceneCoverImage(
+                uploadSceneResponse["media_file_token"],
+                cover["media_file_token"],
+              );
+            }
+          } catch (error) {
+            console.warn("The scene was saved without a cover", error);
           }
         }
 

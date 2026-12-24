@@ -493,7 +493,10 @@ function BoardAction({ action, boards, boardId, lineButton, podVersion, both, ch
     const fail = (message: string, survivesWork: boolean) =>
       setError({ action: offered, message, state: copyStateKey(boards.stateOf(boardId)), survivesWork });
     try {
-      if (offered === 'save-again') return await boards.saveAgain?.(boardId);
+      if (offered === 'save-again') {
+        await boards.saveAgain?.(boardId);
+        return check?.again();
+      }
       const result = await boards.retry(boardId, offered);
       if (result === 'conflict-changed') {
         fail(TWO_VERSIONS_TEXT.changedAgain, true);

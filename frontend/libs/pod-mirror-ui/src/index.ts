@@ -8,3 +8,4 @@ export * from './lib/UsePodVersion.js';
 export * from './lib/scene-text.js';
 export * from './lib/ScenePodStatus.js';
 export * from './lib/ScenesOnPod.js';
+export { boardUpdatedNotice } from './lib/board-text.js';
