@@ -136,6 +136,25 @@ describe('music and sound effects', () => {
     expect(h.bytes.urls).toHaveLength(asked);
   });
 
+  it('of a type an earlier version did not know are tried once more, and only once', async () => {
+    const file = sound(1);
+    const odd = sound(2);
+    const h = await harness([file, odd]);
+    h.bytes.bodies.set(file.media_links.cdn_url, wav());
+    h.bytes.bodies.set(odd.media_links.cdn_url, new TextEncoder().encode('not a sound'));
+    await h.skippedEarlier(file.token, {}, 'unsupported-type');
+    await h.skippedEarlier(odd.token, {}, 'unsupported-type');
+    await h.mirror.start();
+    await settle(h.mirror);
+    expect(h.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved' });
+    expect(h.mirror.stateOf(odd.token)).toEqual({ kind: 'skipped', reason: 'unsupported-type' });
+    const asked = h.bytes.urls.length;
+    await h.mirror.stop();
+    await h.mirror.start();
+    await settle(h.mirror);
+    expect(h.bytes.urls).toHaveLength(asked);
+  });
+
   it('skipped in an import the person cancelled wait for the next import', async () => {
     const old = sound(1);
     const newest = hostedFile(2);

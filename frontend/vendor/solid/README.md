@@ -12,22 +12,22 @@ is the one a file was last re-packed from: a package that did not change keeps i
 | `jeswr-desktop-auth-0.1.0-d38b4b4.tgz` | desktop (system browser plus private-use scheme) sign-in | `d38b4b4` | `49c880a13c67ad8a71b8e3534582c6b1a0f652ae89965c42aee28b5f33acb5ef` |
 | `jeswr-fetch-rdf-0.1.0-d38b4b4.tgz` | bounded RDF fetch and parse | `d38b4b4` | `eb88fc062a2813c30e4c199710bbcaa9325750e7b123c6f8968fe02837366c67` |
 | `jeswr-guarded-fetch-0.1.0-d38b4b4.tgz` | pod-auth dependency (redirect refusal helper) | `d38b4b4` | `3398799a418f7acdd4c283868a6420953c3e91cd17a3999c78e49e9d94bf5e73` |
-| `jeswr-ldp-container-0.1.0-d38b4b4.tgz` | shared LDP container listing helper | `d38b4b4` | `0207cc16ac80ba5c20685a85b9df4f182bd860d4503a3cf261490f1bd31e6c08` |
-| `jeswr-model-runtime-0.2.0-d38b4b4.tgz` | runtime under the generated model | `d38b4b4` | `68965bcd871a1d2839a18ef69bf4e90cf866778ac2c90f38d90260f310a2555c` |
-| `jeswr-pod-access-0.1.0-d38b4b4.tgz` | read-only owner-only check for the exposure probe | `d38b4b4` | `50ed71ccb970b335c755d018b38bde7fadcaeec316947643f32b2f6507a162c5` |
-| `jeswr-pod-auth-0.1.0-d38b4b4.tgz` | session, DPoP-bound `fetch`, restore, logout | `d38b4b4` | `21e24d093a041da3c096c9489562f12b1b17b99668c38ad344537942cf6b854c` |
-| `jeswr-pod-media-loader-0.1.0-d38b4b4.tgz` | session-bound loading of pod media as `blob:` URLs | `d38b4b4` | `d4ff19b05e9d1b6fe5123eb8e1be7e4a27d8790af6603faeba5549892d822940` |
-| `jeswr-pod-media-store-0.1.0-d38b4b4.tgz` | content-addressed binary plus description store | `d38b4b4` | `b85b4ca04be652aeb2df05f0bb31125c25531aed3af1b27bfaf4f8b1c5afce68` |
-| `jeswr-pod-type-index-0.1.0-d38b4b4.tgz` | Type Index discovery and registration | `d38b4b4` | `5fabc0804fc6483470bf88533d51846784bcc9d2402f347167029be97223bd4d` |
+| `jeswr-ldp-container-0.1.0-f4696bc.tgz` | shared LDP container listing helper | `f4696bc` | `100b10b040dc26a04651bdf4465bf3a431e9fb699e4c9873bf801e7a476de105` |
+| `jeswr-model-runtime-0.2.0-f4696bc.tgz` | runtime under the generated model | `f4696bc` | `f5d16b031bf2dc6dac511780bf49e7f7311363bd7ba9b79414b742848e580098` |
+| `jeswr-pod-access-0.1.0-f4696bc.tgz` | read-only owner-only check for the exposure probe | `f4696bc` | `32a3291977bb8634411395dbef94f0c5921b86912ea23f150c68e320f0e6913e` |
+| `jeswr-pod-auth-0.1.0-f4696bc.tgz` | session, DPoP-bound `fetch`, restore, logout | `f4696bc` | `1ae1796d2951e2feefc783cb434c1f6a3562fe66e19522a10bb4fd389ca106f6` |
+| `jeswr-pod-media-loader-0.1.0-f4696bc.tgz` | session-bound loading of pod media as `blob:` URLs | `f4696bc` | `663063e5e345a5b3f34743bdcc40aae33d3bce46b38a9442d313534d21c208c8` |
+| `jeswr-pod-media-store-0.1.0-f4696bc.tgz` | content-addressed binary plus description store | `f4696bc` | `7ac1d3c893afc33b5e8f615e24625f7260af28f14af8e45b6dd07977c6646447` |
+| `jeswr-pod-type-index-0.1.0-f4696bc.tgz` | Type Index discovery and registration | `f4696bc` | `2edc08543f5e47c85ba94db30d2ca237f7d76fdaa5a43bcaa81c0d342402c12f` |
 | `jeswr-rdf-serialize-0.1.0-d38b4b4.tgz` | `n3.Writer` serialisation helper | `d38b4b4` | `c3e84188c36298731f183d2d0f9e603afa0edc7391ee4da07fd0f2ce4fc787a0` |
-| `jeswr-reactive-authentication-0.1.5-d38b4b4.tgz` | OIDC protocol engine under pod-auth | `d38b4b4` | `81d2f73c5a644619feb2c12192f08d98bd7b54f6de10ff338ee95a6384898b2c` |
-| `jeswr-solid-creative-assets-0.1.0-d38b4b4.tgz` | the asset description model (build, parse and preserving edit) | `d38b4b4` | `52f342589b62282449289d494a2b79bb694fd6c3146ad520e9479211736f1059` |
+| `jeswr-reactive-authentication-0.1.5-f4696bc.tgz` | OIDC protocol engine under pod-auth | `f4696bc` | `2ea8bbd2f44f605e63e846f1add099791dc5ffb949c812a83cb7a3de515e8f35` |
+| `jeswr-solid-creative-assets-0.1.0-f4696bc.tgz` | the asset description model (build, parse and preserving edit) | `f4696bc` | `c189292b19be107982dac54f5a17ab3d1508534131407fdd80507d461d4dfa20` |
 | `jeswr-solid-odrl-0.1.0-d38b4b4.tgz` | pod-access dependency | `d38b4b4` | `72776cafe71942cbd889d3cf1c426ce539b5056d82c45cfac0b6155114f68325` |
-| `jeswr-storage-capabilities-0.1.0-d38b4b4.tgz` | storage discovery under storage-client | `d38b4b4` | `31b79e5971fea52d8daf2d43e7ba9aa9a8eb76f90ac83049bf274b9eeb57506b` |
-| `jeswr-storage-client-0.1.0-d38b4b4.tgz` | `createPodClient`, the one pod I/O interface | `d38b4b4` | `8415901ce9bb558a220f88005d875e8b437e24eb1c17830eb129b7e8720abc30` |
-| `jeswr-suite-native-0.1.0-d38b4b4.tgz` | native redirect and code driver checks | `d38b4b4` | `aac89cd02a990375ca322cae8c56c51369a951b8c11d053e3eae5fb903dbe41b` |
-| `jeswr-suite-vocab-0.1.0-d38b4b4.tgz` | vocabulary constants | `d38b4b4` | `2fff4ecab7718cbe18cab806b37b9ac193f1e6ae23bb6ad8054db9e2b0acf5f2` |
-| `solid-agent-notify-0.1.0-d38b4b4.tgz` | pod-access dependency | `d38b4b4` | `6ca403b151235bdc7a423a3e311b675a828c723568d6766ec48044d3b0cbaab3` |
+| `jeswr-storage-capabilities-0.1.0-f4696bc.tgz` | storage discovery under storage-client | `f4696bc` | `4e49acab784c2071822b5ab08fdaa2b27fa4244aa4a62874d5673641281c3a68` |
+| `jeswr-storage-client-0.1.0-f4696bc.tgz` | `createPodClient`, the one pod I/O interface | `f4696bc` | `177001bcd6aede8a45d386802a6913c568dc023d1d4330702bc8db543373fdef` |
+| `jeswr-suite-native-0.1.0-f4696bc.tgz` | native redirect and code driver checks | `f4696bc` | `e8d9f858996753d53fe72b9fbd305d02124095b3872146cddd5f12007d58cf7a` |
+| `jeswr-suite-vocab-0.1.0-f4696bc.tgz` | vocabulary constants | `f4696bc` | `8b9dc659c58f26190adaefe37aa418f257be5c0c4b50408baf5410ce1ac7d6b2` |
+| `solid-agent-notify-0.1.0-f4696bc.tgz` | pod-access dependency | `f4696bc` | `5f4bd9ec154dfd71ea4859f6f3bdbdd0b52df985f59de6b1f2fdb4dc1a1c5ea8` |
 
 `frontend/package.json` names the packages ArtCraft imports with `file:` specs and maps the rest
 through `overrides`, because the packed manifests name each other by plain version.

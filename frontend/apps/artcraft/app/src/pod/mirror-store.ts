@@ -1,6 +1,6 @@
-import { checkOwnerOnly } from "@jeswr/pod-access";
+import { checkOwnerOnly, checkOwnerOnlyAuto } from "@jeswr/pod-access";
 import { accessModel } from "@jeswr/pod-access/requests-solid";
-import { type DeleteJournal, exposureFromOwnerOnly } from "@jeswr/pod-media-store";
+import { type DeleteJournal, type ExposureCheck, exposureFromOwnerOnly } from "@jeswr/pod-media-store";
 import { openProjectDocumentStore } from "@jeswr/pod-media-store/documents";
 import { createTypeIndex } from "@jeswr/pod-type-index";
 import { createPodClient } from "@jeswr/storage-client";
@@ -16,21 +16,28 @@ export function profileDocumentOf(webId: string): string {
 type Storage = Parameters<typeof checkOwnerOnly>[0]["storage"];
 
 /**
+ * Whether only the person can read a container, on pods with either kind of access rules.
+ *
  * Some servers (Community Solid Server 7.2) advertise no access-control model in their
  * capabilities, and the owner-only check then answers "unsupported-model" for every user. The
  * SDK's own detector (`accessModel`, from the resource's `acl` link and the access document it
- * names) says WAC or ACP; WAC is handed to the check as the storage's model. ACP is not: the
- * check also needs a trusted server dialect, which cannot be detected, so it stays "unknown" and
- * the person's per-container confirmation applies. Nothing is parsed here.
+ * names) says WAC or ACP, once per opened store. WAC is handed to the check as the storage's
+ * model. Everything else goes to the SDK's self-detecting check, which reads the ACP dialect from
+ * each access document and answers "undecided" (here "unknown", so the person's per-container
+ * confirmation applies) when that does not settle it. Nothing is parsed here.
  */
-export function withDetectedAccessModel(storage: Storage, podFetch: typeof fetch): (signal?: AbortSignal) => Promise<Storage> {
+export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fetch; ownerWebId: string; signal: AbortSignal }): ExposureCheck {
+  const { storage, podFetch, ownerWebId } = deps;
   const advertised = storage.features.accessControl;
-  if (advertised.state === "available" && (advertised.detail.model === "wac" || advertised.detail.model === "acp")) return async () => storage;
-  let detected: Promise<Storage> | undefined;
-  return (signal) => {
-    detected ??= accessModel({ fetch: podFetch, storage: storage.root, ...(signal ? { signal } : {}) }).then(
-      (model) => {
-        if (model !== "wac") return storage;
+  const model = advertised.state === "available" ? advertised.detail.model : undefined;
+  let detected: Promise<Storage | null> | undefined;
+  /** The storage as the WAC check needs it, or null when the pod does not use WAC. */
+  const asWac = (signal: AbortSignal): Promise<Storage | null> => {
+    if (model === "wac") return Promise.resolve(storage);
+    if (model === "acp") return Promise.resolve(null);
+    detected ??= accessModel({ fetch: podFetch, storage: storage.root, signal }).then(
+      (found) => {
+        if (found !== "wac") return null;
         const features = { ...storage.features, accessControl: { ...advertised, state: "available" as const, detail: { model: "wac" as const } } };
         return new Proxy(storage, { get: (target, property, receiver) => (property === "features" ? features : Reflect.get(target, property, target === receiver ? target : receiver)) });
       },
@@ -41,7 +48,16 @@ export function withDetectedAccessModel(storage: Storage, podFetch: typeof fetch
     );
     return detected;
   };
+  return exposureFromOwnerOnly(async (url, probeSignal, question) => {
+    const signal = probeSignal ?? deps.signal;
+    const wac = await asWac(signal);
+    if (wac) return checkOwnerOnly({ storage: wac, url, ownerWebId, signal, ...question });
+    return checkOwnerOnlyAuto({ storage, url, ownerWebId, signal, publicFetch: anonymousFetch, ...question });
+  });
 }
+
+/** Asks the pod what a stranger gets: no session, and no cookies the webview may hold for the pod. */
+const anonymousFetch: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, credentials: "omit" });
 
 /**
  * Builds the mirror's store from the session's authenticated `fetch` and nothing else: pod
@@ -64,14 +80,11 @@ export function createStoreOpener(deps: { podFetch: () => typeof fetch | null; w
     };
     try {
       const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), signal });
-      const modelled = withDetectedAccessModel(storage, podFetch);
       const opened = await openCreativeAssetStore({
         storage,
         features,
         typeIndex: createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch }),
-        exposure: exposureFromOwnerOnly(async (url, probeSignal, question) =>
-          checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, signal: probeSignal ?? signal, ...question }),
-        ),
+        exposure: ownerOnlyExposure({ storage, podFetch, ownerWebId: deps.webId, signal }),
         // Pending deletes of copies a record pairs with are stopped by the mirror's own veto (`resumePending`).
         journal: deps.journal.deletesFor(deps.webId, storage.root),
         allowUnknownExposureFor,
@@ -116,10 +129,7 @@ export function createDocumentsOpener(deps: {
     };
     try {
       const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), signal });
-      const modelled = withDetectedAccessModel(storage, podFetch);
-      const exposure = exposureFromOwnerOnly(async (url, probeSignal, question) =>
-        checkOwnerOnly({ storage: await modelled(probeSignal ?? signal), url, ownerWebId: deps.webId, signal: probeSignal ?? signal, ...question }),
-      );
+      const exposure = ownerOnlyExposure({ storage, podFetch, ownerWebId: deps.webId, signal });
       const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch });
       const media = await openCreativeAssetStore({ storage, features, typeIndex, exposure, journal: NO_DELETES, allowUnknownExposureFor: deps.allowUnknownExposureFor, signal });
       if (!media.ok) return { ok: false, reason: refused ? "refused" : media.error.kind === "offline" ? "offline" : "failed" };

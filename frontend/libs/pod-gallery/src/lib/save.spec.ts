@@ -77,16 +77,25 @@ describe('the file name offered when saving a pod item', () => {
 
 describe('the type a saved file is named after', () => {
   const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
-  it('adds PLY and binary FBX to the loader sniffer, by magic number only', () => {
+  // Version 7400, then the first node record, which is always this one.
+  const FBX = bytes('Kaydara FBX Binary  \0\x1a\0\xe8\x1c\0\0\x3f\0\0\0\x01\0\0\0\x05\0\0\0\x12FBXHeaderExtension');
+  const OBJ = bytes('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+
+  it('names 3D files by their signature', () => {
     expect(sniffForSave(bytes('ply\nformat binary_little_endian 1.0\n'), 40)?.extension).toBe('.ply');
     expect(sniffForSave(bytes('ply\r\nformat ascii 1.0\r\n'), 40)?.extension).toBe('.ply');
-    expect(sniffForSave(bytes('Kaydara FBX Binary  \0\x1a\0'), 40)?.extension).toBe('.fbx');
+    expect(sniffForSave(FBX, FBX.length)?.extension).toBe('.fbx');
     expect(sniffForSave(PNG, PNG.length)?.extension).toBe('.png');
-    // No magic number: glTF JSON, OBJ and ASCII FBX stay .bin.
-    expect(sniffForSave(bytes('{"asset":{"version":"2.0"}}'), 30)).toBeUndefined();
-    expect(sniffForSave(bytes('v 0 0 0\nf 1 2 3\n'), 20)).toBeUndefined();
-    expect(sniffForSave(bytes('; FBX 7.4.0 project file'), 30)).toBeUndefined();
     expect(sniffForSave(bytes('plywood'), 7)).toBeUndefined();
+  });
+
+  it('names a format without a signature only when the pod file has its extension and the bytes agree', () => {
+    expect(sniffForSave(OBJ, OBJ.length, 'obj')?.extension).toBe('.obj');
+    expect(sniffForSave(OBJ, OBJ.length)).toBeUndefined();
+    expect(sniffForSave(bytes('<html><body>v 0 0 0</body></html>'), 33, 'obj')).toBeUndefined();
+    // The extension never overrides what the bytes are.
+    expect(sniffForSave(PNG, PNG.length, 'obj')?.extension).toBe('.png');
+    expect(sniffForSave(bytes('{"asset":{"version":"2.0"}}'), 30, 'gltf')).toBeUndefined();
   });
 });
 

@@ -174,7 +174,7 @@ fn percent_decode(encoded: &[u8]) -> Option<Vec<u8>> {
 /// enforced here as well, so no script in the main window can suggest `invoice.pdf.exe` or `x.desktop`.
 const ALLOWED_EXTENSIONS: &[&str] = &[
   ".png", ".jpg", ".gif", ".webp", ".avif", ".heic", ".mp4", ".m4a", ".mov", ".webm", ".glb", ".mp3", ".wav",
-  ".ogg", ".flac", ".ply", ".fbx", ".bin",
+  ".ogg", ".flac", ".aac", ".aiff", ".ply", ".spz", ".obj", ".fbx", ".pmx", ".pmd", ".bin",
 ];
 const FALLBACK_BASE: &str = "pod-item";
 
@@ -399,7 +399,9 @@ mod tests {
       assert_eq!(clean_file_name("Sunset.png"), "Sunset.png");
       assert_eq!(clean_file_name("Sunset.PNG"), "Sunset.png");
       assert_eq!(clean_file_name("cloud.ply"), "cloud.ply");
-      assert_eq!(clean_file_name("rig.fbx"), "rig.fbx");
+      for name in ["rig.fbx", "chair.obj", "figure.pmx", "figure.pmd", "scan.spz", "take.aac", "take.aiff"] {
+        assert_eq!(clean_file_name(name), name);
+      }
       assert_eq!(clean_file_name("invoice.pdf.exe"), "invoice.pdf.bin");
       assert_eq!(clean_file_name("x.desktop"), "x.bin");
       assert_eq!(clean_file_name("x.lnk"), "x.bin");

@@ -63,6 +63,8 @@ export interface JournalRecord {
   thumbnailNone?: true;
   /** The size limit an item skipped as `too-large` was over: tried again by a build that allows more. */
   skippedOver?: number;
+  /** An `unsupported-type` skip: which set of recognised formats said so. A build that knows more tries once more. */
+  skippedFormats?: number;
   /**
    * The name (`nameOf`) the pod description was last written with, or confirmed to carry; `''` is
    * "no name". Absent on records saved before write-back existed: the next check adopts the hosted

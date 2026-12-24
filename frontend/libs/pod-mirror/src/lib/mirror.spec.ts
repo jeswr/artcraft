@@ -25,6 +25,8 @@ import {
 } from './testing.js';
 import type { HostedMediaFile } from './types.js';
 
+/** Binary FBX 7.4: the signature, the version, then the first node record, which is always this one. */
+const FBX_HEADER = 'Kaydara FBX Binary  \0\x1a\0\xe8\x1c\0\0\x3f\0\0\0\x01\0\0\0\x05\0\0\0\x12FBXHeaderExtension';
 const token = (n: number) => `${HOSTED_TOKEN_PREFIX}${n}`;
 
 beforeEach(() => {
@@ -2238,10 +2240,24 @@ describe('what the hosted side says about an item', () => {
     expect(t.mirror.stateOf(file.token)).toEqual({ kind: 'skipped', reason: 'unsupported-type' });
   });
 
-  it('skips a mesh format the sniffer does not know, such as FBX', async () => {
-    const file = hostedFile(1, { media_type: 'fbx', media_class: 'mesh' });
+  it.each([
+    ['fbx', FBX_HEADER],
+    ['obj', 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'],
+  ])('saves a %s model as a 3D item under its own extension', async (type, body) => {
+    const file = hostedFile(1, { media_type: type, media_class: 'mesh' });
     const t = setup([file]);
-    t.bytes.bodies.set(file.media_links.cdn_url, new TextEncoder().encode('Kaydara FBX Binary  \0\x1a\0'));
+    t.bytes.bodies.set(file.media_links.cdn_url, Uint8Array.from(body, (char) => char.charCodeAt(0)));
+    await t.mirror.start();
+    await t.mirror.enqueue(file.token);
+    await settle(t.mirror);
+    expect(t.mirror.stateOf(file.token)).toMatchObject({ kind: 'saved' });
+    expect(t.store.puts[0]).toMatchObject({ extension: `.${type}`, description: { kind: 'model3d' } });
+  });
+
+  it('skips a file that only claims to be an OBJ', async () => {
+    const file = hostedFile(1, { media_type: 'obj', media_class: 'mesh' });
+    const t = setup([file]);
+    t.bytes.bodies.set(file.media_links.cdn_url, new TextEncoder().encode('<html><body>v 0 0 0</body></html>'));
     await t.mirror.start();
     await t.mirror.enqueue(file.token);
     await settle(t.mirror);

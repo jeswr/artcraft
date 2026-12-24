@@ -93,7 +93,7 @@ export function toPodAsset(item: MediaItem<AssetDescription>): PodAsset {
   };
 }
 
-const MESH_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj']);
+const MESH_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj', 'pmx', 'pmd']);
 // PLY is a general mesh and point-cloud format, so a `.ply` name says nothing either way.
 const SPLAT_EXTENSIONS = new Set(['splat', 'spz']);
 const MESH_TYPES = new Set(['model/gltf-binary', 'model/gltf+json', 'model/obj', 'model/vnd.fbx', 'application/x-fbx', 'application/fbx']);
@@ -116,7 +116,8 @@ export function modelFormOf(declared: string | undefined, fileUrl: string): PodM
   return null;
 }
 
-function extensionOf(url: string): string | null {
+/** The extension of the file a URL names, lower case and without the dot. */
+export function extensionOf(url: string): string | null {
   let path: string;
   try {
     path = new URL(url).pathname;

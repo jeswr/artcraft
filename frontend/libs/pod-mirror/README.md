@@ -279,9 +279,11 @@ measured at 48 MiB, about six times the file; not measured at 100 MiB), plus the
 for a small webview. Folding the download into `Blob` segments as it streams was tried and removed:
 no difference could be measured in Node.
 
-Splats: PLY, and SPZ when the hosted record declares it (`media_type` or file name), are written as
-`model3d` with the store's sniffed type (`application/octet-stream`, `.ply` / `.spz`). Other mesh
-formats (FBX, OBJ, glTF) are not recognised by the store's sniffer and end `skipped(unsupported-type)`.
+3D files: GLB, PLY, FBX, PMX and PMD are recognised by their bytes; SPZ, OBJ and text FBX only when the
+hosted record also declares them (`media_type` or file name). They are written as `model3d` with the store's
+sniffed type (`model/gltf-binary`, `model/obj`, otherwise `application/octet-stream` with the extension).
+Other formats (glTF JSON) end `skipped(unsupported-type)`. Items an earlier build skipped for that reason are
+tried once more by a build that knows more formats (`FORMATS` in `mirror.ts`, `skippedFormats` in the journal).
 
 Unknown exposure: a container the probe cannot judge is written to only after the person confirmed it;
 the confirmation is stored per container and WebID and handed to the store as

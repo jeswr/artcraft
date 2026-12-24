@@ -5,11 +5,12 @@ const sdk = vi.hoisted(() => ({
   createTypeIndex: vi.fn(() => ({ findAll: vi.fn(), register: vi.fn() })),
   openCreativeAssetStore: vi.fn(),
   checkOwnerOnly: vi.fn(),
+  checkOwnerOnlyAuto: vi.fn(),
   accessModel: vi.fn(),
 }));
 vi.mock("@jeswr/storage-client", () => ({ createPodClient: sdk.createPodClient }));
 vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }));
-vi.mock("@jeswr/pod-access", () => ({ checkOwnerOnly: sdk.checkOwnerOnly }));
+vi.mock("@jeswr/pod-access", () => ({ checkOwnerOnly: sdk.checkOwnerOnly, checkOwnerOnlyAuto: sdk.checkOwnerOnlyAuto }));
 vi.mock("@jeswr/pod-access/requests-solid", () => ({ accessModel: sdk.accessModel }));
 vi.mock("@storyteller/pod-mirror", async (importActual) => ({ ...(await importActual<typeof import("@storyteller/pod-mirror")>()), openCreativeAssetStore: sdk.openCreativeAssetStore }));
 
@@ -155,21 +156,47 @@ describe("the access model of the pod", () => {
     expect(sdk.accessModel).toHaveBeenCalledTimes(1);
     vi.clearAllMocks();
     sdk.checkOwnerOnly.mockResolvedValue({ private: true, reasons: [] });
-    const advertised = { accessControl: { state: "available", evidence: "header:Link", detail: { model: "acp" } } };
+    const advertised = { accessControl: { state: "available", evidence: "header:Link", detail: { model: "wac" } } };
     await (await probe(advertised))(`${ROOT}a/`);
     expect(sdk.accessModel).not.toHaveBeenCalled();
     expect(storageSeenByCheck().features).toBe(advertised);
   });
 
-  it("leaves ACP and an undecided model as the server reported them, so the answer stays unknown", async () => {
+  it("asks the self-detecting check when the pod does not use WAC, and passes its answer on", async () => {
     for (const model of ["acp", "unknown"]) {
       vi.clearAllMocks();
-      sdk.checkOwnerOnly.mockResolvedValue({ private: false, reasons: [{ reason: "unsupported-model" }] });
       sdk.accessModel.mockResolvedValue(model);
       const exposure = await probe();
+      sdk.checkOwnerOnlyAuto.mockResolvedValueOnce({ private: true, reasons: [] });
+      expect(await exposure(ROOT, undefined, { forNewMember: true })).toBe("private");
+      expect(sdk.checkOwnerOnlyAuto.mock.calls[0][0]).toMatchObject({ url: ROOT, ownerWebId: WEB_ID, forNewMember: true });
+      sdk.checkOwnerOnlyAuto.mockResolvedValueOnce({ private: false, reasons: [{ reason: "non-owner" }] });
+      expect(await exposure(`${ROOT}a/`)).toBe("exposed");
+      sdk.checkOwnerOnlyAuto.mockResolvedValueOnce({ private: false, reasons: [{ reason: "unsupported-model" }] });
       expect(await exposure(`${ROOT}a/`)).toBe("unknown");
-      expect(storageSeenByCheck().features).toBe(UNADVERTISED);
+      expect(sdk.checkOwnerOnly).not.toHaveBeenCalled();
     }
+  });
+
+  it("does not run the WAC detector on a pod that advertises ACP", async () => {
+    sdk.checkOwnerOnlyAuto.mockResolvedValue({ private: true, reasons: [] });
+    const exposure = await probe({ accessControl: { state: "available", detail: { model: "acp" } } });
+    expect(await exposure(ROOT)).toBe("private");
+    expect(sdk.accessModel).not.toHaveBeenCalled();
+  });
+
+  // The page's own cookies for the pod would make a stranger's read look allowed, or a private one refused.
+  it("asks as a stranger without the session or cookies", async () => {
+    sdk.accessModel.mockResolvedValue("acp");
+    sdk.checkOwnerOnlyAuto.mockResolvedValue({ private: true, reasons: [] });
+    const cancel = new AbortController().signal;
+    await (await probe())(ROOT, cancel);
+    const asked = sdk.checkOwnerOnlyAuto.mock.calls[0][0];
+    expect(asked.signal).toBe(cancel);
+    const plain = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    await asked.publicFetch(ROOT, { method: "HEAD", credentials: "include" });
+    expect(plain).toHaveBeenCalledWith(ROOT, { method: "HEAD", credentials: "omit" });
+    plain.mockRestore();
   });
 
   // A new pod's root is often listed publicly while passing only the owner's access on. Asking about
