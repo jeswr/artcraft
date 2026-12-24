@@ -1,0 +1,61 @@
+# AUTHORED-BY Claude Opus 5.6
+# Fork only: tests the native app and its pod code on the systems people run it on. Not meant for
+# upstream.
+name: Solid in the native app
+on:
+  pull_request:
+    branches: [solid/native]
+    paths: ['artcraft-native/**', 'crates/lib/solid_pod/**', 'Cargo.lock', '.github/workflows/solid-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: solid-native-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SQLX_OFFLINE: 'true'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    if: github.repository == 'jeswr/artcraft'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install Windows build tools
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm -y --no-progress
+          echo "C:\\Program Files\\NASM" >> "$GITHUB_PATH"
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install nasm
+      - name: Test
+        run: |
+          # The keychain test is off by default because it writes to the real one.
+          run() {
+            if ! "$@" 2>&1 | tee -a "$RUNNER_TEMP/test.log"; then
+              text="$(grep -E '^error|panicked|FAILED|^failures' -A6 "$RUNNER_TEMP/test.log" | head -80 || true)"
+              [ -n "$text" ] || text="$(tail -40 "$RUNNER_TEMP/test.log")"
+              echo "::error::$(printf '%s' "$text" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+              failed=1
+            fi
+          }
+          run cargo test -p solid_pod --lib
+          run cargo test -p artcraft_native --bins
+          run cargo test -p artcraft_native --bins real_keychain -- --ignored
+          echo "::notice::$(grep '^test result' "$RUNNER_TEMP/test.log" | awk '{printf "%s%%0A", $0}')"
+          exit "${failed:-0}"
