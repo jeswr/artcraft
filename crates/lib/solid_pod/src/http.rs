@@ -112,6 +112,11 @@ impl Session {
     self.ask(Ask { method: Method::HEAD, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit: 0 }).await
   }
 
+  /// The same for somebody who isn't signed in.
+  pub(crate) async fn head_unsigned(&self, url: &Url) -> Result<Reply> {
+    self.ask_unsigned(Ask { method: Method::HEAD, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit: 0 }).await
+  }
+
   /// Whether there is something at `url`.
   pub(crate) async fn exists(&self, url: &Url) -> Result<bool> {
     let reply = self.head(url).await?;

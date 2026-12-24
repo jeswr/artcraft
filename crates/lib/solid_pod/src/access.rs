@@ -1,14 +1,15 @@
 //! Who else can see a folder in the pod.
 //!
 //! The library holds a person's private work, so nothing is copied to a folder that others can
-//! read. This only ever reads access rules; it never writes them.
+//! read. This only ever reads access rules; it never writes them. The rules here are Web Access
+//! Control's; `acp` has the other kind.
 
 use oxrdf::{Graph, NamedOrBlankNode, TermRef};
 use reqwest::header::HeaderMap;
 use url::Url;
 
 use crate::auth::Session;
-use crate::{PodError, Result, http, links, rdf};
+use crate::{PodError, Result, acp, http, links, rdf};
 
 /// What the pod's access rules say about a folder and what is put in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +41,8 @@ impl Session {
         }
       }
       let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next() else { return Ok(Visibility::Unknown) };
-      if rules.path().ends_with(".acr") {
-        return Ok(Visibility::Unknown);
+      if acp::is_rules(&rules) {
+        return if at == *folder { self.acp_visibility(folder).await } else { Ok(Visibility::Unknown) };
       }
       match self.read_graph(&rules).await {
         Ok((graph, _)) => {
@@ -64,7 +65,7 @@ impl Session {
   }
 }
 
-fn unreadable(error: PodError) -> Result<Visibility> {
+pub(crate) fn unreadable(error: PodError) -> Result<Visibility> {
   match error {
     PodError::Offline | PodError::SignedOut => Err(error),
     _ => Ok(Visibility::Unknown),
