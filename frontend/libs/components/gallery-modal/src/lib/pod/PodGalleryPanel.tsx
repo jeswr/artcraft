@@ -12,12 +12,13 @@ import { PodItemMenu } from "./PodItemMenu";
 import { PodJobLine } from "./PodJobLine";
 import { PodPanelFrame, PodSkeleton, PodStateButton } from "./PodPanelFrame";
 import { type PodPicker, PodPickerFooter, usePodSelection } from "./PodPicker";
+import { PodSelectionBar, useTicked } from "./PodSelection";
 import { PodTile } from "./PodTile";
 import { PodViewer } from "./PodViewer";
 import { prepareOutsideRegion, speakOutside } from "./podAnnounce";
 import { describeFiltered, filterAssets, KIND_LABELS, type KindFilter } from "./podFilter";
 import { GRID_PADDING, groupByDay, layoutGrid, visibleRows } from "./podLayout";
-import { describeListError, EMPTY_FOLDER_TITLE, EMPTY_TITLE, isForSettings, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, NEW_ITEMS_TEXT, REFRESH_LIST_DETAIL, SETTINGS_LABEL, SIGNED_OUT_TITLE } from "./podMessages";
+import { countOf, describeListError, EMPTY_FOLDER_TITLE, EMPTY_TITLE, isForSettings, LIBRARY_ROOT_LABEL, LISTING_LOOP_TITLE, NEW_ITEMS_TEXT, REFRESH_LIST_DETAIL, SETTINGS_LABEL, SIGNED_OUT_TITLE } from "./podMessages";
 import { type PodHostedHandlers, usePodActions } from "./usePodActions";
 import { useOnline } from "./useOnline";
 
@@ -188,6 +189,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const groups = useMemo(() => groupByDay(items), [items]);
   // The order on screen, which the viewer's next and previous follow.
   const ordered = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+  const { keys: tickedKeys, ticked, toggle: tick, untick, clear: untickAll } = useTicked(ordered);
+  // Another folder or a list read afresh starts with nothing ticked.
+  useEffect(() => untickAll(), [path, state.status, untickAll]);
   const layout = useMemo(() => layoutGrid(groups, gridColumns, view.width), [groups, gridColumns, view.width]);
   const rows = useMemo(() => visibleRows(layout, view.scrollTop, view.height), [layout, view.scrollTop, view.height]);
 
@@ -264,11 +268,12 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       setOpen((current) => (current && podAssetKey(current.ref) === key ? neighbour : current));
       if (lastOpen.current && podAssetKey(lastOpen.current.ref) === key) lastOpen.current = neighbour;
       refocus.current = { to: neighbour };
+      untick(asset);
       remove(asset);
     },
-    [remove],
+    [remove, untick],
   );
-  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, announce: announceImport });
+  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, onSaved: untick, announce: announceImport });
   // Closing the gallery frees every picture: the library outlives this panel, so releasing the holds
   // would leave the pictures cached as live blob URLs. Purging revokes them; resuming lets the next
   // open load again.
@@ -296,6 +301,20 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [dismiss],
   );
+  const ticking = ticked.length > 0;
+  const canTick = !picker && Boolean(actions.saveMany || actions.deleteMany);
+  const onTick = useCallback(
+    (asset: PodAsset, through: boolean) => {
+      dismiss();
+      tick(asset, through);
+    },
+    [dismiss, tick],
+  );
+  const letGo = () => {
+    // The bar goes, and with it the button that had focus.
+    if (document.activeElement?.closest('[role="group"][aria-label="Selected items"]')) focusTile(ticked[0] ?? null);
+    untickAll();
+  };
   const openIndex = open ? ordered.findIndex((one) => podAssetKey(one.ref) === podAssetKey(open.ref)) : -1;
   const step = (index: number) => {
     const next = ordered[index];
@@ -308,13 +327,16 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const emptyTitle = ready && ready.items.length > 0 ? (filtering ? "Nothing matches" : "Nothing here can be used for this") : ready?.unreadable ? "No viewable items" : folder ? EMPTY_FOLDER_TITLE : EMPTY_TITLE;
   const stopped = ready?.pagingStopped ? `${ready.pagingStopped === "listing-loop" ? LISTING_LOOP_TITLE : DUPLICATE_PAGE_TITLE}. ${REFRESH_LIST_DETAIL}` : null;
   const listed = stopped ?? (ready ? (filtering ? describeFiltered({ matches: items.length, checked: ready.items.length, hasMore: ready.hasMore, loading: ready.loadingMore }) : describeListed(picker ? 0 : ready.folders.length, items.length, ready.hasMore, emptyTitle, folder !== null)) : "");
+  const picked = ticking ? `${countOf(ticked.length, "item")} selected` : "";
   // Inside a folder every announcement says which one, so a move between folders is heard.
   const where = folder ? `${path.map((one) => one.name).join(", ")}: ` : "";
   // The refusal is spoken through this one region, which exists from the start: a status line that
   // mounts already filled is often not announced.
   const announcement = importNotice
     ? importNotice
-    : state.status === "loading"
+    : picked
+      ? picked
+      : state.status === "loading"
       ? folder
         ? `Opening ${folder.name}`
         : "Loading your pod library"
@@ -482,6 +504,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
                           unavailable: selection.locked || (selection.full && !selection.keys.has(podAssetKey(asset.ref))),
                         }
                       : { onMenu: (item: PodAsset, at: { x: number; y: number }, opener: HTMLElement) => setMenu({ asset: item, at, opener }) })}
+                    {...(canTick ? { onTick, ticked: tickedKeys.has(podAssetKey(asset.ref)), ticking } : {})}
                     style={{ top: row.top, left: GRID_PADDING + column * (layout.tileSize + layout.gap), width: layout.tileSize, height: layout.tileSize }}
                   />
                 ))
@@ -539,6 +562,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
         </div>
       )}
+      {!picker && ticking && <PodSelectionBar ticked={ticked} actions={actions} onClear={letGo} escape={!open && !menu} />}
       {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} setLocked={selection.setLocked} announce={announceImport} />}
       {menu && (
         <PodItemMenu

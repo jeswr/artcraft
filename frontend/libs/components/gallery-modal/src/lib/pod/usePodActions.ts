@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
-import { POD_SAVE_MAX_BYTES, podAssetKey, type PodAsset, type PodLibrary, usePodDeleter, usePodDiskSaver } from "@storyteller/pod-gallery";
-import { savePodOriginal } from "@storyteller/pod-gallery/media";
+import { POD_SAVE_MAX_BYTES, podAssetKey, type PodAsset, type PodDeleteOutcome, type PodLibrary, usePodDeleter, usePodDiskSaver } from "@storyteller/pod-gallery";
+import { type PodSaveErrorKind, savePodOriginal } from "@storyteller/pod-gallery/media";
 import { ADD_LABEL, ALREADY_TEXT, describeAway, describeFailures, describeProgress, type HostedItem, SUCCESS_TEXT, usePodUploads } from "@storyteller/pod-relay";
 import { isActionReminderOpen, showActionReminder } from "@storyteller/ui-action-reminder-modal";
 import { ArrowDownToLineIcon, BoxIcon, GlobeIcon, ImagePlusIcon, type LucideIcon, PencilIcon, PlusIcon, Trash2Icon, VideoIcon, WandSparklesIcon } from "lucide-react";
@@ -8,7 +8,10 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import { speakOutside } from "./podAnnounce";
 import { USABLE_KINDS } from "./podHosted";
 import { assetLabel } from "./podKinds";
-import { BOARDS_UNKNOWN, DELETE_DETAIL, DELETE_LABEL, DELETE_TITLE, DELETING_TEXT, describeBoardsLosing, describeDelete, describeSaveError, SAVE_LABEL, SAVE_STOPPED, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
+import { boardsUnknown, DELETE_LABEL, deleteDetail, deleteTitle, DELETING_TEXT, describeBoardsLosing, describeDelete, describeDeleteMany, describeDeletingMany, describeSaveError, describeSaveMany, describeSavingMany, OTHER_COMPUTER_TITLE, otherComputerDetail, SAVE_LABEL, SAVE_STOPPED, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
+
+/** The job of several items at once: it belongs to none of them. */
+const SEVERAL = "several";
 
 /** Why a save was stopped when nobody cancelled it: the gallery shows another account's pod now. */
 const ANOTHER_LIBRARY = "another library";
@@ -60,6 +63,7 @@ export function usePodActions({
   handlers,
   onImported,
   onDeleted,
+  onSaved,
   announce,
 }: {
   library: PodLibrary | null;
@@ -67,6 +71,8 @@ export function usePodActions({
   onImported?: () => void;
   /** The item is gone from the pod (or is going): it leaves the list. */
   onDeleted: (asset: PodAsset) => void;
+  /** One of several items is on the computer now. */
+  onSaved?: (asset: PodAsset) => void;
   announce: (text: string) => void;
 }) {
   const [job, setJob] = useState<PodJob | null>(null);
@@ -79,6 +85,7 @@ export function usePodActions({
   useEffect(() => {
     if (library && savingFrom.current && savingFrom.current !== library) saving.current?.abort(ANOTHER_LIBRARY);
   }, [library]);
+  const deleting = useRef<AbortController | null>(null);
   useEffect(() => () => saving.current?.abort(), []);
   const uploads = usePodUploads((outcome) => {
     busy.current = false;
@@ -144,22 +151,89 @@ export function usePodActions({
     end(key, gone ? "done" : "error", describeDelete(outcome, assetLabel(asset)));
   };
 
-  const askToDelete = async (asset: PodAsset) => {
-    if (busy.current || !deleter) return;
-    const boards = await (deleter.boardsShowing?.(asset) ?? Promise.resolve([])).then(describeBoardsLosing, () => BOARDS_UNKNOWN);
+  /**
+   * One file after another, each with the app's own save dialog. Closing one of those dialogs stops the
+   * rest: somebody who wants no more of them has a way out.
+   */
+  const saveMany = async (assets: readonly PodAsset[]) => {
+    if (assets.length === 1) return save(assets[0]!);
+    if (!library || !saver || assets.length === 0 || busy.current) return;
+    busy.current = true;
+    const abort = new AbortController();
+    saving.current = abort;
+    savingFrom.current = library;
+    const errors: PodSaveErrorKind[] = [];
+    let saved = 0;
+    let stopped = false;
+    for (const [index, asset] of assets.entries()) {
+      setJob({ key: SEVERAL, status: "working", text: describeSavingMany(index + 1, assets.length), cancellable: true });
+      const result = await savePodOriginal(library, asset, saver, { signal: abort.signal });
+      if (result.ok && result.outcome === "saved") {
+        saved++;
+        onSaved?.(asset);
+      } else if (!result.ok && result.error !== "aborted") errors.push(result.error);
+      stopped = abort.signal.aborted || (result.ok && result.outcome === "cancelled");
+      // Without a session or a pod every other one fails the same way.
+      if (stopped || (!result.ok && (result.error === "sign-in" || result.error === "offline"))) break;
+    }
+    if (saving.current === abort) saving.current = null;
+    if (abort.signal.reason === ANOTHER_LIBRARY) return end(SEVERAL, "error", SAVE_STOPPED);
+    end(SEVERAL, errors.length > 0 ? "error" : "done", stopped && saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors }));
+  };
+
+  /** One after another; Cancel lets the one under way finish and leaves the rest. */
+  const removeMany = async (assets: readonly PodAsset[]) => {
+    if (!deleter || busy.current) return;
+    busy.current = true;
+    const abort = new AbortController();
+    deleting.current = abort;
+    const outcomes: PodDeleteOutcome[] = [];
+    for (const asset of assets) {
+      if (abort.signal.aborted) break;
+      setJob({ key: SEVERAL, status: "working", text: describeDeletingMany(outcomes.length + 1, assets.length), cancellable: true });
+      const outcome = await deleter(asset).catch(() => "failed" as const);
+      outcomes.push(outcome);
+      if (outcome === "deleted" || outcome === "finishing") onDeleted(asset);
+    }
+    if (deleting.current === abort) deleting.current = null;
+    const clean = outcomes.every((one) => one === "deleted" || one === "finishing");
+    const text = describeDeleteMany({ total: assets.length, outcomes, stopped: outcomes.length < assets.length });
+    end(SEVERAL, clean ? "done" : "error", text);
+    // The person asked for all of them, so closing the gallery did not stop it: this is still heard then.
+    announce(text);
+  };
+
+  const askToDelete = async (assets: readonly PodAsset[]) => {
+    if (busy.current || !deleter || assets.length === 0) return;
+    const count = assets.length;
+    const boards = await Promise.all(assets.map((asset) => deleter.boardsShowing?.(asset) ?? Promise.resolve([]))).then(
+      (names) => describeBoardsLosing([...new Set(names.flat())], count),
+      () => boardsUnknown(count),
+    );
     if (busy.current) return;
     showActionReminder({
       reminderType: "default",
-      title: DELETE_TITLE,
       // The name is pod text: a text node, never markup.
-      message: createElement("p", { className: "break-words text-sm text-white/70" }, [`${assetLabel(asset)}.`, boards, DELETE_DETAIL].filter(Boolean).join(" ")),
+      title: deleteTitle(assets.map(assetLabel)),
+      message: createElement(
+        "div",
+        { className: "space-y-3 break-words text-sm text-base-fg/80" },
+        boards ? createElement("p", null, boards) : null,
+        createElement("p", null, deleteDetail(count)),
+        createElement(
+          "details",
+          { className: "text-base-fg/70" },
+          createElement("summary", { className: "cursor-pointer" }, OTHER_COMPUTER_TITLE),
+          createElement("p", { className: "mt-1" }, otherComputerDetail(count)),
+        ),
+      ),
       primaryActionText: "Delete",
       primaryActionIcon: Trash2Icon,
       secondaryActionText: "Cancel",
       primaryActionBtnClassName: "bg-red text-white hover:bg-red/90",
       onPrimaryAction: () => {
         isActionReminderOpen.value = false;
-        void remove(asset);
+        void (count === 1 ? remove(assets[0]!) : removeMany(assets));
       },
     });
   };
@@ -182,7 +256,7 @@ export function usePodActions({
       actions.push({ id: "add", label: ADD_LABEL, icon: ImagePlusIcon, group: "use", uploads: true, run: () => void upload(asset) });
     }
     if (saver && library?.saveLoader) actions.push({ id: "save", label: SAVE_LABEL, icon: ArrowDownToLineIcon, group: "keep", uploads: false, run: () => void save(asset) });
-    if (deleter) actions.push({ id: "delete", label: DELETE_LABEL, icon: Trash2Icon, group: "delete", uploads: false, run: () => void askToDelete(asset) });
+    if (deleter) actions.push({ id: "delete", label: DELETE_LABEL, icon: Trash2Icon, group: "delete", uploads: false, run: () => void askToDelete([asset]) });
     return actions;
   };
 
@@ -190,9 +264,18 @@ export function usePodActions({
   const cancel = useCallback(() => {
     cancelUploads();
     saving.current?.abort();
+    deleting.current?.abort();
   }, [cancelUploads]);
   const dismiss = useCallback(() => setJob((current) => (current?.status === "working" ? current : null)), []);
-  return { actionsFor, job: shown, cancel, dismiss };
+  return {
+    actionsFor,
+    /** For several items; absent when this window cannot do it. */
+    saveMany: saver && library?.saveLoader ? (assets: readonly PodAsset[]) => void saveMany(assets) : undefined,
+    deleteMany: deleter ? (assets: readonly PodAsset[]) => void askToDelete(assets) : undefined,
+    job: shown,
+    cancel,
+    dismiss,
+  };
 }
 
 export type PodActions = ReturnType<typeof usePodActions>;

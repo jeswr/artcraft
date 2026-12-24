@@ -163,17 +163,61 @@ export function describeSaveError(kind: PodSaveErrorKind, maxBytes: number): str
   }
 }
 
+/** Said beside "Save to computer" when several items are selected: the app asks for one place per file. */
+export const ASKS_EACH_TEXT = "ArtCraft asks where to save each file.";
+export const describeSavingMany = (index: number, total: number): string => `Saving ${index} of ${total}`;
+
+/** What came of saving several items. `stopped`: the person closed a save dialog or pressed Cancel. */
+export function describeSaveMany({ total, saved, stopped, errors }: { total: number; saved: number; stopped: boolean; errors: readonly PodSaveErrorKind[] }): string {
+  if (saved === total) return `Saved ${countOf(total, "item")} to your computer.`;
+  const parts = [`${stopped ? "Stopped. " : ""}Saved ${saved} of ${countOf(total, "item")} to your computer.`];
+  const unconfirmed = errors.filter((kind) => kind === "write-unconfirmed").length;
+  const tooLarge = errors.filter((kind) => kind === "too-large").length;
+  const others = errors.length - unconfirmed - tooLarge;
+  if (errors.includes("sign-in")) parts.push(`${SESSION_ENDED_MEDIA}.`);
+  else if (errors.includes("offline")) parts.push("Can't reach your pod.");
+  else if (others > 0) parts.push(`${others} could not be saved.`);
+  if (tooLarge > 0) parts.push(`${tooLarge} too large to save from here.`);
+  if (unconfirmed > 0) parts.push(`ArtCraft couldn't tell whether ${unconfirmed} of them was saved; check the place you chose.`);
+  parts.push("What was not saved is still selected.");
+  return parts.join(" ");
+}
+
 /** Deleting from the pod. Whether ArtCraft holds a copy is not known here, so it is not claimed. */
 export const DELETE_LABEL = "Delete from pod";
-export const DELETE_TITLE = "Delete this from your pod?";
-export const DELETE_DETAIL = "The file and its details are removed from your pod. If your ArtCraft library has a copy, that copy stays, and ArtCraft on another computer may copy it to your pod again.";
-export const BOARDS_UNKNOWN = "ArtCraft could not check whether a mood board uses it.";
+const TITLE_NAME_LENGTH = 60;
+export function deleteTitle(names: readonly string[]): string {
+  if (names.length !== 1) return `Delete ${countOf(names.length, "item")} from your pod?`;
+  const name = Array.from(names[0]!);
+  return `Delete "${name.length > TITLE_NAME_LENGTH ? `${name.slice(0, TITLE_NAME_LENGTH).join("").trimEnd()}…` : names[0]}" from your pod?`;
+}
+export const deleteDetail = (count: number): string => `You cannot undo this. ${count === 1 ? "If it is also in your ArtCraft library, it stays there." : "Those that are also in your ArtCraft library stay there."}`;
+/** Behind a line of its own: it matters only to someone with ArtCraft on two computers. */
+export const OTHER_COMPUTER_TITLE = "If you use ArtCraft on another computer";
+export const otherComputerDetail = (count: number): string => `ArtCraft there may copy ${count === 1 ? "it" : "them"} to your pod again.`;
+export const boardsUnknown = (count: number): string => `ArtCraft could not check whether a mood board uses ${count === 1 ? "it" : "them"}.`;
 
 /** What the person's mood boards lose. Board names are the person's own words: shown as text only. */
-export function describeBoardsLosing(names: readonly string[]): string {
+export function describeBoardsLosing(names: readonly string[], count = 1): string {
   if (names.length === 0) return "";
   const which = names.length === 1 ? `your mood board "${names[0]}"` : `${names.length} of your mood boards, including "${names[0]}"`;
-  return `It is on ${which}. A board opened from your pod can no longer show it.`;
+  const boards = names.length === 1 ? "that board" : "those boards";
+  return count === 1 ? `It is on ${which}, and will be missing from ${boards} when you open ${names.length === 1 ? "it" : "them"} from your pod.` : `Some are on ${which}, and will be missing from ${boards} when you open ${names.length === 1 ? "it" : "them"} from your pod.`;
+}
+export const describeDeletingMany = (index: number, total: number): string => `Deleting ${index} of ${total} from your pod`;
+
+/** What came of deleting several items; every item is counted once. */
+export function describeDeleteMany({ total, outcomes, stopped }: { total: number; outcomes: readonly PodDeleteOutcome[]; stopped: boolean }): string {
+  const of = (outcome: PodDeleteOutcome) => outcomes.filter((one) => one === outcome).length;
+  const deleted = of("deleted");
+  if (deleted === total) return `Deleted ${countOf(total, "item")} from your pod.`;
+  const parts = [`${stopped ? "Stopped. " : ""}Deleted ${deleted} of ${countOf(total, "item")} from your pod.`];
+  if (of("finishing") > 0) parts.push(`Your pod didn't confirm ${of("finishing")} more. ArtCraft will finish that when it can reach your pod.`);
+  if (of("shared") > 0) parts.push(`${of("shared")} not deleted, because another ArtCraft account on this computer uses the file.`);
+  if (of("busy") > 0) parts.push(`${of("busy")} not deleted, because ArtCraft is still copying; try again in a moment.`);
+  if (of("failed") > 0) parts.push(`${of("failed")} could not be deleted.`);
+  if (deleted + of("finishing") < total) parts.push("What was not deleted is still selected.");
+  return parts.join(" ");
 }
 export const DELETING_TEXT = "Deleting from your pod";
 

@@ -20,6 +20,11 @@ export interface PodTileProps {
   onMenu?: (asset: PodAsset, at: { x: number; y: number }, opener: HTMLElement) => void;
   /** In a picker: whether this item is picked. */
   selected?: boolean;
+  /** Shows a tick box in the corner. `through`: Shift was held. */
+  onTick?: (asset: PodAsset, through: boolean) => void;
+  ticked?: boolean;
+  /** Something is ticked: every box shows, and a press on a tile ticks it instead of opening it. */
+  ticking?: boolean;
   /** In a picker: every slot is taken by other items. */
   unavailable?: boolean;
   style?: CSSProperties;
@@ -45,7 +50,7 @@ export function PodTile(props: PodTileProps) {
   );
 }
 
-function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavailable, style }: PodTileProps & { media: PodImageView }) {
+function TileBody({ media, sessionEnded, asset, onOpen, onMenu, onTick, ticked = false, ticking = false, selected, unavailable, style }: PodTileProps & { media: PodImageView }) {
   const KindIcon = kindIcon(asset);
   const label = assetLabel(asset);
   const statusId = useId();
@@ -83,14 +88,14 @@ function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavai
     >
       <button
         type="button"
-        onClick={() => onOpen(asset)}
+        onClick={(event) => (ticking && onTick ? onTick(asset, event.shiftKey) : onOpen(asset))}
         aria-label={label}
         aria-describedby={describedBy}
-        aria-pressed={selected}
+        aria-pressed={ticking ? ticked : selected}
         aria-disabled={unavailable ? "true" : undefined}
         className={twMerge(
           "relative h-full w-full overflow-hidden border-2 border-transparent bg-ui-controls/30 hover:border-primary focus-visible:border-primary focus-visible:outline-none",
-          selected && "border-primary",
+          (selected || ticked) && "border-primary",
           unavailable && "cursor-not-allowed opacity-40 hover:border-transparent",
         )}
       >
@@ -130,6 +135,24 @@ function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavai
           </span>
         )}
       </button>
+      {onTick && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={ticked}
+          aria-label={`Select ${label}`}
+          onClick={(event) => onTick(asset, event.shiftKey)}
+          className={twMerge(
+            // The box is small; the area that takes the press is not.
+            "absolute left-0 top-0 flex h-9 w-9 items-center justify-center opacity-0 transition-opacity focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100",
+            ticking && "opacity-100",
+          )}
+        >
+          <span className={twMerge("flex h-5 w-5 items-center justify-center rounded-[3px] border-2", ticked ? "border-primary bg-primary" : "border-white/70 bg-black/50")}>
+            {ticked && <CheckIcon className="text-[10px] text-white" aria-hidden="true" />}
+          </span>
+        </button>
+      )}
       {problem && (
         <span id={statusId} className="sr-only" data-testid="pod-tile-status">
           {problem}
