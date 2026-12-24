@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::MediaCache;
-use crate::backend::pod::Activity;
+use crate::backend::pod::{Activity, Trouble};
 use crate::backend::pod::shelf::{LocalFile, ShelfItems, is_pod};
 use crate::backend::wire::{Prompt, SessionUser};
 use crate::backend::providers::Provider;
@@ -603,18 +603,19 @@ impl ArtcraftApp {
   }
 
   /// Shows items as they are copied while the pod is being looked at, and starts over when another
-  /// pod has taken over or one that couldn't be read is well again.
+  /// pod has taken over or one that couldn't be read can be again.
   fn follow_pod(&mut self) {
     let looking = self.page == Page::Pod || self.picker.is_some();
     let arrived = self.backend.pod().arrivals(looking);
     let connected = self.backend.pod().view().connected;
-    let well = connected.as_ref().is_some_and(|pod| pod.trouble.is_none() && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
-    let recovered = well && !std::mem::replace(&mut self.pod_page.well, well);
+    let readable = connected.as_ref().is_some_and(|pod| !pod.trouble.is_some_and(Trouble::hides_the_pod) && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
+    let was_readable = std::mem::replace(&mut self.pod_page.readable, readable);
+    let recovered = readable && !was_readable;
     if looking {
       let address = connected.as_ref().map(|pod| &pod.address);
       let another = address != self.pod_page.shows.as_ref().map(|(address, _)| address);
       // What stopped the last read is over, and what has arrived is read along.
-      if another || (self.pod_page.error.is_some() && (recovered || !arrived.is_empty())) {
+      if another || (self.pod_page.error.is_some() && (recovered || (!arrived.is_empty() && !self.pod_page.feed.has_content()))) {
         self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
         return;
       }

@@ -256,7 +256,7 @@ async fn a_pod_with_access_policies_is_judged_too() {
 /// without one is turned away, and the server's own rules can't be read.
 #[tokio::test]
 async fn what_the_server_passes_on_to_everybody_with_an_account_counts() {
-  for (above, expected) in [("HTTP/1.1 403 Forbidden", Visibility::Private), ("HTTP/1.1 404 Not Found", Visibility::Unknown), (OK, Visibility::Unknown)] {
+  for (above, expected) in [("HTTP/1.1 403 Forbidden", Visibility::Private), ("HTTP/1.1 404 Not Found", Visibility::Unknown), (OK, Visibility::Unknown), ("HTTP/1.1 502 Bad Gateway", Visibility::Unknown)] {
     let pod = Pod::start().await;
     pod.use_acp("HTTP/1.1 401 Unauthorized");
     *pod.root.lock().unwrap() = "/alice/";

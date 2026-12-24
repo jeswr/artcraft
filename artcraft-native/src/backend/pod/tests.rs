@@ -68,6 +68,14 @@ fn a_failed_sign_in_is_no_news_once_the_pod_works_again() {
   rig.pod.nudge();
   rig.until("works", |rig| rig.trouble().is_none() && rig.view().activity == Activity::Idle);
   assert_eq!(rig.pod.view().error, None);
+
+  rig.pod.inner.lock().view.error = Some("The sign-in took too long.".into());
+  rig.add("a", "one");
+  rig.add("b", "two");
+  rig.slow("PUT", "-description", 500);
+  rig.pod.nudge();
+  rig.until("halfway", |rig| matches!(rig.view().activity, Activity::Copying { done: 1, .. }));
+  assert_eq!(rig.pod.view().error, None, "progress shows");
 }
 
 #[test]

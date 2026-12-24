@@ -199,7 +199,6 @@ impl Worker {
           state.session = None;
         }
         if trouble.is_none() || state.view.connected.as_ref().is_some_and(|connected| connected.trouble != trouble) {
-          // A sign-in that failed earlier no longer says what is going on.
           state.view.error = None;
         }
         if let Some(connected) = &mut state.view.connected {
@@ -260,6 +259,8 @@ impl Worker {
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
       self.copy(&api, &library, &connection, file).await?;
+      // A sign-in that failed earlier no longer says what is going on.
+      self.state()?.view.error = None;
       // The person can change their mind halfway through.
       let now = self.connection()?;
       if now.paused || now.start != connection.start {

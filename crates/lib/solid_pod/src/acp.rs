@@ -4,8 +4,8 @@
 //! them are read, up to the root of the pod. The folders above the pod belong to whoever runs the
 //! server, and their rules can't be read, so what they pass on is found out by asking for things that
 //! aren't there: in the folder without signing in, and above the pod as the signed-in person. That
-//! shows what is passed on to everybody and to everybody with an account, but not a rule for one
-//! other person, such as the server's administrator.
+//! shows what everybody, and everybody with an account, may read. It doesn't show a rule for one
+//! other person (such as the server's administrator), for other apps only, or for writing only.
 //!
 //! Only the way Community Solid Server writes these rules (`….acr`) is known here. Anything else
 //! stays [`Visibility::Unknown`].
@@ -78,26 +78,15 @@ impl Session {
 
   /// Whether the signed-in person is turned away above the pod at `root`, if anything is there.
   async fn is_kept_out(&self, root: &Url) -> Result<bool> {
-    let Some(above) = above(root, &self.account().issuer) else { return Ok(true) };
-    // Either the server the pod is on, or the one that issued the token.
-    self.trust(&above);
+    // Rules aren't passed on to a pod with a host name of its own.
+    let Some(above) = root.join("..").ok().filter(|above| above != root) else { return Ok(true) };
     match self.head(&nothing_in(&above)?).await {
-      Ok(reply) => Ok(told(reply.status)? == Some(true)),
+      // Trouble up there is none of the pod's, so it only leaves the question open.
+      Ok(reply) => Ok(matches!(told(reply.status), Ok(Some(true)))),
       Err(PodError::Forbidden) => Ok(false),
       Err(err) => Err(err),
     }
   }
-}
-
-/// The folder whose rules reach the pod at `root`: the one above it, or for a pod with a host name
-/// of its own that of the server it is part of.
-fn above(root: &Url, issuer: &str) -> Option<Url> {
-  let parent = root.join("..").ok().filter(|parent| parent != root);
-  parent.or_else(|| {
-    let server = Url::parse(issuer).ok()?.join("/").ok()?;
-    let part_of = root.host_str()?.strip_suffix(server.host_str()?)?.ends_with('.');
-    (part_of && root.scheme() == server.scheme() && root.port_or_known_default() == server.port_or_known_default()).then_some(server)
-  })
 }
 
 fn nothing_in(folder: &Url) -> Result<Url> {
@@ -242,16 +231,6 @@ mod tests {
     let at = Url::parse("https://pod.example/alice/").unwrap();
     let turtle = format!("@prefix acl: <{ACL}>. @prefix acp: <{ACP}>. {}", rules.replace("OWNER", OWNER));
     judge(&rdf::parse(turtle.as_bytes(), &at.join(".acr").unwrap()).unwrap(), &at, own, "https://pod.example/alice/profile/card#me")
-  }
-
-  #[test]
-  fn the_folder_above_a_pod_is_found() {
-    let found = |root: &str, issuer: &str| above(&Url::parse(root).unwrap(), issuer).map(String::from);
-    assert_eq!(found("https://pod.example/alice/", "https://login.example/"), Some("https://pod.example/".into()));
-    assert_eq!(found("https://alice.pod.example/", "https://pod.example/idp/"), Some("https://pod.example/".into()));
-    for issuer in ["https://alice.pod.example/", "https://d.example/", "https://login.example/", "http://pod.example/"] {
-      assert_eq!(found("https://alice.pod.example/", issuer), None, "{issuer}");
-    }
   }
 
   /// The owner's rules, and one more policy that is passed on.

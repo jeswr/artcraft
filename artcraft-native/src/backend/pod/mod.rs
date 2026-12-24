@@ -100,6 +100,13 @@ pub enum Trouble {
   ArtCraft,
 }
 
+impl Trouble {
+  /// Whether what is in the pod can't be looked at either.
+  pub fn hides_the_pod(self) -> bool {
+    matches!(self, Trouble::Offline | Trouble::SignedOut | Trouble::Refused)
+  }
+}
+
 /// The UI's handle on the pod. Nothing here blocks.
 pub struct Pod {
   inner: Arc<Inner>,

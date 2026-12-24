@@ -77,8 +77,8 @@ before; without a pod nothing changes.
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
 - **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
   can see what. It reads both kinds of access rules Solid servers use (WAC and ACP), and asks when it
-  can't tell. On a server with ACP, access that whoever runs the server gives one particular person
-  to every pod can't be seen from a pod. Logs name no pod address.
+  can't tell. On a server with ACP, a rule for every pod that lets in only one particular person or
+  app, or that only allows writing, can't be seen from a pod. Logs name no pod address.
 - **Deleting** an item in ArtCraft deletes the files this app made for it, never one that was already
   there, that another app described, or whose description was changed since. Disconnecting leaves
   the copies in the pod.

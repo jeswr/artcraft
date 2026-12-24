@@ -91,6 +91,43 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
   }
 }
 
+/// Other trouble with the pod than being out of reach took the page's only way to load away.
+#[test]
+fn a_pod_that_comes_back_shared_is_still_shown() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.sees("Your pod: 1 item saved. Up to date.");
+  person.world.lock().unwrap().fail("", "/alice/", 503);
+  person.click("My pod");
+  person.sees("Your pod can't be reached right now.");
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("Your pod can't be reached right now. Copying carries on");
+
+  person.world.lock().unwrap().recover();
+  person.world.lock().unwrap().open = true;
+  person.click("Try again");
+  person.sees("Other people can see");
+  person.sees(PICTURE);
+}
+
+/// With one month that can't be read, the page went blank with every item that arrived.
+#[test]
+fn an_arrival_does_not_start_a_page_with_pictures_over() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  person.sees(PICTURE);
+  person.app.state_mut().pod_page.error = Some("A month can't be read.".into());
+  let before = person.app.state().pod_page.generation;
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved. Up to date.");
+  assert_eq!(person.app.state().pod_page.generation, before);
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 2);
+}
+
 #[test]
 fn copying_can_be_paused_and_the_pod_let_go() {
   let mut person = Person::with_pod();

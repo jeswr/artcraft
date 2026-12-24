@@ -2,7 +2,7 @@
 
 use egui::{Rect, Ui, vec2};
 
-use crate::backend::pod::{Activity, Connected, PodView};
+use crate::backend::pod::{Activity, Connected, PodView, Trouble};
 use crate::feed::store::FeedStore;
 use crate::overlays::pod::{PodAction, pod_bar, pod_section};
 use crate::pages::common::{AppRequest, Env, FeedKey};
@@ -19,8 +19,8 @@ pub struct PodPage {
   pub generation: u64,
   /// The pod, and how many items this app had saved there, when the page started over.
   pub shows: Option<(String, usize)>,
-  /// Whether nothing was wrong with the pod when last looked at.
-  pub well: bool,
+  /// Whether the pod could be read when last looked at.
+  pub readable: bool,
 }
 
 impl PodPage {
@@ -66,8 +66,8 @@ impl PodPage {
     let area = ui.max_rect();
     if !self.feed.has_content() {
       if let Some(error) = &self.error {
-        // In trouble, the bar has the button that helps, and the page is read again after that.
-        let button = connected.trouble.is_none().then_some(other::PlaceholderButton::Retry);
+        // When the pod is out of reach, the bar has the button that helps, and the page is read again after that.
+        let button = (!connected.trouble.is_some_and(Trouble::hides_the_pod)).then_some(other::PlaceholderButton::Retry);
         if other::placeholder(ui, area, "My pod", error, button) {
           let shows = self.shows.take();
           self.reset(shows);
