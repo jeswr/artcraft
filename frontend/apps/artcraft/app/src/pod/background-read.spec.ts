@@ -43,8 +43,11 @@ function withFinalUrl(response: Response, url: string): Response {
 /** `listed`: the window has the app's origin gate, listing the sign-in server, ArtCraft's identity document, the profile and the pod (as a real pod window would after approval). */
 async function connected({ listed = false }: { listed?: boolean } = {}) {
   const op = createMockOp({ requireInteraction: true, refreshTokens: true });
+  const sent: { url: string; signed: boolean }[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    sent.push({ url: request.url, signed: request.headers.has("authorization") });
+    if (request.url.startsWith("https://files.example/")) return withFinalUrl(new Response(null, { status: 401, headers: { "www-authenticate": "DPoP" } }), request.url);
     if (request.url === config.clientId) {
       const document = await (await op.fetch(op.clientId)).json();
       return withFinalUrl(Response.json({ ...document, client_id: config.clientId, application_type: "native", redirect_uris: [config.redirectUri] }), request.url);
@@ -93,7 +96,7 @@ async function connected({ listed = false }: { listed?: boolean } = {}) {
   await signIns.done();
   expect(session.getState().kind).toBe("connected");
   expect(opened).toHaveLength(1); // the person's own sign-in
-  return { op, signIn: signIns.done, session, opened, podWindow, issuer, modes, podFetch: session.getBackgroundFetch()! };
+  return { op, sent, signIn: signIns.done, session, opened, podWindow, issuer, modes, podFetch: session.getBackgroundFetch()! };
 }
 
 /** Five minutes is the mock token's lifetime: a day later the cached access token is expired. */
@@ -110,6 +113,17 @@ describe("a background read through the session's fetch", () => {
     expect(response.status).toBe(200);
     expect(op.stats.refreshes).toBe(1);
     expect(opened).toHaveLength(1);
+  });
+
+  // Every request to the pod used to go out twice: without the credentials, refused, then with them.
+  it("sends the person's credentials with the first request to their own pod, and with none to anyone else's address", async () => {
+    const { op, podFetch, sent } = await connected();
+    sent.length = 0;
+    expect((await podFetch(`${op.root}private`)).status).toBe(200);
+    expect(sent).toEqual([{ url: `${op.root}private`, signed: true }]);
+    sent.length = 0;
+    expect((await podFetch("https://files.example/alice/")).status).toBe(401);
+    expect(sent).toEqual([{ url: "https://files.example/alice/", signed: false }]);
   });
 
   // A read that nobody asked the person about must never open the browser. Before the gate it did:
