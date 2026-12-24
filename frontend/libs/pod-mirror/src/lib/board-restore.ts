@@ -18,6 +18,7 @@ import {
 import { savedAssetIri } from './boards.js';
 import type { JournalRecord } from './journal.js';
 import { classify } from './mapping.js';
+import { SCENE_POD_FORMAT } from './scene-content.js';
 import type { HostedClient, ItemState, MirrorAccount } from './types.js';
 
 /**
@@ -135,13 +136,13 @@ const EARLIEST_POD_TIME = Date.UTC(2020, 0, 1);
 const POD_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 
 /** A pod date as milliseconds, when it is a real date in the range ArtCraft could have written. */
-function podTime(value: unknown, now: number): number | undefined {
+export function podTime(value: unknown, now: number): number | undefined {
   if (!(value instanceof Date)) return undefined;
   const time = value.getTime();
   return Number.isFinite(time) && time >= EARLIEST_POD_TIME && time <= now + POD_CLOCK_SKEW_MS ? time : undefined;
 }
 
-function readFailure(error: Pick<MediaStoreError, 'kind'>): PodReadFailure {
+export function readFailure(error: Pick<MediaStoreError, 'kind'>): PodReadFailure {
   return error.kind === 'offline' ? 'offline' : error.kind === 'forbidden' ? 'forbidden' : 'failed';
 }
 
@@ -186,6 +187,8 @@ export async function listPodBoards(
   for (const item of listed.value) {
     if (item.state === 'pending') pending++;
     else if (item.state === 'damaged') unreadable++;
+    // 3D scenes share the folder and have their own list (`listPodScenes`).
+    else if (item.description.schemaVersion === SCENE_POD_FORMAT) continue;
     else if (item.description.schemaVersion !== BOARD_POD_FORMAT) notBoards++;
     else {
       const row = rows.find((r) => r.descriptionUrl === item.descriptionUrl);
@@ -235,7 +238,7 @@ export type RestoreResult =
   | { ok: true; outcome: 'here'; boardId: string; name: string }
   | { ok: false; reason: RestoreFailure };
 
-function getFailure(error: Pick<MediaStoreError, 'kind' | 'reason'>): RestoreFailure {
+export function getFailure(error: Pick<MediaStoreError, 'kind' | 'reason'>): RestoreFailure {
   if (error.kind === 'not-found') return 'gone';
   if (error.reason === 'description-pending') return 'pending';
   if (error.kind === 'offline' || error.kind === 'forbidden') return error.kind;

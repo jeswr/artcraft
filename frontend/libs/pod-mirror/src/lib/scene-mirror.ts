@@ -1,0 +1,522 @@
+// AUTHORED-BY Claude Opus 5.6
+import type { MediaStoreError } from '@jeswr/pod-media-store';
+import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
+import { type OpenDocumentsResult, sameProjectVersion, withCopyLock } from './board-mirror.js';
+import { BytesError } from './bytes.js';
+import { backoffDelay } from './mirror.js';
+import { buildPodScene, isUntouchedScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneHash, sceneName, sceneParts } from './scene-content.js';
+import type { SceneRecord, SceneRecords } from './scene-records.js';
+import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
+
+/**
+ * Copies the 3D Stage scenes of one ArtCraft account to the pod, one project document each. The
+ * hosted library is the source of truth: a save is handed over once ArtCraft has accepted it, and
+ * the hosted lists are looked through for scenes that changed elsewhere, or while nothing ran.
+ *
+ * - A pod copy is replaced only when it is ArtCraft's own, untouched (`isUntouchedScene`), always
+ *   on the validators just read. Anything else waits for the person ("Replace pod copy").
+ * - Nothing here deletes from the pod.
+ * - Scenes older than the connection wait for "Copy my library" (the asset mirror's import).
+ */
+
+/** A scene as the hosted lists name it. */
+export interface HostedScene {
+  token: string;
+  title: string | null;
+  /** Changes whenever the scene is saved or renamed. */
+  revision: string;
+  /** The public address of the scene file. */
+  url: string;
+  createdAt?: Date;
+}
+
+export interface SavedScene {
+  token: string;
+  title: string;
+  json: string;
+}
+
+export type SceneCopyFailure = 'conflict' | 'too-large' | 'unreadable-scene' | 'unreadable-copy' | 'forbidden' | 'store';
+
+export interface SceneProblem {
+  token: string;
+  name: string;
+  reason: SceneCopyFailure;
+}
+
+export interface SceneMirrorSummary {
+  version: number;
+  paused: PauseReason | null;
+  /** The pause is this copier's own privacy check, which `retry` asks again. */
+  recheckable: boolean;
+  /** Scenes whose copy is on the pod, as far as this computer knows. */
+  saved: number;
+  waiting: number;
+  problems: SceneProblem[];
+}
+
+export interface SceneMirrorOptions {
+  records: SceneRecords;
+  /** `complete` is false when a part of the hosted library could not be listed. */
+  listScenes(signal: AbortSignal): Promise<{ scenes: readonly HostedScene[]; complete: boolean }>;
+  /** Reads a scene file, without credentials. Rejects with a `BytesError`. */
+  fetchScene(url: string, maxBytes: number, signal: AbortSignal): Promise<string>;
+  openDocuments(signal: AbortSignal): Promise<OpenDocumentsResult>;
+  /** The asset mirror: its pause holds here too, and its import decides about older scenes. */
+  assets: { stateOf(token: string): ItemState | undefined; paused(): PauseReason | null; importState(): ImportState; subscribe(listener: () => void): () => void };
+  session: SessionPort;
+  network?: NetworkPort;
+  /** How a scene the person just saved ended up. */
+  onSaved?(outcome: { name: string; problem: SceneCopyFailure | null }): void;
+  listIntervalMs?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  maxAttempts?: number;
+  recoverAfterMs?: number;
+  now?: () => number;
+  random?: () => number;
+}
+
+interface Job {
+  token: string;
+  title: string | null;
+  /** The person saved it in this window; they are told how it went. */
+  live: boolean;
+  /** Made before the first connection: copied only as part of the library. */
+  older: boolean;
+  json?: string;
+  url?: string;
+  revision?: string;
+  createdAt?: Date;
+  attempts: number;
+  dueAt: number;
+  /** The person's answer to a conflict: this version of the pod copy may be replaced. */
+  replace?: ProjectVersion;
+}
+
+/** The store's own limit for a document. */
+const MAX_SCENE_BYTES = 2 * 1024 * 1024;
+
+const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
+
+type Outcome = { kind: 'done'; hash: string } | { kind: 'gone' } | { kind: 'stopped' } | { kind: 'later'; dueAt?: number } | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion };
+
+export class SceneMirror {
+  private readonly o: typeof DEFAULTS & { now: () => number; random: () => number } & SceneMirrorOptions;
+  private readonly jobs = new Map<string, Job>();
+  private readonly problems = new Map<string, { job: Job; reason: SceneCopyFailure; version?: ProjectVersion }>();
+  private records = new Map<string, SceneRecord>();
+  private listed = false;
+  private readonly listeners = new Set<() => void>();
+  private readonly unsubscribers: (() => void)[] = [];
+  private lifecycle: AbortController | null = null;
+  private store: { docs: ProjectDocumentStore; root: string } | null = null;
+  private blocked: 'exposed' | 'exposure-unknown' | null = null;
+  private blockedChecks = 0;
+  private storeAttempts = 0;
+  private storeDueAt = 0;
+  private working: Promise<void> | null = null;
+  private walking: Promise<void> | null = null;
+  /** Scenes saved here while the hosted lists are being read: what the lists say of them is older. */
+  private savedMeanwhile = new Set<string>();
+  private wake: ReturnType<typeof setTimeout> | null = null;
+  private interval: ReturnType<typeof setInterval> | null = null;
+  private lastPause: PauseReason | null = null;
+  private lastImport: ImportState = 'idle';
+  private version = 0;
+  private cached: SceneMirrorSummary | null = null;
+
+  constructor(options: SceneMirrorOptions) {
+    this.o = { ...DEFAULTS, now: () => Date.now(), random: Math.random, ...options };
+  }
+
+  /** Rejects when the local record cannot be read: then nothing is copied. */
+  async start(): Promise<void> {
+    if (this.lifecycle) return;
+    const { listed, scenes } = await this.o.records.load();
+    this.listed = listed;
+    this.records = scenes;
+    this.lifecycle = new AbortController();
+    this.lastPause = this.o.assets.paused();
+    this.lastImport = this.o.assets.importState();
+    this.unsubscribers.push(
+      this.o.assets.subscribe(() => this.onAssetsChanged()),
+      this.o.session.subscribe(() => this.onConnectionChanged()),
+      ...(this.o.network ? [this.o.network.subscribe(() => this.onConnectionChanged())] : []),
+    );
+    this.interval = setInterval(() => void this.checkLibrary(), this.o.listIntervalMs);
+    this.changed();
+    void this.checkLibrary();
+  }
+
+  async stop(): Promise<void> {
+    this.lifecycle?.abort();
+    this.lifecycle = null;
+    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    if (this.interval) clearInterval(this.interval);
+    if (this.wake) clearTimeout(this.wake);
+    this.interval = this.wake = null;
+    await this.idle();
+    this.changed();
+  }
+
+  /** ArtCraft accepted this save. Only queues: the caller never waits and never sees an error. */
+  sceneSaved({ token, title, json }: SavedScene): void {
+    if (!this.lifecycle || token === '') return;
+    this.savedMeanwhile.add(token);
+    this.enqueue({ token, title, json, live: true, older: false, attempts: 0, dueAt: 0 });
+    this.pump();
+  }
+
+  /** The person's retry. For a conflict only `replace` permits overwriting, and only the copy they were asked about. */
+  retry(token: string, action: 'retry' | 'replace' = 'retry'): void {
+    const problem = this.problems.get(token);
+    this.liftBlock();
+    if (problem) {
+      const { job, reason, version } = problem;
+      this.enqueue({ ...job, older: false, attempts: 0, dueAt: 0, ...(action === 'replace' && reason === 'conflict' && version ? { replace: version } : {}) });
+    }
+    this.pump();
+  }
+
+  /** Asks the pod again whether the library is private, after this copier paused for it. */
+  recheck(): void {
+    this.liftBlock();
+    this.changed();
+    this.pump();
+  }
+
+  summary(): SceneMirrorSummary {
+    if (this.cached?.version === this.version) return this.cached;
+    const paused = this.pauseReason();
+    let saved = 0;
+    for (const record of this.records.values()) if (record.state === 'copied') saved++;
+    this.cached = {
+      version: this.version,
+      paused,
+      recheckable: paused !== null && paused === this.blocked,
+      saved,
+      waiting: [...this.jobs.values()].filter((job) => !this.held(job)).length,
+      problems: [...this.problems.values()].map(({ job, reason }) => ({ token: job.token, name: sceneName(job.title), reason })),
+    };
+    return this.cached;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Stops, and forgets which scenes were copied. Nothing on the pod changes. */
+  async forget(): Promise<void> {
+    await this.stop();
+    await this.o.records.clear();
+  }
+
+  /** Resolves when nothing is being listed or written. */
+  async idle(): Promise<void> {
+    while (this.walking || this.working) await (this.walking ?? this.working);
+  }
+
+  // ---- finding scenes -----------------------------------------------------------------------
+
+  /** Looks through the hosted lists for scenes the pod does not have as they are now. */
+  checkLibrary(): Promise<void> {
+    this.walking ??= this.walk()
+      .catch(() => undefined) // the next check tries again
+      .finally(() => {
+        this.walking = null;
+        this.changed();
+        this.pump();
+      });
+    return this.walking;
+  }
+
+  private async walk(): Promise<void> {
+    const signal = this.lifecycle?.signal;
+    if (!signal || !this.o.session.isConnected() || !(this.o.network?.isOnline() ?? true)) return;
+    this.savedMeanwhile = new Set();
+    const { scenes, complete } = await this.o.listScenes(signal);
+    for (const scene of scenes) {
+      if (signal.aborted) return;
+      if (this.savedMeanwhile.has(scene.token) || this.jobs.get(scene.token)?.live) continue;
+      let record = this.records.get(scene.token);
+      if (!record && !this.listed) {
+        record = { state: 'left', revision: scene.revision };
+        await this.remember(scene.token, record);
+      }
+      const unchanged = record?.revision === scene.revision;
+      if (record?.state === 'copied' && unchanged) continue;
+      const older = record?.state === 'left' && unchanged;
+      if (older && !this.importing()) continue;
+      if (this.problems.get(scene.token)?.job.revision === scene.revision || this.jobs.get(scene.token)?.revision === scene.revision) continue;
+      this.enqueue({ token: scene.token, title: scene.title, url: scene.url, revision: scene.revision, createdAt: scene.createdAt, live: false, older, attempts: 0, dueAt: 0 });
+    }
+    if (complete && !this.listed) {
+      await this.o.records.setListed();
+      this.listed = true;
+    }
+  }
+
+  private importing(): boolean {
+    const state = this.o.assets.importState();
+    return state === 'running' || state === 'done';
+  }
+
+  /** An older scene whose turn waits while the library copy is paused. */
+  private held(job: Job): boolean {
+    return job.older && !this.importing();
+  }
+
+  private async remember(token: string, record: SceneRecord): Promise<void> {
+    this.records.set(token, record);
+    await this.o.records.put(token, record);
+  }
+
+  private enqueue(job: Job): void {
+    this.problems.delete(job.token);
+    this.jobs.set(job.token, job);
+    this.changed();
+  }
+
+  // ---- copying ------------------------------------------------------------------------------
+
+  private pump(): void {
+    if (this.working || !this.lifecycle) return;
+    this.working = this.work()
+      .catch(() => undefined)
+      .finally(() => {
+        this.working = null;
+        this.changed();
+        this.wakeForNext();
+      });
+  }
+
+  private next(): Job | undefined {
+    const now = this.o.now();
+    const due = [...this.jobs.values()].filter((job) => job.dueAt <= now && !this.held(job));
+    return due.find((job) => job.live) ?? due[0];
+  }
+
+  private wakeForNext(): void {
+    if (this.wake) clearTimeout(this.wake);
+    this.wake = null;
+    if (!this.lifecycle || this.pauseReason() !== null) return;
+    const dueAt = Math.min(...[...this.jobs.values()].filter((job) => !this.held(job)).map((job) => Math.max(job.dueAt, this.store ? 0 : this.storeDueAt)));
+    if (!Number.isFinite(dueAt)) return;
+    this.wake = setTimeout(() => this.pump(), Math.max(0, dueAt - this.o.now()));
+  }
+
+  private async work(): Promise<void> {
+    // Never on the caller's stack: a hosted save is not held up by what follows.
+    await Promise.resolve();
+    for (;;) {
+      const signal = this.lifecycle?.signal;
+      const job = this.next();
+      if (!signal || !job || this.pauseReason() !== null || !(await this.openStore(signal))) return;
+      const outcome = await this.copy(job, signal).catch((): Outcome => ({ kind: 'later' }));
+      if (signal.aborted) return;
+      // A newer save took its place while this one was written.
+      const current = this.jobs.get(job.token) === job;
+      if (outcome.kind === 'done') {
+        if (current) this.jobs.delete(job.token);
+        // Unknown for a save made here: the next check of the library reads it once and finds it equal.
+        const revision = job.revision ?? this.records.get(job.token)?.revision;
+        // The copy is on the pod even if that cannot be remembered.
+        await this.remember(job.token, { state: 'copied', hash: outcome.hash, ...(revision !== undefined ? { revision } : {}) }).catch(() => undefined);
+        if (current) this.tell(job, null);
+      } else if (outcome.kind === 'stopped') {
+        this.changed();
+        return;
+      } else if (outcome.kind === 'gone') {
+        if (current) this.jobs.delete(job.token);
+      } else if (outcome.kind === 'problem') {
+        if (current) {
+          this.jobs.delete(job.token);
+          this.problems.set(job.token, { job: { ...job, replace: undefined, ...(job.url ? { json: undefined } : {}) }, reason: outcome.reason, ...(outcome.version ? { version: outcome.version } : {}) });
+          this.tell(job, outcome.reason);
+        }
+      } else {
+        job.attempts++;
+        job.dueAt = outcome.dueAt ?? this.o.now() + backoffDelay(job.attempts, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random);
+      }
+      this.changed();
+    }
+  }
+
+  private tell(job: Job, problem: SceneCopyFailure | null): void {
+    if (!job.live) return;
+    job.live = false; // once per save
+    try {
+      this.o.onSaved?.({ name: sceneName(job.title), problem });
+    } catch {
+      // Telling the person must not stop the copier.
+    }
+  }
+
+  private async openStore(signal: AbortSignal): Promise<boolean> {
+    if (this.store) return true;
+    if (this.o.now() < this.storeDueAt) return false;
+    const opened = await this.o.openDocuments(signal).catch(() => null);
+    if (signal.aborted) return false;
+    if (!opened?.ok) {
+      this.storeDueAt = this.o.now() + backoffDelay(++this.storeAttempts, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random);
+      return false;
+    }
+    this.store = { docs: opened.store, root: opened.storageRoot };
+    this.storeAttempts = 0;
+    return true;
+  }
+
+  private async copy(job: Job, signal: AbortSignal): Promise<Outcome> {
+    const store = this.store;
+    if (!store) return { kind: 'later' };
+    if (job.json === undefined) {
+      try {
+        job.json = await this.o.fetchScene(job.url ?? '', MAX_SCENE_BYTES, signal);
+      } catch (error) {
+        const kind = error instanceof BytesError ? error.kind : 'unavailable';
+        if (kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
+        return kind === 'gone' ? { kind: 'gone' } : { kind: 'later' };
+      }
+    }
+    const scene = parseObject(job.json);
+    if (!scene) return { kind: 'problem', reason: 'unreadable-scene' };
+    const hash = await sceneHash(sceneName(job.title), scene);
+    const record = this.records.get(job.token);
+    if (record?.state === 'copied' && record.hash === hash && !job.replace) return { kind: 'done', hash };
+    const copyId = await sceneCopyId(job.token);
+    return withCopyLock(copyId, () => this.write(job, scene, hash, copyId, store, signal));
+  }
+
+  private async write(job: Job, scene: Record<string, unknown>, hash: string, copyId: string, store: { docs: ProjectDocumentStore; root: string }, signal: AbortSignal): Promise<Outcome> {
+    const { docs, root } = store;
+    let found = await docs.get(copyId, signal);
+    if (!found.ok && found.error.reason === 'description-pending') {
+      // A write was cut short, or another window or computer is writing: leave a recent one alone.
+      const progress = found.error.lastProgressAt ?? found.error.startedAt;
+      if (progress !== undefined && this.o.now() - progress < this.o.recoverAfterMs) return { kind: 'later', dueAt: progress + this.o.recoverAfterMs };
+      const recovered = await docs.recover(copyId, signal);
+      found = recovered.ok ? await docs.get(copyId, signal) : { ok: false, error: recovered.error };
+    }
+    let existing: ProjectDocument | undefined;
+    if (found.ok) existing = found.value;
+    else if (found.error.kind !== 'not-found') return this.failure(job, found.error);
+
+    if (existing) {
+      const untouched = await isUntouchedScene(existing.content, existing.description, copyId);
+      if (!untouched && !(job.replace && sameProjectVersion(job.replace, existing.version))) return { kind: 'problem', reason: 'conflict', version: existing.version };
+      if (untouched && (await sceneHash(existing.content['name'] as string, existing.content['scene'])) === hash) return { kind: 'done', hash };
+    }
+    const now = new Date(this.o.now());
+    const document = await buildPodScene({
+      copyId,
+      title: job.title ?? '',
+      scene,
+      hasPart: sceneParts(scene, (token) => this.o.assets.stateOf(token), root),
+      createdAt: existing?.description.dateCreated ?? job.createdAt ?? now,
+      savedAt: now,
+    });
+    // What "Open from my pod" would refuse is not written as if it could come back.
+    if (!readPodScene(JSON.parse(document.json))) return { kind: 'problem', reason: 'unreadable-scene' };
+    // A sign-out, or a pause of the asset mirror, may have come meanwhile.
+    if (signal.aborted || this.pauseReason() !== null) return { kind: 'stopped' };
+    const written = await docs.put({
+      localId: copyId,
+      name: document.name,
+      hasPart: document.hasPart,
+      dateCreated: document.createdAt,
+      dateModified: document.savedAt,
+      schemaVersion: SCENE_POD_FORMAT,
+      json: document.json,
+      ...(existing ? { ifMatch: existing.version } : {}),
+      signal,
+    });
+    return written.ok ? { kind: 'done', hash } : this.failure(job, written.error);
+  }
+
+  private failure(job: Job, error: MediaStoreError): Outcome {
+    if (error.kind === 'exposed') {
+      this.block(error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown');
+      return { kind: 'stopped' };
+    }
+    if (error.kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
+    if (UNREADABLE.has(error.reason)) return { kind: 'problem', reason: 'unreadable-copy' };
+    if (error.kind === 'forbidden') this.store = null; // a refreshed session may help
+    // An outage is tried again for as long as it lasts. A copy that changed under this write is read again.
+    const passes = error.kind === 'offline' || error.reason === 'storage' || error.reason === 'retries-exhausted' || error.reason === 'description-pending' || error.reason === 'reentrant';
+    if (passes || job.attempts + 1 < this.o.maxAttempts) return { kind: 'later' };
+    return { kind: 'problem', reason: error.kind === 'forbidden' ? 'forbidden' : 'store' };
+  }
+
+  // ---- pauses -------------------------------------------------------------------------------
+
+  private pauseReason(): PauseReason | null {
+    if (!this.lifecycle) return 'stopped';
+    if (!this.o.session.isConnected()) return 'session';
+    if (this.o.network && !this.o.network.isOnline()) return 'offline';
+    return this.o.assets.paused() ?? this.blocked;
+  }
+
+  /** The pod library is not confirmed private. An unanswered check is asked again; an answer waits for the person. */
+  private block(reason: 'exposed' | 'exposure-unknown'): void {
+    this.blocked = reason;
+    if (reason !== 'exposure-unknown') return;
+    const signal = this.lifecycle?.signal;
+    setTimeout(() => {
+      if (signal?.aborted !== false || this.blocked !== 'exposure-unknown') return;
+      this.blocked = null;
+      this.pump();
+    }, backoffDelay(++this.blockedChecks, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random));
+  }
+
+  private liftBlock(): void {
+    this.blocked = null;
+    this.blockedChecks = 0;
+  }
+
+  private onAssetsChanged(): void {
+    const paused = this.o.assets.paused();
+    const importState = this.o.assets.importState();
+    if (paused === this.lastPause && importState === this.lastImport) return;
+    if (paused !== this.lastPause) this.liftBlock();
+    const started = importState !== this.lastImport && this.importing();
+    this.lastPause = paused;
+    this.lastImport = importState;
+    // Stopping the library copy drops the older scenes that were not copied yet; they stay `left`.
+    if (importState === 'cancelled') for (const job of [...this.jobs.values()]) if (job.older) this.jobs.delete(job.token);
+    this.changed();
+    if (started) void this.checkLibrary();
+    this.pump();
+  }
+
+  private onConnectionChanged(): void {
+    if (!this.lifecycle) return;
+    const connected = this.o.session.isConnected() && (this.o.network?.isOnline() ?? true);
+    // What is in flight belongs to the connection that went.
+    this.lifecycle.abort();
+    this.lifecycle = new AbortController();
+    this.store = null;
+    this.storeDueAt = 0;
+    this.liftBlock();
+    this.changed();
+    if (connected) void this.idle().then(() => this.checkLibrary());
+  }
+
+  private changed(): void {
+    this.version++;
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+/** The pod holds something at the scene's place that is not a readable document. */
+const UNREADABLE: ReadonlySet<string> = new Set(['description-invalid', 'invalid-input', 'type-mismatch', 'payload-too-large', 'no-validator']);
+
+function parseObject(json: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(json);
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
