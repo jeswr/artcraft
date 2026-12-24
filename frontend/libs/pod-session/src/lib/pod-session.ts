@@ -195,7 +195,7 @@ export interface PodSession {
    * typed the wrong address, so they can type another one without disconnecting from anything.
    */
   canTryAnotherAddress(): boolean;
-  /** What was typed for the pod window's last sign-in, or the address the window is for, to correct it. */
+  /** The address this window last asked about or signed in with, or the one a pod window is for, to correct it. */
   triedAddress(): string | null;
   /** The service the person last signed in with (a bare origin), to offer it again after a disconnect. */
   lastService(): string | null;
@@ -302,7 +302,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    */
   type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; openedAt?: string; cancelled?: boolean; unrevoked?: boolean; ended?: Promise<void> };
   let attempt: Attempt | null = null;
-  /** What the person typed for the latest attempt of this window. */
+  /** What the person typed for the latest question or attempt of this window. */
   let tried: string | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
@@ -759,6 +759,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /** The final step of a disconnect, after the stored data is gone. */
   async function finishLeave(revoked: boolean): Promise<void> {
     marker.set(revoked ? 'done' : 'done-revocation-failed');
+    tried = null;
     try {
       if (podMode.isPodMode()) await podMode.leave();
       else if (podMode.finishing()) await podMode.credentialsCleared();
@@ -839,6 +840,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     // For a WebID the app is asked about the profile's own origin: the window must be able to
     // reach it before pod-auth can read the profile and find the provider.
     pending.set({ hint: hintOf(typed) });
+    tried = typed.kind === 'webid' ? typed.webId : typed.issuer;
     set({ kind: 'connecting', issuer: typed.origin });
     try {
       const answer = await podMode.requestEnter(typed.origin);

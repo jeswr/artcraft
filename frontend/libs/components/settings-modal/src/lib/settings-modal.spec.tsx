@@ -19,6 +19,7 @@ const session = {
   finishing: () => false,
   canSignInAgain: () => false,
   canTryAnotherAddress: () => false,
+  triedAddress: () => null,
   lastService: () => null,
   configCheck: () => "ok",
 } as unknown as PodSession;

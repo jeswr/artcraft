@@ -77,7 +77,8 @@ const HowThisWorks = () => (
       <li>New pictures, videos, sounds, 3D files, mood boards and saved 3D scenes are copied to your pod. Pictures keep their prompt and settings.</li>
       <li>ArtCraft's servers still get your work, just as before.</li>
       <li>ArtCraft never changes who can see your pod.</li>
-      <li>If you delete something in ArtCraft while connected, its copy in your pod is deleted too. What you delete at other times stays in your pod until you remove it here.</li>
+      <li>If you delete something in ArtCraft while connected, its copy in your pod is deleted too, unless another account on this computer uses it. What you delete at other times stays in your pod until you remove it here.</li>
+      <li>Copies of 3D scenes are the exception: ArtCraft never deletes them. You can delete them on your pod's website.</li>
       <li>Files over 100 MB, 3D scenes over 2 MB and a few rare formats are not copied.</li>
       <li>While connected, ArtCraft sends no usage statistics. It can reach only its own services, your pod and where you sign in to it, and Google Fonts and unpkg.com for fonts and graphics settings.</li>
       <li>Connecting and disconnecting reload ArtCraft. Save your work first.</li>
@@ -367,15 +368,20 @@ const PATHS: readonly (readonly [Path, string])[] = [
 /** Getting connected: the service of last time, then one question, then only what the answer needs. */
 const ConnectForm = ({ session, error, draft }: { session: PodSession; error?: PodSessionErrorKind; draft: DraftState }) => {
   const [{ path }, change] = draft;
+  // A service chosen by its button: when nothing comes of it, its address is the one to go on from.
+  const connectTo = (service: string) => {
+    change({ path: "have", address: null });
+    void session.connect(service);
+  };
   const panel = useId();
   const check = session.configCheck();
   const unavailable = check !== "ok";
   const last = session.lastService();
   // Something was typed before, here or in the window before this one: go on from there.
-  const shown = path ?? (session.inPodMode() || error === "invalid-issuer" ? "have" : null);
+  const shown = path ?? (session.triedAddress() !== null || session.inPodMode() || error === "invalid-issuer" ? "have" : null);
   return (
     <div className="flex flex-col gap-3">
-      {last && !session.inPodMode() && <LastService session={session} service={last} disabled={unavailable} />}
+      {last && !session.inPodMode() && <LastService session={session} connectTo={connectTo} service={last} disabled={unavailable} />}
       <div role="group" aria-label="Do you have a pod?" className="flex flex-wrap gap-2">
         {PATHS.map(([id, label]) => (
           <Button
@@ -392,8 +398,8 @@ const ConnectForm = ({ session, error, draft }: { session: PodSession; error?: P
         ))}
       </div>
       <div id={panel} className="empty:hidden">
-        {shown === "need" && <GetAPod session={session} />}
-        {shown === "have" && <WhereIsIt session={session} error={error} draft={draft} />}
+        {shown === "need" && <GetAPod connectTo={connectTo} />}
+        {shown === "have" && <WhereIsIt session={session} connectTo={connectTo} error={error} draft={draft} />}
       </div>
       {error && <ErrorText error={error} starting />}
       {unavailable && (
@@ -406,10 +412,10 @@ const ConnectForm = ({ session, error, draft }: { session: PodSession; error?: P
 };
 
 /** After a disconnect: the same service again in one press. Only its address was kept, and it can go. */
-const LastService = ({ session, service, disabled }: { session: PodSession; service: string; disabled: boolean }) => (
+const LastService = ({ session, connectTo, service, disabled }: { session: PodSession; connectTo: (service: string) => void; service: string; disabled: boolean }) => (
   <div className="flex flex-col gap-1">
     <div className="flex flex-wrap items-center gap-3">
-      <Button className="normal-case tracking-normal" disabled={disabled} onClick={() => void session.connect(service)}>
+      <Button className="normal-case tracking-normal" disabled={disabled} onClick={() => connectTo(service)}>
         Connect to {serviceName(service)} again
       </Button>
       <TextButton
@@ -433,7 +439,7 @@ const TextButton = ({ children, onClick }: { children: ReactNode; onClick: () =>
 );
 
 /** For a person with a pod: the known services in one press, or an address. */
-const WhereIsIt = ({ session, error, draft: [{ address }, change] }: { session: PodSession; error?: PodSessionErrorKind; draft: DraftState }) => {
+const WhereIsIt = ({ session, connectTo, error, draft: [{ address }, change] }: { session: PodSession; connectTo: (service: string) => void; error?: PodSessionErrorKind; draft: DraftState }) => {
   const invalid = error === "invalid-issuer";
   // What was typed before the window was built again, to correct rather than type anew.
   const value = address ?? session.triedAddress()?.replace(/^https:\/\//, "") ?? "";
@@ -447,7 +453,7 @@ const WhereIsIt = ({ session, error, draft: [{ address }, change] }: { session: 
         <p aria-hidden="true">Where is it?</p>
         <div className="flex flex-wrap gap-2">
           {POD_PROVIDERS.map(({ id, name, issuer }) => (
-            <Button key={id} type="button" variant="secondary" className="normal-case tracking-normal" onClick={() => void session.connect(issuer)}>
+            <Button key={id} type="button" variant="secondary" className="normal-case tracking-normal" onClick={() => connectTo(issuer)}>
               {name}
             </Button>
           ))}
@@ -478,7 +484,7 @@ const WhereIsIt = ({ session, error, draft: [{ address }, change] }: { session: 
 };
 
 /** For a person without one: who gives pods away, and the way back from their website. */
-const GetAPod = ({ session }: { session: PodSession }) => {
+const GetAPod = ({ connectTo }: { connectTo: (service: string) => void }) => {
   const [visited, setVisited] = useState<PodProvider | null>(null);
   const [failed, setFailed] = useState(false);
   const signUp = (provider: PodProvider) => {
@@ -503,7 +509,7 @@ const GetAPod = ({ session }: { session: PodSession }) => {
                 Sign up
               </Button>
               {visited?.id === provider.id && (
-                <Button className="normal-case tracking-normal" onClick={() => void session.connect(provider.issuer)}>
+                <Button className="normal-case tracking-normal" onClick={() => connectTo(provider.issuer)}>
                   Connect to {provider.name}
                 </Button>
               )}

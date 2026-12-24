@@ -188,6 +188,9 @@ it.each([
   expect(text).toMatch(/ArtCraft's servers still get your work/);
   // Only a delete the running mirror sees removes the pod copy: it runs while the pod is connected.
   expect(text).toMatch(/delete something in ArtCraft while connected, its copy in your pod is deleted too/);
+  // `removeCopy` keeps a copy another account pairs with, and the scene copier never deletes.
+  expect(text).toMatch(/unless another account on this computer uses it/);
+  expect(text).toMatch(/3D scenes are the exception: ArtCraft never deletes them/);
   expect(text).toMatch(/What you delete at other times stays in your pod until you remove it here/);
   expect(text).toMatch(/Files over 100 MB, 3D scenes over 2 MB and a few rare formats are not copied/);
   expect(text).toMatch(/Google Fonts/);
@@ -340,6 +343,31 @@ it("names the button to press after a Cancel in the app's own question", () => {
   renderBlock({ kind: "disconnected", outcome: "declined" }, { podWindow: true, canSignInAgain: true });
   expect(screen.getByRole("status").textContent).toMatch(/Press Sign in again/);
   expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+});
+
+// The restarted window is an ordinary one: it said "Press Connect" and had no Connect button.
+it("keeps the address of a question that was declined, with the Connect button the sentence names", async () => {
+  const user = userEvent.setup();
+  const { session } = renderBlock({ kind: "disconnected", outcome: "declined" }, { tried: "https://right.example" });
+  expect(screen.getByRole("status").textContent).toMatch(/Press Connect/);
+  expect((screen.getByLabelText(ADDRESS) as HTMLInputElement).value).toBe("right.example");
+  await user.click(screen.getByRole("button", { name: "Connect" }));
+  expect(session.connect).toHaveBeenCalledWith("right.example");
+});
+
+it("goes on from the service a new person chose when its question was declined", async () => {
+  const user = userEvent.setup();
+  const options: FakeOptions = {};
+  const fake = renderBlock({ kind: "disconnected" }, options);
+  await user.click(screen.getByRole("button", { name: "I need a pod" }));
+  await user.click(screen.getAllByRole("button", { name: /^Sign up at/ })[0]);
+  await user.click(await screen.findByRole("button", { name: /^Connect to/ }));
+  const [service] = vi.mocked(fake.session.connect).mock.calls[0] as unknown as [string];
+  options.tried = service;
+  fake.set({ kind: "connecting", issuer: service });
+  fake.set({ kind: "disconnected", outcome: "declined" });
+  expect(service.endsWith((screen.getByLabelText(ADDRESS) as HTMLInputElement).value)).toBe(true);
+  expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
 });
 
 it("starts the session once when mounted", () => {

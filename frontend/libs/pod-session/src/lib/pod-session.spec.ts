@@ -1965,6 +1965,21 @@ describe('another address after one that did not work', () => {
     expect([t.next.value, t.marker.value]).toEqual([null, null]);
   });
 
+  // The address was lost with the question, in a window that then had nothing to press.
+  it('is still known after a Cancel, or when ArtCraft has to wait before it asks, and forgotten by a disconnect', async () => {
+    const t = setup({ marker: 'done', next: { kind: 'issuer', issuer: RIGHT } });
+    t.podMode.requestEnter = async () => 'declined';
+    await t.session.start();
+    await vi.waitFor(() => expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'declined' }));
+    expect(t.session.triedAddress()).toBe(RIGHT);
+    t.podMode.requestEnter = () => Promise.reject('cooling_down');
+    await t.session.connect('third.example');
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'approval-wait' });
+    expect(t.session.triedAddress()).toBe('https://third.example');
+    await t.session.leave();
+    expect(t.session.triedAddress()).toBeNull();
+  });
+
   it.each([
     ['no step of a disconnect was waiting', {}],
     ['this is a pod window', { podWindow: true, issuer: ISSUER }],
