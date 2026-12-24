@@ -39,6 +39,7 @@ import {
   GallerySelectToggle,
   GalleryViewToggle,
 } from "@storyteller/ui-generation-list";
+import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { SettingsModal } from "@storyteller/ui-settings-modal";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -214,6 +215,7 @@ export const TopBar = ({ pageName }: Props) => {
     setSettingsSection("accounts");
     setIsSettingsModalOpen(true);
   }, []);
+  useEffect(() => setPodSettingsOpener(openPodSettings), [openPodSettings]);
 
   const tabStore = useTabStore();
 

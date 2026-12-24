@@ -143,6 +143,11 @@ body {
   --st-fg: #f2f1ee;
   --st-fg-rgb: 242 241 238;
   --st-divider: rgba(255, 255, 255, 0.15);
+  /* Status text and progress, readable (4.5:1) on every dark theme's surfaces */
+  --st-status-warning: #fcd34d;
+  --st-status-error: #fca5a5;
+  --st-status-link: #74aaff;
+  --st-status-progress: #f2f1ee;
   --st-gallery-vignette-alpha: 0.6;
   /* Photo tint (default neutral) */
   --st-photo-tint-rgb: 0 0 0;
@@ -208,6 +213,10 @@ body {
   --st-fg: #111827;
   --st-fg-rgb: 17 24 39;
   --st-divider: #d1d5db;
+  --st-status-warning: #92400e;
+  --st-status-error: #b91c1c;
+  --st-status-link: #1d4ed8;
+  --st-status-progress: #1d4ed8;
   --st-color-scheme: light;
   --st-photo-tint-rgb: 0 0 0;
   --st-photo-tint-alpha: 0;
