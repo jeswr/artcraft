@@ -34,6 +34,22 @@ const clientDocument = {
   token_endpoint_auth_method: "none",
 };
 
+/** One request the app made to a Solid server. */
+export interface PodRequest {
+  /** When it arrived, and when its answer had been sent. */
+  from: number;
+  to: number;
+  method: string;
+  path: string;
+  /** 0 until it is answered. */
+  status: number;
+  /** Whether it carried the artist's credentials. */
+  signed: boolean;
+}
+
+/** Time every answer of a Solid server takes on its way, as if it were far away (`E2E_POD_DELAY_MS`). */
+const POD_DELAY_MS = Number(process.env.E2E_POD_DELAY_MS ?? 0);
+
 /**
  * The whole internet, as far as the browser can tell: one TLS server that answers for the app's own
  * page, ArtCraft's hosted services, its identity document and the Solid servers behind it.
@@ -45,6 +61,8 @@ export class Front {
   policy = "";
   /** Local ports of the running Solid servers, by public host. A host without one refuses connections. */
   readonly pods = new Map<string, number>();
+  /** What the app's page asked of the Solid servers, in order. */
+  readonly podRequests: PodRequest[] = [];
   private constructor(
     private readonly server: https.Server,
     readonly certificate: string,
@@ -135,6 +153,18 @@ export class Front {
     // A server that is down closes the connection: it gives the browser no answer to misread.
     const refuse = () => void request.socket.destroy();
     if (!port) return refuse();
+    if (request.headers.origin === `https://${APP_HOST}`) this.record(request, response);
+    if (POD_DELAY_MS > 0) setTimeout(() => this.forward(port, host, request, response, refuse), POD_DELAY_MS);
+    else this.forward(port, host, request, response, refuse);
+  }
+
+  private record(request: http.IncomingMessage, response: http.ServerResponse): void {
+    const entry: PodRequest = { from: Date.now(), to: 0, method: request.method ?? "", path: request.url ?? "", status: 0, signed: request.headers.authorization !== undefined };
+    this.podRequests.push(entry);
+    response.once("finish", () => Object.assign(entry, { to: Date.now(), status: response.statusCode }));
+  }
+
+  private forward(port: number, host: string, request: http.IncomingMessage, response: http.ServerResponse, refuse: () => void): void {
     const upstream = http.request(
       { host: "127.0.0.1", port, method: request.method, path: request.url, headers: { ...request.headers, "x-forwarded-proto": "https", "x-forwarded-host": host } },
       (answer) => {

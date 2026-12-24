@@ -21,6 +21,8 @@ npm test -- mood-board # one journey
 | `E2E_WORKERS`   | Journeys at a time (2). Each worker has its own servers and browser  |
 | `E2E_CSS_DIR`   | A folder with `@solid/community-server` 7.2.0 installed, if not here |
 
+To see what ArtCraft asks of a pod, and how long an artist with a provider far away waits: `E2E_POD_DELAY_MS=100 E2E_REQUEST_LOG=requests.tsv npm test -- speed` holds every request to the pod for 100 ms and adds each one to the file, with its time, status and whether it carried the artist's sign-in.
+
 A journey that fails leaves a picture of the window, its console and a Playwright trace in `.output/results/`.
 
 This folder has its own `package.json` and lockfile, so ArtCraft's install does not gain a Solid server.
