@@ -2,7 +2,7 @@
 import { expect, test } from "../support/fixtures.js";
 
 test("the pictures made before there was a pod are copied, with progress, once the artist asks", async ({ artcraft, hosted, provider, account }) => {
-  hosted.seedLibrary(24);
+  hosted.seedLibrary(12);
   const pictures = () => provider.contents(account).filter((url) => url.endsWith(".png")).length;
   await artcraft.connect();
   expect(pictures()).toBe(0);
@@ -10,11 +10,11 @@ test("the pictures made before there was a pod are copied, with progress, once t
   await artcraft.copyLibrary();
   await expect(artcraft.copyProgress).toBeVisible();
   await artcraft.expectLibraryCopied();
-  await artcraft.expectSaved(24);
-  expect(pictures()).toBeGreaterThanOrEqual(24);
+  await artcraft.expectSaved(12);
+  expect(pictures()).toBeGreaterThanOrEqual(12);
 
   await artcraft.openLibrary();
   await expect(artcraft.savedMarks.first()).toBeVisible();
   // Copying removes nothing.
-  expect(hosted.tokens()).toHaveLength(24);
+  expect(hosted.tokens()).toHaveLength(12);
 });

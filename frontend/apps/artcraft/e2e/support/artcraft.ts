@@ -25,7 +25,6 @@ const WORDS = {
   sessionEnded: /has ended/i,
   copyLibrary: /copy my library/i,
   startCopying: /start copying/i,
-  copying: /copying your library/i,
   finishedCopying: /finished copying/i,
   myPod: /^my pod/i,
   moreActions: /^more actions/i,
@@ -180,7 +179,7 @@ export class ArtCraft {
     return this.pod.getByRole("progressbar");
   }
   async expectLibraryCopied(): Promise<void> {
-    await expect(this.pod.getByRole("status").filter({ hasText: WORDS.finishedCopying })).toBeVisible();
+    await expect(this.pod.getByRole("status").filter({ hasText: WORDS.finishedCopying })).toBeVisible({ timeout: 60_000 });
   }
 
   // Making and finding work

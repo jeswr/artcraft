@@ -1,17 +1,24 @@
 // AUTHORED-BY Claude Opus 5.6
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { type Browser, chromium, test as base } from "@playwright/test";
 import { ArtCraft } from "./artcraft.js";
 import { Front } from "./front.js";
 import { HostedArtCraft } from "./hosted.js";
-import { ACP_HOST, APP_HOST, WAC_HOST } from "./hosts.mjs";
+import { ACP_HOST, APP_HOST, CLIENT_ID, WAC_HOST } from "./hosts.mjs";
 import { type PodAccount, PodServer } from "./pod-server.js";
 import { Shell } from "./shell.js";
 import { SystemBrowser } from "./system-browser.js";
 
 export { expect } from "@playwright/test";
+
+/** The client identifier is part of the build; with another one no provider here would sign anyone in. */
+function builtForJourneys(): boolean {
+  const assets = fileURLToPath(new URL("../../dist/assets", import.meta.url));
+  return existsSync(assets) && readdirSync(assets).some((name) => name.endsWith(".js") && readFileSync(path.join(assets, name)).includes(CLIENT_ID));
+}
 
 interface Suite {
   front: Front;
@@ -36,6 +43,7 @@ export const test = base.extend<Story, { suite: Suite }>({
   suite: [
     async ({}, use) => {
       const directory = mkdtempSync(path.join(tmpdir(), "artcraft-journeys-"));
+      if (!builtForJourneys()) throw new Error("dist/ is missing or was built for something else: run `npm run build:app` in e2e/ first.");
       const front = await Front.start(directory);
       const browser = await chromium.launch({
         executablePath: process.env.E2E_CHROMIUM || undefined,
