@@ -37,7 +37,7 @@ it('replaces a copy that something else changed only from the button that says s
 
 it('offers to check again only for a pause of its own', () => {
   const { scenes } = show({ paused: 'exposed', recheckable: true, waiting: 1 });
-  expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/can be read by others/);
+  expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/Other people may be able to see/);
   fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
   expect(scenes.recheck).toHaveBeenCalled();
   cleanup();

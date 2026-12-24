@@ -136,6 +136,22 @@ describe("opening the pod store", () => {
     sdk.createPodClient.mockRejectedValue(new Error("secret detail"));
     expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "offline" });
   });
+
+  it("tells a pod that answers with errors from one that does not answer", async () => {
+    const answers = { throws: false };
+    const fetched = async () => {
+      if (answers.throws) throw new TypeError("network");
+      return new Response("", { status: 502 });
+    };
+    const open = createStoreOpener({ podFetch: () => fetched as unknown as typeof fetch, webId: WEB_ID, journal: createMemoryMirrorJournal() });
+    sdk.createPodClient.mockImplementation(async ({ fetch }: { fetch: typeof globalThis.fetch }) => {
+      await fetch("https://pod.example/");
+      throw new Error("no storage");
+    });
+    expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "failed" });
+    answers.throws = true;
+    expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "offline" });
+  });
 });
 
 describe("the access model of the pod", () => {

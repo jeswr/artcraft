@@ -158,6 +158,8 @@ class PodSetup {
    * without credentials (the session could not tell that the URL is in their pod).
    */
   refused = false;
+  /** Whether the last request got an answer: a pod that answers with errors is not "not answering". */
+  private answered = false;
   /** Still being opened. */
   opening = true;
   private failed = false;
@@ -223,7 +225,9 @@ class PodSetup {
   private async run({ webId, journal, allowUnknownExposureFor }: PodStoresDeps): Promise<OpenedSetup | SetupFailure> {
     const { signal } = this.cancel;
     const podFetch: typeof fetch = async (input, init) => {
+      this.answered = false;
       const response = await this.sessionFetch(input, init);
+      this.answered = true;
       if (response.status === 401) this.refused = true;
       return response;
     };
@@ -251,7 +255,7 @@ class PodSetup {
 
   private unanswered(signal: AbortSignal): SetupFailure {
     if (signal.aborted) return { ok: false, reason: "failed" };
-    return { ok: false, reason: this.refused ? "refused" : "offline" };
+    return { ok: false, reason: this.refused ? "refused" : this.answered ? "failed" : "offline" };
   }
 }
 

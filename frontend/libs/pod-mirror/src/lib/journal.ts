@@ -178,6 +178,8 @@ export interface AccountState {
   mark?: ItemMark;
   /** True once any download from the hosted media host has worked on this install. */
   bytesEverOk?: boolean;
+  /** The notice about the first saved item was given (or no longer is one). */
+  firstSavedTold?: boolean;
   /** When the hosted deletions were last checked (ms, local clock, scheduling only). */
   verifiedAt?: number;
   /** When the pod copies were last checked (ms, local clock, scheduling only); apart from `verifiedAt`. */

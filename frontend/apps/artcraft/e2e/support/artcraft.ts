@@ -10,7 +10,7 @@ import type { SystemBrowser } from "./system-browser.js";
  * sentence breaks no test. A control that cannot be found by its role and name is a fault of the app.
  */
 const WORDS = {
-  connectLink: /connect a solid pod/i,
+  connectLink: /keep your own copy/i,
   podSection: /solid pod/i,
   havePod: /i have a pod/i,
   needPod: /i need a pod/i,
@@ -40,11 +40,19 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   uploadAndUse: /^upload/i,
   openFromPod: /open from my pod/i,
-  boardSaved: /saved to your pod/i,
+  // The board's own button; the top bar speaks of the pod too.
+  boardSaved: /^(saved to your pod|board saved)/i,
   sceneSaved: (name: string) => new RegExp(`${name}.*on your pod`, "i"),
+  setItUp: /^set it up$/i,
+  seeIt: /^see it$/i,
+  firstSaved: /picture is in your pod/i,
+  libraryCopied: (n: number) => new RegExp(`library is in your pod: ${n} items`, "i"),
+  pausedForOthers: /other people may be able to see/i,
+  checkAgain: /^check again$/i,
+  seeWhich: /^see which$/i,
   topBarPod: /^solid pod:/i,
-  ready: /new work is saved/i,
-  savedAll: (n: number) => new RegExp(`\\b${n} items? saved`, "i"),
+  ready: /new work is copied/i,
+  savedAll: (n: number) => new RegExp(`\\b${n} items? saved|in your pod: ${n} items?\\b`, "i"),
   savedBadge: /^saved to pod/i,
   savingBadge: /saving to pod|not yet saved|try again to save/i,
 };
@@ -90,6 +98,13 @@ export class ArtCraft {
   async openPodSettingsFromLibrary(): Promise<void> {
     await this.openLibrary();
     await this.library.getByRole("button", { name: WORDS.connectLink }).click();
+    await expect(this.pod).toBeVisible();
+  }
+
+  /** The offer in a library with nothing in it yet. */
+  async openPodSettingsFromEmptyLibrary(): Promise<void> {
+    await this.openLibrary();
+    await this.library.getByRole("button", { name: WORDS.setItUp }).click();
     await expect(this.pod).toBeVisible();
   }
 
@@ -219,6 +234,22 @@ export class ArtCraft {
     await expect(this.podInTopBar).toHaveAccessibleName(WORDS.waitingForPod);
   }
 
+  /** Copying has stopped because others may see its folder, and Settings names it. */
+  async expectPausedForOthers(folder: string): Promise<void> {
+    await this.openPodSettings();
+    await expect(this.pod).toContainText(WORDS.pausedForOthers);
+    await expect(this.pod).toContainText(folder);
+  }
+  async checkAgain(): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.checkAgain }).click();
+  }
+  /** Opens the list of what is not in the pod. */
+  async whatWasNotCopied(): Promise<Locator> {
+    await this.openPodSettings();
+    await this.pod.getByRole("button", { name: WORDS.seeWhich }).click();
+    return this.pod.getByRole("listitem");
+  }
+
   async copyLibrary(): Promise<void> {
     await this.openPodSettings();
     await this.pod.getByRole("button", { name: WORDS.copyLibrary }).click();
@@ -229,6 +260,19 @@ export class ArtCraft {
   }
   async expectLibraryCopied(): Promise<void> {
     await expect(this.pod.getByRole("status").filter({ hasText: WORDS.finishedCopying })).toBeVisible({ timeout: 60_000 });
+  }
+
+  /** The notice, wherever the artist is, that the first picture made with a pod is there. */
+  get firstPictureNotice(): Locator {
+    return this.page.getByRole("status").filter({ hasText: WORDS.firstSaved });
+  }
+  libraryCopiedNotice(count: number): Locator {
+    return this.page.getByRole("status").filter({ hasText: WORDS.libraryCopied(count) });
+  }
+  /** Uses the button of a notice, by keyboard, which leads to the pod's page of the library. */
+  async seeIt(notice: Locator): Promise<void> {
+    await notice.getByRole("button", { name: WORDS.seeIt }).press("Enter");
+    await expect(this.page.getByRole("search", { name: WORDS.myPod })).toBeVisible();
   }
 
   // Making and finding work

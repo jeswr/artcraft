@@ -108,7 +108,7 @@ describe('PodItemBadge', () => {
         <PodItemBadge token="m_2" />
       </PodMirrorViewProvider>,
     );
-    const button = screen.getByRole('button', { name: 'Not saved to pod: you are offline. Retry' });
+    const button = screen.getByRole('button', { name: 'Not saved to pod: your pod is not answering. Retry' });
     fireEvent.click(button);
     expect(fake.retry).toHaveBeenCalledWith('m_1');
     expect(screen.getAllByRole('button')).toHaveLength(1);
@@ -147,7 +147,7 @@ describe('PodItemBadge', () => {
         <PodItemBadge token="m_1" />
       </PodMirrorViewProvider>,
     );
-    expect(screen.getByRole('img', { name: 'Will try again to save to pod: you are offline' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Will try again to save to pod: your pod is not answering' })).toBeTruthy();
   });
 
   it('offers a retry for an item skipped over its date, and for no other skip', () => {

@@ -71,6 +71,11 @@ export class HostedArtCraft {
     return { token: item.token, url: this.urlOf(item) };
   }
 
+  /** An item whose file is no picture, whatever ArtCraft calls it. */
+  addUnknownFile(title: string): void {
+    this.add({ title, bytes: Buffer.from("neither a picture nor a video") });
+  }
+
   tokens(): string[] {
     return this.items.map((item) => item.token);
   }

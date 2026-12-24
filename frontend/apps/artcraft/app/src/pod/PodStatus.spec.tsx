@@ -5,7 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ConnectPodLink, PodStatusButton } from "./PodStatus";
+import { ConnectPodLink, EmptyLibraryPodOffer, PodStatusButton } from "./PodStatus";
 
 afterEach(cleanup);
 
@@ -40,6 +40,7 @@ function show(initial: PodSessionState, { podWindow = true, finishing = false, c
       <PodMirrorViewProvider view={view}>
         <PodStatusButton onOpen={onOpen} />
         <ConnectPodLink onOpen={onOpen} />
+        <EmptyLibraryPodOffer onOpen={onOpen} />
       </PodMirrorViewProvider>
     </PodSessionProvider>,
   );
@@ -61,9 +62,10 @@ it("renders nothing without a session provider", () => {
 
 it.each<[string, MirrorSummary | undefined, string, string]>([
   ["connected, no copy running yet", undefined, "ok", "Solid pod: Connected to your pod"],
-  ["all saved", SUMMARY, "ok", "Solid pod: 4 items saved to your pod"],
+  ["all saved", SUMMARY, "ok", "Solid pod: 4 items saved to your pod. New work is copied too."],
   ["saving", { ...SUMMARY, counts: { ...COUNTS, pending: 2 } }, "busy", "Solid pod: Saving to your pod: 4 of 6 done"],
-  ["offline", { ...SUMMARY, paused: "offline" }, "muted", "Solid pod: Paused: waiting for a connection."],
+  ["offline", { ...SUMMARY, paused: "offline" }, "muted", "Solid pod: You are offline. Copying goes on when you are back."],
+  ["the pod does not answer", { ...SUMMARY, counts: { ...COUNTS, pending: 1 }, podTrouble: "silent" }, "muted", "Solid pod: Your pod is not answering. ArtCraft keeps trying, and your work is still in ArtCraft."],
   ["something failed", { ...SUMMARY, counts: { ...COUNTS, failed: 2 } }, "problem", "Solid pod: 2 items couldn't be saved or removed."],
 ])("says how saving is going: %s", async (_name, summary, tone, name) => {
   const user = userEvent.setup();
@@ -91,6 +93,11 @@ it.each<[string, PodSessionState, Options]>([
   expect(onOpen).not.toHaveBeenCalled();
 });
 
+it("does not blame the pod for an address the person did not allow", () => {
+  show({ ...CONNECTED, approval: { origin: "https://files.example", readers: ["mirror"], answer: "declined" } }, { summary: { ...SUMMARY, paused: "store-unavailable", podTrouble: "silent" } });
+  expect(chip()?.getAttribute("aria-label")).toMatch(/you did not allow https:\/\/files\.example/);
+});
+
 it("shows nothing while a restore has not settled, and nothing about a pod in an ordinary window", () => {
   show({ kind: "disconnected" });
   expect(chip()).toBeNull();
@@ -116,11 +123,12 @@ it("opens Settings when an address typed before the window was built again is as
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
-it("offers connecting from the library only where connecting can work", async () => {
+it("offers connecting from the library, full or empty, only where connecting can work", async () => {
   const user = userEvent.setup();
   const { onOpen } = show({ kind: "disconnected" }, { podWindow: false });
-  await user.click(screen.getByRole("button", { name: "Connect a Solid pod" }));
-  expect(onOpen).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Keep your own copy…" }));
+  await user.click(screen.getByRole("button", { name: "Set it up" }));
+  expect(onOpen).toHaveBeenCalledTimes(2);
   for (const [state, options] of [
     [{ kind: "disconnected" }, { podWindow: false, config: "not-configured" }],
     [{ kind: "unsupported", reason: "web-locks-missing" }, { podWindow: false }],
@@ -129,5 +137,6 @@ it("offers connecting from the library only where connecting can work", async ()
     cleanup();
     show(state, options);
     expect(link()).toBeNull();
+    expect(screen.queryByTestId("pod-empty-offer")).toBeNull();
   }
 });

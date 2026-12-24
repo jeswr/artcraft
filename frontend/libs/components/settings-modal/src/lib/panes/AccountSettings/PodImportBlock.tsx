@@ -12,7 +12,7 @@ export const CopyLibraryAction = ({ controls, again = false }: { controls: PodIm
   const [total, setTotal] = useState<number | null>(null);
   return (
     <ConfirmAction
-      label={again ? "Copy my library again" : "Copy my library to my pod"}
+      label={again ? "Copy my library again" : "Copy my library"}
       confirm="Start copying"
       cancel="Not now"
       title="Confirm copying your existing library"
@@ -60,8 +60,9 @@ export const PodImportBlock = ({ controls, status }: { controls: PodImportContro
 
   return (
     <div className="flex flex-col gap-2" data-testid="pod-import">
-      {/* Announces what changed in kind (started, paused, finished), never each item. */}
-      <div ref={line} tabIndex={-1} role="status" aria-live="polite" className="text-sm text-base-fg/80 outline-none" data-testid="pod-import-state">
+      {/* Announces what changed in kind (started, finished), never each item. The status line above says a pause and
+          shows how a copy that worked ended, so those are not said twice. */}
+      <div ref={line} tabIndex={-1} role="status" aria-live="polite" className={`text-sm text-base-fg/80 outline-none ${status.state === "done" && status.failed === 0 ? "sr-only" : ""}`} data-testid="pod-import-state">
         {status.state === "done" && !watched ? "" : stateText(status)}
       </div>
       {active && (
@@ -90,9 +91,7 @@ function stateText(status: ImportStatus): string {
     case "running":
       return "You can keep using ArtCraft while your library is copied.";
     case "paused":
-      return status.pausedBy === "quota"
-        ? "Your pod is full. Free up some space there, then resume."
-        : "Copying your library is paused.";
+      return "";
     case "cancelled":
       return "Copying stopped. Items already copied stay in your pod.";
     case "done":
@@ -100,6 +99,6 @@ function stateText(status: ImportStatus): string {
       // A run that queued nothing met only items the live copy already has, some perhaps still waiting.
       return status.queued === 0 ? "Finished. Every item was already copied or on its way." : "Finished copying your library.";
     default:
-      return "Only new work is saved so far. Copy your existing library too?";
+      return "Copy what you already made too?";
   }
 }

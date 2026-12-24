@@ -11,6 +11,14 @@ const TONE_CLASS: Record<Tone, string> = {
   muted: 'text-white/70',
 };
 
+/** The same on a panel of the current theme; a badge lies on a picture and stays light on dark. */
+const ROW_TONE_CLASS: Record<Tone, string> = {
+  ok: 'text-base-fg/80',
+  busy: 'text-base-fg/80',
+  problem: 'text-status-warning',
+  muted: 'text-base-fg/70',
+};
+
 /**
  * A small per-item indicator for a gallery tile: saved, saving, not saved (with a retry button
  * when retrying can help). Renders nothing without a connected pod or for an item the mirror
@@ -76,13 +84,13 @@ export function PodItemStatusRow({ token }: { token: string | undefined }) {
   if (!view || !token || !state) return null;
   const text = describePodState(state, summary?.paused ?? null);
   return (
-    <div className="mt-3 flex items-center gap-2 text-sm text-white/80" data-testid="pod-item-status">
-      <span className={TONE_CLASS[text.tone]}>{iconFor(state, text.tone)}</span>
+    <div className="mt-3 flex items-center gap-2 text-sm text-base-fg/80" data-testid="pod-item-status">
+      <span className={ROW_TONE_CLASS[text.tone]}>{iconFor(state, text.tone)}</span>
       <span>{text.label}</span>
       {text.retryable && (
         <button
           type="button"
-          className="ml-auto underline underline-offset-2 hover:text-white"
+          className="ml-auto underline underline-offset-2 hover:text-base-fg"
           onClick={() => void view.retry(token)}
         >
           Retry

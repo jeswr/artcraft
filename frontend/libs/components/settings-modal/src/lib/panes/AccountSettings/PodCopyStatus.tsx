@@ -2,13 +2,16 @@ import { type OriginApproval, originBlockedText } from "@storyteller/pod-session
 import {
   describeCopy,
   describeNotCopied,
+  pauseAdvice,
   MIRROR_UNAVAILABLE_TEXT,
   PodLibraryMissingBlock,
+  PodNotCopiedList,
   ScenePodStatus,
   usePodMirrorSummary,
   usePodMirrorView,
 } from "@storyteller/pod-mirror-ui";
 import { Button } from "@storyteller/ui-button";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmAction } from "./ConfirmAction";
 import { PodGoneBlock } from "./PodGoneBlock";
 import { CopyLibraryAction, PodImportBlock } from "./PodImportBlock";
@@ -20,10 +23,25 @@ const CHECKABLE: ReadonlySet<string | null> = new Set(["exposed", "exposure-unkn
 export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
+  const [asked, setAsked] = useState(false);
+  const line = useRef<HTMLDivElement>(null);
+  const trouble = summary?.podTrouble;
+  const canAsk = CHECKABLE.has(summary?.paused ?? null) || trouble === "silent" || trouble === "failing";
+  // From the press until the pod has answered or failed to: the button stays where it was, and so does focus.
+  const asking = asked && !canAsk && (summary?.paused === "store-unavailable" || trouble === "waiting");
+  const wasAsking = useRef(false);
+  useEffect(() => {
+    if (wasAsking.current && !asking) {
+      setAsked(false);
+      // It answered and the button went with the problem: the line above says how things are now.
+      if (!canAsk && document.activeElement === document.body) line.current?.focus();
+    }
+    wasAsking.current = asking;
+  }, [asking, canAsk]);
   if (!view || !summary) return null;
   if (view.unavailable) {
     return (
-      <p role="status" className="text-sm text-amber-300" data-testid="pod-mirror-status">
+      <p role="status" className="text-sm text-status-warning" data-testid="pod-mirror-status">
         {MIRROR_UNAVAILABLE_TEXT[view.unavailableReason ?? "journal"]}
       </p>
     );
@@ -35,32 +53,36 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
   const text = blocked ?? copy.text;
   const attention = blocked !== null || copy.tone === "problem" || copy.tone === "muted";
   const notCopied = describeNotCopied(summary);
+  const advice = pauseAdvice(paused);
+  const { counts } = summary;
+  const listed = counts.failed + counts.updateFailed + counts.updateNotCopied + counts.skipped - (counts.projects ?? 0) - (counts.notMissed ?? 0);
   return (
     <div className="flex flex-col gap-3" data-testid="pod-mirror-status">
       <div className="flex flex-col gap-1.5">
         {/* Announced when it needs attention; a count that ticks is not. */}
-        <div role="status" aria-live="polite" className="text-sm text-amber-300">
+        <div ref={line} tabIndex={-1} role="status" aria-live="polite" className="text-sm text-status-warning outline-none">
           {attention && <span data-testid="pod-copy-line">{text}</span>}
-          {paused === "exposure-unknown" && target && (
-            <span className="block" data-testid="pod-mirror-unverified">
-              Your pod does not say who can read <span className="break-all">{target}</span>. If you know only you can, confirm it.
-              ArtCraft will not change any access rules.
-            </span>
-          )}
         </div>
+        {advice && target && <PodFolder address={target} />}
+        {advice && (
+          <p className="text-sm text-base-fg/80" data-testid="pod-pause-advice">
+            {advice}
+          </p>
+        )}
         {!attention && (
           <p className="text-sm" data-testid="pod-copy-line">
             {text}
           </p>
         )}
-        {copy.progress && (
+        {copy.progress && !advice && (
           <progress
-            className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-white/15 accent-white [&::-moz-progress-bar]:bg-white [&::-webkit-progress-bar]:bg-white/15 [&::-webkit-progress-value]:bg-white"
+            className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-base-fg/15 [&::-moz-progress-bar]:bg-status-progress [&::-webkit-progress-bar]:bg-base-fg/15 [&::-webkit-progress-value]:bg-status-progress"
             aria-label="Saving to your pod"
             {...(copy.progress.total === null ? {} : { value: copy.progress.done, max: Math.max(1, copy.progress.total) })}
           />
         )}
-        {notCopied && <p className="text-xs text-base-fg/60">{notCopied}</p>}
+        {notCopied && <p className="text-xs text-base-fg/70">{notCopied}</p>}
+        <PodNotCopiedList count={listed} />
       </div>
       <div className="flex flex-wrap gap-2 empty:hidden">
         {summary.counts.failed + summary.counts.updateFailed > 0 && (
@@ -68,14 +90,22 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
             Retry
           </Button>
         )}
-        {CHECKABLE.has(paused) && (
-          <Button variant="secondary" onClick={() => view.recheckExposure()}>
-            Check again
+        {(canAsk || asking) && (
+          <Button
+            variant="secondary"
+            aria-disabled={asking}
+            onClick={() => {
+              if (asking) return;
+              setAsked(true);
+              view.recheckExposure();
+            }}
+          >
+            {asking ? "Checking…" : "Check again"}
           </Button>
         )}
         {paused === "exposure-unknown" && target && (
           <Button variant="secondary" onClick={() => void view.confirmPrivate()}>
-            Only I can read it
+            Only I can see it
           </Button>
         )}
       </div>
@@ -100,6 +130,34 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
           </ConfirmAction>
         </div>
       </details>
+    </div>
+  );
+};
+
+/** The folder a pause is about, as an address to take to the pod's website. */
+const PodFolder = ({ address }: { address: string }) => {
+  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied("yes");
+    } catch {
+      setCopied("no");
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1.5 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 break-all" data-testid="pod-folder">
+          Folder: <span className="select-text">{address}</span>
+        </span>
+        <Button variant="secondary" onClick={() => void copy()}>
+          Copy address
+        </Button>
+      </div>
+      <span role="status" className="text-xs text-base-fg/70 empty:hidden">
+        {copied === "yes" ? "Address copied." : copied === "no" ? "ArtCraft could not copy it. Select the address and copy it yourself." : ""}
+      </span>
     </div>
   );
 };

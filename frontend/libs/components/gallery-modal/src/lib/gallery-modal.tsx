@@ -53,6 +53,7 @@ import {
 import {
   galleryModalDraggingUnder,
   galleryReopenAfterDragSignal,
+  onMyPodRequested,
   galleryModalVisibleViewMode,
   galleryModalLightboxMediaId,
   galleryModalLightboxImage,
@@ -281,6 +282,8 @@ type ModalMode = "select" | "view";
 interface GalleryModalProps {
   /** Shown where the library's source is chosen, while there is no pod to choose. */
   sourceAction?: React.ReactNode;
+  /** Shown in a library with nothing in it yet, while there is no pod to choose. */
+  emptyAction?: React.ReactNode;
   onClose?: () => void;
   mode: ModalMode;
   selectedItemIds?: string[];
@@ -613,6 +616,7 @@ export const GalleryModal = React.memo(
     hideFilter,
     onDeleteMedia,
     sourceAction,
+    emptyAction,
     subscribeToMediaEvents,
   }: GalleryModalProps) => {
     const [loading, setLoading] = useState(false);
@@ -653,6 +657,10 @@ export const GalleryModal = React.memo(
       // A disconnected pod takes the choice with it: reconnecting starts on the ArtCraft library.
       if (!podOffered) setSource("hosted");
     }, [podOffered]);
+    useEffect(() => {
+      if (mode !== "view" || !podOffered) return;
+      return onMyPodRequested(() => setSource("pod"));
+    }, [mode, podOffered]);
     // Not tied to the gallery being visible: while the modal fades out the pod view stays, so the
     // ArtCraft library never flashes through. The modal unmounts it (releasing every picture)
     // once it has closed.
@@ -3562,8 +3570,9 @@ export const GalleryModal = React.memo(
                       !loading &&
                       currentSubfolders.length === 0 ? (
                       <div className="flex h-full items-center justify-center">
-                        <div className="text-base-fg/40 text-sm">
+                        <div className="flex flex-col items-center gap-2 text-base-fg/40 text-sm">
                           No items yet
+                          {mode === "view" && !podOffered && emptyAction}
                         </div>
                       </div>
                     ) : (
