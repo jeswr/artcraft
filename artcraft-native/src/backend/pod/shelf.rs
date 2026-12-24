@@ -19,10 +19,10 @@ use url::Url;
 
 use super::sync::Halt;
 use super::{Inner, Pod, Trouble, mapping};
-use crate::backend::wire::Prompt;
+use crate::backend::wire::{ContextImage, Prompt};
 use crate::feed::types::{FeedItem, MediaKind};
 
-const SCHEME: &str = "pod:";
+pub(super) const SCHEME: &str = "pod:";
 const READS_AT_ONCE: usize = 6;
 /// How many items to hand over at a time while a month is loading.
 const CHUNK: usize = 24;
@@ -113,6 +113,10 @@ impl PodFiles {
     Ok((bytes, extension.trim_start_matches('.')))
   }
 
+  pub(super) fn inner(&self) -> &Inner {
+    &self.0
+  }
+
   /// The pod's library, as long as the same pod is connected.
   async fn library(&self) -> Result<Library, Halt> {
     let epoch = self.0.lock().epoch;
@@ -157,7 +161,7 @@ impl PodFiles {
   }
 }
 
-fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
+pub(super) fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
   let mut file = tempfile::Builder::new().prefix(LOCAL_PREFIX).suffix(suffix).tempfile()?;
   file.write_all(bytes)?;
   Ok(file.into_temp_path())
@@ -224,7 +228,7 @@ impl PodFiles {
   }
 }
 
-fn trouble_text(halt: &Halt) -> &'static str {
+pub(super) fn trouble_text(halt: &Halt) -> &'static str {
   match halt {
     Halt::Pod(Trouble::SignedOut) => "Sign in to your pod again to see what's in it.",
     Halt::Pod(Trouble::Refused) => "Your pod won't let ArtCraft read its library.",
@@ -260,7 +264,15 @@ fn shelf_item(description: &Description) -> Option<(FeedItem, Option<Prompt>)> {
       ..Default::default()
     }
   });
-  let prompt = prompt.filter(|prompt| prompt.maybe_positive_prompt.is_some());
+  let mut prompt = prompt.filter(|prompt| prompt.maybe_positive_prompt.is_some());
+  if let (Some(prompt), Some(generation)) = (&mut prompt, &details.generation) {
+    // Named by their address in the pod; `reuse` makes them something ArtCraft can use.
+    let sources = generation.sources.iter().filter_map(|source| Url::parse(source).ok()).map(|mut source| {
+      source.set_fragment(None);
+      ContextImage { media_token: address(&source), ..Default::default() }
+    });
+    prompt.maybe_context_images = Some(sources.collect::<Vec<_>>()).filter(|sources| !sources.is_empty());
+  }
   let item = FeedItem {
     kind,
     title: mapping::short_text(details.name.as_deref()),
@@ -303,7 +315,7 @@ mod tests {
 
   fn description(kind: Kind) -> Description {
     let url = |end: &str| Url::parse(&format!("https://pod.example/creative-assets/2026/12/abc{end}")).unwrap();
-    let generation = Generation { prompt: Some("waves".into()), model: Some(Model { name: Some("Seedance".into()), identifier: Some("seedance_2p0".into()), provider: None }), settings: vec![("aspect_ratio".into(), "square".into()), ("duration_seconds".into(), "5".into())], sources: vec![] };
+    let generation = Generation { prompt: Some("waves".into()), model: Some(Model { name: Some("Seedance".into()), identifier: Some("seedance_2p0".into()), provider: None }), settings: vec![("aspect_ratio".into(), "square".into()), ("duration_seconds".into(), "5".into())], sources: vec!["https://pod.example/creative-assets/2026/12/def#it".into()] };
     Description { url: url(""), kind, file: FileLink { url: url(".mp4"), mime: None }, thumbnail: Some(FileLink { url: url("-thumb.jpg"), mime: None }), details: Details { name: Some("Waves".into()), created: Utc.timestamp_opt(1_700_000_000, 0).single(), duration: Some("PT5.5S".into()), generation: Some(generation) } }
   }
 
@@ -314,6 +326,13 @@ mod tests {
     assert!([&item.token, &item.full_url, item.thumbnail.as_ref().unwrap()].iter().all(|address| is_pod(address)), "only the pod's session opens these");
     let prompt = prompt.unwrap();
     assert_eq!((item.prompt_token.as_deref(), prompt.maybe_aspect_ratio.as_deref(), prompt.maybe_duration_seconds), (Some(prompt.token.as_str()), Some("square"), Some(5)));
+  }
+
+  #[test]
+  fn what_an_item_was_made_from_can_be_opened_too() {
+    let (_, prompt) = shelf_item(&description(Kind::Image)).unwrap();
+    let sources: Vec<String> = prompt.unwrap().maybe_context_images.unwrap().into_iter().map(|image| image.media_token).collect();
+    assert_eq!(sources, ["pod:https://pod.example/creative-assets/2026/12/def"], "as the feed names it");
   }
 
   #[test]

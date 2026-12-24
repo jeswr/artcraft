@@ -361,17 +361,35 @@ async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_
   let new = NewFile { details: Details { generation: Some(generation), ..picture().details }, ..picture() };
   let mut made = Made::default();
   assert_eq!(library.save(&new, false, &mut made, &|_| {}).await, Err(PodError::Offline));
+  // The first version noted something else here.
+  made.0.values_mut().flatten().for_each(|noted| *noted = "a digest of the bytes".into());
   library.save(&new, false, &mut made, &|_| {}).await.unwrap();
   assert_eq!(library.delete(&made).await.unwrap(), Removed::All);
 }
 
-#[test]
-fn a_file_confirmed_for_one_of_two_identical_items_is_confirmed() {
-  let url = Url::parse("https://pod.example/creative-assets/2026/12/a").unwrap();
-  let (sure, unsure) = (Made(BTreeMap::from([(url.clone(), None)])), Made(BTreeMap::from([(url, Some("digest".into()))])));
-  for (mut one, other) in [(sure.clone(), unsure.clone()), (unsure, sure.clone())] {
-    one.absorb(other);
-    assert_eq!(one, sure);
+/// A description this app wrote used to be deleted whatever had happened to it since.
+#[tokio::test]
+async fn a_description_somebody_changed_later_is_kept() {
+  type Change = fn(&str) -> String;
+  let changes: [(&str, Change, Removed); 3] = [
+    ("a detail of another app", |old| format!("{old}\n<#it> <https://schema.org/keywords> \"mine\"."), Removed::Kept),
+    ("another document", |_| "not a description".into(), Removed::Kept),
+    ("only its layout", |old| format!("# Written by the server.\n{old}"), Removed::All),
+  ];
+  for (what, change, expected) in changes {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    let old = String::from_utf8(library.session.read_bytes(&saved.description, http::MAX_DOCUMENT).await.unwrap()).unwrap();
+    pod.put(saved.description.path(), change(&old));
+    *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (method == "GET" && is_description(path)).then_some((false, "HTTP/1.1 501 Not Now"))));
+    assert!(library.delete(&made).await.is_err(), "an odd answer says nothing about what is there");
+    // Nor does one that lasts a single request.
+    let done = AtomicBool::new(false);
+    *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "GET" && is_description(path) && !done.swap(true, Ordering::SeqCst)).then_some((false, "HTTP/1.1 501 Not Now"))));
+    assert_eq!(library.delete(&made).await.unwrap(), expected, "{what}");
+    assert_eq!((pod.has(saved.file.path()), pod.has(saved.description.path())), (expected == Removed::Kept, expected == Removed::Kept), "{what}");
   }
 }
 

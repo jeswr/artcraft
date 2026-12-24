@@ -62,3 +62,23 @@ impl SecretStore for Keychain {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  #[ignore = "writes to this computer's keychain"]
+  fn a_session_survives_in_the_real_keychain() {
+    let handle = format!("test-{}", std::process::id());
+    let secrets = |key: &str| serde_json::from_value::<Secrets>(serde_json::json!({ "refresh_token": "r".repeat(1500), "key": key })).unwrap();
+    assert_eq!(Keychain.get(&handle).unwrap().map(|_| ()), None);
+    for key in ["first", "renewed"] {
+      Keychain.put(&handle, &secrets(key)).unwrap();
+      assert_eq!(serde_json::to_value(Keychain.get(&handle).unwrap().unwrap()).unwrap(), serde_json::to_value(secrets(key)).unwrap());
+    }
+    Keychain.remove(&handle).unwrap();
+    assert!(Keychain.get(&handle).unwrap().is_none());
+    Keychain.remove(&handle).unwrap();
+  }
+}

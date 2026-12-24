@@ -38,6 +38,8 @@ const REST_FIRST: Duration = Duration::from_secs(60);
 const REST_MOST: Duration = Duration::from_secs(60 * 60);
 /// After this many tries an item is copied without a prompt or thumbnail that can't be fetched.
 const PATIENT_ATTEMPTS: u8 = 4;
+/// After this many items in a row that ArtCraft's servers had trouble with, the rest wait as well.
+const MANY_TROUBLES: u8 = 3;
 
 /// Why a pass ended early.
 #[derive(Debug, PartialEq)]
@@ -53,6 +55,8 @@ enum Miss {
   /// Never will be.
   Skip,
   Failed,
+  /// Its server has trouble, which says nothing about the item: it keeps all its tries.
+  Later,
   Halt(Halt),
 }
 
@@ -130,7 +134,7 @@ pub(super) struct Worker {
   /// The item a pod turned away, so that it isn't downloaded again for the next try.
   held: Option<(String, NewFile)>,
   /// When items that failed are tried again. A restart or "Try again" tries them at once.
-  resting: HashMap<String, Instant>,
+  resting: HashMap<String, Rest>,
   /// The presses of "Try again" that `resting` takes into account.
   asked: u64,
   /// A pod that doesn't store anything, and until when it is left alone. Uploading a file to find
@@ -142,11 +146,21 @@ pub(super) struct Worker {
   unlucky: bool,
   /// Items the pod didn't take. They go last, so that they can't hold up the others.
   turned_away: HashSet<String>,
+  /// How many items in a row ArtCraft's servers had trouble with.
+  troubles: u8,
+}
+
+struct Rest {
+  until: Instant,
+  /// How many rests in a row this is.
+  count: u8,
 }
 
 /// Why a file didn't download.
 enum Lost {
   Unreachable,
+  /// The server had trouble, or the connection broke halfway.
+  Trouble,
   Gone,
   TooLarge,
   Failed,
@@ -165,7 +179,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new() }
+    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new(), troubles: 0 }
   }
 
   /// Runs until the connection ends or the session does.
@@ -232,6 +246,7 @@ impl Worker {
     let api = self.inner.api();
     let found = self.look(&api, &connection).await?;
     let total = found.waiting.len();
+    self.troubles = 0;
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
       self.copy(&api, &library, &connection, file).await?;
@@ -272,19 +287,28 @@ impl Worker {
   }
 
   fn is_resting(&self, copy: &Copy) -> bool {
-    self.resting.get(&copy.token).is_some_and(|until| *until > Instant::now())
+    self.resting.get(&copy.token).is_some_and(|rest| rest.until > Instant::now())
   }
 
-  fn rest(&mut self, token: &str, attempts: u8) {
-    let rest = REST_FIRST.saturating_mul(4u32.saturating_pow(u32::from(attempts.saturating_sub(1)))).min(REST_MOST);
-    self.resting.insert(token.to_owned(), Instant::now() + rest);
+  fn rest(&mut self, token: &str) {
+    let count = self.resting.get(token).map_or(0, |rest| rest.count).saturating_add(1);
+    let rest = REST_FIRST.saturating_mul(4u32.saturating_pow(u32::from(count - 1))).min(REST_MOST);
+    self.resting.insert(token.to_owned(), Rest { until: Instant::now() + rest, count });
   }
 
   /// Returns whether anything went.
   async fn finish_deletes(&mut self, library: &Library) -> Result<bool, Halt> {
     let mut any = false;
     let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !(copy.attempts > 0 && self.is_resting(copy))).cloned().collect();
-    for mut copy in deletes {
+    let inner = self.inner.clone();
+    for copy in deletes {
+      // A file that is being used goes later, or not at all when what it is used for needs it.
+      let Ok(_unused) = inner.uploading.try_write() else {
+        break;
+      };
+      let Some(mut copy) = self.state()?.copies.get(&copy.storage, &copy.token).filter(|now| now.state == CopyState::Deleting).cloned() else {
+        continue;
+      };
       match library.delete(&copy.made).await {
         Ok(removed) => {
           match removed {
@@ -298,7 +322,7 @@ impl Worker {
         Err(err) => {
           warn!("Couldn't delete an item from the pod: {err}");
           copy.attempts = copy.attempts.saturating_add(1);
-          self.rest(&copy.token, copy.attempts);
+          self.rest(&copy.token);
         },
       }
       let mut state = self.inner.lock();
@@ -324,6 +348,8 @@ impl Worker {
         break;
       }
     }
+    // What was just uploaded from the pod may be listed; wait until it is noted what it is.
+    drop(self.inner.uploading.write().await);
     let retries: Vec<String> = {
       let state = self.state()?;
       let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
@@ -360,10 +386,14 @@ impl Worker {
       self.blocked = Some((trouble, Instant::now() + self.block_for));
       self.block_for = (self.block_for * 2).min(RECHECK_MOST);
     }
+    if !matches!(result, Err(Miss::Later)) {
+      self.troubles = 0;
+    }
     let halt = match result {
       Ok(saved) => {
         (self.block_for, self.unlucky) = (RECHECK, false);
         self.turned_away.remove(token);
+        self.resting.remove(token);
         (copy.state, copy.saved) = (CopyState::Saved, Some(saved));
         None
       },
@@ -373,21 +403,27 @@ impl Worker {
       },
       Err(Miss::Failed) => {
         copy.attempts += 1;
-        self.rest(token, copy.attempts);
+        self.rest(token);
         None
+      },
+      Err(Miss::Later) => {
+        copy.waits = copy.waits.saturating_add(1);
+        self.rest(token);
+        self.troubles += 1;
+        (self.troubles >= MANY_TROUBLES).then_some(Halt::ArtCraft)
       },
       Err(Miss::Halt(halt)) => {
         // Only a pod that turns it away can mean the item; other trouble doesn't count as a try.
         if matches!(halt, Halt::Pod(Trouble::Refused | Trouble::Failing)) {
           copy.attempts += 1;
-          self.rest(token, copy.attempts);
+          self.rest(token);
         }
         Some(halt)
       },
     };
     let mut state = self.inner.lock();
     // What happened in the pod is a fact, also when another account took over meanwhile.
-    if halt.is_none() || copy.attempts > 0 || state.copies.get(storage, token).is_some() {
+    if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
       state.copies.finish(copy);
     }
     if state.epoch == self.epoch {
@@ -409,7 +445,7 @@ impl Worker {
     })?;
     let new = match self.held.take().filter(|(token, _)| *token == file.token) {
       Some((_, new)) => new,
-      None => self.download_item(api, connection, file, copy.attempts).await?,
+      None => self.download_item(api, connection, file, copy).await?,
     };
     let item = copy.clone();
     let record = |made: &Made| self.inner.lock().copies.note_made(&item, made);
@@ -446,8 +482,8 @@ impl Worker {
     Miss::Halt(Halt::Pod(trouble))
   }
 
-  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, attempts: u8) -> Result<NewFile, Miss> {
-    let patient = attempts < PATIENT_ATTEMPTS;
+  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &Copy) -> Result<NewFile, Miss> {
+    let patient = copy.attempts < PATIENT_ATTEMPTS;
     let prompt = match &file.maybe_prompt_token {
       Some(token) => match fetch::<PromptResponse>(api, &format!("/v1/prompts/{token}")).await {
         Ok(Some(response)) if response.success => Some(response.prompt),
@@ -458,14 +494,16 @@ impl Worker {
       },
       None => None,
     };
-    // Before the item itself, which can be a hundred times larger.
+    // Before the item itself, which can be a hundred times larger. In the end the item goes without.
+    let waited = copy.waits >= PATIENT_ATTEMPTS;
     let thumbnail = match file.pod_thumbnail(THUMBNAIL_WIDTH) {
       Some(url) => match self.download(&url, MAX_THUMBNAIL).await {
         Ok(bytes) => Some(bytes),
         Err(Lost::Unreachable) => match self.whose_fault(api).await {
-          Miss::Failed if !patient => None,
+          Miss::Later if waited => None,
           miss => return Err(miss),
         },
+        Err(Lost::Trouble) if !waited => return Err(Miss::Later),
         Err(Lost::Failed) if patient => return Err(Miss::Failed),
         Err(_) => None,
       },
@@ -474,6 +512,7 @@ impl Worker {
     let bytes = match self.download(&file.media_links.cdn_url, MAX_FILE).await {
       Ok(bytes) => bytes,
       Err(Lost::Unreachable) => return Err(self.whose_fault(api).await),
+      Err(Lost::Trouble) => return Err(Miss::Later),
       Err(Lost::Failed | Lost::Gone) => return Err(Miss::Failed),
       Err(Lost::TooLarge) => return Err(Miss::Skip),
     };
@@ -481,11 +520,11 @@ impl Worker {
     Ok(NewFile { bytes: bytes.into(), declared_extension: extension(&file.media_links.cdn_url), thumbnail: thumbnail.map(Into::into), details })
   }
 
-  /// When a file's server can't be reached: the item fails if ArtCraft itself still answers.
+  /// When a file's server can't be reached: the item waits if ArtCraft itself still answers.
   async fn whose_fault(&self, api: &Api) -> Miss {
     let username = self.inner.lock().username.clone().unwrap_or_default();
     match list_page(api, &username, 0).await {
-      Ok(_) => Miss::Failed,
+      Ok(_) => Miss::Later,
       Err(halt) => Miss::Halt(halt),
     }
   }
@@ -502,8 +541,12 @@ impl Worker {
     let failed = |err: reqwest::Error| {
       let lost = match err.status() {
         Some(StatusCode::NOT_FOUND | StatusCode::GONE) => Lost::Gone,
-        _ if err.is_connect() => Lost::Unreachable,
-        _ => Lost::Failed,
+        Some(status) if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => Lost::Trouble,
+        Some(_) => Lost::Failed,
+        None if err.is_connect() => Lost::Unreachable,
+        // A download that is too slow would be just as slow, and as large, next time.
+        None if err.is_builder() || err.is_timeout() => Lost::Failed,
+        None => Lost::Trouble,
       };
       warn!("Downloading an item for the pod failed: {}", err.without_url());
       lost

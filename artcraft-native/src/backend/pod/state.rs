@@ -87,11 +87,14 @@ pub struct Copy {
   pub made: Made,
   #[serde(default)]
   pub attempts: u8,
+  /// How often trouble at ArtCraft's media servers put it off. Not a reason to give up on it.
+  #[serde(default)]
+  pub waits: u8,
 }
 
 impl Copy {
   pub fn new(storage: &Url, token: &str, state: CopyState) -> Self {
-    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0 }
+    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0, waits: 0 }
   }
 
   /// Whether it is this ArtCraft account's.

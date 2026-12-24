@@ -51,17 +51,19 @@ pub struct RefMedia {
   pub preview: Option<String>,
   /// The full-size URL, for the preview modal.
   pub full_url: Option<String>,
+  /// The pod item it was made from (its feed token).
+  pub pod_item: Option<String>,
   /// Seconds, for videos and audio (counts toward the model's total-duration limit).
   pub duration_secs: f32,
 }
 
 impl RefMedia {
   pub fn uploading(kind: RefKind, preview: Option<String>) -> Self {
-    Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, status: RefStatus::Uploading, token: None, preview, full_url: None, duration_secs: 0.0 }
+    Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, status: RefStatus::Uploading, token: None, preview, full_url: None, pod_item: None, duration_secs: 0.0 }
   }
 
   pub fn from_library(kind: RefKind, token: String, preview: Option<String>, full_url: Option<String>, duration_secs: f32) -> Self {
-    Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, status: RefStatus::Ready, token: Some(token), preview, full_url, duration_secs }
+    Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), kind, status: RefStatus::Ready, token: Some(token), preview, full_url, pod_item: None, duration_secs }
   }
 }
 
@@ -108,19 +110,25 @@ impl References {
     }
   }
 
+  pub fn iter(&self) -> impl Iterator<Item = &RefMedia> {
+    self.images.iter().chain(&self.videos).chain(&self.audios).chain(&self.first_frame).chain(&self.last_frame)
+  }
+
+  pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut RefMedia> {
+    self.images.iter_mut().chain(&mut self.videos).chain(&mut self.audios).chain(&mut self.first_frame).chain(&mut self.last_frame)
+  }
+
   pub fn total_secs(&self, kind: RefKind) -> f32 {
     self.list(kind).iter().map(|r| r.duration_secs).sum()
   }
 
   pub fn any_uploading(&self) -> bool {
-    let slots = self.first_frame.iter().chain(self.last_frame.iter());
-    self.images.iter().chain(&self.videos).chain(&self.audios).chain(slots).any(|r| r.status == RefStatus::Uploading)
+    self.iter().any(|r| r.status == RefStatus::Uploading)
   }
 
   /// Finds a reference anywhere by id.
   pub fn find_mut(&mut self, id: u64) -> Option<&mut RefMedia> {
-    let slots = self.first_frame.iter_mut().chain(self.last_frame.iter_mut());
-    self.images.iter_mut().chain(self.videos.iter_mut()).chain(self.audios.iter_mut()).chain(slots).find(|r| r.id == id)
+    self.iter_mut().find(|r| r.id == id)
   }
 
   /// Removes a reference anywhere by id.

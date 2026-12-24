@@ -13,6 +13,7 @@ use url::Url;
 use super::shelf::LocalFile;
 use super::*;
 use crate::overlays::pod::status_text;
+use crate::prompt_box::refs::RefKind;
 
 #[test]
 fn a_new_item_is_copied_with_its_prompt_and_deleted_again() {
@@ -117,6 +118,25 @@ fn an_item_on_a_dead_server_holds_up_nobody() {
 }
 
 #[test]
+fn trouble_at_the_media_servers_costs_no_item_its_tries() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.add("gone", "two");
+  rig.fail("GET", "/cdn/a.png", 502);
+  rig.fail("GET", "/cdn/gone.png", 403);
+  rig.sign_in("alice");
+  rig.until("looked", |rig| rig.state("gone") == Some(CopyState::Failed) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.copy("a").unwrap().attempts, rig.copy("gone").unwrap().attempts), (0, 1), "only a refusal is about the item");
+  let downloads = rig.hits("/cdn/a.png");
+  rig.pod.nudge();
+  std::thread::sleep(Duration::from_millis(200));
+  assert_eq!(rig.hits("/cdn/a.png"), downloads, "but it rests before the next one");
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+}
+
+#[test]
 fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
   let rig = Rig::start();
   rig.add("a", "one");
@@ -127,8 +147,8 @@ fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
   }
   rig.fail("GET", "/cdn/small", 500);
   rig.sign_in("alice");
-  rig.until("failed", |rig| rig.copy("a").is_some_and(|copy| copy.attempts == 1));
-  assert_eq!((rig.hits("/cdn/small") > 0, rig.hits("/cdn/a.png")), (true, 0));
+  rig.until("looked", |rig| rig.state("a") == Some(CopyState::Failed) && rig.view().activity == Activity::Idle);
+  assert_eq!((rig.copy("a").unwrap().attempts, rig.hits("/cdn/small") > 0, rig.hits("/cdn/a.png")), (0, true, 0));
   // Not there at all: the item goes without.
   rig.recover();
   rig.fail("GET", "/cdn/small", 404);
@@ -307,6 +327,135 @@ fn a_program_posing_as_a_video_is_never_handed_to_the_computer() {
   assert_eq!(path.extension().unwrap(), "mp4", "whatever it was called");
 }
 
+#[test]
+fn a_copied_item_is_used_without_uploading_it() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let item = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok("a".into()));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 0);
+
+  // Deleted in ArtCraft on another computer, so only the pod has it.
+  rig.world.lock().unwrap().items.clear();
+  // It is uploaded once, whichever of the two items the app looks at first.
+  for _ in 0..8 {
+    assert_eq!(rig.bring(&item, RefKind::Image), Ok("upload0".into()));
+  }
+  // No answer is not the same as gone.
+  rig.fail("GET", "/v1/media_files/file/", 500);
+  assert!(rig.bring(&item, RefKind::Image).is_err());
+  assert_eq!(rig.hits("/v1/media_files/upload"), 1);
+}
+
+#[test]
+fn an_upload_is_known_for_what_it_is_before_anything_can_copy_it_back() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in("alice");
+  rig.slow_answer("POST", "/v1/media_files/upload", 400);
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.pod.nudge();
+    // Somebody else signs in before the answer arrives, too.
+    std::thread::sleep(Duration::from_millis(200));
+    rig.sign_in("bob");
+    assert_eq!(bringing.join().unwrap(), Ok("upload0".into()));
+  });
+  rig.sign_in("alice");
+  rig.add("later", "one");
+  rig.pod.nudge();
+  rig.until("copied", |rig| rig.state("later") == Some(CopyState::Saved));
+  assert_eq!((rig.pictures(), rig.pod.copy_of("upload0")), (2, Some(false)));
+}
+
+#[test]
+fn a_slow_upload_holds_up_no_item_that_was_listed_before_it() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.add("slow", "one");
+  rig.add("next", "two");
+  rig.slow("GET", "/cdn/slow", 300);
+  rig.slow_answer("POST", "/v1/media_files/upload", 1500);
+  rig.sign_in("alice");
+  rig.until("busy", |rig| rig.hits("/cdn/slow") > 0);
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.until("copied", |rig| rig.state("next") == Some(CopyState::Saved));
+    assert_eq!(rig.state("upload0"), None, "while the upload is still going");
+    assert!(bringing.join().unwrap().is_ok());
+  });
+}
+
+#[test]
+fn a_file_stays_when_its_deleted_item_is_being_used_again() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let item = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  rig.slow_answer("POST", "/v1/media_files/upload", 300);
+  rig.world.lock().unwrap().items.clear();
+  std::thread::scope(|scope| {
+    let bringing = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    rig.delete("a");
+    assert!(bringing.join().unwrap().is_ok());
+  });
+  rig.until("settled", |rig| rig.state("a") == Some(CopyState::Deleted));
+  std::thread::sleep(Duration::from_millis(200));
+  assert_eq!((rig.pictures(), rig.pod.copy_of("upload0")), (1, Some(true)));
+}
+
+#[test]
+fn an_outage_of_the_media_servers_is_not_tried_item_by_item() {
+  let rig = Rig::start();
+  for n in 0..8 {
+    rig.add(&format!("i{n}"), &format!("{n}"));
+  }
+  rig.fail("GET", "/cdn/", 503);
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::ArtCraft));
+  assert_eq!(rig.hits("/cdn/"), 3);
+  assert_eq!((0..8).filter(|n| rig.copy(&format!("i{n}")).is_some_and(|copy| copy.waits == 1)).count(), 3, "all three rest");
+}
+
+#[test]
+fn another_apps_item_is_uploaded_once_and_never_copied_back_or_deleted() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in("alice");
+  let token = rig.bring(&item, RefKind::Image).unwrap();
+  assert!(rig.world.lock().unwrap().uploads[0].windows(6).any(|part| part == b"sunset"), "the pod's file is what was sent");
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok(token.clone()));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 1);
+
+  rig.pod.nudge();
+  rig.add("later", "one");
+  rig.until("copied", |rig| rig.state("later") == Some(CopyState::Saved));
+  assert_eq!((rig.pictures(), rig.view().saved), (2, 2), "the upload is not a new item");
+  assert_eq!(rig.pod.copy_of(&token), Some(false));
+  rig.delete(&token);
+  rig.until("settled", |rig| rig.state(&token) == Some(CopyState::Deleted));
+  assert!(rig.has("/alice/creative-assets/2026/11/sunset.png"));
+}
+
+#[test]
+fn only_the_kind_that_was_asked_for_is_uploaded() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  let fake = rig.put_picture("fake");
+  rig.put("/alice/creative-assets/2026/11/fake.png", b"MZ a program");
+  rig.sign_in("alice");
+  assert!(rig.bring(&item, RefKind::Video).unwrap_err().contains("isn't a video"));
+  assert!(rig.bring(&fake, RefKind::Image).is_err());
+  assert!(rig.bring("creative-assets/2026/11/gone", RefKind::Image).unwrap_err().contains("any more"));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 0);
+}
+
 /// ArtCraft and the pods. Pods are `/alice/` and `/bob/`.
 #[derive(Default)]
 struct World {
@@ -315,10 +464,13 @@ struct World {
   files: BTreeMap<String, Vec<u8>>,
   cdn: BTreeMap<String, Vec<u8>>,
   items: Vec<Value>,
+  uploads: Vec<Vec<u8>>,
   requests: Vec<String>,
   /// Method, part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
   slow: Vec<(String, String, u64)>,
+  /// The same for answers that take long after the work is done.
+  late: Vec<(String, String, u64)>,
 }
 
 impl World {
@@ -333,6 +485,15 @@ impl World {
     }
     if path.starts_with("/v1/media_files/list") {
       return json(json!({ "success": true, "results": self.items, "pagination": { "current": 0, "total_page_count": 1 } }));
+    }
+    if path.starts_with("/v1/media_files/upload/") {
+      let token = format!("upload{}", self.items.len());
+      let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+      bytes.extend(b"uploaded");
+      self.cdn.insert(format!("/cdn/{token}.png"), bytes);
+      self.uploads.push(body);
+      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
+      return json(json!({ "success": true, "media_file_token": token }));
     }
     if path.starts_with("/v1/prompts/") {
       return json(json!({ "success": true, "prompt": { "token": "p", "maybe_positive_prompt": "a prompt" } }));
@@ -404,7 +565,12 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   if let Some(millis) = wait {
     std::thread::sleep(Duration::from_millis(millis));
   }
-  let (status, kind, answer) = world.lock().unwrap().answer(&method, &path, body);
+  let ((status, kind, answer), wait) = {
+    let mut world = world.lock().unwrap();
+    let wait = world.late.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
+    (world.answer(&method, &path, body), wait)
+  };
+  std::thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
   write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len())?;
   if method != "HEAD" {
     stream.write_all(&answer)?;
@@ -447,13 +613,16 @@ impl Rig {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let world = Arc::new(Mutex::new(World { port, ..Default::default() }));
-    let served = world.clone();
-    std::thread::spawn(move || {
-      for stream in listener.incoming().flatten() {
-        let world = served.clone();
-        std::thread::spawn(move || serve(&world, stream));
-      }
-    });
+    // Windows tries `localhost` over IPv6 first and takes two seconds to notice that nobody answers.
+    for listener in [Some(listener), TcpListener::bind(("::1", port)).ok()].into_iter().flatten() {
+      let served = world.clone();
+      std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+          let world = served.clone();
+          std::thread::spawn(move || serve(&world, stream));
+        }
+      });
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let pod = Pod::with_secrets(rt.handle().clone(), egui::Context::default(), ApiHost::Localhost { port: port.into() }, Arc::default(), reqwest::Client::new(), dir.path(), Arc::new(SlowKeychain(delay)));
@@ -498,6 +667,21 @@ impl Rig {
     self.pod.deleted(token);
   }
 
+  /// Uses the item described at `path` in Alice's pod as a reference of `kind`.
+  fn bring(&self, path: &str, kind: RefKind) -> Result<String, String> {
+    let address = format!("pod:{}{path}", self.storage("alice"));
+    self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind)).map(|media| media.token)
+  }
+
+  /// Puts a picture in Alice's pod as another app would; returns where it is described.
+  fn put_picture(&self, name: &str) -> String {
+    let path = format!("creative-assets/2026/11/{name}");
+    self.put(&format!("/alice/{path}.png"), &[b"\x89PNG\r\n\x1a\n", name.as_bytes()].concat());
+    let description = format!("<#it> a <https://schema.org/ImageObject>; <https://schema.org/contentUrl> <{name}.png>.");
+    self.put(&format!("/alice/{path}"), description.as_bytes());
+    path
+  }
+
   fn put(&self, path: &str, body: &[u8]) {
     self.world.lock().unwrap().files.insert(path.into(), body.into());
   }
@@ -512,6 +696,10 @@ impl Rig {
 
   fn fail(&self, method: &str, part: &str, status: u16) {
     self.world.lock().unwrap().failing.push((method.into(), part.into(), status));
+  }
+
+  fn slow_answer(&self, method: &str, part: &str, millis: u64) {
+    self.world.lock().unwrap().late.push((method.into(), part.into(), millis));
   }
 
   fn slow(&self, method: &str, part: &str, millis: u64) {

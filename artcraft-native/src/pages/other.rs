@@ -80,8 +80,7 @@ pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
 /// A page-filling feed of finished media: the library's or the pod's.
 pub(super) fn media_feed(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore, key: FeedKey) {
   let area = ui.max_rect();
-  let in_library = key == FeedKey::Library;
-  let view = FeedView { id: Id::new((key.name(), "feed")), mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: in_library, share: in_library, autoplay: env.autoplay, bottom_padding: 24.0 };
+  let view = FeedView { id: Id::new((key.name(), "feed")), mode: env.view_mode, pending: &[], failed: &[], items: &feed.items, has_more: feed.has_more, loading: feed.loading, selecting: feed.selecting, selected: &feed.selected, last_viewed: feed.last_viewed.as_deref(), prompts: env.prompts, make_video: true, share: key == FeedKey::Library, autoplay: env.autoplay, bottom_padding: 24.0 };
   let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0)).with_min_y(area.top() + 2.0)));
   for action in grid::show(&mut child, &view, env.cache, env.ratios, env.audio, env.catalog) {
     match action {

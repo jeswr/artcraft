@@ -40,6 +40,7 @@ use tokens::tokens::media_files::MediaFileToken;
 
 use crate::feed::types::MediaKind;
 use crate::models::{self, ModelInfo};
+use crate::prompt_box::refs::RefKind;
 use pod::Pod;
 use providers::Provider;
 use providers::accounts::ProviderAccounts;
@@ -536,19 +537,23 @@ impl Backend {
   // --- Uploads -----------------------------------------------------------------------------
 
   /// Uploads a reference file from disk; images, MP4 videos and audio.
-  pub fn upload_file(&self, ref_id: u64, kind: crate::prompt_box::refs::RefKind, path: PathBuf) {
-    use crate::prompt_box::refs::RefKind;
+  pub fn upload_file(&self, ref_id: u64, kind: RefKind, path: PathBuf) {
     let api = self.api();
     self.spawn(move |tx| async move {
-      let token = match kind {
-        RefKind::Image => upload_image_media_file_from_file(UploadImageFromFileArgs { api_host: &api.host, maybe_creds: api.creds.as_ref(), path: &path, is_intermediate_system_file: true, maybe_prompt_token: None, maybe_generation_provider: None, maybe_batch_token: None }).await.map(|r| r.media_file_token.to_string()).map_err(|e| api_message(&e)),
-        RefKind::Video => upload_video_media_file_from_file(UploadVideoFromFileArgs { api_host: &api.host, maybe_creds: api.creds.as_ref(), path: &path, maybe_prompt_token: None, maybe_generation_provider: None }).await.map(|r| r.media_file_token.to_string()).map_err(|e| api_error_message(&e)),
-        RefKind::Audio => api.upload_audio(&path).await,
-      };
+      let token = api.upload_reference(kind, &path).await;
       let result = match token {
         Ok(token) => Ok(api.describe_upload(token).await),
         Err(message) => Err(message),
       };
+      let _ = tx.send(Event::Uploaded { ref_id, result });
+    });
+  }
+
+  /// Makes a pod item (its feed token) a reference ArtCraft can use, uploading it if need be.
+  pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String) {
+    let (api, files) = (self.api(), self.pod.files());
+    self.spawn(move |tx| async move {
+      let result = files.bring(&api, &item, kind).await;
       let _ = tx.send(Event::Uploaded { ref_id, result });
     });
   }
@@ -885,6 +890,15 @@ impl Api {
     }
   }
 
+  /// Uploads a file to use in a prompt; returns its token.
+  async fn upload_reference(&self, kind: RefKind, path: &Path) -> Result<String, String> {
+    match kind {
+      RefKind::Image => upload_image_media_file_from_file(UploadImageFromFileArgs { api_host: &self.host, maybe_creds: self.creds.as_ref(), path, is_intermediate_system_file: true, maybe_prompt_token: None, maybe_generation_provider: None, maybe_batch_token: None }).await.map(|r| r.media_file_token.to_string()).map_err(|e| api_message(&e)),
+      RefKind::Video => upload_video_media_file_from_file(UploadVideoFromFileArgs { api_host: &self.host, maybe_creds: self.creds.as_ref(), path, maybe_prompt_token: None, maybe_generation_provider: None }).await.map(|r| r.media_file_token.to_string()).map_err(|e| api_error_message(&e)),
+      RefKind::Audio => self.upload_audio(path).await,
+    }
+  }
+
   /// `POST /v1/media_files/upload/audio` (no client function for audio yet).
   async fn upload_audio(&self, path: &Path) -> Result<String, String> {
     let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
@@ -910,9 +924,23 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    let info = self.get_json::<MediaFileResponse>(&format!("/v1/media_files/file/{token}")).await.ok();
-    let file = info.map(|r| r.media_file);
-    UploadedMedia { duration_secs: file.as_ref().and_then(|f| f.maybe_duration_millis).map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.as_ref().and_then(|f| f.thumbnail(256)), full_url: file.as_ref().map(|f| f.media_links.cdn_url.clone()).filter(|u| !u.is_empty()), token }
+    self.find_upload(&token).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
+  }
+
+  /// The same for a file that may be gone, which is `None`.
+  async fn find_upload(&self, token: &str) -> Result<Option<UploadedMedia>, String> {
+    let (status, body) = self.request_text(reqwest::Method::GET, &format!("/v1/media_files/file/{token}"), None).await?;
+    if matches!(status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+      return Ok(None);
+    }
+    if !status.is_success() {
+      return Err(format!("HTTP {status}"));
+    }
+    let file = serde_json::from_str::<MediaFileResponse>(&body).map_err(|e| e.to_string())?.media_file;
+    if file.token != token {
+      return Ok(None);
+    }
+    Ok(Some(UploadedMedia { token: token.to_owned(), duration_secs: file.maybe_duration_millis.map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.thumbnail(256), full_url: Some(file.media_links.cdn_url).filter(|url| !url.is_empty()) }))
   }
 }
 

@@ -292,7 +292,7 @@ impl Lightbox {
     ui.horizontal_wrapped(|ui| {
       ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
       let hosted = matches!(place, Place::ArtCraft { .. });
-      if hosted && item.kind == MediaKind::Image && widgets::button(ui, Some(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
+      if item.kind == MediaKind::Image && widgets::button(ui, Some(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::MakeVideo);
       }
       if widgets::button(ui, Some(Icon::Download), "Download", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
@@ -312,7 +312,7 @@ impl Lightbox {
     let close = widgets::modal(ctx, Id::new("lightbox-delete"), 420.0, |ui| {
       ui.label(widgets::heading("Delete this media?", 20.0));
       ui.add_space(8.0);
-      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
+      let text = if deletes_copy { "This will permanently remove the media from your library, and the copy ArtCraft saved in your pod unless another app changed it. This action cannot be undone." } else { "This will permanently remove the media from your library. This action cannot be undone." };
       ui.label(egui::RichText::new(text).color(theme::MUTED));
       ui.add_space(16.0);
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

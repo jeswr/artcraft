@@ -6,10 +6,12 @@
 
 mod keychain;
 mod mapping;
+mod reuse;
 pub mod shelf;
 mod state;
 mod sync;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -113,6 +115,9 @@ struct Inner {
   wake: Notify,
   /// Rings when [`State::resuming`] ends.
   resumed: Notify,
+  /// Read while a pod item is being uploaded to ArtCraft. New items are looked for afterwards, or
+  /// the upload could be copied back before anyone knows what it is; so are deletes.
+  uploading: tokio::sync::RwLock<()>,
   state: Mutex<State>,
 }
 
@@ -161,7 +166,9 @@ impl State {
       return;
     };
     let count = |state: CopyState, attempts: u8| self.copies.of(&connection.storage).filter(|copy| copy.state == state && copy.attempts >= attempts && copy.belongs_to(self.username.as_deref())).count();
-    let (saved, skipped, undeleted, failed) = (count(CopyState::Saved, 0), count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
+    // An item that was uploaded from the pod, or that is there twice in ArtCraft, is one file.
+    let saved = self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(self.username.as_deref())).filter_map(|copy| copy.saved.as_ref()).map(|saved| &saved.description).collect::<HashSet<_>>().len();
+    let (skipped, undeleted, failed) = (count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
     self.view.connected = Some(Connected {
@@ -204,7 +211,7 @@ impl Pod {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
     let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
-    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), state: Mutex::new(state) }), rt }
+    Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
 
   pub fn view(&self) -> PodView {
