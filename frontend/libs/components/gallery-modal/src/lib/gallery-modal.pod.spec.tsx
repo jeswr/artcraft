@@ -254,16 +254,38 @@ describe("what the gallery lets go of", () => {
     await act(async () => undefined);
     expect(screen.getByRole("alert").textContent).toContain(sentence);
     // Signing in again cannot help here, so neither the words nor the button are offered.
-    expect(screen.queryByText(/Sign in to your pod again/)).toBeNull();
+    expect(screen.queryByText(/signed out/)).toBeNull();
     expect(screen.queryByText(/Couldn't read your pod library/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    // No message without one from the app; the way on is Settings.
+    expect(screen.queryByRole("button", { name: /copy message/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeTruthy();
     // Nothing is read from the pod as nobody, and the panel's code is not loaded.
     expect(open).not.toHaveBeenCalled();
     expect(world.panelLoads).toBe(0);
     // Still My pod, not the ArtCraft library behind it.
     expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByText("All Assets", { selector: "button" })).toBeNull();
+  });
+
+  it("copies the app's message for the people who run the pod, and shows it when it cannot be copied", async () => {
+    const pod = testPod([page([])]);
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(
+      <PodGalleryProvider access={{ ...accessFor(pod), storageUnknown: "No storage.", supportMessage: "Please add my storage." }}>
+        <GalleryModal mode="view" />
+      </PodGalleryProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "My pod" }));
+    fireEvent.click(screen.getByRole("button", { name: /copy message/i }));
+    expect(await screen.findByText(/^Copied/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith("Please add my storage.");
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    fireEvent.click(screen.getByRole("button", { name: /copy message/i }));
+    expect(await screen.findByText("Please add my storage.")).toBeTruthy();
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("keeps My pod when the session ends there, says to sign in again and offers it, and releases the pictures", async () => {
@@ -284,7 +306,7 @@ describe("what the gallery lets go of", () => {
     );
     expect(pod.objectUrls.revokeObjectURL).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("button", { name: "My pod" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("alert").textContent).toMatch(/Sign in to your pod again/);
+    expect(screen.getByRole("alert").textContent).toMatch(/is not connected to your pod/);
     // Not the ArtCraft library behind it.
     expect(screen.queryByText("All Assets", { selector: "button" })).toBeNull();
     expect(signedOut.signInAgain).not.toHaveBeenCalled();
@@ -341,8 +363,8 @@ describe("what the gallery lets go of", () => {
         <GalleryModal mode="view" />
       </PodGalleryProvider>,
     );
-    expect(screen.getByRole("alert").textContent).toMatch(/isn't connected to your pod/);
-    expect(screen.getByRole("alert").textContent).not.toMatch(/ended/);
+    expect(screen.getByRole("alert").textContent).toMatch(/is not connected to your pod/);
+    expect(screen.getByRole("alert").textContent).not.toMatch(/signed out/);
     expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
     // A connected session that ended: says so.
     rerender(
@@ -350,6 +372,6 @@ describe("what the gallery lets go of", () => {
         <GalleryModal mode="view" />
       </PodGalleryProvider>,
     );
-    expect(screen.getByRole("alert").textContent).toMatch(/Your pod sign-in has ended/);
+    expect(screen.getByRole("alert").textContent).toMatch(/signed out of your pod/);
   });
 });

@@ -12,6 +12,9 @@
       "path": "../../pod-mirror-ui"
     },
     {
+      "path": "../../pod-session"
+    },
+    {
       "path": "../checkbox"
     },
     {

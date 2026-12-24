@@ -6,7 +6,7 @@ export function PodJobLine({ job, onCancel, onDismiss }: { job: PodJob | null; o
   if (!job) return null;
   return (
     <div className="flex items-start justify-between gap-3 text-xs" data-testid="pod-job">
-      <p className={job.status === "error" ? "min-w-0 break-words text-amber-300" : "min-w-0 break-words text-base-fg/80"}>{job.status === "working" ? `${job.text}…` : job.text}</p>
+      <p className={job.status === "error" ? "min-w-0 break-words text-status-warning" : "min-w-0 break-words text-base-fg/80"}>{job.status === "working" ? `${job.text}…` : job.text}</p>
       {job.status === "working" ? (
         job.cancellable && <button type="button" onClick={onCancel} className="shrink-0 underline hover:text-base-fg">
           Cancel

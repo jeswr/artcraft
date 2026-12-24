@@ -3,11 +3,12 @@ import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-libr
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PodGalleryAccess } from './context.js';
-import type { PodFolder, PodFolderRef } from './folder.js';
+import { mintPodFolderRef, type PodFolder, type PodFolderRef } from './folder.js';
 import { PodLibraryOpenError } from './library.js';
+import type { PodAsset } from './types.js';
 import { podAssetDescriptionUrl } from './ref.js';
 import { asset, fakeLibrary, fakeSource, page } from './testing.js';
-import { RETRY_BACKOFF_MS, usePodAssets, type PodAssets } from './usePodAssets.js';
+import { LIST_RETRY_MS, RETRY_BACKOFF_MS, usePodAssets, type PodAssets } from './usePodAssets.js';
 
 afterEach(cleanup);
 
@@ -251,6 +252,67 @@ describe('listing the pod library', () => {
     await waitFor(() => expect(view.current.state.status).toBe('ready'));
   });
 
+  it('keeps trying by itself while the pod does not answer, more and more slowly, without going back to loading', async () => {
+    vi.useFakeTimers();
+    try {
+      const down = { ok: false as const, error: 'offline' as const };
+      const source = fakeSource([down, down, down, page([asset(1)])]);
+      const view = harness(accessFor(fakeLibrary(source)));
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await wait(0);
+      expect(view.current.state.status).toBe('error');
+      await wait(LIST_RETRY_MS);
+      expect(source.list).toHaveBeenCalledTimes(2);
+      await wait(LIST_RETRY_MS);
+      expect(source.list).toHaveBeenCalledTimes(2);
+      await wait(LIST_RETRY_MS);
+      expect(source.list).toHaveBeenCalledTimes(3);
+      expect(view.current.state.status).toBe('error');
+      await wait(LIST_RETRY_MS * 4);
+      expect(view.current.state.status).toBe('ready');
+      await wait(LIST_RETRY_MS * 100);
+      expect(source.list).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows what was there while an attempt of its own is under way, and does not repeat what only the person can cure', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (value: ReturnType<typeof page>) => void;
+      const source = fakeSource([]);
+      source.list.mockResolvedValueOnce({ ok: false, error: 'offline' }).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      const view = harness(accessFor(fakeLibrary(source)));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(() => vi.advanceTimersByTimeAsync(LIST_RETRY_MS));
+      expect(source.list).toHaveBeenCalledTimes(2);
+      expect(view.current.state.status).toBe('error');
+      await act(async () => answer({ ok: false, error: 'sign-in' }));
+      expect(view.current.state).toEqual({ status: 'error', error: 'sign-in' });
+      await act(() => vi.advanceTimersByTimeAsync(LIST_RETRY_MS * 100));
+      expect(source.list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves out a year with nothing in it once everything is listed, and only then', async () => {
+    const year = (name: string): PodFolder => ({ ref: mintPodFolderRef({ url: `https://pod.example/lib/${name}/`, kind: 'year', library: 'https://pod.example/lib/', parent: null }), kind: 'year', name });
+    const years = [year('2026'), year('2025')];
+    const source = Object.assign(fakeSource([page([asset(1)], 'c2'), page([asset(0)])]), { folders: vi.fn(async () => ({ ok: true as const, value: years })) });
+    const view = harness(accessFor(fakeLibrary(source)));
+    const names = () => (view.current.state.status === 'ready' ? view.current.state.folders.map((one) => one.name) : null);
+    await waitFor(() => expect(names()).toEqual(['2026', '2025']));
+    act(() => view.current.loadMore());
+    await waitFor(() => expect(names()).toEqual(['2026']));
+    // The last pictures of 2026 are deleted.
+    const state = view.current.state;
+    if (state.status !== 'ready') throw new Error('not ready');
+    act(() => state.items.forEach((item) => view.current.remove(item)));
+    expect(names()).toEqual([]);
+  });
+
   it('starts over for a different account', async () => {
     const alice = accessFor(fakeLibrary(fakeSource([page([asset(1)])])));
     const bob: PodGalleryAccess = { sessionKey: 'https://bob.example/profile/card#me', open: vi.fn(async () => fakeLibrary(fakeSource([page([asset(7)])]))) };
@@ -361,5 +423,69 @@ describe('listing a folder of the pod library', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('items saved while the list is open', () => {
+  const LIB = 'https://pod.example/lib/';
+  const folder = (path: string, kind: 'year' | 'month'): PodFolder => ({ ref: mintPodFolderRef({ url: `${LIB}${path}/`, kind, library: LIB, parent: null }), kind, name: path });
+  const YEAR = folder('2026', 'year');
+  const JUNE = folder('2026/06', 'month');
+  const urlOf = (n: number) => podAssetDescriptionUrl(asset(n).ref);
+  const names = (assets: PodAssets) => (assets.state.status === 'ready' ? assets.state.items.map((item) => item.name) : null);
+
+  function open(items: PodAsset[], shown: PodFolder | null, years: PodFolder[] = [YEAR]) {
+    const source = Object.assign(fakeSource([page(items)]), {
+      get: vi.fn(async (ref: PodAsset['ref']) => ({ ok: true as const, value: asset(Number(podAssetDescriptionUrl(ref).split('/d').pop()), { ref }) })),
+      listFolder: vi.fn(async () => page(items)),
+      folders: vi.fn(async (parent: PodFolderRef | null) => ({ ok: true as const, value: parent === null ? years : [JUNE] })),
+    });
+    const access = accessFor(fakeLibrary(source));
+    return { source, years, view: renderHook(() => usePodAssets(access, shown)) };
+  }
+
+  it('go in front with one request each, once, and what is already listed is not read again', async () => {
+    const { source, view } = open([asset(1)], null);
+    await waitFor(() => expect(names(view.result.current)).toEqual(['Item 1']));
+    expect(view.result.current.lacks(urlOf(1))).toBe(false);
+    expect(view.result.current.lacks(urlOf(2))).toBe(true);
+    let all: boolean | undefined;
+    await act(async () => void (all = await view.result.current.add([urlOf(1), urlOf(2), urlOf(2)])));
+    expect(all).toBe(true);
+    expect(names(view.result.current)).toEqual(['Item 2', 'Item 1']);
+    expect(source.get).toHaveBeenCalledTimes(1);
+    expect(source.list).toHaveBeenCalledTimes(1);
+    expect(view.result.current.lacks(urlOf(2))).toBe(false);
+  });
+
+  it('bring the folder of a new year with them', async () => {
+    const { view, years } = open([], null, []);
+    await waitFor(() => expect(names(view.result.current)).toEqual([]));
+    years.push(YEAR);
+    await act(async () => void (await view.result.current.add([urlOf(1)])));
+    expect(view.result.current.state).toMatchObject({ items: [{ name: 'Item 1' }], folders: [{ name: '2026' }] });
+  });
+
+  it('belong only in the folder that holds them', async () => {
+    const { view } = open([asset(1)], JUNE);
+    await waitFor(() => expect(names(view.result.current)).toEqual(['Item 1']));
+    expect(view.result.current.lacks(urlOf(2))).toBe(true);
+    expect(view.result.current.lacks(`${LIB}2026/07/d3`)).toBe(false);
+    const year = open([], YEAR);
+    await waitFor(() => expect(year.view.result.current.state.status).toBe('ready'));
+    // A year shows months: June is there, July is not.
+    expect(year.view.result.current.lacks(urlOf(2))).toBe(false);
+    expect(year.view.result.current.lacks(`${LIB}2026/07/d3`)).toBe(true);
+  });
+
+  it('say so when one could not be read, and keep the rest', async () => {
+    const { source, view } = open([asset(1)], null);
+    await waitFor(() => expect(names(view.result.current)).toEqual(['Item 1']));
+    source.get.mockResolvedValueOnce({ ok: false, error: 'offline' } as never);
+    let all: boolean | undefined;
+    await act(async () => void (all = await view.result.current.add([urlOf(2), urlOf(3)])));
+    expect(all).toBe(false);
+    expect(names(view.result.current)).toEqual(['Item 3', 'Item 1']);
+    expect(view.result.current.lacks(urlOf(2))).toBe(true);
   });
 });

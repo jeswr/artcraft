@@ -552,6 +552,7 @@ export const TopBar = ({ pageName }: Props) => {
               <PopoverMenu
                 position="bottom"
                 align="end"
+                triggerAriaLabel={`Credits: ${sumTotalCredits.toLocaleString()}`}
                 triggerIcon={
                   <CreditsCoinWithStatus iconStatus={creditsIconStatus} />
                 }
@@ -676,6 +677,7 @@ export const TopBar = ({ pageName }: Props) => {
             {isDesktop && platform === "windows" && (
               <div className="no-drag flex items-center">
                 <Button
+                  aria-label="Minimize window"
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-white/10 hover:opacity-100"
                   onClick={minimize}
@@ -683,6 +685,7 @@ export const TopBar = ({ pageName }: Props) => {
                   <MinusIcon className="text-xs" />
                 </Button>
                 <Button
+                  aria-label={isMaximized ? "Restore window" : "Maximize window"}
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-white/10 hover:opacity-100"
                   onClick={toggleMaximize}
@@ -693,6 +696,7 @@ export const TopBar = ({ pageName }: Props) => {
                   />
                 </Button>
                 <Button
+                  aria-label="Close window"
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-red hover:text-white hover:opacity-100"
                   onClick={close}

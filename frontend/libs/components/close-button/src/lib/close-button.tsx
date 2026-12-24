@@ -5,7 +5,7 @@ interface CloseButtonProps {
   onClick: () => void;
   className?: string;
   size?: "sm" | "md" | "lg";
-  /** The accessible name; the icon has none of its own. */
+  /** The accessible name, "Close" by default; the icon has none of its own. */
   label?: string;
 }
 
@@ -13,7 +13,7 @@ export const CloseButton = ({
   onClick,
   className,
   size = "md",
-  label,
+  label = "Close",
 }: CloseButtonProps) => {
   const sizeClasses = {
     sm: "h-5 w-5 text-sm",

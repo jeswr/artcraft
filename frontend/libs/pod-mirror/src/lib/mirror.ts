@@ -366,6 +366,7 @@ export class PodMirror {
   private readonly legacyNames = new Map<string, string>();
   private readonly deleted = new Set<string>();
   private readonly listeners = new Set<() => void>();
+  private readonly savedListeners = new Set<(descriptionUrl: string) => void>();
   private readonly unsubscribers: (() => void)[] = [];
   private readonly confirmed = new Set<string>();
 
@@ -669,6 +670,12 @@ export class PodMirror {
       const file = files.get(item.token);
       return file ? { ...item, name: nameOf(file) ?? null, createdAt: parseDate(file.created_at)?.toISOString() ?? null } : item;
     });
+  }
+
+  /** Called with the description's address each time an item has just been saved to the pod. */
+  onSaved(listener: (descriptionUrl: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => void this.savedListeners.delete(listener);
   }
 
   /** A snapshot that is the same object until something visible changes. */
@@ -1239,6 +1246,24 @@ export class PodMirror {
     await this.beginRemoval(record);
   }
 
+  /**
+   * How many of these hosted items take a pod copy with them when the person deletes them in ArtCraft, by
+   * the rules of `beginRemoval` and `removeCopy`: not a file the mirror did not write (the person's own
+   * original), and not a copy that another item of this account still uses. For the question asked first.
+   */
+  copiesDeletedWith(tokens: readonly string[]): number {
+    const going = new Set(tokens);
+    let count = 0;
+    for (const token of going) {
+      const record = this.records.get(token);
+      const url = record && wroteCopy(record) ? copyToRemove(record) : undefined;
+      if (!url) continue;
+      const kept = [...(this.pairings.get(canonicalUrl(url)) ?? [])].some((other) => !going.has(other) && !LEAVING_POD.has(this.records.get(other)?.state ?? 'removing'));
+      if (!kept) count++;
+    }
+    return count;
+  }
+
   private async beginRemoval(record: JournalRecord): Promise<void> {
     // An import twin points at the person's own pod item, which was never this mirror's to delete.
     if (record.twin) return this.dropTwin(record);
@@ -1246,9 +1271,8 @@ export class PodMirror {
     // imported on another computer (whose journal alone says so) or saved by another app. Only a copy
     // the mirror wrote itself is deleted; a leftover copy is better than a deleted original.
     if (!wroteCopy(record)) return this.dropRecord(record.token);
-    // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
-    const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
-    if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
+    const url = copyToRemove(record);
+    if (url) {
       await this.patch(record.token, { state: 'removing', edit: undefined, descriptionUrl: url, lastDescriptionUrl: undefined, attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
       this.pump();
       return;
@@ -2824,6 +2848,15 @@ export class PodMirror {
     this.work.delete(token);
     this.schedule(next);
     this.changed();
+    if (next.state === 'saved' && current.state !== 'saved' && next.descriptionUrl) {
+      for (const listener of [...this.savedListeners]) {
+        try {
+          listener(next.descriptionUrl);
+        } catch {
+          // a faulty subscriber must not stop the mirror
+        }
+      }
+    }
     try {
       await this.o.journal.update(this.o.account, token, patch, now);
       if (this.journalFailing) {
@@ -2952,6 +2985,13 @@ function agrees(expects: Expected, kind: AssetKind): boolean {
 
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** The pod copy a record is removed with, or undefined when nothing of it reached the pod. */
+function copyToRemove(record: JournalRecord): string | undefined {
+  if (record.state !== 'saved' && record.state !== 'removing' && record.state !== 'remove-failed' && record.state !== 'pending') return undefined;
+  // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
+  return record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
 }
 
 /** Whether the mirror itself wrote the file this record points at (or no file is known): only then is it the mirror's to delete. */

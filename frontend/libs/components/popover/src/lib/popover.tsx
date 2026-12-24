@@ -781,6 +781,8 @@ interface PopoverMenuProps {
   showIconsInList?: boolean;
   mode?: "default" | "toggle" | "button" | "hoverSelect";
   triggerLabel?: string | ReactNode;
+  /** The trigger's accessible name, for one that shows an icon or a bare number. */
+  triggerAriaLabel?: string;
   children?: ReactNode | ((close: () => void) => ReactNode);
   buttonClassName?: string;
   panelClassName?: string;
@@ -809,6 +811,7 @@ export const PopoverMenu = ({
   showIconsInList = false,
   mode = "default",
   triggerLabel,
+  triggerAriaLabel,
   children,
   buttonClassName,
   panelClassName,
@@ -1041,6 +1044,7 @@ export const PopoverMenu = ({
               }}
             >
               <PopoverButton
+                aria-label={triggerAriaLabel}
                 className={className}
                 onMouseEnter={() =>
                   handleButtonMouseEnter(open, () => {

@@ -55,6 +55,9 @@
       "path": "../../pod-mirror-ui/tsconfig.lib.json"
     },
     {
+      "path": "../../pod-session/tsconfig.lib.json"
+    },
+    {
       "path": "../checkbox/tsconfig.lib.json"
     },
     {

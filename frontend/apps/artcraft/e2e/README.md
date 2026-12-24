@@ -51,6 +51,4 @@ A test of right behaviour that ArtCraft does not have yet is marked `test.fail` 
 
 | Number | Missing |
 |--------|---------|
-| A1     | The button that generates has no name |
-| A2     | The six icons at the left of the top bar have no names |
 | A6     | Objects can be put on the 3D stage only by dragging |

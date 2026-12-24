@@ -1193,6 +1193,7 @@ describe('delete pairing', () => {
     t.store.existed = true;
     await t.mirror.start();
     await saved(t);
+    expect(t.mirror.copiesDeletedWith([token(1)])).toBe(0);
     t.events.emit({ type: 'deleted', token: token(1) });
     await settle(t.mirror);
     expect(t.store.removed).toEqual([]);
@@ -1217,9 +1218,12 @@ describe('delete pairing', () => {
     await saved(t, 1);
     t.store.existed = true;
     await saved(t, 2);
+    // What the question says before each delete is what happens.
+    expect(t.mirror.copiesDeletedWith([token(1)])).toBe(0);
     t.events.emit({ type: 'deleted', token: token(1) });
     await settle(t.mirror);
     expect(t.store.removed).toEqual([]);
+    expect(t.mirror.copiesDeletedWith([token(2)])).toBe(1);
     t.events.emit({ type: 'deleted', token: token(2) });
     await settle(t.mirror);
     expect(t.store.removed).toEqual(['https://pod.example/alice/creative-assets/2026/06/shared']);

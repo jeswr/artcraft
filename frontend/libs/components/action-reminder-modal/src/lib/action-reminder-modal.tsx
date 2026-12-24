@@ -104,7 +104,8 @@ export function ActionReminderModal({
   const effectiveSecondaryAction = onSecondaryAction || onClose;
   const effectiveSecondaryActionText = customSecondaryActionText || "Cancel";
 
-  let modalSpecificClasses = "";
+  // A title can hold a file name with no place to break.
+  const modalSpecificClasses = "[overflow-wrap:anywhere]";
 
   const finalModalClassName =
     `${customModalClassName} ${modalSpecificClasses}`.trim();

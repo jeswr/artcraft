@@ -20,7 +20,7 @@ vi.mock("./gallery-runtime", () => {
   };
 });
 
-import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, type OriginApproval, type PodSession, type PodSessionState } from "@storyteller/pod-session";
+import { ERROR_TEXT, originBlockedText, setPodSettingsOpener, STORAGE_UNKNOWN_TEXT, type OriginApproval, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { PodGalleryHost } from "./PodGalleryHost";
 
 const ALICE = "https://alice.example/profile/card#me";
@@ -157,7 +157,11 @@ describe("the host that offers the pod library to the gallery", () => {
     // Allowing a new address is left to Settings, which explains it.
     pod.set({ kind: "needs-approval", origin: "https://other.example", phase: "sign-in", purpose: "sign-in" });
     expect(signedOut?.step?.status).toMatch(/Settings/);
-    expect(signedOut?.step?.action).toBeFalsy();
+    const onSettings = vi.fn();
+    const off = setPodSettingsOpener(onSettings);
+    signedOut?.step?.action?.press();
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    off();
     pod.set(connected(ALICE));
     expect(signedOut).toBeNull();
     expect(screen.getByTestId("probe").textContent).toBe(ALICE);
@@ -238,9 +242,14 @@ describe("the host that offers the pod library to the gallery", () => {
     const pod = fakePodSession({ kind: "connected", webId: ALICE, storageUnknown: "no-storage-declared" } as PodSessionState, { canSignInAgain: () => true });
     render(<PodGalleryHost session={pod.session}><Probe /><SignedOutProbe /></PodGalleryHost>);
     expect(access!.storageUnknown).toBe(STORAGE_UNKNOWN_TEXT["no-storage-declared"]);
+    // Something to send to the people who run the pod, without the person's own address in it.
+    expect(access!.supportMessage).toMatch(/storage address/);
+    expect(access!.supportMessage).not.toContain("alice");
     expect(signedOut).toBeNull();
     pod.set({ kind: "connected", webId: ALICE, storageUnknown: "discovery-failed" } as PodSessionState);
     expect(access!.storageUnknown).toBe(STORAGE_UNKNOWN_TEXT["discovery-failed"]);
+    // The server only did not answer: nothing for support to do.
+    expect(access!.supportMessage).toBeUndefined();
     pod.set(connected(ALICE));
     expect(access!.storageUnknown).toBeUndefined();
     expect(world.built).toEqual([]);

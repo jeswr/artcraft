@@ -144,6 +144,8 @@ export const MenuIconSelector: React.FC<MenuIconSelectorProps> = ({
                 ref={(el) => {
                   itemsRef.current[idx] = el;
                 }}
+                aria-label={item.label}
+                aria-current={idx === selectedIndex ? "page" : undefined}
                 disabled={disabled}
                 onClick={() => !disabled && onMenuChange(item.id)}
                 onMouseEnter={() => setHoveredIndex(idx)}

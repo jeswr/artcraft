@@ -16,6 +16,7 @@ export const UploadImagesButton = ({ className }: Props) => {
     <>
       <Tooltip content="Upload images" position="bottom" delay={300}>
         <Button
+          aria-label="Upload images"
           variant="secondary"
           icon={UploadIcon}
           iconClassName="h-4 w-4 shrink-0"

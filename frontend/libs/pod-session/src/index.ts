@@ -12,3 +12,4 @@ export * from './lib/storage-origins.js';
 export * from './lib/pending.js';
 export * from './lib/providers.js';
 export * from './lib/open-settings.js';
+export * from './lib/support-message.js';

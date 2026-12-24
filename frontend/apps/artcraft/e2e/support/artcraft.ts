@@ -38,6 +38,13 @@ const WORDS = {
   myPod: /^my pod/i,
   moreActions: /^more actions/i,
   deleteFromPod: /delete from pod/i,
+  deleteQuestion: /^delete .*from your pod/i,
+  podCopyGoesToo: /cop(y|ies) in your pod/i,
+  saveToComputer: /save to computer/i,
+  selectedItems: /selected/i,
+  podNotAnswering: /pod is not answering/i,
+  generate: /^generate/i,
+  home: "Home",
   uploadAndUse: /^upload/i,
   openFromPod: /open from my pod/i,
   // Not the pod button of the top bar, whose name also ends so. The second is a board whose pictures are not on the pod.
@@ -291,10 +298,10 @@ export class ArtCraft {
     }
   }
 
-  /** The way to Home is the first of six icons without a name (A2). */
+  /** By the first icon of the top bar. */
   private async goHome(): Promise<void> {
     await this.closeEverything();
-    await this.page.getByRole("navigation").getByRole("button").first().click();
+    await this.page.getByRole("navigation").getByRole("button", { name: WORDS.home, exact: true }).click();
   }
   private async openFromHome(tool: RegExp): Promise<void> {
     await this.goHome();
@@ -307,9 +314,8 @@ export class ArtCraft {
     await expect(this.library).toBeVisible();
   }
 
-  /** It has an arrow for a face and no name (A1 in the README), so it is found beside one that has. */
   private get generateButton(): Locator {
-    return this.page.getByRole("button", { name: /^clear prompt/i }).locator("xpath=following::button[1]");
+    return this.page.getByRole("button", { name: WORDS.generate });
   }
 
   /** Writes a prompt on the Create Image page and generates. */
@@ -346,8 +352,46 @@ export class ArtCraft {
   }
   async deleteFromPod(viewer: Locator): Promise<void> {
     await viewer.getByRole("button", { name: WORDS.deleteFromPod }).click();
-    const question = this.page.getByRole("alertdialog").or(this.page.getByRole("dialog")).filter({ hasText: /delete this from your pod/i }).last();
-    await question.getByRole("button", { name: /^delete/i }).click();
+    await this.meanIt();
+  }
+  /** The question before anything leaves the pod. */
+  get deleteQuestion(): Locator {
+    return this.page.getByRole("dialog", { name: WORDS.deleteQuestion });
+  }
+  async meanIt(): Promise<void> {
+    await this.deleteQuestion.getByRole("button", { name: /^delete/i }).click();
+  }
+
+  /** Ticks items of My pod to do something with all of them. */
+  async tick(...names: string[]): Promise<void> {
+    for (const name of names) await this.page.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
+  }
+  get ticked(): Locator {
+    return this.page.getByRole("group", { name: WORDS.selectedItems });
+  }
+  async saveTicked(): Promise<void> {
+    await this.ticked.getByRole("button", { name: WORDS.saveToComputer }).click();
+  }
+  async deleteTicked(): Promise<void> {
+    await this.ticked.getByRole("button", { name: WORDS.deleteFromPod }).click();
+  }
+  /** What My pod says came of it. */
+  said(words: RegExp): Locator {
+    return this.page.getByRole("status").filter({ hasText: words });
+  }
+  async expectPodNotAnswering(): Promise<void> {
+    await expect(this.said(WORDS.podNotAnswering)).toBeAttached();
+  }
+
+  /** Ticks pictures of ArtCraft's own library and deletes them, reading first what goes with them. */
+  async deleteFromLibrary(names: string[]): Promise<void> {
+    await this.openLibrary();
+    for (const name of names) await this.library.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
+    await this.library.getByRole("button", { name: /^delete/i }).click();
+    const question = this.page.getByRole("dialog", { name: /^delete \d+ items?/i });
+    await expect(question).toContainText(WORDS.podCopyGoesToo);
+    await question.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(question).toBeHidden();
   }
 
   /** Every picture of the library can be ticked. */

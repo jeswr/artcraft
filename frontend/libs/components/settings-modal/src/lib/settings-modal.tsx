@@ -150,6 +150,7 @@ export const SettingsModal = ({
         onClose={onClose}
         className="max-w-4xl"
         childPadding={false}
+        accessibleTitle="Settings"
       >
         <div className="h-[600px]">
           <div className="grid h-full grid-cols-12 gap-3">
