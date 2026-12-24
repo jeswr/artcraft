@@ -239,6 +239,19 @@ describe('scenes found in the hosted library', () => {
     expect(pod.puts()).toBe(1);
   });
 
+  it('without a name keep the one they were saved under', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Named at save', 'x');
+    await a.settle();
+    const puts = pod.puts();
+    a.host('m_1', '', 'x', 'r2');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Named at save', prompt: 'x' }]);
+    expect(pod.puts()).toBe(puts);
+  });
+
   it('that a stale list still shows as older do not undo a save made meanwhile', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -333,7 +346,7 @@ async function scenesOn(pod: Pod) {
     if (item.state !== 'ok' || item.description.schemaVersion !== SCENE_POD_FORMAT) continue;
     const got = await pod.docs.get({ key: item.key });
     if (!got.ok) throw new Error(got.error.reason);
-    found.push({ name: item.description.name, prompt: readPodScene(got.value.content)?.scene['positivePrompt'] });
+    found.push({ name: item.description.name ?? '', prompt: readPodScene(got.value.content)?.scene['positivePrompt'] });
   }
   return found.sort((x, y) => x.name.localeCompare(y.name));
 }
@@ -346,7 +359,7 @@ async function editOnPod(pod: Pod, token: string, prompt: string) {
   const { description, content, version } = got.value;
   const written = await pod.docs.put({
     localId: id,
-    name: description.name,
+    name: description.name ?? '',
     schemaVersion: SCENE_POD_FORMAT,
     hasPart: description.hasPart ?? [],
     dateCreated: description.dateCreated ?? new Date(),

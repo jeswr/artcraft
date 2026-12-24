@@ -176,6 +176,8 @@ export interface MirrorCounts {
   pending: number;
   failed: number;
   skipped: number;
+  /** Of `skipped`: ArtCraft project files (3D scenes and the like), which are not media. Absent when there are none. */
+  projects?: number;
   removing: number;
   /** Saved items whose pod description is being brought up to date (also counted in `saved`). */
   updating: number;

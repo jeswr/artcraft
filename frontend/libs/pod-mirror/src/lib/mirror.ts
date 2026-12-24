@@ -647,7 +647,10 @@ export class PodMirror {
       }
       else if (state.kind === 'pending') counts.pending++;
       else if (state.kind === 'failed' || state.kind === 'remove-failed') counts.failed++;
-      else if (state.kind === 'skipped') counts.skipped++;
+      else if (state.kind === 'skipped') {
+        counts.skipped++;
+        if (state.reason === 'scene') counts.projects = (counts.projects ?? 0) + 1;
+      }
       else counts.removing++;
     }
     const paused = this.pauseReason();

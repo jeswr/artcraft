@@ -20,7 +20,7 @@ injected by the app.
 Rules kept here: pod requests use only the session's `fetch` (through the store); the hosted
 token is never written to the pod; the library is checked private before the first write and the
 mirror pauses (`exposed` / `exposure-unknown`) rather than write; access rules are never written;
-scenes and intermediate files are skipped with a visible reason.
+project files (3D scenes and the like) and intermediate files are not copied as media, with a visible reason.
 
 Images, videos, 3D models and audio are copied. An item an older build skipped as audio is queued
 again at the next start (one from a cancelled import waits for the next import instead).
@@ -29,6 +29,20 @@ When ArtCraft offers no thumbnail, or it still cannot be fetched after its retri
 makes one from the item's bytes, or a video's first frames, after the item is saved. It never delays
 or fails the copy, and items saved earlier without a thumbnail get one the same way. If the webview
 cannot decode the file, the item stays saved without one and is not tried again.
+
+## 3D scenes
+
+`SceneMirror` copies the account's 3D Stage scenes, one project document each, next to the mood boards
+(`schemaVersion` tells them apart: `artcraft-scene/1` and `artcraft-mood-board/1`; a document with
+neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the hosted lists are read at
+start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
+library". The document id is a hash of the hosted token, so every computer writes the same document, and
+a digest in it lets any of them recognise ArtCraft's own untouched copy and replace it on the validators
+just read. A copy that something else changed waits for the person. Nothing deletes a scene from the pod.
+
+`listPodScenes` and `openPodScene` read them back. `readPodScene` is the only way from pod JSON to the
+scene loader: it builds a new scene from allowed fields, because the loader follows any address it finds.
+When the scene file format gains a field, add it there, or it is lost on opening from the pod.
 
 ## Shared pod copies, delete, and the verification pass
 

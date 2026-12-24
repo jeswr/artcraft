@@ -386,10 +386,10 @@ export class SceneMirror {
     const record = this.records.get(job.token);
     if (record?.state === 'copied' && record.hash === hash && !job.replace) return { kind: 'done', hash };
     const copyId = await sceneCopyId(job.token);
-    return withCopyLock(copyId, () => this.write(job, scene, hash, copyId, store, signal));
+    return withCopyLock(copyId, () => this.write(job, scene, copyId, store, signal));
   }
 
-  private async write(job: Job, scene: Record<string, unknown>, hash: string, copyId: string, store: { docs: ProjectDocumentStore; root: string }, signal: AbortSignal): Promise<Outcome> {
+  private async write(job: Job, scene: Record<string, unknown>, copyId: string, store: { docs: ProjectDocumentStore; root: string }, signal: AbortSignal): Promise<Outcome> {
     const { docs, root } = store;
     let found = await docs.get(copyId, signal);
     if (!found.ok && found.error.reason === 'description-pending') {
@@ -403,15 +403,22 @@ export class SceneMirror {
     if (found.ok) existing = found.value;
     else if (found.error.kind !== 'not-found') return this.failure(job, found.error);
 
+    let title = job.title ?? '';
+    let hash = await sceneHash(sceneName(title), scene);
     if (existing) {
       const untouched = await isUntouchedScene(existing.content, existing.description, copyId);
       if (!untouched && !(job.replace && sameProjectVersion(job.replace, existing.version))) return { kind: 'problem', reason: 'conflict', version: existing.version };
+      if (untouched && title.trim() === '') {
+        // ArtCraft has no name for it (a later save does not send one): keep the one it was saved under.
+        title = existing.description.name ?? '';
+        hash = await sceneHash(sceneName(title), scene);
+      }
       if (untouched && (await sceneHash(existing.content['name'] as string, existing.content['scene'])) === hash) return { kind: 'done', hash };
     }
     const now = new Date(this.o.now());
     const document = await buildPodScene({
       copyId,
-      title: job.title ?? '',
+      title,
       scene,
       hasPart: sceneParts(scene, (token) => this.o.assets.stateOf(token), root),
       createdAt: existing?.description.dateCreated ?? job.createdAt ?? now,
