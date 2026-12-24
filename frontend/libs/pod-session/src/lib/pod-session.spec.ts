@@ -1134,6 +1134,70 @@ describe('leave', () => {
     expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'disconnected' });
   });
 
+  /** A pod window whose sign-in failed: nothing answers at the address as a provider would. */
+  async function failed(options: Parameters<typeof setup>[0] = {}) {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, ...options });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.fail(new Error('no provider here'));
+    return t;
+  }
+
+  // Disconnect used to stay on "Disconnecting" for good: the failed attempt's delete was still
+  // queued, and a browser answers a second delete of the same database with no event at all.
+  it.each([
+    ['the provider was told', undefined, 'leave'],
+    ['the provider could not be told', new Error('network'), 'leave-revocation-failed'],
+  ] as const)('after a failed sign-in whose wipe is only queued, rebuilds the window instead of asking for the wipe again (%s)', async (_, logoutError, handedOver) => {
+    const t = await failed({ auth: fakeAuth({ logoutError }), wipe: (call) => (call === 0 ? 'wiped' : call === 1 ? 'deferred' : new Promise<never>(() => {})) });
+    await t.signIn();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'sign-in-failed' });
+    await t.session.leave();
+    expect(t.podMode.log).toContain('reload');
+    expect(t.podMode.log).not.toContain('left');
+    expect(t.marker.value).toBe(handedOver);
+  });
+
+  it('keeps the wipe owed when the window cannot be rebuilt after a failed sign-in', async () => {
+    const t = await failed({ wipe: (call) => (call === 0 ? 'wiped' : 'deferred') });
+    await t.signIn();
+    t.podMode.requestReload = async () => {
+      throw new Error('no window');
+    };
+    await t.session.leave();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'request-failed' });
+    expect(t.marker.value).toBe('wipe');
+  });
+
+  it('pressed while a failed sign-in is still being cleared away, it is the disconnect that the next window finishes', async () => {
+    let finish: (outcome: WipeOutcome) => void = () => undefined;
+    const t = await failed({
+      wipe: (call) => (call === 0 ? 'wiped' : call === 1 ? new Promise((resolve) => (finish = resolve)) : 'deferred'),
+    });
+    await vi.waitFor(() => expect(t.wipeStores).toHaveBeenCalledTimes(2));
+    const left = t.session.leave();
+    finish('deferred');
+    await left;
+    expect(t.marker.value).toBe('leave');
+    expect(t.podMode.log).toContain('reload');
+  });
+
+  it('does not wait for ever for a provider that never answers the sign-out: wipes, leaves, and says so', async () => {
+    const t = await connected();
+    t.auth.logout = () => new Promise<never>(() => {});
+    vi.useFakeTimers();
+    try {
+      const left = t.session.leave();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await left;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.wipeStores).toHaveBeenCalledTimes(1);
+    expect(t.podMode.log).toContain('left');
+    expect(t.session.getState()).toEqual({ kind: 'signed-out-locally' });
+  });
+
   it('runs one disconnect at a time', async () => {
     const t = await connected();
     await Promise.all([t.session.leave(), t.session.leave()]);

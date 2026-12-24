@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PodSessionConfig } from './config.js';
 import { deletePodAuthDatabases, podAuthDatabaseNames } from './wipe.js';
 
@@ -37,12 +37,27 @@ describe('deletePodAuthDatabases', () => {
     expect(idb.deleted.sort()).toEqual([...ours].sort());
   });
 
+  // A browser handles the requests for one database in order and tells a second delete nothing
+  // while the first is queued, not even that it is blocked. Disconnect waited for that for ever.
+  it('counts a delete that gets no answer as deferred, after asking for every database', async () => {
+    vi.useFakeTimers();
+    try {
+      const idb = fakeIdb(ours, 'silent');
+      const outcome = deletePodAuthDatabases(idb);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await outcome).toBe('deferred');
+      expect(idb.deleted.sort()).toEqual([...ours].sort());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects when a database cannot be deleted', async () => {
     await expect(deletePodAuthDatabases(fakeIdb(ours, 'error'))).rejects.toThrow();
   });
 });
 
-function fakeIdb(names: string[], mode: 'success' | 'blocked' | 'error', blockedName?: string) {
+function fakeIdb(names: string[], mode: 'success' | 'blocked' | 'error' | 'silent', blockedName?: string) {
   const deleted: string[] = [];
   return {
     deleted,

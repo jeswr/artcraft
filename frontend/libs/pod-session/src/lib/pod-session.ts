@@ -240,8 +240,8 @@ export interface PodSession {
 }
 
 const MARKER_KEY = 'artcraft.podSession.marker';
-/** How long a cancelled attempt waits for its logout before it disposes pod-auth and wipes. */
-const CANCEL_REVOKE_BOUND_MS = 5_000;
+/** How long a cancelled attempt, or a disconnect, waits for the provider to answer the logout before it disposes pod-auth and wipes. */
+const REVOKE_BOUND_MS = 5_000;
 /** How long the session waits before it tries again by itself to restore a sign-in it could not check. The last one repeats. */
 const RESTORE_AGAIN_MS: readonly number[] = [15_000, 60_000, 5 * 60_000, 15 * 60_000];
 const MARKER_VALUES: readonly MarkerValue[] = ['wipe', 'leave', 'leave-revocation-failed', 'done', 'done-revocation-failed'];
@@ -267,8 +267,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * `authorized`: pod-auth asked to open the browser (once per attempt). `browserOpened`: the
    * system browser was released, so it was really asked to open (webview round 11, R11-3).
    * `signInAt`: where the app's own dialogs said the browser opens, from its grant.
+   * `unrevoked`: its clean-up could not tell the provider. `ended`: settles after the clean-up.
    */
-  type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; cancelled?: boolean };
+  type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; cancelled?: boolean; unrevoked?: boolean; ended?: Promise<void> };
   let attempt: Attempt | null = null;
   let started: Promise<PodSessionState> | null = null;
   /** `start` has settled: a `disconnected` state is the answer, not the state before the restore. */
@@ -414,11 +415,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   }
 
   /**
-   * Revoke at the provider and purge pod-auth's stored sessions. True when that worked. With
-   * `boundMs`, a logout that has not answered by then counts as failed: pod-auth is disposed and
-   * the wipe goes ahead, so the stores do not wait on it.
+   * Revoke at the provider and purge pod-auth's stored sessions. True when that worked. A logout
+   * that has not answered in time counts as failed: pod-auth is disposed and the wipe goes ahead,
+   * so removing the stored sign-in never waits on a provider.
    */
-  async function revoke(boundMs?: number): Promise<boolean> {
+  async function revoke(): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (auth === null) {
@@ -428,14 +429,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
         auth = buildAuth(null);
       }
       const logout = auth.logout();
-      if (boundMs === undefined) await logout;
-      else {
-        logout.catch(() => undefined);
-        const late = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('revocation did not answer')), boundMs);
-        });
-        await Promise.race([logout, late]);
-      }
+      logout.catch(() => undefined);
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('revocation did not answer')), REVOKE_BOUND_MS);
+      });
+      await Promise.race([logout, late]);
       return true;
     } catch {
       return false;
@@ -448,10 +446,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /**
    * After any failure once credentials may exist: revoke and wipe, both best effort. A delete
    * that is only queued, or one that failed, is remembered, so the next window deletes before
-   * anything opens the stores. `boundMs`: see `revoke`.
+   * anything opens the stores.
    */
-  async function scrub(boundMs?: number, owner?: Attempt): Promise<void> {
-    const revoked = await revoke(boundMs);
+  async function scrub(owner: Attempt): Promise<void> {
+    const revoked = await revoke();
+    owner.unrevoked = !revoked;
     let wiped = false;
     try {
       wiped = (await deps.wipeStores()) === 'wiped';
@@ -460,7 +459,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     }
     if (!wiped) marker.set(revoked ? 'wipe' : 'leave-revocation-failed');
     // The wipe `cancel()` marked as owed is done: nothing is left for the next window to delete.
-    else if (owner?.cancelled && marker.get() === 'wipe') marker.set(null);
+    else if (owner.cancelled && marker.get() === 'wipe') marker.set(null);
   }
 
   /** The pod-auth login hint for what the person typed. */
@@ -494,11 +493,11 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       login.catch(() => undefined);
       const identity = await Promise.race([login, untilAborted(controller.signal)]);
       if (controller.signal.aborted) {
-        await scrub(CANCEL_REVOKE_BOUND_MS, mine);
+        await scrub(mine);
         return settleCancelled(mine);
       }
       if (identity.webId === null) {
-        await scrub();
+        await scrub(mine);
         pending.set(null);
         return fail('sign-in-failed');
       }
@@ -506,12 +505,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       signedIn.set(hint);
       set(connectedAs(identity.webId, identity));
     } catch (error) {
-      // Tokens may already be stored when the failure came after the exchange. After a cancel the
-      // attempt's own pod-auth may still be waiting on the browser, so its logout is not waited
-      // for beyond a bound: the wipe must not depend on it.
-      const cancelled = controller.signal.aborted;
-      await scrub(cancelled ? CANCEL_REVOKE_BOUND_MS : undefined, mine);
-      if (cancelled || controller.signal.aborted) return settleCancelled(mine);
+      // Tokens may already be stored when the failure came after the exchange.
+      await scrub(mine);
+      if (controller.signal.aborted) return settleCancelled(mine);
       settleFailure(error, 'sign-in', hint);
     } finally {
       if (abort === controller) abort = null;
@@ -746,13 +742,23 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     restoreAgainTries = 0;
     pending.set(null);
     signedIn.set(null);
+    const running = attempt;
     abort?.abort();
     set({ kind: 'leaving', step: 'revoking' });
-    const revoked = await revoke();
+    // A sign-in that is still ending cleans up after itself first (each of its steps is bounded):
+    // two clean-ups at once would queue behind each other, and the later one's mark would win.
+    await running?.ended;
+    // A failed or cancelled sign-in has already signed out, and its delete is queued behind a
+    // connection of this window. A second delete of the same data would never answer, and opening
+    // the data to sign out again would wait behind the first: only a rebuilt window can finish.
+    const owed = marker.get();
+    const queued = owed === 'wipe' || owed === 'leave' || owed === 'leave-revocation-failed';
+    const signedOut = queued && auth === null ? true : await revoke();
+    const revoked = signedOut && owed !== 'leave-revocation-failed' && !running?.unrevoked;
     set({ kind: 'leaving', step: 'clearing' });
     let outcome: WipeOutcome;
     try {
-      outcome = await deps.wipeStores();
+      outcome = queued ? 'deferred' : await deps.wipeStores();
     } catch {
       return fail('wipe-failed');
     }
@@ -764,7 +770,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       try {
         await podMode.requestReload();
       } catch {
-        marker.set(null);
+        // A wipe that was owed before still is.
+        marker.set(queued ? owed : null);
         fail('request-failed');
       }
       return;
@@ -839,6 +846,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           const grant = await podMode.consumeFresh().catch(() => null);
           if (grant?.origin === fresh) {
             const done = signIn(waiting.hint, recorded, grant.signInAt);
+            // `signIn` has set its attempt by now, unless it could not begin.
+            if (attempt) attempt.ended = done;
             deps.onSignIn?.(done);
             return state;
           }
