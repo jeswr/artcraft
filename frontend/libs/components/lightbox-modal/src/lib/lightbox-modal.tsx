@@ -553,6 +553,7 @@ export function LightboxModal({
         draggable
         allowBackgroundInteraction={true}
         showClose={true}
+        accessibleTitle={title || "Media"}
         closeOnOutsideClick={false}
         resizable={true}
         backdropClassName="pointer-events-none hidden"
@@ -1277,6 +1278,7 @@ export function LightboxModal({
           draggable
           allowBackgroundInteraction={true}
           showClose={true}
+          accessibleTitle="Reference preview"
           closeOnOutsideClick={true}
           resizable={false}
           backdropClassName=""

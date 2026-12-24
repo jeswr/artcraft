@@ -2640,6 +2640,9 @@ export const GalleryModal = React.memo(
     return (
       <>
         <Modal
+          accessibleTitle={
+            mode === "view" ? "My Library" : "Choose from your library"
+          }
           resizable={mode === "view"}
           // While dragging an item out, the panel becomes pointer-transparent so
           // the drag passes under it onto the canvas. With "Reopen after adding"
@@ -2911,6 +2914,8 @@ export const GalleryModal = React.memo(
                         <button
                           type="button"
                           onClick={() => setFolderMenuOpen((v) => !v)}
+                          aria-label="Folder actions"
+                          aria-expanded={folderMenuOpen}
                           className="flex h-7 w-7 items-center justify-center rounded-[3px] hover:bg-ui-controls/60 text-base-fg/60 hover:text-base-fg transition-colors"
                         >
                           <EllipsisIcon className="text-sm" />
@@ -3032,6 +3037,7 @@ export const GalleryModal = React.memo(
                         )
                       }
                       className="relative z-[51] h-9 w-9 p-2.5"
+                      aria-label="Toggle image fit"
                     >
                       <DynamicIcon
                         icon={
