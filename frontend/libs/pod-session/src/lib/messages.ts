@@ -1,6 +1,9 @@
 import type { BackgroundReader, OriginApproval, PodSessionErrorKind, PodSessionState, StorageUnknownReason, UnsupportedReason } from './state.js';
 
-/** One sentence for each closed reason. No message carries a host's text, token or URL. */
+/** What to say when this computer cannot connect a pod at all. The reason is below, for "Details". */
+export const UNSUPPORTED_SENTENCE = 'This computer cannot connect a pod safely. Updating your system may help.';
+
+/** One technical reason for each closed word. No message carries a host's text, token or URL. */
 export const UNSUPPORTED_TEXT: Record<UnsupportedReason, string> = {
   'insecure-context': 'this window is not a secure context',
   'web-locks-missing': 'this webview has no Web Locks',
@@ -11,43 +14,44 @@ export const UNSUPPORTED_TEXT: Record<UnsupportedReason, string> = {
 };
 
 export const ERROR_TEXT: Record<PodSessionErrorKind, string> = {
-  'invalid-issuer': "Enter your pod provider's address, for example solidcommunity.net, or your WebID.",
+  'invalid-issuer': 'That does not look like a pod address. Try something like solidcommunity.net.',
   'invalid-config': 'Connecting a pod is set up incorrectly in this build.',
   'not-configured': 'Connecting a pod is not set up in this build yet.',
-  'policy-not-applied': 'ArtCraft could not confirm its network restrictions, so it did not sign in. Restart ArtCraft and try again.',
-  'window-not-clean': 'ArtCraft could not start sign-in safely. Restart ArtCraft and try again.',
+  'policy-not-applied': 'ArtCraft could not start sign-in safely, so it stopped. Restart ArtCraft and try again.',
+  'window-not-clean': 'ArtCraft could not start sign-in safely in this window. Restart ArtCraft and try again.',
   'request-failed': 'ArtCraft could not finish that step. Try again.',
-  'connect-declined-earlier': 'You declined this address earlier. To connect to it, quit and reopen ArtCraft.',
+  'connect-declined-earlier': 'You pressed Cancel for this address three times, so ArtCraft stopped asking. To connect to it, quit and reopen ArtCraft.',
   'connect-limit': 'Too many attempts to connect. Quit and reopen ArtCraft to continue.',
   'browser-open-failed': 'ArtCraft could not open your browser.',
   'sign-in-timed-out': 'Sign-in took too long and was stopped. Try again.',
   'sign-in-failed': 'Sign-in did not finish. Check the address and try again.',
   'restore-failed': 'ArtCraft could not reconnect to your pod.',
-  'session-ended': 'Your pod sign-in has ended. Sign in again to keep saving to your pod.',
-  'sign-in-again-wait': 'ArtCraft cannot ask again just yet. Wait a few seconds, then sign in again.',
+  'session-ended': 'You have been signed out of your pod. Sign in again to keep saving to it.',
+  'sign-in-again-wait': 'ArtCraft waits a little before it asks again. Try again in a few seconds; after several refusals it takes longer.',
   'sign-in-again-limit': 'Too many sign-in attempts. Quit and reopen ArtCraft to continue.',
   'origin-declined': 'Your pod is not connected: you did not allow an address it needs. To be asked again, disconnect and connect again.',
   'origin-limit': 'Your pod needs more addresses than ArtCraft may ask about at once. Disconnect, quit and reopen ArtCraft, then connect again.',
-  'approval-wait': 'ArtCraft cannot ask just yet. Wait a few seconds, then connect again.',
+  'approval-wait': 'ArtCraft waits a little before it asks again. Press Connect in a few seconds; after several refusals it takes longer.',
   'approval-too-fast': 'That answer came too quickly to count, so nothing changed. Wait a few seconds and try again.',
-  'invalid-response': "ArtCraft could not read your profile or your provider's details, so it did not sign in.",
+  'invalid-response': 'ArtCraft could not understand what your pod answered, so it did not sign in. Check the address and try again.',
   'wipe-failed': 'ArtCraft could not finish removing your sign-in from this computer. Try again; if it keeps failing, quit and reopen ArtCraft.',
 };
 
 /**
  * Why a connected session cannot make pod requests as the person: pod-auth found no storage for
- * the WebID, so it sends no credentials to any pod and nothing is read or saved. Each says why and
- * what the person can do.
+ * the WebID, so it sends no credentials to any pod and nothing is read or saved. Each says what
+ * happens, why where there is more to say, and what the person can do. Only a start asks again.
  */
-const NOTHING_SAVED = 'Nothing is being saved to your pod:';
-const ADD_STORAGE = "Add your pod's address to your Solid profile, then close and reopen ArtCraft.";
+const CANNOT_FIND = "You are signed in, but ArtCraft cannot find your pod's storage, so nothing is being copied.";
+const ASK_TO_ADD = 'Ask the people who run your pod to add the storage address to your profile, then reopen ArtCraft.';
 export const STORAGE_UNKNOWN_TEXT: Record<StorageUnknownReason, string> = {
-  'no-storage-declared': `${NOTHING_SAVED} your profile does not say where your pod is. ${ADD_STORAGE}`,
-  'profile-redirected': `${NOTHING_SAVED} your profile does not say where your pod is, and it is served from a different address than expected. ${ADD_STORAGE}`,
-  'storage-unconfirmed': `${NOTHING_SAVED} your profile does not say where your pod is, and its server gives conflicting answers. ${ADD_STORAGE}`,
-  'discovery-failed': `${NOTHING_SAVED} your profile does not say where your pod is, and its server could not be asked. Close and reopen ArtCraft to try again.`,
-  'server-storage-ineligible': `${NOTHING_SAVED} your profile does not say where your pod is, and its server names a pod ArtCraft cannot use safely (for example, one without HTTPS). ${ADD_STORAGE}`,
-  'storage-ineligible': `${NOTHING_SAVED} the pod your profile names is not one ArtCraft can use safely (for example, it has no HTTPS). Check the storage address in your profile, then close and reopen ArtCraft.`,
+  'no-storage-declared': `${CANNOT_FIND} ${ASK_TO_ADD}`,
+  'profile-redirected': `${CANNOT_FIND} Your profile has moved to another address, and does not say where the storage is. ${ASK_TO_ADD}`,
+  'storage-unconfirmed': `${CANNOT_FIND} Your pod gives two different answers about where it is. ${ASK_TO_ADD}`,
+  'discovery-failed': `${CANNOT_FIND} Your pod did not answer when ArtCraft asked. Reopen ArtCraft to try again.`,
+  'server-storage-ineligible': `${CANNOT_FIND} The address your pod gives is not one ArtCraft can use safely (for example, one without https). ${ASK_TO_ADD}`,
+  'storage-ineligible':
+    'You are signed in, but the storage address in your profile is not one ArtCraft can use safely (for example, one without https), so nothing is being copied. Ask the people who run your pod to correct it, then reopen ArtCraft.',
 };
 
 /**
@@ -73,7 +77,7 @@ export function originApprovalText(approval: OriginApproval): string {
 /** After an Allow that changed nothing. Shared by a sign-in's approval and a background read's. */
 export const APPROVAL_RETRY_TEXT = {
   'too-fast': 'That answer came too quickly to count. Press Allow again.',
-  busy: 'ArtCraft cannot ask just yet. Wait a few seconds, then press Allow again.',
+  busy: 'ArtCraft waits a little before it asks again. Press Allow in a few seconds.',
   failed: 'ArtCraft could not ask about it. Press Allow to try again.',
 } as const;
 
@@ -94,6 +98,10 @@ export function originBlockedText(approval: OriginApproval, reader: BackgroundRe
   }
 }
 
+/** Disconnected, but the provider did not answer the sign-out. */
+export const SIGNED_OUT_HERE_TEXT =
+  'Disconnected on this computer. Your pod could not be told, so it may still count you as signed in there for a while. Everything in it is still there.';
+
 export type Notice = { level: 'success' | 'error'; message: string };
 
 /**
@@ -108,14 +116,13 @@ export function noticeFor(previous: PodSessionState | null, next: PodSessionStat
       return previous?.kind === 'signing-in' ? { level: 'success', message: 'Connected to your pod.' } : null;
     case 'disconnected':
       if (next.outcome === 'disconnected') {
-        return { level: 'success', message: 'Disconnected from your pod.' };
+        return { level: 'success', message: 'Disconnected. Everything in your pod is still there.' };
       }
       return null;
     case 'signed-out-locally':
       return {
         level: 'error',
-        message:
-          'Disconnected on this computer, but your provider could not be told, so it may keep you signed in there for a while.',
+        message: SIGNED_OUT_HERE_TEXT,
       };
     case 'error':
       return { level: 'error', message: ERROR_TEXT[next.error] };

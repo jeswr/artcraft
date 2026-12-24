@@ -36,7 +36,7 @@ describe('noticeFor', () => {
       expect(ERROR_TEXT[kind]).not.toMatch(/try again/i);
       expect(ERROR_TEXT[kind]).toMatch(/quit and reopen ArtCraft/i);
     }
-    expect(ERROR_TEXT['connect-declined-earlier']).toMatch(/You declined/);
+    expect(ERROR_TEXT['connect-declined-earlier']).toMatch(/You pressed Cancel/);
   });
 
   it('stays quiet for steps the person is already looking at', () => {

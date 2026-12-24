@@ -5,7 +5,7 @@ import { StorageOriginRefused } from './storage-origins.js';
 import { STORAGE_UNKNOWN_TEXT } from './messages.js';
 import type { PodSessionState } from './state.js';
 import type { PendingSignIn, SignInHint } from './pending.js';
-import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryPending, trackSignIn } from './testing.js';
+import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryOrigin, memoryPending, trackSignIn } from './testing.js';
 import type { WipeOutcome } from './wipe.js';
 
 const ISSUER = 'https://login.example';
@@ -41,6 +41,9 @@ function setup(options: {
   addAnswer?: Parameters<typeof fakePodMode>[0]['addAnswer'];
   /** What the last successful sign-in typed. */
   signedIn?: SignInHint | null;
+  /** The service kept from the last sign-in, and another address on its way through a disconnect. */
+  lastService?: string | null;
+  next?: SignInHint | null;
   againAnswer?: NonNullable<Parameters<typeof fakePodMode>[0]>['againAnswer'];
   againAvailable?: boolean;
 } = {}) {
@@ -61,6 +64,8 @@ function setup(options: {
   const pending = memoryPending(options.pending !== undefined ? options.pending : options.fresh ? { hint: { kind: 'issuer', issuer: options.fresh } } : null);
   const marker = memoryMarker(options.marker ?? null);
   const signedIn = memoryHint(options.signedIn ?? null);
+  const lastService = memoryOrigin(options.lastService ?? null);
+  const next = memoryHint(options.next ?? null);
   const auth = options.auth ?? fakeAuth();
   const order: string[] = [];
   const createAuth = vi.fn((_options?: AuthOptions) => {
@@ -81,12 +86,14 @@ function setup(options: {
     marker,
     pending,
     signedIn,
+    lastService,
+    next,
     onSignIn: signIns.onSignIn,
     selfTest: options.selfTest ?? (async () => ({ ok: true })),
   });
   const states: PodSessionState[] = [];
   session.subscribe((s) => states.push(s));
-  return { session, podMode, marker, pending, signedIn, auth, createAuth, wipeStores, order, states, signIn: signIns.done };
+  return { session, podMode, marker, pending, signedIn, lastService, next, auth, createAuth, wipeStores, order, states, signIn: signIns.done };
 }
 
 describe('connect', () => {
@@ -159,8 +166,8 @@ describe('connect', () => {
     expect(t.podMode.entered).toEqual([]);
   });
 
-  it('does nothing in a pod window', async () => {
-    const t = setup({ podWindow: true, issuer: ISSUER });
+  it('does nothing in a pod window where a sign-in has worked', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, signedIn: { kind: 'issuer', issuer: ISSUER } });
     await t.session.start();
     t.states.length = 0;
     await t.session.connect('https://other.example');
@@ -276,8 +283,8 @@ describe('start in a pod window', () => {
     expect(byServer).toBeDefined();
     expect(byServer).not.toBe(byProfile);
     // The profile names no storage in the server case, so its sentence must not send the person to it.
-    expect(STORAGE_UNKNOWN_TEXT[byServer!]).not.toMatch(/your profile names/);
-    expect(STORAGE_UNKNOWN_TEXT[byProfile!]).toMatch(/your profile names/);
+    expect(STORAGE_UNKNOWN_TEXT[byServer!]).not.toMatch(/address in your profile is/);
+    expect(STORAGE_UNKNOWN_TEXT[byProfile!]).toMatch(/address in your profile is/);
   });
 
   it('restores a remembered session when no sign-in was asked for', async () => {
@@ -306,6 +313,16 @@ describe('start in a pod window', () => {
     await t.session.start();
     expect(t.session.getState()).toEqual({ kind: 'disconnected' });
     expect(t.auth.calls).toEqual(['restore', 'dispose']);
+  });
+
+  // It used to say only that the pod is not connected, as if it had never been.
+  it('says that the sign-in ended when the person had signed in here and nothing is left to restore', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, signedIn: { kind: 'issuer', issuer: ISSUER } });
+    await t.session.start();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
+    expect(t.session.canSignInAgain()).toBe(true);
+    // It was connected once, so the address is not the thing to change.
+    expect(t.session.canTryAnotherAddress()).toBe(false);
   });
 
   describe('while the provider is failing', () => {
@@ -356,7 +373,7 @@ describe('start in a pod window', () => {
     it('a sign-in the provider ended is not taken for an outage', async () => {
       const t = failing(async () => new Response('', { status: 503 }), { expires: true });
       await t.session.start();
-      expect(t.session.getState()).toEqual({ kind: 'disconnected' });
+      expect(t.session.getState()).toEqual({ kind: 'error', error: 'session-ended' });
       await vi.advanceTimersByTimeAsync(3_600_000);
       expect(t.built).toHaveLength(1);
     });
@@ -1912,6 +1929,122 @@ describe('signing in again in a pod window', () => {
     expect(t.signedIn.value).toEqual({ kind: 'issuer', issuer: ISSUER });
     await t.session.leave();
     expect(t.signedIn.value).toBeNull();
+  });
+});
+
+describe('another address after one that did not work', () => {
+  const RIGHT = 'https://right.example';
+  /** A pod window for an address where the sign-in failed. */
+  async function wrong(options: Parameters<typeof setup>[0] = {}) {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER, ...options });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.fail(new Error('no provider here'));
+    await t.signIn();
+    return t;
+  }
+
+  it('is taken in the same window, which first wipes and leaves pod mode for the old one', async () => {
+    const t = await wrong();
+    expect(t.session.canTryAnotherAddress()).toBe(true);
+    const wipes = t.wipeStores.mock.calls.length;
+    await t.session.connect('right.example');
+    expect(t.wipeStores.mock.calls.length).toBeGreaterThan(wipes);
+    expect(t.podMode.log).toContain('left');
+    expect(t.next.value).toEqual({ kind: 'issuer', issuer: RIGHT });
+    // A pod window never asks to swap its address.
+    expect(t.podMode.entered).toEqual([]);
+  });
+
+  it('is asked about once in the ordinary window that follows, and not announced as a disconnect', async () => {
+    const t = setup({ marker: 'done', next: { kind: 'issuer', issuer: RIGHT } });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.podMode.entered).toEqual([RIGHT]));
+    expect(t.pending.value).toEqual({ hint: { kind: 'issuer', issuer: RIGHT } });
+    expect(t.states).not.toContainEqual({ kind: 'disconnected', outcome: 'disconnected' });
+    expect([t.next.value, t.marker.value]).toEqual([null, null]);
+  });
+
+  it.each([
+    ['no step of a disconnect was waiting', {}],
+    ['this is a pod window', { podWindow: true, issuer: ISSUER }],
+  ])('is dropped, and nothing is asked, when %s', async (_, options) => {
+    const t = setup({ ...options, next: { kind: 'issuer', issuer: RIGHT } });
+    await t.session.start();
+    expect(t.podMode.entered).toEqual([]);
+    expect(t.next.value).toBeNull();
+  });
+
+  it('waits for the wipe: when that fails nothing goes on to the new address', async () => {
+    const t = await wrong({ wipe: (call) => (call < 2 ? 'wiped' : Promise.reject(new Error('disk'))) });
+    await t.session.connect('right.example');
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'wipe-failed' });
+    expect(t.podMode.log).not.toContain('left');
+    expect(t.next.value).toBeNull();
+  });
+
+  it('the same address again signs in again in this window', async () => {
+    const t = await wrong();
+    await t.session.connect(ISSUER);
+    expect(t.podMode.log).toContain('sign-in-again');
+    expect(t.podMode.log).not.toContain('left');
+  });
+
+  it('something that is no address changes nothing, and the right one can still be typed', async () => {
+    const t = await wrong();
+    await t.session.connect('my pod');
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'invalid-issuer' });
+    expect(t.podMode.log).not.toContain('left');
+    expect(t.session.canTryAnotherAddress()).toBe(true);
+  });
+
+  it('is not taken while connected', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, auth: fakeAuth({ restored: WEBID }) });
+    await t.session.start();
+    await t.session.connect('right.example');
+    expect(t.session.getState().kind).toBe('connected');
+    expect(t.podMode.log).toEqual([]);
+  });
+});
+
+describe('the service of the last sign-in', () => {
+  async function signedInWith(hint: SignInHint, opened: string) {
+    const origin = new URL(hint.kind === 'webid' ? hint.webId : hint.issuer).origin;
+    const t = setup({ podWindow: true, issuer: origin, fresh: origin, signInAt: [opened], pending: { hint } });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    await t.createAuth.mock.calls[0]![0]!.confirmOpen!(`${opened}/authorize`);
+    t.auth.finish(WEBID);
+    await t.signIn();
+    expect(t.session.getState().kind).toBe('connected');
+    return t;
+  }
+
+  it.each([
+    ['a provider typed as such', { kind: 'issuer', issuer: ISSUER }, 'https://accounts.example', ISSUER],
+    ['a WebID, which names the person', { kind: 'webid', webId: 'https://alice.example/card#me' }, ISSUER, ISSUER],
+    ["a pod's own host, which names the person", { kind: 'issuer', issuer: 'https://alice.login.example' }, ISSUER, ISSUER],
+  ] as const)('is kept after a disconnect, without a name in it, for %s', async (_, hint, opened, kept) => {
+    const t = await signedInWith(hint, opened);
+    await t.session.leave();
+    expect(t.signedIn.value).toBeNull();
+    expect(t.session.lastService()).toBe(kept);
+  });
+
+  it('is gone once forgotten, and views are told', async () => {
+    const t = setup({ lastService: ISSUER });
+    t.session.forgetLastService();
+    expect(t.session.lastService()).toBeNull();
+    expect(t.states).toHaveLength(1);
+  });
+
+  it('is not kept from a sign-in that failed', async () => {
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    await t.session.start();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.fail(new Error('x'));
+    await t.signIn();
+    expect(t.session.lastService()).toBeNull();
   });
 });
 
