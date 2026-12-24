@@ -1,0 +1,204 @@
+//! What people do with their pod, done in the whole app against a local ArtCraft and pod.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::ArtcraftApp;
+use crate::backend::pod::tests::World;
+
+const PICTURE: &str = "Image: a prompt";
+
+#[test]
+fn a_first_visit_says_what_a_pod_is_for_and_catches_a_wrong_address() {
+  let mut person = Person::without_pod();
+  person.click("My pod");
+  person.sees("Keep your own copy of everything you make");
+  assert!(person.app.get_by_label("Connect pod").accesskit_node().is_disabled());
+
+  person.app.get_by_label("Your pod provider").focus();
+  person.app.step();
+  person.app.get_by_label("Your pod provider").type_text("jane@example.com");
+  person.app.step();
+  person.press(egui::Key::Enter);
+  person.sees("That looks like an e-mail address");
+  assert!(person.app.get_by_label("Your pod provider").is_focused(), "ready to be put right");
+  person.app.get_by_label("Your pod provider").type_text("x");
+  person.stops_seeing("That looks like an e-mail address");
+}
+
+/// Used to stay empty until the page was left and opened again.
+#[test]
+fn my_pod_fills_while_it_is_open() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().add("a", "one");
+  person.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.sees(PICTURE);
+  person.sees("3D model: a prompt");
+  person.sees("2 items saved. Up to date.");
+
+  person.click("3D model: a prompt");
+  person.sees("Title of cube");
+  person.sees("Download");
+}
+
+#[test]
+fn a_pod_that_was_down_catches_up_when_asked() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+
+  person.world.lock().unwrap().fail("", "/alice/", 503);
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("Your pod can't be reached right now");
+  assert!(person.app.query_by_label(PICTURE).is_some(), "what was there still shows");
+
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
+}
+
+#[test]
+fn copying_can_be_paused_and_the_pod_let_go() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  person.click("Pod settings");
+  person.click("Pause");
+  person.press(egui::Key::Escape);
+  person.sees("Copying is paused.");
+  person.click("Resume");
+  person.sees("1 item saved. Up to date.");
+
+  person.click("Pod settings");
+  person.click("Disconnect");
+  person.sees("What was copied is still in your pod.");
+  person.press(egui::Key::Escape);
+  person.stops_seeing("Pod settings");
+  let field = person.app.get_by_label("Your pod provider");
+  assert!(field.value().is_some_and(|address| address.contains("/alice/")), "ready to connect again");
+}
+
+/// Tab used to move through the app without showing where, and to run out of sight in the feeds.
+#[test]
+fn the_keyboard_is_enough_to_look_through_a_pod() {
+  let mut person = Person::with_pod();
+  for n in 0..24 {
+    person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
+  }
+  person.click("My pod");
+  person.sees("24 items saved. Up to date.");
+  let reach = |person: &mut Person, wanted: usize| {
+    let mut met = 0;
+    for _ in 0..80 {
+      person.press(egui::Key::Tab);
+      let focused = person.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect());
+      let Some(rect) = focused else { continue };
+      met += 1;
+      if met == wanted {
+        return rect;
+      }
+    }
+    panic!("only {met} items were reached");
+  };
+  reach(&mut person, 20);
+  person.settle();
+  let rect = person.focused_item().expect("the item keeps the keyboard");
+  assert!(person.app.ctx.content_rect().contains_rect(rect), "it has scrolled into sight: {rect:?}");
+
+  person.press(egui::Key::Enter);
+  person.sees("Download");
+  person.press(egui::Key::Escape);
+  person.stops_seeing("Download");
+  assert!(person.focused_item().is_some(), "closing the viewer goes back to the item it was opened from");
+}
+
+/// Somebody using the app.
+struct Person {
+  app: Harness<'static, ArtcraftApp>,
+  world: Arc<Mutex<World>>,
+  _dir: tempfile::TempDir,
+}
+
+impl Person {
+  fn with_pod() -> Self {
+    Self::start(Some("alice"))
+  }
+
+  fn without_pod() -> Self {
+    Self::start(None)
+  }
+
+  fn start(pod_of: Option<&str>) -> Self {
+    let world = World::start();
+    let dir = tempfile::tempdir().unwrap();
+    let app = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+      let backend = world.lock().unwrap().backend(cc.egui_ctx.clone(), dir.path(), pod_of);
+      ArtcraftApp::with_backend(cc, backend)
+    });
+    let mut person = Self { app, world, _dir: dir };
+    person.sees("Alice");
+    person
+  }
+
+  #[track_caller]
+  fn click(&mut self, label: &str) {
+    self.sees(label);
+    self.app.query_all_by_label(label).find(|node| matches!(node.accesskit_node().role(), Role::Button | Role::RadioButton)).unwrap_or_else(|| panic!("no {label} to click")).click();
+    self.settle();
+  }
+
+  /// A dialog that closes lets go of the page behind it a few frames later.
+  fn press(&mut self, key: egui::Key) {
+    self.app.key_press(key);
+    self.settle();
+  }
+
+  fn settle(&mut self) {
+    for _ in 0..10 {
+      self.app.step();
+    }
+  }
+
+  fn shows(&self, text: &str) -> bool {
+    self.app.query_all_by_label_contains(text).next().is_some()
+  }
+
+  #[track_caller]
+  fn sees(&mut self, text: &str) {
+    self.until(text, true);
+  }
+
+  #[track_caller]
+  fn stops_seeing(&mut self, text: &str) {
+    self.until(text, false);
+  }
+
+  #[track_caller]
+  fn until(&mut self, text: &str, shown: bool) {
+    let start = Instant::now();
+    while self.shows(text) != shown {
+      assert!(start.elapsed() < Duration::from_secs(20), "{text:?} {}: {:?}", if shown { "never shows" } else { "stays" }, self.texts());
+      std::thread::sleep(Duration::from_millis(5));
+      self.app.step();
+    }
+  }
+
+  /// All there is to read, for when a test fails.
+  fn texts(&self) -> Vec<String> {
+    self.app.query_all(egui_kittest::kittest::by()).filter_map(|node| node.accesskit_node().label().or(node.value())).collect()
+  }
+
+  fn focused_item(&self) -> Option<egui::Rect> {
+    self.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect())
+  }
+}

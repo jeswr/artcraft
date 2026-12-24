@@ -31,7 +31,7 @@ pub fn leading_inset() -> f32 {
 pub fn title_bar_drag(ui: &mut Ui) {
   let r = ui.max_rect();
   let rect = Rect::from_min_max(r.min + vec2(RESIZE_EDGE, RESIZE_EDGE), r.max - vec2(RESIZE_EDGE, 0.0));
-  let resp = ui.interact(rect, ui.id().with("title-bar-drag"), Sense::click_and_drag());
+  let resp = ui.interact(rect, ui.id().with("title-bar-drag"), Sense::click_and_drag().difference(Sense::FOCUSABLE));
   if resp.drag_started_by(egui::PointerButton::Primary) {
     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
   }

@@ -58,7 +58,7 @@ keyring-core = "1.1"
 wry = "0.55"
 
 [dev-dependencies]
-egui_kittest = "0.36"
+egui_kittest = { version = "0.36", features = ["eframe"] }
 
 [target.'cfg(target_os = "freebsd")'.dependencies]
 cpal = { version = "=0.18.2", features = ["pulseaudio"] }

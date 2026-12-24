@@ -120,6 +120,7 @@ pub fn coming_soon(ui: &mut Ui, page: Page) {
 pub(super) enum PlaceholderButton {
   OpenWeb(String),
   Retry,
+  CopyOlder,
 }
 
 /// The bordered, corner-marked splash used for empty and placeholder pages. Returns whether its
@@ -140,6 +141,7 @@ pub(super) fn placeholder(ui: &mut Ui, area: Rect, title: &str, text: &str, butt
   let (icon, label) = match &button {
     PlaceholderButton::OpenWeb(_) => (Icon::ExternalLink, "Open in web app"),
     PlaceholderButton::Retry => (Icon::RotateCw, "Try again"),
+    PlaceholderButton::CopyOlder => (Icon::Library, "Copy older items too"),
   };
   let clicked = widgets::button(&mut child, Some(icon), label, widgets::Kind::Primary, 0.0, 40.0).clicked();
   if let (true, PlaceholderButton::OpenWeb(url)) = (clicked, button) {

@@ -16,6 +16,7 @@ use solid_pod::PodError;
 use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, Saved, Visibility};
 use url::Url;
 
+use super::shelf::shelf_item;
 use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
 use super::{Activity, Inner, State, Trouble, mapping};
 use crate::backend::Api;
@@ -421,17 +422,33 @@ impl Worker {
         Some(halt)
       },
     };
-    let mut state = self.inner.lock();
-    // What happened in the pod is a fact, also when another account took over meanwhile.
-    if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
-      state.copies.finish(copy);
+    let arrived = copy.saved.as_ref().filter(|_| copy.state == CopyState::Saved).map(|saved| saved.description.clone());
+    let arrived = {
+      let mut state = self.inner.lock();
+      // What happened in the pod is a fact, also when another account took over meanwhile.
+      if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
+        state.copies.finish(copy);
+      }
+      if state.epoch == self.epoch {
+        state.refresh_view();
+      }
+      state.arrived.as_ref().and(arrived)
+    };
+    if let Some(description) = arrived {
+      self.show(library, &description).await;
     }
-    if state.epoch == self.epoch {
-      state.refresh_view();
-    }
-    drop(state);
     self.inner.ctx.request_repaint();
     halt.map_or(Ok(()), Err)
+  }
+
+  /// Hands a copied item to whoever is looking at the pod.
+  async fn show(&self, library: &Library, description: &Url) {
+    let item = library.read(description).await.ok().map(|description| shelf_item(&description));
+    if let (Some(item), Ok(mut state)) = (item, self.state()) {
+      if let Some(arrived) = &mut state.arrived {
+        arrived.push(item);
+      }
+    }
   }
 
   async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy) -> Result<Saved, Miss> {

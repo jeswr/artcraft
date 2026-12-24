@@ -224,8 +224,7 @@ pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAc
   for (title, pages) in SECTIONS {
     ui.add_space(10.0);
     widgets::section_label(ui, title, theme::SIDEBAR_INK);
-    // The pod's page appears once there is a pod.
-    for &p in pages.iter().filter(|p| **p != Page::Pod || account.pod.is_some()) {
+    for &p in pages {
       if nav_row(ui, p, page == p) {
         action = Some(ShellAction::Navigate(p));
       }
@@ -259,6 +258,7 @@ pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAc
 
 fn nav_row(ui: &mut Ui, page: Page, selected: bool) -> bool {
   let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, page.label()));
   let hovered = resp.hovered();
   let p = ui.painter();
   if selected {
@@ -281,6 +281,7 @@ fn nav_row(ui: &mut Ui, page: Page, selected: bool) -> bool {
 
 fn link_row(ui: &mut Ui, label: &str, icon: Icon) -> bool {
   let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
   let hovered = resp.hovered();
   let p = ui.painter();
   if hovered {
@@ -295,6 +296,7 @@ fn link_row(ui: &mut Ui, label: &str, icon: Icon) -> bool {
 
 fn account_row(ui: &mut Ui, name: &str, credits: Option<u64>) -> egui::Response {
   let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}: settings")));
   let hovered = resp.hovered();
   let p = ui.painter();
   p.rect(rect, theme::RADIUS, if hovered { theme::WASH_HOVER } else { theme::WASH }, theme::hairline(), egui::StrokeKind::Inside);

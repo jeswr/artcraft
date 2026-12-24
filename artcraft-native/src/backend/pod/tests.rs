@@ -30,6 +30,51 @@ fn a_new_item_is_copied_with_its_prompt_and_deleted_again() {
 }
 
 #[test]
+fn an_open_page_gets_items_as_they_are_copied() {
+  let rig = Rig::start();
+  rig.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  rig.sign_in("alice");
+  assert!(rig.pod.arrivals(true).is_empty());
+  rig.until("copied", |rig| rig.view().saved == 1);
+  let mut shown = Vec::new();
+  let shown_too = Mutex::new(&mut shown);
+  rig.until("shown", |rig| {
+    let mut shown = shown_too.lock().unwrap();
+    shown.extend(rig.pod.arrivals(true));
+    !shown.is_empty()
+  });
+  let (item, _) = &shown[0];
+  assert_eq!((item.kind, item.title.as_deref()), (crate::feed::types::MediaKind::Model, Some("Title of cube")));
+  let (_, extension) = rig.rt.block_on(rig.pod.files().read_media(&item.full_url)).unwrap();
+  assert_eq!(extension, "obj", "it can be downloaded as what it is");
+
+  // Nobody is looking any more.
+  rig.pod.arrivals(false);
+  rig.add("a", "one");
+  rig.pod.nudge();
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  assert!(rig.pod.arrivals(false).is_empty());
+}
+
+/// The answer that others can see the folder was relied on for a minute, so that "Try again" did
+/// nothing for people who had just made it private.
+#[test]
+fn a_folder_made_private_again_is_used_at_once() {
+  let rig = Rig::start();
+  rig.world.lock().unwrap().open = true;
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("noticed", |rig| rig.trouble() == Some(Trouble::Shared));
+  assert_eq!(rig.pictures(), 0);
+
+  rig.world.lock().unwrap().open = false;
+  rig.slow("GET", "/alice/", 200);
+  rig.pod.try_again();
+  assert_eq!(status_text(&rig.view()), "Checking your pod\u{2026}");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+}
+
+#[test]
 fn a_full_pod_does_not_make_the_app_download_again() {
   let rig = Rig::start();
   rig.add("a", "one");
@@ -458,7 +503,7 @@ fn only_the_kind_that_was_asked_for_is_uploaded() {
 
 /// ArtCraft and the pods. Pods are `/alice/` and `/bob/`.
 #[derive(Default)]
-struct World {
+pub(crate) struct World {
   port: u16,
   /// What is in the pods.
   files: BTreeMap<String, Vec<u8>>,
@@ -466,19 +511,83 @@ struct World {
   items: Vec<Value>,
   uploads: Vec<Vec<u8>>,
   requests: Vec<String>,
-  /// Method, part of the path, and the status or the milliseconds.
+  /// Method (or nothing for all), part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
   slow: Vec<(String, String, u64)>,
   /// The same for answers that take long after the work is done.
   late: Vec<(String, String, u64)>,
+  /// Whether anybody can read the pods.
+  pub(crate) open: bool,
 }
 
 impl World {
+  /// Puts ArtCraft and the pods on a local server of their own.
+  pub(crate) fn start() -> Arc<Mutex<Self>> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let world = Arc::new(Mutex::new(World { port, ..Default::default() }));
+    // Windows tries `localhost` over IPv6 first and takes two seconds to notice that nobody answers.
+    for listener in [Some(listener), TcpListener::bind(("::1", port)).ok()].into_iter().flatten() {
+      let served = world.clone();
+      std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+          let world = served.clone();
+          std::thread::spawn(move || serve(&world, stream));
+        }
+      });
+    }
+    world
+  }
+
+  /// The app's backend talking to this world, for tests of the whole app. `owner` has a pod.
+  pub(crate) fn backend(&self, ctx: egui::Context, dir: &Path, owner: Option<&str>) -> crate::backend::Backend {
+    crate::backend::session::save(dir, &Credentials { session: "s".into(), visitor: None });
+    let backend = crate::backend::Backend::with_pod(ctx, dir.to_owned(), ApiHost::Localhost { port: self.port.into() }, |rt, ctx, host, creds, http, root| Pod::with_secrets(rt, ctx, host, creds, http, root, Arc::new(SlowKeychain(Duration::ZERO))));
+    if let Some(owner) = owner {
+      self.connect(&backend.pod, owner);
+    }
+    backend
+  }
+
+  fn storage(&self, owner: &str) -> Url {
+    Url::parse(&format!("http://localhost:{}/{owner}/", self.port)).unwrap()
+  }
+
+  fn connect(&self, pod: &Pod, owner: &str) {
+    let storage = self.storage(owner);
+    let at = |path: &str| storage.join(path).unwrap().to_string();
+    let account = Account { web_id: at("card#me"), issuer: at("/"), token_endpoint: at("/token"), revocation_endpoint: None, client_id: "c".into(), client_auth: Default::default() };
+    pod.inner.lock().connections.set(owner, Some(Connection { account, storage, name: None, start: None, done_until: None, accept_unknown: false, paused: false }));
+  }
+
+  /// Adds a picture to ArtCraft's library. Items with the same `content` are the same file.
+  pub(crate) fn add(&mut self, token: &str, content: &str) {
+    self.add_file(token, "image", "png", &[b"\x89PNG\r\n\x1a\n", content.as_bytes()].concat());
+  }
+
+  pub(crate) fn add_file(&mut self, token: &str, class: &str, kind: &str, bytes: &[u8]) {
+    self.cdn.insert(format!("/cdn/{token}.{kind}"), bytes.into());
+    let item = json!({ "token": token, "media_class": class, "media_type": kind, "maybe_title": format!("Title of {token}"), "created_at": format!("2026-12-20T00:00:{:02}Z", self.items.len()), "maybe_prompt_token": "p", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.{kind}", self.port) } });
+    self.items.push(item);
+  }
+
+  pub(crate) fn fail(&mut self, method: &str, part: &str, status: u16) {
+    self.failing.push((method.into(), part.into(), status));
+  }
+
+  pub(crate) fn recover(&mut self) {
+    self.failing.clear();
+    self.slow.clear();
+  }
+
   fn answer(&mut self, method: &str, path: &str, body: Vec<u8>) -> (u16, &'static str, Vec<u8>) {
     const TURTLE: &str = "text/turtle";
     let json = |value: Value| (200, "application/json", value.to_string().into_bytes());
-    if let Some((_, _, status)) = self.failing.iter().find(|(on, part, _)| on == method && matches(path, part)) {
+    if let Some((_, _, status)) = self.failing.iter().find(|(on, part, _)| (on.is_empty() || on == method) && matches(path, part)) {
       return (*status, "text/plain", Vec::new());
+    }
+    if path == "/v1/session" {
+      return json(json!({ "success": true, "logged_in": true, "user": { "username": "alice", "display_name": "Alice" } }));
     }
     if path == "/token" {
       return json(json!({ "access_token": "a", "expires_in": 3600 }));
@@ -510,7 +619,8 @@ impl World {
       return (200, TURTLE, format!("<#me> <http://www.w3.org/ns/pim/space#storage> </{owner}/>.").into_bytes());
     }
     if path == format!("/{owner}/.acl") {
-      return (200, TURTLE, format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#o> a acl:Authorization; acl:agent </{owner}/card#me>; acl:accessTo </{owner}/>; acl:default </{owner}/>; acl:mode acl:Read, acl:Write.").into_bytes());
+      let public = if self.open { format!("<#p> a acl:Authorization; acl:agentClass <http://xmlns.com/foaf/0.1/Agent>; acl:default </{owner}/>; acl:mode acl:Read.") } else { String::new() };
+      return (200, TURTLE, format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>. {public} <#o> a acl:Authorization; acl:agent </{owner}/card#me>; acl:accessTo </{owner}/>; acl:default </{owner}/>; acl:mode acl:Read, acl:Write.").into_bytes());
     }
     match method {
       "PUT" if self.files.contains_key(path) => (412, TURTLE, Vec::new()),
@@ -610,19 +720,8 @@ impl Rig {
 
   /// The app with Alice's pod connected, before she signs in to ArtCraft.
   fn with_keychain_delay(delay: Duration) -> Self {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let world = Arc::new(Mutex::new(World { port, ..Default::default() }));
-    // Windows tries `localhost` over IPv6 first and takes two seconds to notice that nobody answers.
-    for listener in [Some(listener), TcpListener::bind(("::1", port)).ok()].into_iter().flatten() {
-      let served = world.clone();
-      std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-          let world = served.clone();
-          std::thread::spawn(move || serve(&world, stream));
-        }
-      });
-    }
+    let world = World::start();
+    let port = world.lock().unwrap().port;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let pod = Pod::with_secrets(rt.handle().clone(), egui::Context::default(), ApiHost::Localhost { port: port.into() }, Arc::default(), reqwest::Client::new(), dir.path(), Arc::new(SlowKeychain(delay)));
@@ -632,14 +731,11 @@ impl Rig {
   }
 
   fn storage(&self, owner: &str) -> Url {
-    Url::parse(&format!("http://localhost:{}/{owner}/", self.world.lock().unwrap().port)).unwrap()
+    self.world.lock().unwrap().storage(owner)
   }
 
   fn connect_too(&self, owner: &str) {
-    let storage = self.storage(owner);
-    let at = |path: &str| storage.join(path).unwrap().to_string();
-    let account = Account { web_id: at("card#me"), issuer: at("/"), token_endpoint: at("/token"), revocation_endpoint: None, client_id: "c".into(), client_auth: Default::default() };
-    self.pod.inner.lock().connections.set(owner, Some(Connection { account, storage, name: None, start: None, done_until: None, accept_unknown: false, paused: false }));
+    self.world.lock().unwrap().connect(&self.pod, owner);
   }
 
   fn sign_in(&self, username: &str) {
@@ -648,12 +744,7 @@ impl Rig {
 
   /// Adds an item to ArtCraft's library. Items with the same `content` are the same file.
   fn add(&self, token: &str, content: &str) {
-    let mut world = self.world.lock().unwrap();
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    bytes.extend(content.bytes());
-    world.cdn.insert(format!("/cdn/{token}.png"), bytes);
-    let item = json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": format!("2026-12-20T00:00:{:02}Z", world.items.len()), "maybe_prompt_token": "p", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", world.port) } });
-    world.items.push(item);
+    self.world.lock().unwrap().add(token, content);
   }
 
   /// What the pod's files for an item are called.
@@ -695,7 +786,7 @@ impl Rig {
   }
 
   fn fail(&self, method: &str, part: &str, status: u16) {
-    self.world.lock().unwrap().failing.push((method.into(), part.into(), status));
+    self.world.lock().unwrap().fail(method, part, status);
   }
 
   fn slow_answer(&self, method: &str, part: &str, millis: u64) {
@@ -707,9 +798,7 @@ impl Rig {
   }
 
   fn recover(&self) {
-    let mut world = self.world.lock().unwrap();
-    world.failing.clear();
-    world.slow.clear();
+    self.world.lock().unwrap().recover();
   }
 
   /// How many requests so far contain `part`.

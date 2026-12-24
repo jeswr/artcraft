@@ -6,8 +6,13 @@ use crate::backend::pod::{Activity, Connected, Connecting, PodView, Trouble};
 use crate::overlays::account::text_field;
 use crate::theme;
 use crate::ui::icons::Icon;
+use crate::ui::toast::announce;
 use crate::ui::widgets;
 
+/// Set while a sign-in is under way.
+const WAITING: &str = "pod-sign-in-waiting";
+/// What was wrong with the address when Connect was pressed.
+const COMPLAINT: &str = "pod-address-complaint";
 const ABOUT_URL: &str = "https://solidproject.org/get_a_pod";
 
 #[derive(Debug, PartialEq)]
@@ -21,22 +26,86 @@ pub enum PodAction {
   SetPaused(bool),
   TryAgain,
   AcceptUnknown,
+  OpenSettings,
 }
 
 /// `address` is what the person is typing.
 pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<PodAction> {
+  match (&view.connecting, &view.connected) {
+    (Some(connecting), _) => waiting(ui, connecting),
+    (None, Some(connected)) => {
+      let action = status(ui, connected);
+      if let Some(error) = &view.error {
+        ui.add_space(6.0);
+        problem(ui, error);
+      }
+      action
+    },
+    (None, None) => {
+      note(ui, "Keep your own copy of everything you make, in storage you choose and control. New creations are copied to your pod as they finish.");
+      ui.add_space(8.0);
+      connect(ui, view.error.as_deref(), address)
+    },
+  }
+}
+
+/// Room for the widest button of the bar and the one for settings.
+const BAR_BUTTONS: f32 = 220.0;
+
+/// The line above what is in the pod: how copying is going, and the way out of any trouble.
+pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
+  let pod = view.connected.as_ref()?;
   if let Some(connecting) = &view.connecting {
     return waiting(ui, connecting);
   }
-  let action = match &view.connected {
-    Some(connected) => status(ui, connected),
-    None => connect(ui, address),
-  };
-  if let Some(error) = &view.error {
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(error).size(12.5).color(theme::BAD));
-  }
+  let mut action = None;
+  // The buttons stay by the text: at the far right, passing messages would cover them.
+  ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    ui.scope(|ui| {
+      ui.set_max_width((ui.available_width() - BAR_BUTTONS).max(0.0));
+      let (text, color) = match &view.error {
+        Some(error) => (error.clone(), theme::BAD),
+        None => (status_line(pod), if needs_attention(pod) { theme::BADGE_BETA } else { theme::MUTED }),
+      };
+      let line = ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(color)).truncate());
+      // Counting every item aloud would be too much.
+      if !matches!(pod.activity, Activity::Copying { .. }) {
+        announce(&line);
+      }
+    });
+    ui.add_space(8.0);
+    if let Some((icon, text, wanted)) = way_out(pod) {
+      if small_button(ui, icon, text, widgets::Kind::Primary) {
+        action = Some(wanted);
+      }
+    } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
+      action = Some(PodAction::SetPaused(false));
+    }
+    if widgets::ghost(ui, Icon::Settings, None, "Pod settings", false).clicked() {
+      action = Some(PodAction::OpenSettings);
+    }
+  });
   action
+}
+
+/// Whether there is something the person may want to do about the pod.
+pub fn needs_attention(pod: &Connected) -> bool {
+  pod.trouble.is_some() || pod.failed + pod.undeleted > 0
+}
+
+/// The button that helps with what is wrong, if anything is.
+fn way_out(pod: &Connected) -> Option<(Option<Icon>, &'static str, PodAction)> {
+  Some(match pod.trouble {
+    Some(Trouble::SignedOut | Trouble::Refused) => (Some(Icon::LogIn), "Sign in again", PodAction::Reconnect(pod.address.clone())),
+    Some(Trouble::MaybeShared) => (None, "Copy anyway", PodAction::AcceptUnknown),
+    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    None if pod.failed + pod.undeleted > 0 => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    None => return None,
+  })
+}
+
+fn problem(ui: &mut Ui, text: &str) {
+  announce(&ui.label(egui::RichText::new(text).size(12.5).color(theme::BAD)));
 }
 
 fn note(ui: &mut Ui, text: &str) {
@@ -47,19 +116,36 @@ fn small_button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: widgets::Kind
   widgets::button(ui, icon, text, kind, 0.0, theme::CONTROL_H).clicked()
 }
 
-fn connect(ui: &mut Ui, address: &mut String) -> Option<PodAction> {
-  note(ui, "Keep your own copy of everything you make, in storage you choose and control. New creations are copied to your pod as they finish.");
-  ui.add_space(8.0);
+fn connect(ui: &mut Ui, error: Option<&str>, address: &mut String) -> Option<PodAction> {
   let field = text_field(ui, address, false, "Your pod provider, like solidcommunity.net");
   field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Your pod provider"));
   let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+  if field.changed() {
+    ui.data_mut(|data| data.remove_temp::<String>(egui::Id::new(COMPLAINT)));
+  }
   let ready = !address.trim().is_empty();
   let mut action = None;
+  // What was typed is what needs changing, so the cursor goes back there.
+  let came_back = ui.data_mut(|data| data.remove_temp::<()>(egui::Id::new(WAITING))).is_some();
+  if came_back && error.is_some() {
+    field.request_focus();
+  }
+  let complaint = ui.data(|data| data.get_temp::<String>(egui::Id::new(COMPLAINT)));
+  if let Some(text) = complaint.as_deref().or(error) {
+    ui.add_space(6.0);
+    problem(ui, text);
+  }
   ui.add_space(8.0);
   ui.horizontal(|ui| {
     let clicked = ui.add_enabled_ui(ready, |ui| small_button(ui, Some(Icon::Cloud), "Connect pod", widgets::Kind::Primary)).inner;
     if ready && (clicked || submitted) {
-      action = Some(PodAction::Connect);
+      match mistyped(address.trim()) {
+        Some(text) => {
+          ui.data_mut(|data| data.insert_temp(egui::Id::new(COMPLAINT), text.to_owned()));
+          field.request_focus();
+        },
+        None => action = Some(PodAction::Connect),
+      }
     }
     ui.add_space(6.0);
     widgets::hud_link(ui, "Get a pod", ABOUT_URL);
@@ -67,8 +153,18 @@ fn connect(ui: &mut Ui, address: &mut String) -> Option<PodAction> {
   action
 }
 
+/// What is wrong with an address that can't be one, before anything is asked over the network.
+fn mistyped(address: &str) -> Option<&'static str> {
+  if address.contains('@') && !address.contains('/') {
+    return Some("That looks like an e-mail address. Type the address of your pod provider, like solidcommunity.net.");
+  }
+  let known_here = address.starts_with("localhost") || address.contains("://");
+  (address.contains(char::is_whitespace) || !(known_here || address.contains(['.', ':']))).then_some("That isn't an address. Type your pod provider's, like solidcommunity.net.")
+}
+
 fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   let mut action = None;
+  ui.data_mut(|data| data.insert_temp(egui::Id::new(WAITING), ()));
   note(ui, if connecting.page.is_some() { "Sign in on the page that opened in your browser, then come back here." } else { "Finding your pod\u{2026}" });
   ui.add_space(8.0);
   ui.horizontal(|ui| {
@@ -114,12 +210,8 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
       }
     };
     use widgets::Kind::{Primary, Secondary};
-    match pod.trouble {
-      Some(Trouble::SignedOut | Trouble::Refused) => offer(ui, Some(Icon::LogIn), "Sign in again", Primary, PodAction::Reconnect(pod.address.clone())),
-      Some(Trouble::MaybeShared) => offer(ui, None, "Copy anyway", Primary, PodAction::AcceptUnknown),
-      Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::ArtCraft) => offer(ui, Some(Icon::RotateCw), "Try again", Primary, PodAction::TryAgain),
-      None if pod.failed + pod.undeleted > 0 => offer(ui, Some(Icon::RotateCw), "Try again", Primary, PodAction::TryAgain),
-      None => {},
+    if let Some((icon, text, wanted)) = way_out(pod) {
+      offer(ui, icon, text, Primary, wanted);
     }
     if !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused)) {
       if !pod.whole_library {
@@ -139,7 +231,20 @@ fn items(count: usize) -> String {
   format!("{count} item{}", if count == 1 { "" } else { "s" })
 }
 
-/// One line on how the pod is doing (Settings, and the title bar's tooltip).
+/// The same with what went wrong with single items, where there is one line for all of it.
+pub fn status_line(pod: &Connected) -> String {
+  let mut line = status_text(pod);
+  if pod.trouble.is_none() {
+    for (count, what) in [(pod.failed, "couldn't be copied."), (pod.undeleted, "couldn't be removed.")] {
+      if count > 0 {
+        line = format!("{line} {} {what}", items(count)).trim_start().to_owned();
+      }
+    }
+  }
+  line
+}
+
+/// One line on how the pod is doing.
 pub fn status_text(pod: &Connected) -> String {
   let saved = match (pod.saved, pod.waiting) {
     (0, 0) => String::new(),
@@ -158,6 +263,7 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::ArtCraft), ..) => "ArtCraft can't be reached right now. Copying carries on when it's back.",
     (None, true, _) => "Copying is paused.",
     (None, false, Activity::Opening) => "Opening your pod\u{2026}",
+    (None, false, Activity::Checking) => "Checking your pod\u{2026}",
     (None, false, Activity::Copying { done, total }) => return format!("{}Copying {} of {total}\u{2026}", if pod.saved == 0 { String::new() } else { format!("{} saved. ", items(pod.saved)) }, done + 1),
     (None, false, Activity::Idle) if pod.waiting > 0 => "ArtCraft tries again in a while.",
     (None, false, Activity::Idle) if pod.failed + pod.undeleted > 0 => "",
@@ -171,7 +277,7 @@ pub fn status_text(pod: &Connected) -> String {
 mod tests {
   use super::*;
   use egui_kittest::Harness;
-  use egui_kittest::kittest::Queryable;
+  use egui_kittest::kittest::{NodeT, Queryable};
 
   fn connected() -> Connected {
     Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
@@ -214,6 +320,25 @@ mod tests {
     assert_eq!(click(PodView::default(), "  ", "Connect pod"), None);
     assert_eq!(click(PodView::default(), "pod.example", "Connect pod"), Some(PodAction::Connect));
     assert_eq!(click(PodView { connecting: Some(Connecting { page: Some("https://idp.example".into()) }), ..Default::default() }, "", "Cancel"), Some(PodAction::CancelConnect));
+  }
+
+  #[test]
+  fn a_failed_sign_in_leaves_the_address_ready_to_change() {
+    let mut harness = show(PodView { connecting: Some(Connecting { page: None }), ..Default::default() }, "pod.example");
+    harness.state_mut().view = PodView { error: Some("Couldn't reach that address.".into()), ..Default::default() };
+    harness.run();
+    harness.get_by_label("Couldn't reach that address.");
+    assert!(harness.get_by_label("Your pod provider").is_focused());
+  }
+
+  #[test]
+  fn only_what_cannot_be_an_address_is_turned_down() {
+    for address in ["solidcommunity.net", "https://alice.example/profile/card#me", "localhost:3000", "http://localhost/", "pod:8443", "https://pod.example/@alice/card#me"] {
+      assert_eq!(mistyped(address), None, "{address}");
+    }
+    for typo in ["alice@example.com", "my pod", "solidcommunity"] {
+      assert!(mistyped(typo).is_some(), "{typo}");
+    }
   }
 
   #[test]

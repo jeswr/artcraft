@@ -63,8 +63,8 @@ How the backend works:
 
 ## Solid pod
 
-A [Solid](https://solidproject.org) pod is storage a person chooses for themselves. In Settings they
-can connect theirs, and the app keeps a copy of what they make there. ArtCraft's library works as
+A [Solid](https://solidproject.org) pod is storage a person chooses for themselves. On the My pod
+page or in Settings they can connect theirs, and the app keeps a copy of what they make there. ArtCraft's library works as
 before; without a pod nothing changes.
 
 - **Signing in** happens in the browser. The session is kept in the system keychain only. Where there
@@ -76,19 +76,22 @@ before; without a pod nothing changes.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
 - **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
-  can see what. Logs name no pod address.
+  can see what. It reads both kinds of access rules Solid servers use (WAC and ACP), and asks when it
+  can't tell. Logs name no pod address.
 - **Deleting** an item in ArtCraft deletes the files this app made for it, never one that was already
   there, that another app described, or whose description was changed since. Disconnecting leaves
   the copies in the pod.
-- **My pod** shows what the pod holds. Pictures, video and audio open there, and Recreate works from
-  the saved prompt and settings.
+- **My pod** shows what the pod holds, and new items as they arrive. A line at the top says how copying
+  is going, with a button for what is wrong. Pictures, video and audio open there, and Recreate works
+  from the saved prompt and settings. 3D models are listed and can be downloaded; there is no viewer
+  for them yet.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. The upload is not copied back to the pod
   by this computer; the app on another computer with the same pod sees it as a new item, and so does this
   one if the app is closed or the connection lost halfway through the upload.
 
-3D models are copied but not shown yet. Items over 100 MB are not copied. The protocol and file format
+Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.
 
 ## Prompt box parity

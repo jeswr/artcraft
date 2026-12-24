@@ -1,10 +1,16 @@
 //! "My pod": what the person's own pod holds, whichever app saved it there.
 
-use egui::Ui;
+use egui::{Rect, Ui, vec2};
 
+use crate::backend::pod::{Activity, Connected, PodView};
 use crate::feed::store::FeedStore;
+use crate::overlays::pod::{PodAction, pod_bar, pod_section};
 use crate::pages::common::{AppRequest, Env, FeedKey};
 use crate::pages::other;
+use crate::theme;
+use crate::ui::widgets;
+
+const BAR_HEIGHT: f32 = 44.0;
 
 #[derive(Default)]
 pub struct PodPage {
@@ -26,12 +32,41 @@ impl PodPage {
     self.shows = shows;
   }
 
-  pub fn ui(&mut self, ui: &mut Ui, env: &mut Env<'_>, connected: bool) {
+  /// `address` is what the person is typing to connect a pod.
+  pub fn ui(&mut self, ui: &mut Ui, env: &mut Env<'_>, view: &PodView, address: &mut String) {
+    let Some(connected) = &view.connected else {
+      self.connect(ui, env, view, address);
+      return;
+    };
+    let bar = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
+    egui::Panel::top("pod-bar").exact_size(BAR_HEIGHT).resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| {
+      if let Some(action) = pod_bar(ui, view) {
+        env.requests.push(AppRequest::Pod(action));
+      }
+    });
+    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.shelf(ui, env, connected));
+  }
+
+  /// Where a person first hears of pods, so it says what one is for and lets them start.
+  fn connect(&mut self, ui: &mut Ui, env: &mut Env<'_>, view: &PodView, address: &mut String) {
     let area = ui.max_rect();
-    if !connected {
-      other::placeholder(ui, area, "My pod", "Connect a Solid pod in Settings to keep your own copy of what you make, and see it here.", None);
+    if !env.signed_in {
+      other::placeholder(ui, area, "My pod", "Sign in to ArtCraft to keep your own copy of what you make in a Solid pod.", None);
       return;
     }
+    let section = Rect::from_center_size(area.center(), vec2((area.width() - 64.0).min(620.0), 300.0));
+    ui.painter().rect(section, 0.0, theme::fade(theme::INK, 0.02), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
+    widgets::corner_marks(ui.painter(), section);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(section.shrink2(vec2(40.0, 36.0))));
+    child.label(widgets::heading("My pod", 44.0));
+    child.add_space(10.0);
+    if let Some(action) = pod_section(&mut child, view, address) {
+      env.requests.push(AppRequest::Pod(action));
+    }
+  }
+
+  fn shelf(&mut self, ui: &mut Ui, env: &mut Env<'_>, connected: &Connected) {
+    let area = ui.max_rect();
     if !self.feed.has_content() {
       if let Some(error) = &self.error {
         if other::placeholder(ui, area, "My pod", error, Some(other::PlaceholderButton::Retry)) {
@@ -41,7 +76,15 @@ impl PodPage {
         return;
       }
       if self.feed.library_started() && !self.feed.loading && !self.feed.has_more {
-        other::placeholder(ui, area, "My pod", "What you make from now on is copied here.", None);
+        let busy = matches!(connected.activity, Activity::Copying { .. } | Activity::Opening);
+        let (text, button) = match (busy, connected.whole_library) {
+          (true, _) => ("Your first items are on their way. They show up here as they arrive.", None),
+          (false, false) => ("Nothing here yet. What you make from now on is copied here.", Some(other::PlaceholderButton::CopyOlder)),
+          (false, true) => ("Nothing here yet. What you make is copied here.", None),
+        };
+        if other::placeholder(ui, area, "My pod", text, button) {
+          env.requests.push(AppRequest::Pod(PodAction::CopyWholeLibrary));
+        }
         return;
       }
       // Also when a whole month held nothing this app can show.

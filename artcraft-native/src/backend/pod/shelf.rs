@@ -109,7 +109,9 @@ impl PodFiles {
   /// so a file that isn't what the library holds is refused: it could be a program.
   pub async fn read_media(&self, address: &str) -> Result<(Vec<u8>, &'static str), String> {
     let bytes = self.read(address).await.map_err(|err| err.message)?;
-    let extension = solid_pod::identify(&bytes, None).ok_or("it isn't a picture, video or sound")?.extension;
+    // Some 3D formats can't be told without their name; the bytes still have to be of that kind.
+    let named = address.rsplit_once('.').map(|(_, extension)| extension);
+    let extension = solid_pod::identify(&bytes, named).ok_or("it isn't a picture, video, sound or 3D model")?.extension;
     Ok((bytes, extension.trim_start_matches('.')))
   }
 
@@ -212,7 +214,7 @@ impl PodFiles {
     let mut chunk = ShelfItems::new();
     while let Some(description) = descriptions.next().await {
       match description {
-        Ok(description) => chunk.extend(shelf_item(&description)),
+        Ok(description) => chunk.push(shelf_item(&description)),
         Err(err @ (PodError::Offline | PodError::SignedOut)) => return Err(err.into()),
         // Any app can write here, so one odd item must not hide the others.
         Err(err) => warn!("Skipped a pod item that can't be read: {err}"),
@@ -236,13 +238,13 @@ pub(super) fn trouble_text(halt: &Halt) -> &'static str {
   }
 }
 
-/// A pod item as the feed shows it, or `None` for kinds the app can't show yet.
-fn shelf_item(description: &Description) -> Option<(FeedItem, Option<Prompt>)> {
+/// A pod item as the feed shows it.
+pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>) {
   let kind = match description.kind {
     Kind::Image => MediaKind::Image,
     Kind::Video => MediaKind::Video,
     Kind::Audio => MediaKind::Audio,
-    Kind::Model3d => return None,
+    Kind::Model3d => MediaKind::Model,
   };
   let address = |url: &Url| format!("{SCHEME}{url}");
   let token = address(&description.url);
@@ -286,7 +288,7 @@ fn shelf_item(description: &Description) -> Option<(FeedItem, Option<Prompt>)> {
     animated: None,
     token,
   };
-  Some((item, prompt))
+  (item, prompt)
 }
 
 /// The seconds in an ISO 8601 duration without days, such as `PT1M5.5S`.
@@ -321,7 +323,7 @@ mod tests {
 
   #[test]
   fn a_pod_item_shows_like_any_other() {
-    let (item, prompt) = shelf_item(&description(Kind::Video)).unwrap();
+    let (item, prompt) = shelf_item(&description(Kind::Video));
     assert_eq!((item.title.as_deref(), item.created_at, item.duration_secs, item.model_id.as_deref()), (Some("Waves"), 1_700_000_000, Some(5.5), Some("seedance_2p0")));
     assert!([&item.token, &item.full_url, item.thumbnail.as_ref().unwrap()].iter().all(|address| is_pod(address)), "only the pod's session opens these");
     let prompt = prompt.unwrap();
@@ -330,7 +332,7 @@ mod tests {
 
   #[test]
   fn what_an_item_was_made_from_can_be_opened_too() {
-    let (_, prompt) = shelf_item(&description(Kind::Image)).unwrap();
+    let (_, prompt) = shelf_item(&description(Kind::Image));
     let sources: Vec<String> = prompt.unwrap().maybe_context_images.unwrap().into_iter().map(|image| image.media_token).collect();
     assert_eq!(sources, ["pod:https://pod.example/creative-assets/2026/12/def"], "as the feed names it");
   }
@@ -339,10 +341,9 @@ mod tests {
   fn an_item_with_no_known_history_still_shows() {
     let mut plain = description(Kind::Image);
     (plain.details, plain.thumbnail) = (Details::default(), None);
-    let (item, prompt) = shelf_item(&plain).unwrap();
+    let (item, prompt) = shelf_item(&plain);
     assert!(prompt.is_none() && item.prompt_token.is_none());
     assert_eq!(item.thumbnail.as_ref(), Some(&item.full_url));
-    assert!(shelf_item(&description(Kind::Model3d)).is_none());
   }
 
   #[test]

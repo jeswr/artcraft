@@ -15,6 +15,7 @@ use crate::feed::grid::{self, FeedAction, FeedView, RatioCache, ViewMode};
 use crate::feed::store::FeedStore;
 use crate::feed::types::MediaKind;
 use crate::models::Catalog;
+use crate::overlays::pod::PodAction;
 use crate::prompt_box;
 use crate::prompt_box::refs::{ImageSlot, RefKind, RefMedia, RefStatus, References};
 use crate::theme;
@@ -81,6 +82,7 @@ pub enum AppRequest {
   /// Open the characters dialog (it mentions the picked one in the video prompt).
   OpenCharacters,
   LoadMoreLibrary(FeedKey),
+  Pod(PodAction),
 }
 
 /// Which feed a library page is for.
@@ -100,6 +102,7 @@ impl FeedKey {
       MediaKind::Image => FeedKey::Image,
       MediaKind::Video => FeedKey::Video,
       MediaKind::Audio => FeedKey::Audio,
+      MediaKind::Model => FeedKey::Pod,
     }
   }
 

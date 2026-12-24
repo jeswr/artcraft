@@ -64,7 +64,9 @@ impl Toasts {
         let galley = ui.painter().layout(toast.message.clone(), FontId::new(14.0, egui::FontFamily::Proportional), theme::fade(Color32::WHITE, 0.9), MAX_WIDTH - 80.0);
         let h = galley.size().y.max(24.0) + 20.0;
         let w = 16.0 + 24.0 + 12.0 + galley.size().x + 12.0 + 12.0 + 16.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &toast.message));
+        announce(&resp);
         let p = ui.painter();
         p.rect(rect, theme::RADIUS, theme::fade(theme::CONTROLS, 0.97), theme::hairline(), egui::StrokeKind::Inside);
         let badge = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 12.0), vec2(24.0, 24.0));
@@ -79,6 +81,7 @@ impl Toasts {
         let close_resp = ui.interact(close, Id::new(("toast-close", toast.id)), Sense::click());
         let ink = if close_resp.hovered() { theme::fade(Color32::WHITE, 0.8) } else { theme::fade(Color32::WHITE, 0.4) };
         icons::paint(p, close.shrink(2.0), Icon::X, ink);
+        close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
         close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
       });
       if inner.inner {
@@ -94,4 +97,9 @@ impl Toasts {
       ctx.request_repaint_after(Duration::from_secs_f64((next - now).max(0.0)));
     }
   }
+}
+
+/// Has screen readers read `text` out when it appears or changes.
+pub fn announce(text: &egui::Response) {
+  text.ctx.accesskit_node_builder(text.id, |node| node.set_live(egui::accesskit::Live::Polite));
 }

@@ -168,7 +168,8 @@ impl Library {
     self.session.exists(&self.folder).await.map(|_| ())
   }
 
-  /// Who else can see what is saved. Answers are kept for a minute.
+  /// Who else can see what is saved. Answers are kept for a minute, except that others can: the
+  /// person is told to change that, and should see at once that it helped.
   pub async fn visibility(&self) -> Result<Visibility> {
     self.visibility_of(&self.folder).await
   }
@@ -179,7 +180,9 @@ impl Library {
       return Ok(known);
     }
     let found = self.session.visibility(folder).await?;
-    lock(&self.visibility).insert(folder.clone(), (found, Instant::now()));
+    if found != Visibility::Shared {
+      lock(&self.visibility).insert(folder.clone(), (found, Instant::now()));
+    }
     Ok(found)
   }
 
