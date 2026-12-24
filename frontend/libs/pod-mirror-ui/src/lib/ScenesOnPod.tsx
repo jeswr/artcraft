@@ -37,6 +37,8 @@ type State =
 
 export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(): void }) {
   const [state, setState] = useState<State>({ kind: 'idle' });
+  /** A scene is being built: a second press would cancel it. */
+  const [applying, setApplying] = useState(false);
   const life = useRef<AbortController | null>(null);
   const question = useRef<HTMLDivElement>(null);
   const reads = !view.signedOut && !view.storageUnknown;
@@ -65,7 +67,9 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
   }, [asking]);
 
   const apply = async (scene: PodSceneToOpen) => {
+    setApplying(true);
     const applied = await view.apply({ title: scene.name, json: scene.json }).catch(() => false);
+    setApplying(false);
     if (applied) onClose();
     else setState((now) => (now.kind === 'listed' ? { ...now, opening: undefined, ask: undefined, problem: TEXT.notApplied } : now));
   };
@@ -93,9 +97,10 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
               {sceneLosses(asking).map((line) => <li key={line}>{line}</li>)}
             </ul>
             <p>{TEXT.keeps}</p>
+            <div role="status" className="text-base-fg/70 empty:hidden">{applying ? TEXT.opening : null}</div>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setState((now) => (now.kind === 'listed' ? { ...now, ask: undefined } : now))}>{TEXT.back}</Button>
-              <Button variant="primary" onClick={() => void apply(asking)}>{TEXT.openAnyway}</Button>
+              <Button variant="secondary" disabled={applying} onClick={() => setState((now) => (now.kind === 'listed' ? { ...now, ask: undefined } : now))}>{TEXT.back}</Button>
+              <Button variant="primary" aria-disabled={applying} className="aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
             </div>
           </div>
         ) : (

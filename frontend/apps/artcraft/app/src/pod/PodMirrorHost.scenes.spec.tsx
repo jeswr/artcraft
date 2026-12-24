@@ -12,12 +12,14 @@ const world = vi.hoisted(() => {
     order: [] as string[],
     boardsFail: false,
     scenesFail: false,
+    boardsStopping: undefined as Promise<void> | undefined,
     copier: { sceneSaved: vi.fn(), forget: vi.fn(async () => void world.order.push("forget scenes")), summary: vi.fn(), subscribe: vi.fn(() => () => undefined) },
   };
 });
 vi.mock("~/signals", () => ({ authentication: { userInfo: world.userInfo } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
 vi.mock("./pod-runtimes", () => ({
+  forgetSceneRecords: async (account: unknown) => void world.order.push(`forget records ${JSON.stringify(account)}`),
   startPodMirror: async () => ({
     mirror: { summary: () => ({ version: 1 }), subscribe: () => () => undefined, forgetAccount: async () => void world.order.push("forget media") },
     deleteItem: async () => "deleted",
@@ -29,7 +31,7 @@ vi.mock("./pod-runtimes", () => ({
   },
   startBoardMirror: async () => {
     if (world.boardsFail) throw new Error("no journal");
-    return { boards: { recordDelete: vi.fn(), summary: vi.fn() }, assign: vi.fn(), dispose: async () => void world.order.push("stop boards") };
+    return { boards: { recordDelete: vi.fn(), summary: vi.fn() }, assign: vi.fn(), dispose: async () => (await world.boardsStopping, void world.order.push("stop boards")) };
   },
 }));
 
@@ -71,6 +73,29 @@ it("says that scenes are not copied when their copier could not start, and runs 
   expect(view?.scenes).toBe("failed");
   page.unmount();
   await waitFor(() => expect(world.order).toEqual(["stop boards", "stop media"]));
+});
+
+// The next account's saves went to the old one's copier while its boards were still stopping.
+it("stops taking and copying scenes at once, however long the boards take to stop", async () => {
+  let stopped: () => void = () => undefined;
+  world.boardsStopping = new Promise((resolve) => (stopped = resolve));
+  const page = show();
+  await waitFor(() => expect(view?.boards).toBeDefined());
+  page.unmount();
+  sceneSaved(scene);
+  expect(world.copier.sceneSaved).not.toHaveBeenCalled();
+  await waitFor(() => expect(world.order).toEqual(["stop scenes"]));
+  stopped();
+  world.boardsStopping = undefined;
+  await waitFor(() => expect(world.order).toEqual(["stop scenes", "stop boards", "stop media"]));
+});
+
+it("forgets the scenes also when their copier did not start", async () => {
+  world.scenesFail = true;
+  show();
+  await waitFor(() => expect(view?.scenes).toBe("failed"));
+  await act(async () => view?.forgetAccount());
+  expect(world.order.slice(0, 2)).toEqual([`forget records ${JSON.stringify({ webId: state.kind === "connected" && state.webId, ownerId: "user_alice" })}`, "forget media"]);
 });
 
 it("forgets scenes with the account", async () => {

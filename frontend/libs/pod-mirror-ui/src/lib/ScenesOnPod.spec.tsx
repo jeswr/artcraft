@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 const row = (name: string): PodSceneRow => ({ handle: Object.freeze({}) as PodSceneHandle, name, savedAt: new Date('2026-12-20T10:00:00Z') });
 const list = (rows: PodSceneRow[]): PodSceneList => ({ ok: true, rows, pending: 0, unreadable: 0, more: 0 });
-const whole: PodSceneToOpen = { ok: true, name: 'Harbour', json: '{"scene":[]}', tokens: [], leftOut: { elsewhere: 0, invalid: 0 }, missing: 0 };
+const whole: PodSceneToOpen = { ok: true, name: 'Harbour', json: '{"scene":[]}', tokens: [], leftOut: { elsewhere: 0, invalid: 0, settings: 0 }, missing: 0 };
 
 async function show(over: Partial<ScenesOnPodView> = {}) {
   const view = { load: vi.fn(async () => list([row('Harbour')])), open: vi.fn(async () => whole), apply: vi.fn(async () => true), signedOut: null, blocked: null, storageUnknown: null, ...over };
@@ -28,9 +28,9 @@ it('opens a whole scene at once and closes', async () => {
 });
 
 it('says what will be missing and leaves the stage alone until the person agrees', async () => {
-  const { view, onClose } = await show({ open: async () => ({ ...whole, missing: 2, leftOut: { elsewhere: 1, invalid: 0 } }) });
+  const { view, onClose } = await show({ open: async () => ({ ...whole, missing: 2, leftOut: { elsewhere: 1, invalid: 0, settings: 1 } }) });
   await press('Open Harbour');
-  expect(screen.getByRole('group').textContent).toMatch(/2 models, pictures or animations are not available.*1 picture is from another website/);
+  expect(screen.getByRole('group').textContent).toMatch(/2 models, pictures or animations are not available.*1 picture is from another website.*animation, cameras or poses/);
   expect(view.apply).not.toHaveBeenCalled();
   await press(TEXT.back);
   expect(view.apply).not.toHaveBeenCalled();
@@ -38,6 +38,20 @@ it('says what will be missing and leaves the stage alone until the person agrees
   await press(TEXT.openAnyway);
   expect(view.apply).toHaveBeenCalledTimes(1);
   expect(onClose).toHaveBeenCalled();
+});
+
+it('builds a scene once, however often the button is pressed', async () => {
+  let built: (applied: boolean) => void = () => undefined;
+  const apply = vi.fn(() => new Promise<boolean>((resolve) => (built = resolve)));
+  await show({ open: async () => ({ ...whole, missing: 1 }), apply });
+  await press('Open Harbour');
+  await press(TEXT.openAnyway);
+  await press(TEXT.openAnyway);
+  await press(TEXT.back);
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status').textContent).toBe(TEXT.opening);
+  await act(async () => built(false));
+  expect(screen.getByRole('alert').textContent).toBe(TEXT.notApplied);
 });
 
 it('does not pretend to know what is missing when ArtCraft could not be asked', async () => {

@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { FilterEngineCategories, MediaFilesApi, ProjectsApi } from "@storyteller/api";
+import { FilterEngineCategories, MediaFilesApi, ProjectsApi, StorytellerApiHostStore } from "@storyteller/api";
 import { createPublicBytesFetcher, type HostedScene, openSceneRecords, type PodMirror, SceneMirror } from "@storyteller/pod-mirror";
 import { sceneSavedNotice } from "@storyteller/pod-mirror-ui";
 import type { PodSession } from "@storyteller/pod-session";
@@ -13,6 +13,8 @@ export interface SceneMirrorDeps {
   /** The signed-in ArtCraft account: its stable id, and the username the hosted lists go by. */
   ownerId: string;
   username: string;
+  /** The username signed in right now. */
+  currentUsername: () => string | null;
   /** The running asset mirror: item states, pause, library copy and exposure confirmations come from it. */
   mirror: PodMirror;
 }
@@ -23,12 +25,15 @@ export interface RunningSceneMirror {
 }
 
 /** Builds and starts the scene copier next to a running asset mirror. Throws when its records cannot be opened. */
-export async function startSceneMirror({ session, webId, ownerId, username, mirror }: SceneMirrorDeps): Promise<RunningSceneMirror> {
+export async function startSceneMirror({ session, webId, ownerId, username, currentUsername, mirror }: SceneMirrorDeps): Promise<RunningSceneMirror> {
   const records = await openSceneRecords({ webId, ownerId });
   const fetchBytes = createPublicBytesFetcher();
+  const currentHost = () => StorytellerApiHostStore.getInstance().getApiSchemeAndHost();
+  const host = currentHost();
   const scenes = new SceneMirror({
     records,
-    listScenes: (signal) => listHostedScenes(username, signal),
+    listScenes: (signal) => listHostedScenes({ username, ownerId }, signal),
+    sameAccount: () => currentUsername() === username && currentHost() === host,
     fetchScene: async (url, maxBytes, signal) => (await fetchBytes(url, { maxBytes, signal })).text(),
     openDocuments: createDocumentsOpener({
       podFetch: () => session.getBackgroundFetch("mirror"),
@@ -61,18 +66,34 @@ export async function startSceneMirror({ session, webId, ownerId, username, mirr
   };
 }
 
+/** Forgets which scenes of an account were copied, when no copier runs for it. */
+export async function forgetSceneRecords(account: { webId: string; ownerId: string }): Promise<void> {
+  const records = await openSceneRecords(account);
+  try {
+    await records.clear();
+  } finally {
+    records.close();
+  }
+}
+
 const PAGE_SIZE = 100;
 /** Stops a list that never ends. */
 const MAX_PAGES = 200;
 
 /**
  * The account's 3D scenes. Newer ones are project documents and older ones media files of the scene
- * category, so both lists are read; `complete` is false when either could not be read to its end.
+ * category, so both lists are read; `complete` is false when either could not be read to its end, or
+ * when the project list, which is of whoever is signed in, named another account's scenes.
  */
-export async function listHostedScenes(username: string, signal: AbortSignal): Promise<{ scenes: HostedScene[]; complete: boolean }> {
+export async function listHostedScenes({ username, ownerId }: { username: string; ownerId: string }, signal: AbortSignal): Promise<{ scenes: HostedScene[]; complete: boolean }> {
   const found = new Map<string, HostedScene>();
-  const add = (row: { token: string; maybe_title?: string | null; media_type: string; created_at: string; updated_at: string; media_links: { cdn_url: string } }) => {
+  let foreign = false;
+  const add = (row: { token: string; maybe_creator_user?: { user_token: string } | null; maybe_title?: string | null; media_type: string; created_at: string; updated_at: string; media_links: { cdn_url: string } }) => {
     // A RON scene is not one the 3D Stage can open.
+    if (row.maybe_creator_user && row.maybe_creator_user.user_token !== ownerId) {
+      foreign = true;
+      return;
+    }
     if (found.has(row.token) || row.media_type === "scene_ron" || !row.media_links?.cdn_url) return;
     const createdAt = new Date(row.created_at);
     found.set(row.token, {
@@ -115,5 +136,5 @@ export async function listHostedScenes(username: string, signal: AbortSignal): P
   // One after the other: a scene in both lists takes the project list's row every time.
   const projectsRead = await listProjects();
   const mediaRead = await listMedia();
-  return { scenes: [...found.values()], complete: projectsRead && mediaRead };
+  return { scenes: [...found.values()], complete: projectsRead && mediaRead && !foreign };
 }

@@ -123,12 +123,16 @@ const setSceneCoverImage = async (
 
 const loadSceneState = async (
   scene_media_file_token: string,
+  init?: { signal?: AbortSignal },
 ): Promise<unknown> => {
   const url = `${apiHost()}/v1/media_files/file/${scene_media_file_token}`;
   const response = await fetch(url);
   if (response.status > 200) throw new Error("Failed to load scene");
 
   const json = await response.json();
+  // Another scene is on the stage by now: it must not get this one's token, or
+  // saving it would write over this one.
+  init?.signal?.throwIfAborted();
   if (json?.media_file) {
     if (json.media_file.maybe_title === null) {
       console.warn(`Scene /w Token: ${scene_media_file_token} has no title`);

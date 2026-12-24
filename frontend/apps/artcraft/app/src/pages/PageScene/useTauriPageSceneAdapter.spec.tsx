@@ -3,7 +3,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setSceneSink } from "~/pod/scene-seams";
 
-const world = vi.hoisted(() => ({ requests: [] as { url: string; body: FormData }[], answer: { success: true, media_file_token: "m_saved" } as Record<string, unknown> }));
+const world = vi.hoisted(() => ({ signalScene: vi.fn(), requests: [] as { url: string; body: FormData }[], answer: { success: true, media_file_token: "m_saved" } as Record<string, unknown> }));
 vi.mock("@storyteller/tauri-utils", () => ({
   FetchProxy: async (url: string, init: { body: FormData }) => {
     world.requests.push({ url, body: init.body });
@@ -21,7 +21,7 @@ vi.mock("~/components/reusable/UploadModalMedia/uploadImage", () => ({ uploadIma
 vi.mock("~/components/reusable/UploadModalMedia/uploadPlane", () => ({ uploadPlaneFromMediaToken: vi.fn() }));
 vi.mock("~/pages/Stores/TabState", () => ({ useTabStore: {} }));
 vi.mock("~/signals/authentication/utilities", () => ({ setLogoutStates: vi.fn() }));
-vi.mock("~/signals", () => ({ addToast: vi.fn(), authentication: {}, pageHeight: {}, pageWidth: {}, signalScene: vi.fn() }));
+vi.mock("~/signals", () => ({ addToast: vi.fn(), authentication: {}, pageHeight: {}, pageWidth: {}, signalScene: world.signalScene }));
 vi.mock("./sceneOutputAdapter", () => ({ sceneOutputAdapter: {} }));
 
 import { useTauriPageSceneAdapter } from "./useTauriPageSceneAdapter";
@@ -55,4 +55,20 @@ it("hands the scene to the copier only once ArtCraft has it, under the token it 
   world.answer = { success: false };
   expect(await save()).toBe("");
   expect(sink).toHaveBeenCalledTimes(1);
+});
+
+// The late answer gave its token to the scene that had taken its place, and the next save wrote over it.
+it("a scene whose load was replaced meanwhile does not become the open scene", async () => {
+  const file = { maybe_title: "Late", maybe_creator_user: { user_token: "u" }, public_bucket_path: "/late.json" };
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ media_file: file }))));
+  const { loadScene } = renderHook(() => useTauriPageSceneAdapter()).result.current;
+  const load = new AbortController();
+  const late = loadScene("m_late", { signal: load.signal });
+  load.abort();
+  await expect(late).rejects.toThrow();
+  expect(world.signalScene).not.toHaveBeenCalled();
+  // jsdom cannot read the file itself; the token is set before that.
+  await loadScene("m_late").catch(() => undefined);
+  expect(world.signalScene).toHaveBeenCalledWith(expect.objectContaining({ token: "m_late" }));
+  vi.unstubAllGlobals();
 });

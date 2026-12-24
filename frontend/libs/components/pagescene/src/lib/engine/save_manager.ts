@@ -65,7 +65,7 @@ export type SaveManagerDeps = {
 
   // Backend API.
   saveSceneState: (args: SaveSceneStateArgs) => Promise<string>;
-  loadSceneState: (token: string) => Promise<unknown>;
+  loadSceneState: (token: string, signal: AbortSignal) => Promise<unknown>;
 
   // Camera state. Reads happen at the engine→store boundary so the
   // SaveManager itself stays store-agnostic.
@@ -266,10 +266,15 @@ export class SaveManager {
     try {
       const scene_json = await this.deps.loadSceneState(
         this.currentSceneMediaToken,
+        ticket.signal,
       );
       if (ticket.cancelled) return { applied: false };
       const applied = await this.loadFromJson(scene_json, ticket);
       return { applied };
+    } catch (error) {
+      // A load that another one replaced has nothing to report.
+      if (ticket.cancelled) return { applied: false };
+      throw error;
     } finally {
       this.endLoad(ticket);
       if (!ticket.cancelled) {

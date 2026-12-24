@@ -47,6 +47,9 @@ export const CLASS_OF_TYPE: Readonly<Record<string, MediaClass>> = {
 export type Expected = 'image' | 'video' | 'audio' | 'model' | 'any';
 export type Classification = { copy: true; expects: Expected } | { copy: false; reason: SkipReason };
 
+/** Project files that the scene and board copiers copy. */
+const OWN_COPIER = new Set(['scene_json', 'mood_json']);
+
 const lower = (value: unknown): string => (typeof value === 'string' ? value.toLowerCase() : '');
 
 /**
@@ -59,7 +62,7 @@ export function classify(file: HostedMediaFile, options: { isIntermediate?: (fil
   const klass = lower(file.media_class);
   const byType = CLASS_OF_TYPE[lower(file.media_type)];
   if (klass === 'audio' || byType === 'audio') return { copy: true, expects: 'audio' };
-  if (klass === 'project' || byType === 'project') return { copy: false, reason: 'scene' };
+  if (klass === 'project' || byType === 'project') return { copy: false, reason: OWN_COPIER.has(lower(file.media_type)) ? 'scene' : 'project' };
   const effective = klass === 'image' || klass === 'video' || klass === 'mesh' || klass === 'splat' ? klass : byType;
   if (effective === 'image' || effective === 'video') return { copy: true, expects: effective };
   if (effective === 'mesh' || effective === 'splat') return { copy: true, expects: 'model' };

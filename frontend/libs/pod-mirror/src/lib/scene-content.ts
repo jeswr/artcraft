@@ -124,7 +124,14 @@ export interface PodScene {
   /** A new scene built from allowed fields only: safe to give to the scene loader. */
   scene: Json;
   /** Objects left out: a picture address outside ArtCraft's media hosts, or an object that is not valid. */
-  leftOut: { elsewhere: number; invalid: number };
+  leftOut: LeftOut;
+}
+
+/** What of a pod scene is not opened. `settings`: parts of its animation, cameras or poses. */
+export interface LeftOut {
+  elsewhere: number;
+  invalid: number;
+  settings: number;
 }
 
 /**
@@ -140,12 +147,12 @@ export function readPodScene(content: unknown): PodScene | null {
   const version = raw['version'];
   if (!finite(version) || version < 0 || version > 1000) return null;
 
-  const leftOut = { elsewhere: 0, invalid: 0 };
+  const leftOut: LeftOut = { elsewhere: 0, invalid: 0, settings: 0 };
   const objects: Json[] = [];
   let lights = 0;
   let baseLights = 0;
   for (const entry of raw['scene'] as unknown[]) {
-    const object = readObject(entry);
+    const object = readObject(entry, leftOut);
     if (typeof object === 'string') {
       leftOut[object]++;
       continue;
@@ -158,7 +165,7 @@ export function readPodScene(content: unknown): PodScene | null {
     objects.push(object);
   }
 
-  const scene: Json = { version, scene: objects, skybox: text(raw['skybox']) ?? 'm_0', timeline: readTimeline(raw['timeline']) };
+  const scene: Json = { version, scene: objects, skybox: text(raw['skybox']) ?? 'm_0', timeline: readTimeline(raw['timeline'], leftOut) };
   const prompt = raw['positivePrompt'];
   if (typeof prompt === 'string') scene['positivePrompt'] = prompt.slice(0, LIMITS.prompt);
   if (typeof raw['cameraAspectRatio'] === 'string' && ASPECT_RATIOS.has(raw['cameraAspectRatio'])) scene['cameraAspectRatio'] = raw['cameraAspectRatio'];
@@ -167,7 +174,9 @@ export function readPodScene(content: unknown): PodScene | null {
   const rotation = euler(view['rotation']);
   // `Euler.copy` reads the underscored fields.
   if (position && rotation) scene['camera_data'] = { position, rotation: { _x: rotation.x, _y: rotation.y, _z: rotation.z, _order: 'XYZ', ...rotation } };
-  const cameras = list(raw['cameras']).slice(0, LIMITS.cameras).map(readCamera).filter((camera): camera is Json => camera !== null);
+  const given = list(raw['cameras']);
+  const cameras = given.slice(0, LIMITS.cameras).map(readCamera).filter((camera): camera is Json => camera !== null);
+  leftOut.settings += given.length - cameras.length;
   if (cameras.length > 0) {
     scene['cameras'] = cameras;
     if (cameras.some((camera) => camera['id'] === raw['selectedCameraId'])) scene['selectedCameraId'] = raw['selectedCameraId'];
@@ -175,7 +184,7 @@ export function readPodScene(content: unknown): PodScene | null {
   return { name: sceneName(content['name']), scene, leftOut };
 }
 
-function readObject(entry: unknown): Json | 'elsewhere' | 'invalid' {
+function readObject(entry: unknown, leftOut: LeftOut): Json | 'elsewhere' | 'invalid' {
   if (!isRecord(entry)) return 'invalid';
   const token = entry['media_file_token'];
   const position = vector(entry['position']);
@@ -199,6 +208,7 @@ function readObject(entry: unknown): Json | 'elsewhere' | 'invalid' {
   }
   const rig = readRig(entry['rigData']);
   if (rig) object['rigData'] = rig;
+  else if (isRecord(entry['rigData'])) leftOut.settings++;
   return object;
 }
 
@@ -243,10 +253,13 @@ function readCamera(value: unknown): Json | null {
 }
 
 /** Null for a scene without a timeline: the loader then starts an empty one. */
-function readTimeline(value: unknown): Json | null {
-  if (!isRecord(value) || !Array.isArray(value['tracks'])) return null;
+function readTimeline(value: unknown, leftOut: LeftOut): Json | null {
+  if (!isRecord(value)) return null;
   const { duration, fps } = value;
-  if (!finite(duration) || duration <= 0 || duration > 86_400 || !finite(fps) || fps <= 0 || fps > 1000) return null;
+  if (!Array.isArray(value['tracks']) || !finite(duration) || duration <= 0 || duration > 86_400 || !finite(fps) || fps <= 0 || fps > 1000) {
+    leftOut.settings++;
+    return null;
+  }
   let keyframes = 0;
   const tracks: Json[] = [];
   for (const track of (value['tracks'] as unknown[]).slice(0, LIMITS.tracks)) {
@@ -261,6 +274,7 @@ function readTimeline(value: unknown): Json | null {
       if (!isRecord(frame) || !position || !rotation || !scale || !text(frame['id']) || !finite(frame['time']) || frame['time'] < 0 || ++keyframes > LIMITS.keyframes) continue;
       frames.push({ id: frame['id'], time: frame['time'], transform: { position, rotation, scale }, easing: easing(frame['easing']) ?? { p1x: 0.42, p1y: 0, p2x: 0.58, p2y: 1 } });
     }
+    leftOut.settings += list(track['keyframes']).length - frames.length;
     tracks.push({ objectUuid, keyframes: frames });
   }
   const clipLanes: Json[] = [];
@@ -288,6 +302,7 @@ function readTimeline(value: unknown): Json | null {
       },
     });
   }
+  leftOut.settings += value['tracks'].length - tracks.length + list(value['clipLanes']).length - clipLanes.length;
   return { duration, fps, tracks, clipLanes };
 }
 

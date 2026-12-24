@@ -6,7 +6,7 @@ import { ScenePodStatus } from './ScenePodStatus.js';
 
 afterEach(cleanup);
 
-const SUMMARY: SceneMirrorSummary = { version: 1, paused: null, recheckable: false, saved: 0, waiting: 0, problems: [] };
+const SUMMARY: SceneMirrorSummary = { version: 1, paused: null, recheckable: false, saved: 0, waiting: 0, older: 0, problems: [] };
 function show(over: Partial<SceneMirrorSummary>) {
   const summary = { ...SUMMARY, ...over };
   const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
@@ -19,6 +19,10 @@ it('says nothing while there are no scenes', () => {
 
 it('says how many scenes are on the pod and how many wait', () => {
   expect(show({ saved: 3, waiting: 1 }).container.textContent).toMatch(/1 3D scene is waiting.*3 3D scenes saved to your pod/);
+});
+
+it('names the scenes that only copying the library brings', () => {
+  expect(show({ older: 2 }).container.textContent).toMatch(/2 3D scenes from before you connected are not on your pod/);
 });
 
 it('replaces a copy that something else changed only from the button that says so', () => {

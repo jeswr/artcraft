@@ -12,6 +12,8 @@ export interface SceneRecord {
   revision?: string;
   /** `sceneHash` of what the pod holds. */
   hash?: string;
+  /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
+  problem?: 'too-large' | 'unreadable-scene' | 'missing-file';
 }
 
 export interface SceneRecords {

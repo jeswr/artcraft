@@ -346,7 +346,8 @@ class Editor {
         this.positive_prompt = prompt;
       },
       saveSceneState: (args) => this.adapter.saveScene(args),
-      loadSceneState: (token) => this.adapter.loadScene(token),
+      loadSceneState: (token, signal) =>
+        this.adapter.loadScene(token, { signal }),
       getCameras: () => usePageSceneStore.getState().cameras,
       getSelectedCameraId: () => usePageSceneStore.getState().selectedCameraId,
       getTimeline: () => this.timelineController.getTimeline(),
@@ -905,7 +906,10 @@ class Editor {
     scene_media_token: string,
   ): Promise<{ applied: boolean }> {
     const result = await this.save_manager.loadScene(scene_media_token);
-    if (result.applied) this.selection.refreshOutliner();
+    if (result.applied) {
+      this._isEngineDataLoaded = true;
+      this.selection.refreshOutliner();
+    }
     return result;
   }
 
@@ -917,6 +921,8 @@ class Editor {
   public async applyJson(jsonString: string): Promise<{ applied: boolean }> {
     const result = await this.save_manager.loadCache(jsonString);
     if (!result.applied) return result;
+    // Also when it took the place of the first load: leaving the tab keeps the stage.
+    this._isEngineDataLoaded = true;
     this.history.clear();
     this.bus.emit(new SceneResetEvent());
     this.selection.refreshOutliner();

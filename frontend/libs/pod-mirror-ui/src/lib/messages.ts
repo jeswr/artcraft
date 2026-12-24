@@ -40,6 +40,7 @@ const UPDATE_FAILURES: Record<FailureReason, string> = {
 const SKIPS: Record<SkipReason, string> = {
   'audio-unsupported': 'audio is not supported yet',
   scene: 'project files are not copied as media; 3D scenes have their own pod copy',
+  project: 'ArtCraft does not copy this kind of project file',
   intermediate: 'it is a working file',
   'unsupported-type': 'this file type is not supported',
   'too-large': 'the file is larger than 100 MB, the most ArtCraft copies to a pod',

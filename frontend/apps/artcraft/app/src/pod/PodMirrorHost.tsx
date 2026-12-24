@@ -45,6 +45,9 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     }
     let cancelled = false;
     let running: { dispose(): Promise<void> } | null = null;
+    // Stops the scene copier at once, before anything else is waited for: a save after this belongs to
+    // whoever comes next.
+    let stopScenes: () => Promise<void> = async () => undefined;
     setUnavailable(null);
     const previous = stopped.current;
     const run = (async () => {
@@ -79,7 +82,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       let scenes: Awaited<ReturnType<typeof import("./pod-runtimes").startSceneMirror>> | null = null;
       try {
         const { startSceneMirror } = await import("./pod-runtimes");
-        scenes = await startSceneMirror({ session, webId, ownerId, username, mirror: started.mirror });
+        scenes = await startSceneMirror({ session, webId, ownerId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, mirror: started.mirror });
       } catch {
         if (!cancelled) setSceneCopier("failed");
       }
@@ -89,10 +92,17 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
           await dispose();
           return;
         }
+        let stopping: Promise<void> | null = null;
+        stopScenes = () => {
+          if (!stopping) {
+            setSceneSink(null);
+            stopping = dispose();
+          }
+          return stopping;
+        };
         running = {
           async dispose() {
-            setSceneSink(null);
-            await dispose();
+            await stopScenes();
             await started.dispose();
           },
         };
@@ -126,6 +136,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     });
     return () => {
       cancelled = true;
+      void stopScenes().catch(() => undefined);
       setMirror(null);
       setDeleter(null);
       setBoardCopier(null);
@@ -137,10 +148,11 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
   }, [session, webId, username, ownerId, generation]);
 
   const forgetAccount = useCallback(async () => {
-    if (sceneCopier !== "failed") await sceneCopier?.forget();
+    if (sceneCopier && sceneCopier !== "failed") await sceneCopier.forget();
+    else if (webId && ownerId) await (await import("./pod-runtimes")).forgetSceneRecords({ webId, ownerId });
     await mirror?.forgetAccount();
     setGeneration((value) => value + 1);
-  }, [mirror, sceneCopier]);
+  }, [mirror, sceneCopier, webId, ownerId]);
 
   const view = useMemo<PodMirrorView | null>(() => {
     if (mirror) {

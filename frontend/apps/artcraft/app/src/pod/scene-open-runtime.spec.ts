@@ -22,7 +22,7 @@ vi.mock("./pod-reader", () => ({
 }));
 vi.mock("@storyteller/pod-mirror", () => ({
   listPodScenes: vi.fn(async () => ({ ok: true, rows: [], pending: 0, unreadable: 0, more: 0 })),
-  openPodScene: vi.fn(async () => ({ ok: true, name: "Harbour", json: "{}", tokens: world.tokens, leftOut: { elsewhere: 0, invalid: 0 } })),
+  openPodScene: vi.fn(async () => ({ ok: true, name: "Harbour", json: "{}", tokens: world.tokens, leftOut: { elsewhere: 0, invalid: 0, settings: 0 } })),
 }));
 
 import { openSceneLibrary } from "./scene-open-runtime";

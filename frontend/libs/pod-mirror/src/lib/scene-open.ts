@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
 import { getFailure, podTime, type PodReadFailure, readFailure } from './board-restore.js';
-import { readPodScene, SCENE_POD_FORMAT, sceneMediaTokens, sceneName } from './scene-content.js';
+import { type LeftOut, readPodScene, SCENE_POD_FORMAT, sceneMediaTokens, sceneName } from './scene-content.js';
 
 /**
  * "Open from my pod" in the 3D Stage: lists the scenes on the pod and reads one for the scene
@@ -69,7 +69,7 @@ export type OpenedPodScene =
       json: string;
       /** The ArtCraft ids of the media it needs. */
       tokens: string[];
-      leftOut: { elsewhere: number; invalid: number };
+      leftOut: LeftOut;
     }
   | { ok: false; reason: OpenSceneFailure };
 

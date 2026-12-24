@@ -1,9 +1,9 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jeswr/pod-media-store/documents';
-import { type OpenDocumentsResult, sameProjectVersion, withCopyLock } from './board-mirror.js';
+import { type OpenDocumentsResult, isOutage, sameProjectVersion, withCopyLock } from './board-mirror.js';
 import { BytesError } from './bytes.js';
-import { backoffDelay } from './mirror.js';
+import { backoffDelay, podRefusal } from './mirror.js';
 import { buildPodScene, isUntouchedScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneHash, sceneName, sceneParts } from './scene-content.js';
 import type { SceneRecord, SceneRecords } from './scene-records.js';
 import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
@@ -36,7 +36,20 @@ export interface SavedScene {
   json: string;
 }
 
-export type SceneCopyFailure = 'conflict' | 'too-large' | 'unreadable-scene' | 'unreadable-copy' | 'forbidden' | 'store';
+export type SceneCopyFailure =
+  | 'conflict'
+  | 'too-large'
+  | 'unreadable-scene'
+  /** ArtCraft lists the scene, but its file is not there. */
+  | 'missing-file'
+  /** The scene file could not be downloaded in several tries; each check of the library tries once more. */
+  | 'file-unreachable'
+  | 'unreadable-copy'
+  | 'forbidden'
+  | 'pod-full'
+  /** The pod refused this one scene for its size. */
+  | 'too-large-for-pod'
+  | 'store';
 
 export interface SceneProblem {
   token: string;
@@ -52,6 +65,8 @@ export interface SceneMirrorSummary {
   /** Scenes whose copy is on the pod, as far as this computer knows. */
   saved: number;
   waiting: number;
+  /** Scenes older than the connection, which only "Copy my library" copies. */
+  older: number;
   problems: SceneProblem[];
 }
 
@@ -65,6 +80,11 @@ export interface SceneMirrorOptions {
   /** The asset mirror: its pause holds here too, and its import decides about older scenes. */
   assets: { stateOf(token: string): ItemState | undefined; paused(): PauseReason | null; importState(): ImportState; subscribe(listener: () => void): () => void };
   session: SessionPort;
+  /**
+   * The ArtCraft account of this copier is still the one signed in. Asked around every list and before every
+   * write: the hosted project list is of whoever is signed in, and must not reach another person's pod.
+   */
+  sameAccount?(): boolean;
   network?: NetworkPort;
   /** How a scene the person just saved ended up. */
   onSaved?(outcome: { name: string; problem: SceneCopyFailure | null }): void;
@@ -99,7 +119,7 @@ const MAX_SCENE_BYTES = 2 * 1024 * 1024;
 
 const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
 
-type Outcome = { kind: 'done'; hash: string } | { kind: 'gone' } | { kind: 'stopped' } | { kind: 'later'; dueAt?: number } | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion };
+type Outcome = { kind: 'done'; hash: string } | { kind: 'stopped' } | { kind: 'later'; dueAt?: number } | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion };
 
 export class SceneMirror {
   private readonly o: typeof DEFAULTS & { now: () => number; random: () => number } & SceneMirrorOptions;
@@ -162,7 +182,7 @@ export class SceneMirror {
 
   /** ArtCraft accepted this save. Only queues: the caller never waits and never sees an error. */
   sceneSaved({ token, title, json }: SavedScene): void {
-    if (!this.lifecycle || token === '') return;
+    if (!this.lifecycle || token === '' || !this.sameAccount()) return;
     this.savedMeanwhile.add(token);
     this.enqueue({ token, title, json, live: true, older: false, attempts: 0, dueAt: 0 });
     this.pump();
@@ -190,13 +210,19 @@ export class SceneMirror {
     if (this.cached?.version === this.version) return this.cached;
     const paused = this.pauseReason();
     let saved = 0;
-    for (const record of this.records.values()) if (record.state === 'copied') saved++;
+    let older = 0;
+    for (const [token, record] of this.records) {
+      if (this.problems.has(token)) continue;
+      if (record.state === 'copied') saved++;
+      else if (!record.problem && !this.jobs.has(token)) older++;
+    }
     this.cached = {
       version: this.version,
       paused,
       recheckable: paused !== null && paused === this.blocked,
       saved,
       waiting: [...this.jobs.values()].filter((job) => !this.held(job)).length,
+      older,
       problems: [...this.problems.values()].map(({ job, reason }) => ({ token: job.token, name: sceneName(job.title), reason })),
     };
     return this.cached;
@@ -234,28 +260,40 @@ export class SceneMirror {
 
   private async walk(): Promise<void> {
     const signal = this.lifecycle?.signal;
-    if (!signal || !this.o.session.isConnected() || !(this.o.network?.isOnline() ?? true)) return;
+    if (!signal || !this.sameAccount() || !this.o.session.isConnected() || !(this.o.network?.isOnline() ?? true)) return;
     this.savedMeanwhile = new Set();
     const { scenes, complete } = await this.o.listScenes(signal);
     for (const scene of scenes) {
-      if (signal.aborted) return;
+      if (signal.aborted || !this.sameAccount()) return;
       if (this.savedMeanwhile.has(scene.token) || this.jobs.get(scene.token)?.live) continue;
       let record = this.records.get(scene.token);
       if (!record && !this.listed) {
         record = { state: 'left', revision: scene.revision };
         await this.remember(scene.token, record);
       }
+      if (this.jobs.get(scene.token)?.revision === scene.revision) continue;
       const unchanged = record?.revision === scene.revision;
+      const found = { token: scene.token, title: scene.title, url: scene.url, revision: scene.revision, createdAt: scene.createdAt, live: false, attempts: 0, dueAt: 0 };
+      if (record?.problem && unchanged) {
+        if (!this.problems.has(scene.token)) this.problems.set(scene.token, { job: { ...found, older: false }, reason: record.problem });
+        continue;
+      }
       if (record?.state === 'copied' && unchanged) continue;
       const older = record?.state === 'left' && unchanged;
       if (older && !this.importing()) continue;
-      if (this.problems.get(scene.token)?.job.revision === scene.revision || this.jobs.get(scene.token)?.revision === scene.revision) continue;
-      this.enqueue({ token: scene.token, title: scene.title, url: scene.url, revision: scene.revision, createdAt: scene.createdAt, live: false, older, attempts: 0, dueAt: 0 });
+      const problem = this.problems.get(scene.token);
+      const again = problem?.job.revision === scene.revision;
+      if (again && problem?.reason !== 'file-unreachable') continue;
+      this.enqueue({ ...found, older, ...(again ? { attempts: this.o.maxAttempts - 1 } : {}) });
     }
     if (complete && !this.listed) {
       await this.o.records.setListed();
       this.listed = true;
     }
+  }
+
+  private sameAccount(): boolean {
+    return this.o.sameAccount?.() ?? true;
   }
 
   private importing(): boolean {
@@ -328,10 +366,13 @@ export class SceneMirror {
       } else if (outcome.kind === 'stopped') {
         this.changed();
         return;
-      } else if (outcome.kind === 'gone') {
-        if (current) this.jobs.delete(job.token);
       } else if (outcome.kind === 'problem') {
-        if (current) {
+        const { reason } = outcome;
+        // What only another version of the scene can change is remembered with this version.
+        if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene' || reason === 'missing-file')) {
+          await this.remember(job.token, { state: 'left', ...this.records.get(job.token), revision: job.revision, problem: reason }).catch(() => undefined);
+        }
+        if (current && this.jobs.get(job.token) === job) {
           this.jobs.delete(job.token);
           this.problems.set(job.token, { job: { ...job, replace: undefined, ...(job.url ? { json: undefined } : {}) }, reason: outcome.reason, ...(outcome.version ? { version: outcome.version } : {}) });
           this.tell(job, outcome.reason);
@@ -377,14 +418,17 @@ export class SceneMirror {
       } catch (error) {
         const kind = error instanceof BytesError ? error.kind : 'unavailable';
         if (kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
-        return kind === 'gone' ? { kind: 'gone' } : { kind: 'later' };
+        if (kind === 'gone' || kind === 'bad-url') return { kind: 'problem', reason: 'missing-file' };
+        return job.attempts + 1 < this.o.maxAttempts ? { kind: 'later' } : { kind: 'problem', reason: 'file-unreachable' };
       }
     }
     const scene = parseObject(job.json);
     if (!scene) return { kind: 'problem', reason: 'unreadable-scene' };
     const hash = await sceneHash(sceneName(job.title), scene);
     const record = this.records.get(job.token);
-    if (record?.state === 'copied' && record.hash === hash && !job.replace) return { kind: 'done', hash };
+    // Only for a save made here. A scene that changed in the list is compared with the pod itself: another
+    // computer may have written an older version there since.
+    if (job.live && record?.state === 'copied' && record.hash === hash && !job.replace) return { kind: 'done', hash };
     const copyId = await sceneCopyId(job.token);
     return withCopyLock(copyId, () => this.write(job, scene, copyId, store, signal));
   }
@@ -447,19 +491,21 @@ export class SceneMirror {
       this.block(error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown');
       return { kind: 'stopped' };
     }
-    if (error.kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
+    if (error.kind === 'too-large') {
+      const refusal = podRefusal(error);
+      return { kind: 'problem', reason: refusal === undefined ? 'too-large' : refusal === 'no-space' ? 'pod-full' : 'too-large-for-pod' };
+    }
     if (UNREADABLE.has(error.reason)) return { kind: 'problem', reason: 'unreadable-copy' };
     if (error.kind === 'forbidden') this.store = null; // a refreshed session may help
     // An outage is tried again for as long as it lasts. A copy that changed under this write is read again.
-    const passes = error.kind === 'offline' || error.reason === 'storage' || error.reason === 'retries-exhausted' || error.reason === 'description-pending' || error.reason === 'reentrant';
-    if (passes || job.attempts + 1 < this.o.maxAttempts) return { kind: 'later' };
+    if (error.kind === 'offline' || isOutage(error) || job.attempts + 1 < this.o.maxAttempts) return { kind: 'later' };
     return { kind: 'problem', reason: error.kind === 'forbidden' ? 'forbidden' : 'store' };
   }
 
   // ---- pauses -------------------------------------------------------------------------------
 
   private pauseReason(): PauseReason | null {
-    if (!this.lifecycle) return 'stopped';
+    if (!this.lifecycle || !this.sameAccount()) return 'stopped';
     if (!this.o.session.isConnected()) return 'session';
     if (this.o.network && !this.o.network.isOnline()) return 'offline';
     return this.o.assets.paused() ?? this.blocked;

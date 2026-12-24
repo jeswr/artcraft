@@ -6,7 +6,7 @@ import { HOSTED_TOKEN_PREFIX, hostedFile, hostedPrompt } from './testing.js';
 import type { HostedMediaFile } from './types.js';
 
 describe('classify', () => {
-  type Verdict = 'image' | 'video' | 'model' | 'audio' | 'scene' | 'unsupported';
+  type Verdict = 'image' | 'video' | 'model' | 'audio' | 'scene' | 'project' | 'unsupported';
   // Every `media_type` the hosted API can send (`MediaFileType` in crates/schema), and what the
   // mirror does with it. `audio`, `image` and `video` are the deprecated coarse values.
   const TYPES: Record<string, Verdict> = {
@@ -15,12 +15,12 @@ describe('classify', () => {
     video: 'video', mp4: 'video', webm: 'video', mov: 'video',
     fbx: 'model', obj: 'model', glb: 'model', gltf: 'model', pmd: 'model', pmx: 'model', spz: 'model', ply: 'model',
     bvh: 'unsupported', vmd: 'unsupported', csv: 'unsupported',
-    scene_ron: 'scene', scene_json: 'scene', mood_json: 'scene', timeline_json: 'scene', editor_json: 'scene', json: 'scene',
+    scene_ron: 'project', scene_json: 'scene', mood_json: 'scene', timeline_json: 'project', editor_json: 'project', json: 'project',
   };
   const CLASS_OF: Record<string, string> = { audio: 'audio', image: 'image', video: 'video', model: 'mesh', scene: 'project', unsupported: 'dimensional' };
   const verdict = (file: HostedMediaFile) => {
     const out = classify(file);
-    if (!out.copy) return out.reason === 'scene' ? 'scene' : 'unsupported';
+    if (!out.copy) return out.reason === 'scene' || out.reason === 'project' ? out.reason : 'unsupported';
     return out.expects;
   };
 
@@ -39,7 +39,7 @@ describe('classify', () => {
   });
 
   it.each([
-    ['audio', 'audio'], ['image', 'image'], ['video', 'video'], ['mesh', 'model'], ['splat', 'model'], ['project', 'scene'], ['dimensional', 'model'],
+    ['audio', 'audio'], ['image', 'image'], ['video', 'video'], ['mesh', 'model'], ['splat', 'model'], ['project', 'project'], ['dimensional', 'model'],
   ] as const)('goes by the media class when the type is not one it knows: %s is %s', (media_class, expected) => {
     expect(verdict(hostedFile(1, { media_type: 'future_format', media_class }))).toBe(expected);
   });
@@ -53,7 +53,7 @@ describe('classify', () => {
     expect(verdict(hostedFile(1, { media_type: 'image', media_class: 'video' }))).toBe('video');
     expect(verdict(hostedFile(1, { media_type: 'image', media_class: 'Audio' }))).toBe('audio');
     expect(verdict(hostedFile(1, { media_type: 'wav', media_class: 'image' }))).toBe('audio');
-    expect(verdict(hostedFile(1, { media_type: 'png', media_class: 'project' }))).toBe('scene');
+    expect(verdict(hostedFile(1, { media_type: 'png', media_class: 'project' }))).toBe('project');
   });
 
   it('skips intermediates', () => {

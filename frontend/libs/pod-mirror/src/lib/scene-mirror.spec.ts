@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import type { ExposureCheck } from '@jeswr/pod-media-store';
+import type { ExposureCheck, MediaStoreError } from '@jeswr/pod-media-store';
 import { openProjectDocumentStore, type ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
 import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
@@ -20,6 +20,7 @@ import type { ImportState, PauseReason } from './types.js';
 const ROOT = 'https://pod.example/alice/';
 const WEB_ID = `${ROOT}profile/card#me`;
 const LIST_EVERY = 600_000;
+const HOUR = 3_600_000;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -326,6 +327,132 @@ describe('opening a scene from the pod', () => {
   });
 });
 
+describe('what the pod or ArtCraft refuses', () => {
+  it.each([
+    ['forbidden', { kind: 'forbidden', reason: 'storage' }],
+    ['pod-full', { kind: 'too-large', reason: 'insufficient-storage' }],
+    ['too-large-for-pod', { kind: 'too-large', reason: 'payload-too-large' }],
+  ] as const)('is named as %s, and a retry copies the scene once the pod takes it', async (reason, error) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = error;
+    a.save('m_1', 'Harbour', 'first');
+    for (let tries = 0; tries < 10; tries++) await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ waiting: 0, problems: [{ reason }] });
+    expect(a.told).toEqual([{ name: 'Harbour', problem: reason }]);
+    pod.refuse = undefined;
+    a.mirror.retry('m_1');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('is waited out when it is an outage', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = { kind: 'failed', reason: 'storage' };
+    a.save('m_1', 'Harbour', 'first');
+    for (let tries = 0; tries < 10; tries++) await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ waiting: 1, problems: [] });
+    pod.refuse = undefined;
+    await a.settle(HOUR);
+    expect(await scenesOn(pod)).toHaveLength(1);
+  });
+
+  // A scene without a file was asked for at every check, and never mentioned.
+  it.each([
+    ['missing-file', (a: Computer) => void (a.unreadable = new BytesError('gone'))],
+    ['missing-file', (a: Computer) => void (a.unreadable = new BytesError('bad-url'))],
+    ['too-large', (a: Computer) => void (a.unreadable = new BytesError('too-large'))],
+    ['unreadable-scene', (a: Computer) => void (a.broken = true)],
+  ] as const)('as %s is downloaded once per version, also after a restart, and named each time', async (reason, spoil) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    spoil(a);
+    await a.settle(3 * LIST_EVERY);
+    await a.mirror.stop();
+    await a.start();
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ older: 0, problems: [{ name: 'Harbour', reason }] });
+    expect(a.fetched).toHaveLength(1);
+    a.unreadable = undefined;
+    a.broken = false;
+    a.host('m_1', 'Harbour', 'second', 'r2');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
+    expect(a.mirror.summary().problems).toEqual([]);
+  });
+
+  it('is named when the file cannot be downloaded, tried at each check, and copied when it can', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('network');
+    await a.settle(LIST_EVERY + HOUR);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'file-unreachable' }]);
+    const asked = a.fetched.length;
+    await a.settle(LIST_EVERY);
+    expect(a.fetched.length - asked).toBeLessThanOrEqual(2);
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toHaveLength(1);
+  });
+});
+
+describe('another ArtCraft account', () => {
+  it('is never copied from: not its list, not its save, not what was waiting', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_theirs', 'Theirs', 'x', 'r1');
+    let answer: () => void = () => undefined;
+    a.hold = new Promise((resolve) => (answer = resolve));
+    // The other account signs in while the list is being read.
+    const check = a.mirror.checkLibrary();
+    a.sameAccount = false;
+    answer();
+    await check;
+    a.save('m_saved', 'Theirs too', 'y');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([]);
+    expect(a.fetched).toEqual([]);
+  });
+
+  it('that signs in during a write is not written for', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    const read = pod.docs.get;
+    pod.store.get = async (...args) => {
+      a.sameAccount = false;
+      return read(...args);
+    };
+    await a.settle(LIST_EVERY);
+    expect(pod.puts()).toBe(0);
+  });
+});
+
+it('an older version that another computer left on the pod is replaced when the scene is next looked at', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  const b = computer(pod);
+  await a.start();
+  await b.start();
+  a.save('m_1', 'Harbour', 'new');
+  await a.settle();
+  b.save('m_1', 'Harbour', 'stale');
+  await b.settle();
+  await b.mirror.stop();
+  a.host('m_1', 'Harbour', 'new', 'r2');
+  await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'new' }]);
+});
+
 async function put(pod: Pod, localId: string, name: string, json: string, schemaVersion?: string) {
   const now = new Date();
   const written = await pod.docs.put({ localId, name, json, hasPart: [], dateCreated: now, dateModified: now, ...(schemaVersion ? { schemaVersion } : {}) });
@@ -396,15 +523,18 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
   let puts = 0;
   const pod = {
     docs,
+    /** Answers every write with this error, as the store reports it. */
+    refuse: undefined as MediaStoreError | undefined,
     beforePut: undefined as (() => Promise<void>) | undefined,
     puts: () => puts,
     /** Storage writes since the pod was set up. */
     writes: () => writes - before,
     store: {
       ...docs,
-      async put(input) {
+      async put(input): ReturnType<ProjectDocumentStore['put']> {
         puts++;
         await pod.beforePut?.();
+        if (pod.refuse) return { ok: false, error: pod.refuse };
         return docs.put(input);
       },
     } as ProjectDocumentStore,
@@ -429,6 +559,11 @@ function memoryRecords(): SceneRecords {
   };
 }
 
+interface Computer {
+  unreadable: BytesError | undefined;
+  broken: boolean;
+}
+
 function computer(pod: Pod, records = memoryRecords()) {
   const hosted = new Map<string, { scene: HostedScene; json: string }>();
   const listeners = new Set<() => void>();
@@ -449,6 +584,11 @@ function computer(pod: Pod, records = memoryRecords()) {
     told,
     fetched,
     hold: undefined as Promise<void> | undefined,
+    sameAccount: true,
+    /** Scene files hold no scene. */
+    broken: false,
+    /** What reading a scene file fails with. */
+    unreadable: undefined as BytesError | undefined,
     host: (token: string, title: string, prompt: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json: sceneJson(prompt) }),
     save: (token: string, title: string, prompt: string) => c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) }),
     async settle(ms = 1000) {
@@ -468,11 +608,12 @@ function computer(pod: Pod, records = memoryRecords()) {
         await c.hold;
         return { scenes, complete: true };
       },
-      async fetchScene(url) {
+      async fetchScene(url): Promise<string> {
         fetched.push(url);
+        if (c.unreadable) throw c.unreadable;
         const found = [...hosted.values()].find(({ scene }) => scene.url === url);
         if (!found) throw new BytesError('gone');
-        return found.json;
+        return c.broken ? '{"scene":' : found.json;
       },
       openDocuments: async () => ({ ok: true, store: pod.store, storageRoot: ROOT }),
       assets: {
@@ -485,6 +626,7 @@ function computer(pod: Pod, records = memoryRecords()) {
         },
       },
       session,
+      sameAccount: () => c.sameAccount,
       network: fakeNetwork(),
       onSaved: (outcome) => told.push(outcome),
       listIntervalMs: LIST_EVERY,

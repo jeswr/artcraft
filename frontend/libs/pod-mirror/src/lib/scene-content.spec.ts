@@ -12,7 +12,7 @@ describe('the pod copy of a scene', () => {
     const scene = fullScene();
     const written = JSON.parse((await build(scene)).json);
     const read = readPodScene(written);
-    expect(read?.leftOut).toEqual({ elsewhere: 0, invalid: 0 });
+    expect(read?.leftOut).toEqual({ elsewhere: 0, invalid: 0, settings: 0 });
     expect(read?.name).toBe('Harbour at dusk');
     expect(read?.scene).toMatchObject({ ...scene, camera_data: { position: ONE, rotation: { _x: 0.1, _y: 0.2, _z: 0.3, _order: 'XYZ' } } });
   });
@@ -63,7 +63,7 @@ describe('readPodScene with hostile JSON', () => {
     'Image::javascript:alert(1)',
   ])('leaves out a picture at %s and counts it', (token) => {
     const read = readPodScene(pod([object({ media_file_token: token }), object()]));
-    expect(read?.leftOut).toEqual({ elsewhere: 1, invalid: 0 });
+    expect(read?.leftOut).toEqual({ elsewhere: 1, invalid: 0, settings: 0 });
     expect(read?.scene['scene']).toHaveLength(1);
   });
 
@@ -95,6 +95,19 @@ describe('readPodScene with hostile JSON', () => {
     const read = readPodScene(pod([object({ position: { x: '0', y: 0, z: 0 } }), object({ scale: null }), object({ media_file_token: 'Parim', user_data: { shapeKey: 'Nuke' } }), ...Array(500).fill(light)]));
     expect((read?.scene['scene'] as unknown[]).length).toBeLessThan(200);
     expect(read?.leftOut.invalid).toBeGreaterThan(300);
+  });
+
+  it('counts the animation, camera and pose settings it leaves out', () => {
+    const scene = fullScene();
+    const settings = (over: Record<string, unknown>) => readPodScene({ ...pod([]), scene: { ...scene, ...over } })?.leftOut.settings;
+    const timeline = scene['timeline'] as Record<string, unknown[]>;
+    const track = timeline['tracks']![0] as Record<string, unknown[]>;
+    expect(settings({ timeline: '' })).toBe(0); // how a scene without one was saved
+    expect(settings({ timeline: { ...timeline, fps: 0 } })).toBe(1);
+    expect(settings({ timeline: { ...timeline, tracks: [{ ...track, keyframes: [...track['keyframes']!, { id: 'x' }] }, {}] } })).toBe(2);
+    expect(settings({ timeline: { ...timeline, clipLanes: [lane('https://evil.example/a.glb')] } })).toBe(1);
+    expect(settings({ cameras: [...(scene['cameras'] as unknown[]), { id: 'broken' }] })).toBe(1);
+    expect(settings({ scene: [object({ rigData: { object: bone({ matrix: [1] }) } })] })).toBe(1);
   });
 
   it('does not reach object prototypes, and survives a bone tree nested without end', () => {

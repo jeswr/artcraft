@@ -109,7 +109,10 @@ export type FailureReason =
 export type SkipReason =
   /** Only in a journal written before audio was copied: such an item is queued again at the next start. */
   | 'audio-unsupported'
+  /** A 3D scene or a mood board: copied by a copier of its own. In an older journal, any project file. */
   | 'scene'
+  /** Another project file of ArtCraft (2D editor, video timeline): nothing copies it. */
+  | 'project'
   | 'intermediate'
   | 'unsupported-type'
   | 'too-large'

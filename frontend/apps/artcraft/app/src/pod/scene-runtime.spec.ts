@@ -7,6 +7,7 @@ vi.mock("@storyteller/api", () => ({
   ProjectsApi: class {
     ListSessionProjects = async (query: Record<string, unknown>) => (world.queries.push(query), world.projects.shift());
   },
+  StorytellerApiHostStore: { getInstance: () => ({ getApiSchemeAndHost: () => "https://api.example" }) },
   MediaFilesApi: class {
     ListUserMediaFiles = async (query: Record<string, unknown>) => (world.queries.push(query), world.media.shift());
   },
@@ -16,7 +17,7 @@ vi.mock("./pod-notice", () => ({ notifyPodNotice: vi.fn() }));
 import { listHostedScenes } from "./scene-runtime";
 
 const row = (token: string, over: Record<string, unknown> = {}) => ({ token, maybe_title: token, media_type: "scene_json", created_at: "2026-01-01T00:00:00Z", updated_at: "r1", media_links: { cdn_url: `https://cdn.example/${token}` }, ...over });
-const list = () => listHostedScenes("alice", new AbortController().signal);
+const list = () => listHostedScenes({ username: "alice", ownerId: "user_alice" }, new AbortController().signal);
 
 afterEach(() => {
   world.projects.length = world.media.length = world.queries.length = 0;
@@ -32,6 +33,14 @@ it("joins the newer and the older list, each to its end, and names every scene o
   expect(scenes.map(({ token, revision }) => [token, revision])).toEqual([["m_a", "r1"], ["m_b", "project"], ["m_c", "r1"]]);
   expect(complete).toBe(true);
   expect(world.queries[1]).toMatchObject({ cursor: "c2", filter_project_type: "scene_3d" });
+});
+
+it("leaves out scenes of another account, and does not call the library read then", async () => {
+  world.projects.push({ success: true, data: [row("m_mine", { maybe_creator_user: { user_token: "user_alice" } }), row("m_theirs", { maybe_creator_user: { user_token: "user_bob" } })] });
+  world.media.push({ success: true, data: [], pagination: { total_page_count: 0 } });
+  const { scenes, complete } = await list();
+  expect(scenes.map(({ token }) => token)).toEqual(["m_mine"]);
+  expect(complete).toBe(false);
 });
 
 it.each([

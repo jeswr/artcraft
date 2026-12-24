@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import type { OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary } from '@storyteller/pod-mirror';
+import type { LeftOut, OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { describePause } from './messages.js';
 
 /** Why opening could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
@@ -24,7 +24,7 @@ export const SCENES_ON_POD_TEXT = {
   howDetail:
     'A scene opens as a new, unsaved scene. Saving it adds a new scene to ArtCraft and to your pod; the one you opened stays as it is. Your pod holds the scene itself. Its models, pictures and animations load from ArtCraft.',
   keeps: 'The copy on your pod keeps everything.',
-  notApplied: 'ArtCraft could not build this scene. The copy on your pod was not changed.',
+  notApplied: 'ArtCraft could not build this scene, and what was on the stage is gone. The copy on your pod was not changed.',
   failures: {
     offline: 'ArtCraft could not reach your pod. Check your connection.',
     forbidden: 'Your pod did not let ArtCraft read your scenes.',
@@ -41,12 +41,13 @@ export const SCENES_ON_POD_TEXT = {
 export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** What an opened scene will lack, one sentence each; empty when it is whole. `missing`: null when it could not be checked. */
-export function sceneLosses({ missing, leftOut }: { missing: number | null; leftOut: { elsewhere: number; invalid: number } }): string[] {
+export function sceneLosses({ missing, leftOut }: { missing: number | null; leftOut: LeftOut }): string[] {
   const lines: string[] = [];
   if (missing === null) lines.push('ArtCraft could not check whether you can still load its models, pictures and animations. Any that do not load will be missing.');
   else if (missing > 0) lines.push(`${count(missing, 'model, picture or animation is', 'models, pictures or animations are')} not available to this ArtCraft account and will be missing.`);
   if (leftOut.elsewhere > 0) lines.push(`${count(leftOut.elsewhere, 'picture is', 'pictures are')} from another website and will be left out.`);
   if (leftOut.invalid > 0) lines.push(`${count(leftOut.invalid, 'object', 'objects')} could not be read and will be left out.`);
+  if (leftOut.settings > 0) lines.push('Parts of its animation, cameras or poses could not be read and will be left out.');
   return lines;
 }
 
@@ -54,8 +55,12 @@ const PROBLEMS: Record<SceneCopyFailure, string> = {
   conflict: 'the copy on your pod was changed by something else, so ArtCraft left it alone',
   'too-large': 'it is larger than 2 MB, the most ArtCraft copies for a scene',
   'unreadable-scene': 'ArtCraft could not read the scene file',
+  'missing-file': 'ArtCraft lists it, but its file could not be found',
+  'file-unreachable': 'its file could not be downloaded from ArtCraft. ArtCraft keeps trying',
   'unreadable-copy': 'your pod has something in its place that ArtCraft cannot read',
   forbidden: 'your pod refused the write',
+  'pod-full': 'your pod is full. Free some space, then retry',
+  'too-large-for-pod': 'your pod refused it for its size',
   store: 'your pod could not save it',
 };
 
@@ -70,12 +75,13 @@ export function sceneSavedNotice({ name, problem }: { name: string; problem: Sce
 }
 
 /** How copying scenes is going, or null when there is nothing to say. */
-export function describeScenes({ paused, recheckable, saved, waiting }: SceneMirrorSummary): string | null {
+export function describeScenes({ paused, recheckable, saved, waiting, older }: SceneMirrorSummary): string | null {
   const parts = [
     // Any other pause is the whole library's, and the line above says why.
     recheckable && paused !== null && describePause(paused),
     waiting > 0 && `${count(waiting, '3D scene is', '3D scenes are')} waiting to be saved to your pod.`,
     saved > 0 && `${count(saved, '3D scene', '3D scenes')} saved to your pod.`,
+    older > 0 && `${count(older, '3D scene', '3D scenes')} from before you connected ${older === 1 ? 'is' : 'are'} not on your pod. Copying your library adds ${older === 1 ? 'it' : 'them'}.`,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' ') : null;
 }

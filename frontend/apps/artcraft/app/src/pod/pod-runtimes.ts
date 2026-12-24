@@ -17,6 +17,6 @@ export { findLibraryTwins, openBoardRestore } from "./board-restore-runtime";
 export { buildPodLibrary } from "./gallery-runtime";
 export { startPodMirror } from "./mirror-runtime";
 export { startRelay } from "./relay-runtime";
-export { startSceneMirror } from "./scene-runtime";
+export { forgetSceneRecords, startSceneMirror } from "./scene-runtime";
 export { openSceneLibrary } from "./scene-open-runtime";
 export { drawPodStill, PodOriginal } from "@storyteller/pod-gallery/media";
