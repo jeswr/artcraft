@@ -233,7 +233,7 @@ impl Session {
   }
 
   /// Sends one request, renewing the token when it has run out. The token only ever goes to the
-  /// servers of the account's WebID and storage; others get the request without it.
+  /// servers of the account's WebID and storage, and the one that issued it; others get the request without it.
   pub(crate) async fn ask(&self, ask: Ask<'_>) -> Result<Reply> {
     if !http::is_safe(ask.url) {
       return Err(PodError::unexpected("an address that isn't secure"));

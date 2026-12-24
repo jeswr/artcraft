@@ -35,13 +35,15 @@ struct Pod {
   rules: Arc<AtomicBool>,
   /// Whether the rules are of the other kind, and what somebody who isn't signed in is told then.
   acp: Arc<Mutex<Option<&'static str>>>,
+  /// The folder that is the root of the pod.
+  root: Arc<Mutex<&'static str>>,
 }
 
 impl Pod {
   async fn start() -> Pod {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)), acp: Arc::default() };
+    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)), acp: Arc::default(), root: Arc::new(Mutex::new("/")) };
     pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/>.", pod.base));
     pod.put("/", "");
     pod.put("/.acl", pod.rules_with(""));
@@ -148,7 +150,7 @@ impl Pod {
     if status == LOST {
       return;
     }
-    let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.{}>; rel=\"acl\"\r\n{}", if acp.is_some() { "acr" } else { "acl" }, if path == "/" { "Link: <http://www.w3.org/ns/pim/space#Storage>; rel=\"type\"\r\n" } else { "" }) } else { String::new() };
+    let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.{}>; rel=\"acl\"\r\n{}", if acp.is_some() { "acr" } else { "acl" }, if path == *self.root.lock().unwrap() { "Link: <http://www.w3.org/ns/pim/space#Storage>; rel=\"type\"\r\n" } else { "" }) } else { String::new() };
     let allow = if self.says_allow.load(Ordering::SeqCst) { format!("WAC-Allow: user=\"read write control\",public=\"{}\"\r\n", self.public.lock().unwrap()) } else { String::new() };
     let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\n{allow}{link}\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).await;
@@ -247,6 +249,22 @@ async fn a_pod_with_access_policies_is_judged_too() {
     let pod = Pod::start().await;
     pod.use_acp(unsigned);
     assert_eq!(pod.library().await.visibility().await.unwrap(), expected, "{unsigned}");
+  }
+}
+
+/// A server that lets everybody with an account read every pod came out as private: a stranger
+/// without one is turned away, and the server's own rules can't be read.
+#[tokio::test]
+async fn what_the_server_passes_on_to_everybody_with_an_account_counts() {
+  for (above, expected) in [("HTTP/1.1 403 Forbidden", Visibility::Private), ("HTTP/1.1 404 Not Found", Visibility::Unknown), (OK, Visibility::Unknown)] {
+    let pod = Pod::start().await;
+    pod.use_acp("HTTP/1.1 401 Unauthorized");
+    *pod.root.lock().unwrap() = "/alice/";
+    pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/alice/>.", pod.base));
+    pod.put("/alice/", "");
+    pod.put("/alice/.acr", pod.acp_rules("", "/card#me"));
+    *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "HEAD" && path != "/card" && !path.starts_with("/alice/")).then_some((false, above))));
+    assert_eq!(pod.library().await.visibility().await.unwrap(), expected, "{above}");
   }
 }
 

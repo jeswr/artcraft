@@ -32,7 +32,7 @@ pub enum PodAction {
 /// `address` is what the person is typing.
 pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<PodAction> {
   match (&view.connecting, &view.connected) {
-    (Some(connecting), _) => waiting(ui, connecting),
+    (Some(connecting), _) => ui.vertical(|ui| waiting(ui, connecting)).inner,
     (None, Some(connected)) => {
       let action = status(ui, connected);
       if let Some(error) = &view.error {
@@ -51,12 +51,18 @@ pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<
 
 /// Room for the widest button of the bar and the one for settings.
 const BAR_BUTTONS: f32 = 220.0;
+const BAR_HEIGHT: f32 = 44.0;
 
 /// The line above what is in the pod: how copying is going, and the way out of any trouble.
 pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
+  let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
+  egui::Panel::top("pod-bar").exact_size(BAR_HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view)).inner
+}
+
+fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
   let pod = view.connected.as_ref()?;
   if let Some(connecting) = &view.connecting {
-    return waiting(ui, connecting);
+    return ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner;
   }
   let mut action = None;
   // The buttons stay by the text: at the far right, passing messages would cover them.
@@ -162,6 +168,15 @@ fn mistyped(address: &str) -> Option<&'static str> {
   (address.contains(char::is_whitespace) || !(known_here || address.contains(['.', ':']))).then_some("That isn't an address. Type your pod provider's, like solidcommunity.net.")
 }
 
+/// Drops what is remembered about an address that was typed.
+pub fn forget_typing(ctx: &egui::Context) {
+  ctx.data_mut(|data| {
+    data.remove_temp::<String>(egui::Id::new(COMPLAINT));
+    data.remove_temp::<()>(egui::Id::new(WAITING));
+  });
+}
+
+/// In a row where the layout is one.
 fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   let mut action = None;
   ui.data_mut(|data| data.insert_temp(egui::Id::new(WAITING), ()));
@@ -277,7 +292,7 @@ pub fn status_text(pod: &Connected) -> String {
 mod tests {
   use super::*;
   use egui_kittest::Harness;
-  use egui_kittest::kittest::{NodeT, Queryable};
+  use egui_kittest::kittest::Queryable;
 
   fn connected() -> Connected {
     Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
@@ -329,6 +344,27 @@ mod tests {
     harness.run();
     harness.get_by_label("Couldn't reach that address.");
     assert!(harness.get_by_label("Your pod provider").is_focused());
+  }
+
+  /// The buttons were cut off below the edge of the bar.
+  #[test]
+  fn a_sign_in_can_be_cancelled_from_the_bar() {
+    let view = PodView { connected: Some(connected()), connecting: Some(Connecting { page: Some("https://idp.example".into()) }), ..Default::default() };
+    let mut harness = Harness::builder().with_size(vec2(1000.0, 400.0)).build_ui_state(
+      |ui, top: &mut Option<f32>| {
+        if top.replace(ui.max_rect().top()).is_none() {
+          return crate::theme::apply(ui.ctx());
+        }
+        pod_bar(ui, &view);
+      },
+      None,
+    );
+    harness.run();
+    let bar = harness.state().unwrap()..=harness.state().unwrap() + BAR_HEIGHT;
+    for button in ["Open page again", "Cancel"] {
+      let place = harness.get_by_label(button).rect();
+      assert!(bar.contains(&place.top()) && bar.contains(&place.bottom()), "{button} {place:?}");
+    }
   }
 
   #[test]

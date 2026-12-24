@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::MediaCache;
+use crate::backend::pod::Activity;
 use crate::backend::pod::shelf::{LocalFile, ShelfItems, is_pod};
 use crate::backend::wire::{Prompt, SessionUser};
 use crate::backend::providers::Provider;
@@ -23,7 +24,7 @@ use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, setting
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction, PodShelf};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
-use crate::overlays::pod::{PodAction, needs_attention, status_line};
+use crate::overlays::pod::{PodAction, forget_typing, needs_attention, status_line};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
@@ -171,6 +172,8 @@ impl ArtcraftApp {
             feed.reset();
           }
           self.pod_page.reset(None);
+          self.pod_address.clear();
+          forget_typing(ctx);
           self.restore_provider_jobs();
           self.next_poll = 0.0;
         }
@@ -599,10 +602,23 @@ impl ArtcraftApp {
     }
   }
 
-  /// Shows items as they are copied while the pod is being looked at.
+  /// Shows items as they are copied while the pod is being looked at, and starts over when another
+  /// pod has taken over or one that couldn't be read is well again.
   fn follow_pod(&mut self) {
     let looking = self.page == Page::Pod || self.picker.is_some();
     let arrived = self.backend.pod().arrivals(looking);
+    let connected = self.backend.pod().view().connected;
+    let well = connected.as_ref().is_some_and(|pod| pod.trouble.is_none() && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
+    let recovered = well && !std::mem::replace(&mut self.pod_page.well, well);
+    if looking {
+      let address = connected.as_ref().map(|pod| &pod.address);
+      let another = address != self.pod_page.shows.as_ref().map(|(address, _)| address);
+      // What stopped the last read is over, and what has arrived is read along.
+      if another || (self.pod_page.error.is_some() && (recovered || !arrived.is_empty())) {
+        self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
+        return;
+      }
+    }
     if arrived.is_empty() {
       return;
     }
@@ -738,10 +754,6 @@ impl ArtcraftApp {
             Page::Library => other::library(ui, &mut env, &mut self.library),
             Page::Pod => {
               let view = self.backend.pod().view();
-              // Another pod can take over while the page is open.
-              if view.connected.as_ref().map(|pod| &pod.address) != self.pod_page.shows.as_ref().map(|(address, _)| address) {
-                self.pod_page.reset(view.connected.as_ref().map(|pod| (pod.address.clone(), pod.saved)));
-              }
               self.pod_page.ui(ui, &mut env, &view, &mut self.pod_address)
             },
             page => other::coming_soon(ui, page),

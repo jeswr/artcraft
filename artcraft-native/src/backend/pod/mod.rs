@@ -321,7 +321,8 @@ impl Pod {
         state.copies.put(state::Copy { attempts: 0, ..copy });
       }
       state.refresh_view();
-      let runs = state.syncing.as_ref().is_some_and(|worker| !worker.is_finished());
+      state.view.error = None;
+      let runs = state.session.is_some() && state.syncing.as_ref().is_some_and(|worker| !worker.is_finished());
       if let Some(connected) = state.view.connected.as_mut().filter(|_| runs) {
         (connected.activity, connected.trouble) = (Activity::Checking, None);
       }

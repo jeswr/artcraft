@@ -2,8 +2,10 @@
 //!
 //! What a folder's own rules say adds to what the rules of every folder above it pass on, so all of
 //! them are read, up to the root of the pod. The folders above the pod belong to whoever runs the
-//! server, and their rules can't be read, so what they pass on is found out by asking for something
-//! in the folder without signing in.
+//! server, and their rules can't be read, so what they pass on is found out by asking for things that
+//! aren't there: in the folder without signing in, and above the pod as the signed-in person. That
+//! shows what is passed on to everybody and to everybody with an account, but not a rule for one
+//! other person, such as the server's administrator.
 //!
 //! Only the way Community Solid Server writes these rules (`….acr`) is known here. Anything else
 //! stays [`Visibility::Unknown`].
@@ -53,7 +55,8 @@ impl Session {
       if links::targets(&head.headers, &at, "type").iter().any(|kind| kind.as_str() == STORAGE) {
         // The rules can be there without a server that acts on them, so its word counts too.
         return Ok(match self.is_closed(folder).await? {
-          Some(true) if granted => Visibility::Private,
+          // What a pod's owner may see above it, others with an account may see in it.
+          Some(true) if granted && self.is_kept_out(&at).await? => Visibility::Private,
           Some(false) => Visibility::Shared,
           _ => Visibility::Unknown,
         });
@@ -70,15 +73,44 @@ impl Session {
   /// Whether somebody who isn't signed in is turned away from `folder`: the server only says that
   /// a file isn't there to those who may look. `None` when its answer doesn't tell.
   async fn is_closed(&self, folder: &Url) -> Result<Option<bool>> {
-    let nothing = folder.join(&random_text(16)).map_err(|_| PodError::unexpected("a name that can't be asked for"))?;
-    let status = self.head_unsigned(&nothing).await?.status;
-    match status {
-      StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(Some(true)),
-      StatusCode::NOT_FOUND | StatusCode::GONE => Ok(Some(false)),
-      status if status.is_success() => Ok(Some(false)),
-      status if http::failure(status) == PodError::Offline => Err(PodError::Offline),
-      _ => Ok(None),
+    told(self.head_unsigned(&nothing_in(folder)?).await?.status)
+  }
+
+  /// Whether the signed-in person is turned away above the pod at `root`, if anything is there.
+  async fn is_kept_out(&self, root: &Url) -> Result<bool> {
+    let Some(above) = above(root, &self.account().issuer) else { return Ok(true) };
+    // Either the server the pod is on, or the one that issued the token.
+    self.trust(&above);
+    match self.head(&nothing_in(&above)?).await {
+      Ok(reply) => Ok(told(reply.status)? == Some(true)),
+      Err(PodError::Forbidden) => Ok(false),
+      Err(err) => Err(err),
     }
+  }
+}
+
+/// The folder whose rules reach the pod at `root`: the one above it, or for a pod with a host name
+/// of its own that of the server it is part of.
+fn above(root: &Url, issuer: &str) -> Option<Url> {
+  let parent = root.join("..").ok().filter(|parent| parent != root);
+  parent.or_else(|| {
+    let server = Url::parse(issuer).ok()?.join("/").ok()?;
+    let part_of = root.host_str()?.strip_suffix(server.host_str()?)?.ends_with('.');
+    (part_of && root.scheme() == server.scheme() && root.port_or_known_default() == server.port_or_known_default()).then_some(server)
+  })
+}
+
+fn nothing_in(folder: &Url) -> Result<Url> {
+  folder.join(&random_text(16)).map_err(|_| PodError::unexpected("a name that can't be asked for"))
+}
+
+fn told(status: StatusCode) -> Result<Option<bool>> {
+  match status {
+    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(Some(true)),
+    StatusCode::NOT_FOUND | StatusCode::GONE => Ok(Some(false)),
+    status if status.is_success() => Ok(Some(false)),
+    status if http::failure(status) == PodError::Offline => Err(PodError::Offline),
+    _ => Ok(None),
   }
 }
 
@@ -119,6 +151,10 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
     let subject: NamedOrBlankNode = triple.subject.into_owned();
     // Rules for another address, or for none, may still be ones the server goes by.
     if rdf::links(graph, &subject, &acp("resource")) != [at.as_str()] {
+      return Verdict::Unclear;
+    }
+    // The server also goes by an address written as text.
+    if predicate == "resource" && !matches!(triple.object, TermRef::NamedNode(_)) {
       return Verdict::Unclear;
     }
     placed = true;
@@ -208,6 +244,16 @@ mod tests {
     judge(&rdf::parse(turtle.as_bytes(), &at.join(".acr").unwrap()).unwrap(), &at, own, "https://pod.example/alice/profile/card#me")
   }
 
+  #[test]
+  fn the_folder_above_a_pod_is_found() {
+    let found = |root: &str, issuer: &str| above(&Url::parse(root).unwrap(), issuer).map(String::from);
+    assert_eq!(found("https://pod.example/alice/", "https://login.example/"), Some("https://pod.example/".into()));
+    assert_eq!(found("https://alice.pod.example/", "https://pod.example/idp/"), Some("https://pod.example/".into()));
+    for issuer in ["https://alice.pod.example/", "https://d.example/", "https://login.example/", "http://pod.example/"] {
+      assert_eq!(found("https://alice.pod.example/", issuer), None, "{issuer}");
+    }
+  }
+
   /// The owner's rules, and one more policy that is passed on.
   fn with(policy: &str) -> String {
     format!("<#acr> a acp:AccessControlResource; acp:resource <./>; acp:accessControl OWNER; acp:memberAccessControl OWNER, [ acp:apply [ {policy} ] ].")
@@ -253,7 +299,7 @@ mod tests {
     ] {
       assert_eq!(verdict(&with(policy), false), Verdict::Unclear, "{policy}");
     }
-    for rules in ["", "<#acr> acp:accessControl OWNER; acp:memberAccessControl OWNER.", "<#acr> acp:resource </alice>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl OWNER. <#b> acp:resource </bob/>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl <https://pod.example/shared#rules>."] {
+    for rules in ["", "<#acr> acp:accessControl OWNER; acp:memberAccessControl OWNER.", "<#acr> acp:resource </alice>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl OWNER. <#b> acp:resource </bob/>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl <https://pod.example/shared#rules>.", "<#acr> acp:resource <./>, \"https://pod.example/alice/art/\"; acp:accessControl OWNER; acp:memberAccessControl OWNER."] {
       assert_eq!(verdict(rules, false), Verdict::Unclear, "{rules}");
     }
   }

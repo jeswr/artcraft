@@ -66,6 +66,31 @@ fn a_pod_that_was_down_catches_up_when_asked() {
   person.sees("2 items saved. Up to date.");
 }
 
+/// The items after the first were missing under "Up to date" until the page was opened again.
+#[test]
+fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
+  let mut person = Person::with_pod();
+  for n in 0..3 {
+    person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
+  }
+  person.sees("Your pod: 3 items saved. Up to date.");
+  person.world.lock().unwrap().fail("", "/alice/", 503);
+  person.click("My pod");
+  person.sees("Your pod can't be reached right now.");
+  person.world.lock().unwrap().add("new", "new");
+  person.app.state().backend.pod().nudge();
+  person.sees("Your pod can't be reached right now. Copying carries on");
+
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("4 items saved. Up to date.");
+  let start = Instant::now();
+  while person.app.query_all_by_label(PICTURE).count() < 4 {
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", person.texts());
+    person.settle();
+  }
+}
+
 #[test]
 fn copying_can_be_paused_and_the_pod_let_go() {
   let mut person = Person::with_pod();
@@ -86,6 +111,16 @@ fn copying_can_be_paused_and_the_pod_let_go() {
   person.stops_seeing("Pod settings");
   let field = person.app.get_by_label("Your pod provider");
   assert!(field.value().is_some_and(|address| address.contains("/alice/")), "ready to connect again");
+}
+
+#[test]
+fn the_next_account_does_not_see_whose_pod_it_was() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.app.state_mut().pod_address = "https://pod.example/alice/".into();
+  let ctx = person.app.ctx.clone();
+  person.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(None));
+  assert_eq!(person.app.state().pod_address, "");
 }
 
 /// Tab used to move through the app without showing where, and to run out of sight in the feeds.

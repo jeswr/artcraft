@@ -339,10 +339,11 @@ fn visual_face(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, ca
     _ => icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(28.0, 28.0)), kind_icon(item.kind), theme::FAINT),
   }
   if item.kind == MediaKind::Model {
-    // Many have no picture to know them by.
-    let text = bottom_gradient(ui, rect, 40.0, 153).shrink2(vec2(12.0, 10.0));
-    let galley = clamp_lines(ui, &fallback_title(item), 13.0, theme::fade(Color32::WHITE, 0.85), text.width(), 1);
-    ui.painter().galley(pos2(text.left(), text.bottom() - galley.size().y), galley, Color32::WHITE);
+    // Many have no picture to know them by. At the top, clear of what shows on hover.
+    let inset = if view.selecting { 36.0 } else { 12.0 };
+    edge_fade(ui, rect, 40.0, 153, true);
+    let galley = clamp_lines(ui, &fallback_title(item), 13.0, theme::fade(Color32::WHITE, 0.85), rect.width() - inset - 12.0, 1);
+    ui.painter().galley(pos2(rect.left() + inset, rect.top() + 12.0), galley, Color32::WHITE);
   }
   if item.kind == MediaKind::Video && !(view.autoplay && item.animated.is_some()) {
     let badge = Rect::from_center_size(rect.center(), vec2(40.0, 40.0));

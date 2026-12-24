@@ -1,6 +1,6 @@
 //! The copier against an in-process ArtCraft and a pod, both on one local server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -56,6 +56,40 @@ fn an_open_page_gets_items_as_they_are_copied() {
   assert!(rig.pod.arrivals(false).is_empty());
 }
 
+/// It stayed in the bar for good, over what was going on by then.
+#[test]
+fn a_failed_sign_in_is_no_news_once_the_pod_works_again() {
+  let rig = Rig::start();
+  rig.fail("GET", "/alice/", 403);
+  rig.sign_in("alice");
+  rig.until("refused", |rig| rig.trouble() == Some(Trouble::Refused));
+  rig.pod.inner.lock().view.error = Some("The sign-in took too long.".into());
+  rig.recover();
+  rig.pod.nudge();
+  rig.until("works", |rig| rig.trouble().is_none() && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.pod.view().error, None);
+}
+
+#[test]
+fn an_item_that_arrives_late_is_not_shown_to_the_next_account() {
+  let rig = Rig::start();
+  rig.connect_too("bob");
+  rig.add("a", "one");
+  rig.slow("GET", "-description", 400);
+  rig.sign_in("alice");
+  rig.pod.arrivals(true);
+  let description = format!("/creative-assets/2026/12/{}", rig.digest("a"));
+  rig.until("being read", |rig| {
+    let requests = &rig.world.lock().unwrap().requests;
+    let written = requests.iter().position(|request| *request == format!("PUT {description}"));
+    written.is_some_and(|at| requests[at..].contains(&format!("GET {description}")))
+  });
+  rig.sign_in("bob");
+  rig.pod.arrivals(true);
+  std::thread::sleep(Duration::from_millis(700));
+  assert!(rig.pod.arrivals(true).iter().all(|(item, _)| !item.full_url.contains("/alice/")));
+}
+
 /// The answer that others can see the folder was relied on for a minute, so that "Try again" did
 /// nothing for people who had just made it private.
 #[test]
@@ -68,7 +102,7 @@ fn a_folder_made_private_again_is_used_at_once() {
   assert_eq!(rig.pictures(), 0);
 
   rig.world.lock().unwrap().open = false;
-  rig.slow("GET", "/alice/", 200);
+  rig.slow("GET", "/alice/.acl", 1000);
   rig.pod.try_again();
   assert_eq!(status_text(&rig.view()), "Checking your pod\u{2026}");
   rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
@@ -632,8 +666,12 @@ impl World {
       "PATCH" => (200, TURTLE, Vec::new()),
       _ if path == format!("/{owner}/") => (200, TURTLE, Vec::new()),
       _ => match self.files.get(path) {
+        found if path.ends_with('/') && (found.is_some() || self.files.keys().any(|file| file.starts_with(path))) => {
+          let within = |file: &String| file.strip_prefix(path)?.split_inclusive('/').next().map(str::to_owned);
+          let names: BTreeSet<String> = self.files.keys().filter_map(within).collect();
+          (200, TURTLE, names.iter().map(|name| format!("<{path}> <http://www.w3.org/ns/ldp#contains> <{path}{name}>.\n")).collect::<String>().into_bytes())
+        },
         Some(bytes) => (200, TURTLE, bytes.clone()),
-        None if path.ends_with('/') && self.files.keys().any(|file| file.starts_with(path)) => (200, TURTLE, Vec::new()),
         None => (404, TURTLE, Vec::new()),
       },
     }

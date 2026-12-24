@@ -194,7 +194,19 @@ impl Worker {
         Err(Halt::ArtCraft) => Some(Trouble::ArtCraft),
         Err(Halt::Over) => return,
       };
-      self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble) = (Activity::Idle, trouble));
+      if let Some(mut state) = self.inner.at(self.epoch) {
+        if trouble == Some(Trouble::SignedOut) {
+          state.session = None;
+        }
+        if trouble.is_none() || state.view.connected.as_ref().is_some_and(|connected| connected.trouble != trouble) {
+          // A sign-in that failed earlier no longer says what is going on.
+          state.view.error = None;
+        }
+        if let Some(connected) = &mut state.view.connected {
+          (connected.activity, connected.trouble) = (Activity::Idle, trouble);
+        }
+      }
+      self.inner.ctx.request_repaint();
       let wait = match trouble {
         None => {
           retry = RETRY_FIRST;
@@ -202,9 +214,6 @@ impl Worker {
         },
         Some(Trouble::SignedOut) => {
           info!("The pod session has ended");
-          if let Some(mut state) = self.inner.at(self.epoch) {
-            state.session = None;
-          }
           return;
         },
         Some(Trouble::Offline | Trouble::ArtCraft) => {

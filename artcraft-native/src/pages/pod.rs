@@ -10,8 +10,6 @@ use crate::pages::other;
 use crate::theme;
 use crate::ui::widgets;
 
-const BAR_HEIGHT: f32 = 44.0;
-
 #[derive(Default)]
 pub struct PodPage {
   pub feed: FeedStore,
@@ -21,6 +19,8 @@ pub struct PodPage {
   pub generation: u64,
   /// The pod, and how many items this app had saved there, when the page started over.
   pub shows: Option<(String, usize)>,
+  /// Whether nothing was wrong with the pod when last looked at.
+  pub well: bool,
 }
 
 impl PodPage {
@@ -38,12 +38,9 @@ impl PodPage {
       self.connect(ui, env, view, address);
       return;
     };
-    let bar = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
-    egui::Panel::top("pod-bar").exact_size(BAR_HEIGHT).resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| {
-      if let Some(action) = pod_bar(ui, view) {
-        env.requests.push(AppRequest::Pod(action));
-      }
-    });
+    if let Some(action) = pod_bar(ui, view) {
+      env.requests.push(AppRequest::Pod(action));
+    }
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.shelf(ui, env, connected));
   }
 
@@ -69,7 +66,9 @@ impl PodPage {
     let area = ui.max_rect();
     if !self.feed.has_content() {
       if let Some(error) = &self.error {
-        if other::placeholder(ui, area, "My pod", error, Some(other::PlaceholderButton::Retry)) {
+        // In trouble, the bar has the button that helps, and the page is read again after that.
+        let button = connected.trouble.is_none().then_some(other::PlaceholderButton::Retry);
+        if other::placeholder(ui, area, "My pod", error, button) {
           let shows = self.shows.take();
           self.reset(shows);
         }
