@@ -1207,7 +1207,7 @@ function ownDescription(row: BoardRecord, doc: ProjectDocument, hash: string): b
  * with another write. The store reports a server error and any other refusal without a kind of its
  * own under one reason (`storage`), so those are tried again too, at the slowest pace.
  */
-function isOutage(error: MediaStoreError): boolean {
+export function isOutage(error: MediaStoreError): boolean {
   return (error.kind === 'failed' && (error.reason === 'storage' || error.reason === 'retries-exhausted'))
     || error.reason === 'description-pending' || error.reason === 'reentrant';
 }

@@ -9,7 +9,7 @@
 //   <Stage3D adapter={webAdapter} sceneToken={params.sceneToken} />
 
 import { useEffect } from "react";
-import type { PageSceneAdapter } from "./adapter";
+import type { ExternalScenes, PageSceneAdapter } from "./adapter";
 import { EngineProvider } from "./contexts/EngineContext/EngineProvider";
 import { DragComponent } from "./comps/DragComponent/DragComponent";
 import { EditorLoadingBar } from "./comps/EditorLoadingBar";
@@ -58,6 +58,8 @@ export interface Stage3DProps {
    *  webapp uses it to host the relocated nav actions (pricing, credits,
    *  task queue, profile) since its global header is hidden here. */
   topBarEndSlot?: React.ReactNode;
+  /** Adds a File menu item that opens scenes from another place. */
+  externalScenes?: ExternalScenes;
 }
 
 export const Stage3D = ({
@@ -72,6 +74,7 @@ export const Stage3D = ({
   promptboxAboveStackSlot,
   topBarStartSlot,
   topBarEndSlot,
+  externalScenes,
 }: Stage3DProps) => {
   // Engine's remountEngine() gate reads is3DPageMounted. With Stage3D
   // mounting only when the host's tab/route puts us on screen, the
@@ -99,6 +102,7 @@ export const Stage3D = ({
         promptboxAboveStackSlot={promptboxAboveStackSlot}
         topBarStartSlot={topBarStartSlot}
         topBarEndSlot={topBarEndSlot}
+        externalScenes={externalScenes}
       />
       <DragComponent />
       <PrecisionSelector />

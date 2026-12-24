@@ -63,6 +63,7 @@ import { CompletionModal } from "./comps/CompletionModal";
 import { PreviewBox } from "./comps/PreviewBox";
 import { PreviewEngineCamera } from "./comps/PreviewEngineCamera";
 import { SceneContainer } from "./comps/SceneContainer";
+import type { ExternalScenes } from "./adapter";
 import { addCharacter, addObject } from "./actions";
 import { TimelineBar, TimelineEditor } from "./comps/Timeline";
 import { useEditorCanvas } from "./hooks/useEditorCanvas";
@@ -105,6 +106,7 @@ export interface Stage3DBodyProps {
    *  the anonymous hint chip. Used by the webapp to host the relocated
    *  nav actions; Tauri leaves it unset. */
   topBarEndSlot?: React.ReactNode;
+  externalScenes?: ExternalScenes;
 }
 
 export const Stage3DBody = ({
@@ -115,6 +117,7 @@ export const Stage3DBody = ({
   promptboxAboveStackSlot,
   topBarStartSlot,
   topBarEndSlot,
+  externalScenes,
 }: Stage3DBodyProps = {}) => {
   const stage3dModelList = useStage3dPageModelList();
   const camAspect = usePageSceneStore((s) => s.cameraAspectRatio);
@@ -491,7 +494,7 @@ export const Stage3DBody = ({
             >
               <div className="grid grid-cols-2 gap-x-4 gap-y-1 2xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
                 <div className="min-w-0 flex flex-col items-start gap-2">
-                  {!isRecord && <ControlsTopButtons />}
+                  {!isRecord && <ControlsTopButtons externalScenes={externalScenes} />}
                   {!isRecord && topBarStartSlot && (
                     <div className="pl-3">{topBarStartSlot}</div>
                   )}

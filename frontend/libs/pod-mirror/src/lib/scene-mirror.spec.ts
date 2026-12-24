@@ -1,0 +1,728 @@
+// AUTHORED-BY Claude Opus 5.6
+import type { ExposureCheck, MediaStoreError } from '@jeswr/pod-media-store';
+import { openProjectDocumentStore, type ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
+import { createTypeIndex } from '@jeswr/pod-type-index';
+import { createMemoryStorage } from '@jeswr/storage-client/memory';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openCreativeAssetStore } from './assets-store.js';
+import { BOARD_POD_FORMAT } from './board-content.js';
+import { createMemoryBoardJournal } from './board-journal.js';
+import { type BoardRestoreDeps, listPodBoards } from './board-restore.js';
+import { BytesError } from './bytes.js';
+import { createMemoryMirrorJournal } from './journal.js';
+import { readPodScene, SCENE_POD_FORMAT, sceneCopyId } from './scene-content.js';
+import { type HostedScene, type SceneCopyFailure, SceneMirror } from './scene-mirror.js';
+import { listPodScenes, openPodScene } from './scene-open.js';
+import type { SceneRecord, SceneRecords } from './scene-records.js';
+import { fakeNetwork, fakeSession } from './testing.js';
+import type { ImportState, PauseReason } from './types.js';
+
+const ROOT = 'https://pod.example/alice/';
+const WEB_ID = `${ROOT}profile/card#me`;
+const LIST_EVERY = 600_000;
+const HOUR = 3_600_000;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-20T00:00:00Z'));
+});
+afterEach(() => vi.useRealTimers());
+
+describe('saving a scene', () => {
+  it('puts it on the pod, and a later save replaces the same document', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+    expect(a.told).toEqual([{ name: 'Harbour', problem: null }]);
+    a.save('m_1', 'Harbour at dusk', 'second');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour at dusk', prompt: 'second' }]);
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
+  });
+
+  it('writes only the last of several quick saves, and nothing for a save without a change', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    for (const prompt of ['a', 'b', 'c']) a.save('m_1', 'Harbour', prompt);
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'c' }]);
+    const puts = pod.puts();
+    a.save('m_1', 'Harbour', 'c');
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+  });
+
+  it('keeps a save that arrives while an older one is being written', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.beforePut = async () => {
+      pod.beforePut = undefined;
+      a.save('m_1', 'Harbour', 'newer');
+    };
+    a.save('m_1', 'Harbour', 'older');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'newer' }]);
+  });
+
+  it('from another computer replaces ArtCraft’s own copy without asking', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    const b = computer(pod);
+    await a.start();
+    await b.start();
+    a.save('m_1', 'Harbour', 'from a');
+    await a.settle();
+    b.save('m_1', 'Harbour', 'from b');
+    await b.settle();
+    expect(b.mirror.summary().problems).toEqual([]);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'from b' }]);
+  });
+
+  it('that is too large or unreadable is named as not copied', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_big', 'Big', 'x'.repeat(2 * 1024 * 1024));
+    a.mirror.sceneSaved({ token: 'm_bad', title: 'Bad', json: '{"scene":' });
+    await a.settle();
+    expect(a.mirror.summary().problems.map(({ name, reason }) => [name, reason])).toEqual([['Big', 'too-large'], ['Bad', 'unreadable-scene']]);
+    expect(await scenesOn(pod)).toEqual([]);
+  });
+});
+
+describe('a pod copy that something else changed', () => {
+  async function edited() {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'edited elsewhere');
+    a.save('m_1', 'Harbour', 'second');
+    await a.settle();
+    return { pod, a };
+  }
+
+  it('is not overwritten until the person says so', async () => {
+    const { pod, a } = await edited();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+    expect(a.told.at(-1)).toEqual({ name: 'Harbour', problem: 'conflict' });
+    a.mirror.retry('m_1', 'retry');
+    await a.settle();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'replace');
+    await a.settle();
+    expect(a.mirror.summary().problems).toEqual([]);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
+  });
+
+  it('that changed again after the question is asked about again', async () => {
+    const { pod, a } = await edited();
+    await editOnPod(pod, 'm_1', 'edited twice');
+    a.mirror.retry('m_1', 'replace');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited twice' }]);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+  });
+
+  it('between the read and the write is kept too', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    pod.beforePut = async () => {
+      pod.beforePut = undefined;
+      await editOnPod(pod, 'm_1', 'edited elsewhere');
+    };
+    a.save('m_1', 'Harbour', 'second');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+  });
+});
+
+describe('when nothing may be written', () => {
+  it('stops at a library that others can read, and goes on once the person asks again and it is private', async () => {
+    let exposure: 'private' | 'exposed' = 'private';
+    const pod = await memoryPod(async () => exposure);
+    const a = computer(pod);
+    await a.start();
+    exposure = 'exposed';
+    a.save('m_1', 'Harbour', 'secret');
+    await a.settle();
+    expect(pod.writes()).toBe(0);
+    expect(a.mirror.summary()).toMatchObject({ paused: 'exposed', recheckable: true, waiting: 1, saved: 0 });
+    a.save('m_1', 'Harbour', 'secret too');
+    await a.settle();
+    expect(pod.writes()).toBe(0);
+    exposure = 'private';
+    a.mirror.recheck();
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'secret too' }]);
+  });
+
+  it('waits for the asset mirror’s pause, the network and the pod session', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.assets.set({ paused: 'exposed' });
+    await a.start();
+    a.save('m_1', 'Harbour', 'one');
+    await a.settle();
+    expect(pod.puts()).toBe(0);
+    a.assets.set({ paused: null });
+    await a.settle();
+    expect(pod.puts()).toBe(1);
+    a.session.set(false);
+    a.save('m_1', 'Harbour', 'two');
+    await a.settle();
+    expect(pod.puts()).toBe(1);
+    expect(a.mirror.summary().paused).toBe('session');
+    a.session.set(true);
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'two' }]);
+  });
+});
+
+describe('scenes found in the hosted library', () => {
+  it('are not counted as waiting for the library copy once deleted in ArtCraft', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.host('m_1', 'Old', 'x', 'r1');
+    a.host('m_2', 'Older', 'x', 'r1');
+    await a.start();
+    await a.settle();
+    expect(a.mirror.summary().older).toBe(2);
+    a.unhost('m_1');
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary().older).toBe(1);
+  });
+
+  it('are not marked as listed for an account that has gone meanwhile', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    let go = () => {};
+    a.hold = new Promise<void>((resolve) => (go = resolve));
+    await a.mirror.start();
+    a.sameAccount = false;
+    go();
+    await a.settle();
+    expect((await a.records.load()).listed).toBe(false);
+  });
+
+  it('older than the connection wait for the library copy; newer and changed ones do not', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.host('m_old', 'Old', 'old', 'r1');
+    await a.start();
+    a.host('m_new', 'New', 'new', 'r1');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'New', prompt: 'new' }]);
+    a.assets.set({ importState: 'running' });
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'New', prompt: 'new' }, { name: 'Old', prompt: 'old' }]);
+    a.host('m_old', 'Old', 'edited on the website', 'r2');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toContainEqual({ name: 'Old', prompt: 'edited on the website' });
+  });
+
+  it('are held while the library copy is paused and dropped when it is stopped', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    for (let i = 0; i < 4; i++) a.host(`m_${i}`, `Scene ${i}`, 'x', 'r1');
+    await a.start();
+    pod.beforePut = async () => {
+      pod.beforePut = undefined;
+      a.assets.set({ importState: 'paused' });
+    };
+    a.assets.set({ importState: 'running' });
+    await a.settle();
+    expect(await scenesOn(pod)).toHaveLength(1);
+    a.assets.set({ importState: 'cancelled' });
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toHaveLength(1);
+    expect(a.mirror.summary().waiting).toBe(0);
+  });
+
+  it('are read and written once; after a restart nothing is asked for again', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.assets.set({ importState: 'done' });
+    a.host('m_1', 'Harbour', 'x', 'r1');
+    await a.start();
+    await a.mirror.stop();
+    expect(a.fetched).toHaveLength(1);
+    const again = computer(pod, a.records);
+    again.assets.set({ importState: 'done' });
+    again.host('m_1', 'Harbour', 'x', 'r1');
+    await again.start();
+    expect(again.fetched).toHaveLength(0);
+    expect(pod.puts()).toBe(1);
+  });
+
+  it('without a name keep the one they were saved under', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Named at save', 'x');
+    await a.settle();
+    const puts = pod.puts();
+    a.host('m_1', '', 'x', 'r2');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Named at save', prompt: 'x' }]);
+    expect(pod.puts()).toBe(puts);
+  });
+
+  it('that a stale list still shows as older do not undo a save made meanwhile', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.assets.set({ importState: 'done' });
+    a.host('m_1', 'Harbour', 'old', 'r1');
+    let release = () => {};
+    a.hold = new Promise<void>((resolve) => (release = resolve));
+    await a.mirror.start();
+    a.save('m_1', 'Harbour', 'new');
+    await vi.advanceTimersByTimeAsync(10);
+    release();
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'new' }]);
+  });
+});
+
+describe('scenes and boards in one store', () => {
+  it('each list shows only its own, and a document without a format is neither', async () => {
+    const pod = await memoryPod();
+    await put(pod, 'board', 'A board', '{}', BOARD_POD_FORMAT);
+    await put(pod, 'other', 'No format', '{}');
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'x');
+    await a.settle();
+    const scenes = await listPodScenes(pod.docs);
+    expect(scenes.ok && scenes.rows.map((row) => row.name)).toEqual(['Harbour']);
+    const boards = await listPodBoards({ account: { webId: WEB_ID, ownerId: 'u' }, journal: createMemoryBoardJournal(), store: pod.docs, storageRoot: ROOT, boards: { get: () => undefined }, now: () => Date.now() } as unknown as BoardRestoreDeps);
+    expect(boards.ok && boards.rows.map((row) => row.name)).toEqual(['A board']);
+    expect(boards.ok && boards.notBoards).toBe(1);
+  });
+
+  it('a document of another kind at the scene’s place is not replaced', async () => {
+    const pod = await memoryPod();
+    const id = await sceneCopyId('m_1');
+    await put(pod, id, 'A board', '{"schemaVersion":"artcraft-mood-board/1"}', BOARD_POD_FORMAT);
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'x');
+    await a.settle();
+    const kept = await pod.docs.get(id);
+    expect(kept.ok && kept.value.description.schemaVersion).toBe(BOARD_POD_FORMAT);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+  });
+});
+
+describe('opening a scene from the pod', () => {
+  it('gives a checked scene for the loader, with the media it needs', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'x');
+    await a.settle();
+    const list = await listPodScenes(pod.docs);
+    if (!list.ok) throw new Error(list.reason);
+    expect(list.rows[0]?.savedAt).toBeInstanceOf(Date);
+    const opened = await openPodScene(pod.docs, list.rows[0]!.handle);
+    expect(opened).toMatchObject({ ok: true, name: 'Harbour', tokens: ['m_model'], leftOut: { elsewhere: 0, invalid: 0 } });
+    expect(opened.ok && JSON.parse(opened.json).positivePrompt).toBe('x');
+  });
+
+  it('refuses a scene that is gone or is not one', async () => {
+    const pod = await memoryPod();
+    await put(pod, 'bad', 'Bad', '{"scene":"<script>"}', SCENE_POD_FORMAT);
+    const list = await listPodScenes(pod.docs);
+    if (!list.ok) throw new Error(list.reason);
+    expect(await openPodScene(pod.docs, list.rows[0]!.handle)).toEqual({ ok: false, reason: 'invalid' });
+    const read = await pod.docs.get('bad');
+    if (!read.ok) throw new Error(read.error.reason);
+    await pod.docs.delete('bad', { ifMatch: read.value.version });
+    expect(await openPodScene(pod.docs, list.rows[0]!.handle)).toEqual({ ok: false, reason: 'gone' });
+  });
+});
+
+describe('what the pod or ArtCraft refuses', () => {
+  it.each([
+    ['forbidden', { kind: 'forbidden', reason: 'storage' }],
+    ['pod-full', { kind: 'too-large', reason: 'insufficient-storage' }],
+    ['too-large-for-pod', { kind: 'too-large', reason: 'payload-too-large' }],
+  ] as const)('is named as %s, and a retry copies the scene once the pod takes it', async (reason, error) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = error;
+    a.save('m_1', 'Harbour', 'first');
+    for (let tries = 0; tries < 10; tries++) await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ waiting: 0, problems: [{ reason }] });
+    expect(a.told).toEqual([{ name: 'Harbour', problem: reason }]);
+    pod.refuse = undefined;
+    a.mirror.retry('m_1');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('is waited out when it is an outage', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = { kind: 'failed', reason: 'storage' };
+    a.save('m_1', 'Harbour', 'first');
+    for (let tries = 0; tries < 10; tries++) await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ waiting: 1, problems: [] });
+    pod.refuse = undefined;
+    await a.settle(HOUR);
+    expect(await scenesOn(pod)).toHaveLength(1);
+  });
+
+  // A scene without a file was asked for at every check, and never mentioned.
+  it.each([
+    ['too-large', (a: Computer): void => void (a.unreadable = new BytesError('too-large'))],
+    ['unreadable-scene', (a: Computer): void => void (a.broken = true)],
+  ] as const)('as %s is downloaded once per version, also after a restart, and named each time', async (reason, spoil) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    spoil(a);
+    await a.settle(3 * LIST_EVERY);
+    await a.mirror.stop();
+    await a.start();
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ older: 0, problems: [{ name: 'Harbour', reason }] });
+    expect(a.fetched).toHaveLength(1);
+    a.unreadable = undefined;
+    a.broken = false;
+    a.host('m_1', 'Harbour', 'second', 'r2');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
+    expect(a.mirror.summary().problems).toEqual([]);
+  });
+
+  it('is named when its file is not there yet, asked for once at each check, and copied when it is', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('gone');
+    await a.settle(LIST_EVERY);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'missing-file' }]);
+    expect(a.fetched).toHaveLength(1);
+    await a.settle(LIST_EVERY);
+    expect(a.fetched).toHaveLength(2);
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('is still asked for after a retry when it is older and the library copy was stopped', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    a.host('m_1', 'Old', 'first', 'r1');
+    await a.start();
+    a.unreadable = new BytesError('gone');
+    a.assets.set({ importState: 'running' });
+    await a.settle();
+    a.assets.set({ importState: 'cancelled' });
+    await a.settle(LIST_EVERY);
+    expect(a.fetched).toHaveLength(1);
+    a.mirror.retry('m_1');
+    await a.settle();
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Old', prompt: 'first' }]);
+  });
+
+  it('is no longer held to a problem that a retry disproved, also after a restart', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('too-large');
+    await a.settle(LIST_EVERY);
+    a.unreadable = new BytesError('network');
+    a.mirror.retry('m_1');
+    await a.settle();
+    await a.mirror.stop();
+    a.unreadable = undefined;
+    await a.start();
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('gets its full tries after an outage, which costs none', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    pod.refuse = { kind: 'failed', reason: 'storage' } as never;
+    a.save('m_1', 'Harbour', 'first');
+    for (let i = 0; i < 10; i++) await a.settle(LIST_EVERY);
+    const before = pod.puts();
+    pod.refuse = { kind: 'forbidden', reason: 'storage' } as never;
+    pod.beforePut = async () => {
+      if (pod.puts() > before + 1) pod.refuse = undefined;
+    };
+    for (let i = 0; i < 10; i++) await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('is named when the file cannot be downloaded, tried at each check, and copied when it can', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    a.unreadable = new BytesError('network');
+    await a.settle(LIST_EVERY + HOUR);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'file-unreachable' }]);
+    const asked = a.fetched.length;
+    await a.settle(LIST_EVERY);
+    expect(a.fetched.length - asked).toBeLessThanOrEqual(2);
+    a.unreadable = undefined;
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toHaveLength(1);
+  });
+});
+
+describe('another ArtCraft account', () => {
+  it('is never copied from: not its list, not its save, not what was waiting', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_theirs', 'Theirs', 'x', 'r1');
+    let answer: () => void = () => undefined;
+    a.hold = new Promise<void>((resolve) => (answer = resolve));
+    // The other account signs in while the list is being read.
+    const check = a.mirror.checkLibrary();
+    a.sameAccount = false;
+    answer();
+    await check;
+    a.save('m_saved', 'Theirs too', 'y');
+    await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([]);
+    expect(a.fetched).toEqual([]);
+  });
+
+  it('that signs in during a write is not written for', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    const read = pod.docs.get;
+    pod.store.get = async (...args) => {
+      a.sameAccount = false;
+      return read(...args);
+    };
+    await a.settle(LIST_EVERY);
+    expect(pod.puts()).toBe(0);
+  });
+});
+
+it('an older version that another computer left on the pod is replaced when the scene is next looked at', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  const b = computer(pod);
+  await a.start();
+  await b.start();
+  a.save('m_1', 'Harbour', 'new');
+  await a.settle();
+  b.save('m_1', 'Harbour', 'stale');
+  await b.settle();
+  await b.mirror.stop();
+  a.host('m_1', 'Harbour', 'new', 'r2');
+  await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'new' }]);
+});
+
+async function put(pod: Pod, localId: string, name: string, json: string, schemaVersion?: string) {
+  const now = new Date();
+  const written = await pod.docs.put({ localId, name, json, hasPart: [], dateCreated: now, dateModified: now, ...(schemaVersion ? { schemaVersion } : {}) });
+  if (!written.ok) throw new Error(written.error.reason);
+}
+
+function sceneJson(prompt: string): string {
+  const object = { version: 1, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 }, object_name: 'Chair', object_uuid: 'u1', object_user_data_name: 'Chair', media_file_token: 'm_model', user_data: { media_id: 'm_model' } };
+  return JSON.stringify({ version: 1, scene: [object], positivePrompt: prompt });
+}
+
+/** What is on the pod, by name. */
+async function scenesOn(pod: Pod) {
+  const listed = await pod.docs.list();
+  if (!listed.ok) throw new Error(listed.error.reason);
+  const found: { name: string; prompt: unknown }[] = [];
+  for (const item of listed.value) {
+    if (item.state !== 'ok' || item.description.schemaVersion !== SCENE_POD_FORMAT) continue;
+    const got = await pod.docs.get({ key: item.key });
+    if (!got.ok) throw new Error(got.error.reason);
+    found.push({ name: item.description.name ?? '', prompt: readPodScene(got.value.content)?.scene['positivePrompt'] });
+  }
+  return found.sort((x, y) => x.name.localeCompare(y.name));
+}
+
+/** Another app's edit: the document stays valid, but is not what ArtCraft wrote. */
+async function editOnPod(pod: Pod, token: string, prompt: string) {
+  const id = await sceneCopyId(token);
+  const got = await pod.docs.get(id);
+  if (!got.ok) throw new Error(got.error.reason);
+  const { description, content, version } = got.value;
+  const written = await pod.docs.put({
+    localId: id,
+    name: description.name ?? '',
+    schemaVersion: SCENE_POD_FORMAT,
+    hasPart: description.hasPart ?? [],
+    dateCreated: description.dateCreated ?? new Date(),
+    dateModified: description.dateModified ?? new Date(),
+    json: JSON.stringify({ ...content, scene: JSON.parse(sceneJson(prompt)) }),
+    ifMatch: version,
+  });
+  if (!written.ok) throw new Error(written.error.reason);
+}
+
+async function memoryPod(exposure: ExposureCheck = async () => 'private') {
+  const memory = createMemoryStorage({ protocol: 'solid', root: ROOT });
+  let writes = 0;
+  const storage = new Proxy(memory, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (key !== 'write' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+      return (...args: unknown[]) => {
+        writes++;
+        return value.apply(target, args);
+      };
+    },
+  });
+  await storage.write(`${ROOT}profile/card`, `<${WEB_ID}> a <http://xmlns.com/foaf/0.1/Person>.`, { contentType: 'text/turtle', ifMatch: '*' });
+  const typeIndex = createTypeIndex({ storage, features: storage.features, profile: WEB_ID });
+  const media = await openCreativeAssetStore({ storage, features: storage.features, typeIndex, exposure, journal: createMemoryMirrorJournal().deletesFor(WEB_ID, ROOT) });
+  if (!media.ok) throw new Error('media store');
+  const library = await media.value.ensureLibrary({});
+  if (!library.ok || !library.value.url) throw new Error('library');
+  const opened = openProjectDocumentStore({ storage, typeIndex, exposure, libraryUrl: library.value.url });
+  if (!opened.ok) throw new Error('documents');
+  const docs = opened.value;
+  const before = writes;
+  let puts = 0;
+  const pod = {
+    docs,
+    /** Answers every write with this error, as the store reports it. */
+    refuse: undefined as MediaStoreError | undefined,
+    beforePut: undefined as (() => Promise<void>) | undefined,
+    puts: () => puts,
+    /** Storage writes since the pod was set up. */
+    writes: () => writes - before,
+    store: {
+      ...docs,
+      async put(input): ReturnType<ProjectDocumentStore['put']> {
+        puts++;
+        await pod.beforePut?.();
+        if (pod.refuse) return { ok: false, error: pod.refuse };
+        return docs.put(input);
+      },
+    } as ProjectDocumentStore,
+  };
+  return pod;
+}
+
+type Pod = Awaited<ReturnType<typeof memoryPod>>;
+
+function memoryRecords(): SceneRecords {
+  const scenes = new Map<string, SceneRecord>();
+  let listed = false;
+  return {
+    load: async () => ({ listed, scenes: new Map(scenes) }),
+    put: async (token, record) => void scenes.set(token, record),
+    setListed: async () => void (listed = true),
+    clear: async () => {
+      scenes.clear();
+      listed = false;
+    },
+    close: () => {},
+  };
+}
+
+interface Computer {
+  unreadable: BytesError | undefined;
+  broken: boolean;
+}
+
+function computer(pod: Pod, records = memoryRecords()) {
+  const hosted = new Map<string, { scene: HostedScene; json: string }>();
+  const listeners = new Set<() => void>();
+  let state: { paused: PauseReason | null; importState: ImportState } = { paused: null, importState: 'idle' };
+  const assets = {
+    set(change: Partial<typeof state>) {
+      state = { ...state, ...change };
+      listeners.forEach((listener) => listener());
+    },
+  };
+  const session = fakeSession();
+  const told: { name: string; problem: SceneCopyFailure | null }[] = [];
+  const fetched: string[] = [];
+  const c = {
+    records,
+    assets,
+    session,
+    told,
+    fetched,
+    hold: undefined as Promise<void> | undefined,
+    sameAccount: true,
+    /** Scene files hold no scene. */
+    broken: false,
+    /** What reading a scene file fails with. */
+    unreadable: undefined as BytesError | undefined,
+    unhost: (token: string) => hosted.delete(token),
+    host: (token: string, title: string, prompt: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json: sceneJson(prompt) }),
+    save: (token: string, title: string, prompt: string) => c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) }),
+    async settle(ms = 1000) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await c.mirror.idle();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await c.mirror.idle();
+    },
+    async start() {
+      await c.mirror.start();
+      await c.settle(0);
+    },
+    mirror: new SceneMirror({
+      records,
+      async listScenes() {
+        const scenes = [...hosted.values()].map(({ scene }) => scene);
+        await c.hold;
+        return { scenes, complete: true };
+      },
+      async fetchScene(url): Promise<string> {
+        fetched.push(url);
+        if (c.unreadable) throw c.unreadable;
+        const found = [...hosted.values()].find(({ scene }) => scene.url === url);
+        if (!found) throw new BytesError('gone');
+        return c.broken ? '{"scene":' : found.json;
+      },
+      openDocuments: async () => ({ ok: true, store: pod.store, storageRoot: ROOT }),
+      assets: {
+        stateOf: () => undefined,
+        paused: () => state.paused,
+        importState: () => state.importState,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      session,
+      sameAccount: (): boolean => c.sameAccount,
+      network: fakeNetwork(),
+      onSaved: (outcome) => told.push(outcome),
+      listIntervalMs: LIST_EVERY,
+      random: () => 0.5,
+    }),
+  };
+  return c;
+}

@@ -26,7 +26,7 @@ export const CopyLibraryAction = ({ controls, again = false }: { controls: PodIm
       run={() => controls.start(total)}
     >
       <span data-testid="pod-import-disclosure">
-        Copies {total === null ? "everything" : total === 1 ? "the 1 item" : `the ${total} items`} in your ArtCraft library to your pod. It can take a while and
+        Copies {total === null ? "everything" : total === 1 ? "the 1 item" : `the ${total} items`} in your ArtCraft library to your pod, and your saved 3D scenes. It can take a while and
         uses your pod's storage. Everything stays in ArtCraft, and you can pause or stop at any time.
       </span>
     </ConfirmAction>

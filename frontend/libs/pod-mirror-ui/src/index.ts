@@ -5,3 +5,6 @@ export * from './lib/PodLibraryMissingBlock.js';
 export * from './lib/BoardPodState.js';
 export * from './lib/BoardsOnPod.js';
 export * from './lib/UsePodVersion.js';
+export * from './lib/scene-text.js';
+export * from './lib/ScenePodStatus.js';
+export * from './lib/ScenesOnPod.js';

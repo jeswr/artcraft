@@ -501,8 +501,8 @@ export class PodMirror {
   }
 
   /**
-   * What an earlier build ended for good and this one can do: audio is copied, larger files
-   * are, and a saved item with no thumbnail gets one tried. `forget`: an item of an import the person cancelled is left for the
+   * What an earlier build ended for good and this one can do: audio is copied, larger files and
+   * more file types are, and a saved item with no thumbnail gets one tried. `forget`: an item of an import the person cancelled is left for the
    * next import, like that run's other items that had not been copied.
    */
   private renewed(record: JournalRecord): RecordPatch | 'forget' | undefined {
@@ -513,6 +513,11 @@ export class PodMirror {
     if (record.state === 'skipped' && record.lastError === 'too-large' && (record.skippedOver ?? 0) < this.o.maxBytes) {
       if (record.source === 'import' && this.importRun.state === 'cancelled') return 'forget';
       return { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined, skippedOver: undefined };
+    }
+    // Once per format generation: a file this build cannot recognise either is not downloaded again at every start.
+    if (record.state === 'skipped' && record.lastError === 'unsupported-type' && (record.skippedFormats ?? 0) < FORMATS) {
+      if (record.source === 'import' && this.importRun.state === 'cancelled') return 'forget';
+      return { state: 'pending', attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined, skippedFormats: undefined };
     }
     // Never for an item that came from the pod: its pod original is not this app's to change.
     if (this.o.makeThumbnail && record.state === 'saved' && !record.twin && (record.thumbnail ?? 'none') === 'none' && !record.thumbnailNone) {
@@ -647,7 +652,10 @@ export class PodMirror {
       }
       else if (state.kind === 'pending') counts.pending++;
       else if (state.kind === 'failed' || state.kind === 'remove-failed') counts.failed++;
-      else if (state.kind === 'skipped') counts.skipped++;
+      else if (state.kind === 'skipped') {
+        counts.skipped++;
+        if (state.reason === 'scene') counts.projects = (counts.projects ?? 0) + 1;
+      }
       else counts.removing++;
     }
     const paused = this.pauseReason();
@@ -2316,7 +2324,7 @@ export class PodMirror {
   // ---- failures ------------------------------------------------------------------------
 
   private async skip(token: string, reason: SkipReason): Promise<void> {
-    await this.patch(token, { state: 'skipped', lastError: reason, nextAttemptAt: undefined, skippedOver: reason === 'too-large' ? this.o.maxBytes : undefined });
+    await this.patch(token, { state: 'skipped', lastError: reason, nextAttemptAt: undefined, skippedOver: reason === 'too-large' ? this.o.maxBytes : undefined, skippedFormats: reason === 'unsupported-type' ? FORMATS : undefined });
   }
 
   private async retryOne(token: string): Promise<boolean> {
@@ -2814,8 +2822,11 @@ function stateFromRecord(record: JournalRecord): ItemState {
   }
 }
 
-/** What the store's sniffer reports for splats: a generic type, told apart by its extension. */
-const SPLAT_EXTENSIONS = new Set(['.ply', '.spz']);
+/** What the store's sniffer reports for 3D formats without a registered type: a generic one, told apart by its extension. */
+const GENERIC_3D_EXTENSIONS = new Set(['.ply', '.spz', '.fbx', '.pmx', '.pmd']);
+
+/** Raise this when the store learns to recognise more file types, so items skipped before are tried once more. */
+const FORMATS = 1;
 
 function kindOf(contentType: string, extension: string, expects: Expected): AssetKind | undefined {
   if (contentType.startsWith('image/')) return 'image';
@@ -2823,18 +2834,19 @@ function kindOf(contentType: string, extension: string, expects: Expected): Asse
   // MP4 and WebM hold sound on its own too, and their first bytes do not say which: the record does.
   if (contentType.startsWith('video/')) return expects === 'audio' ? 'audio' : 'video';
   if (contentType.startsWith('model/')) return 'model3d';
-  if (contentType === 'application/octet-stream' && SPLAT_EXTENSIONS.has(extension)) return 'model3d';
+  if (contentType === 'application/octet-stream' && GENERIC_3D_EXTENSIONS.has(extension)) return 'model3d';
   return undefined;
 }
 
 const hasPicture = (kind: AssetKind): kind is ThumbnailSource => kind === 'image' || kind === 'video';
 
 /**
- * The extension the hosted record declares, which the sniffer needs only to accept SPZ (a
- * format with no signature). It narrows and never decides: the bytes still have to be an SPZ.
+ * The extension the hosted record declares, which the sniffer needs only for formats with no
+ * signature (SPZ, OBJ, text FBX). It narrows and never decides: the bytes still have to be one.
  */
 function declaredExtension(file: HostedMediaFile): string | undefined {
-  if (file.media_type.toLowerCase() === 'spz') return '.spz';
+  const type = file.media_type.toLowerCase();
+  if (type === 'spz' || type === 'obj' || type === 'fbx') return `.${type}`;
   const name = file.maybe_original_filename?.toLowerCase();
   const dot = name?.lastIndexOf('.') ?? -1;
   return name && dot >= 0 ? name.slice(dot) : undefined;

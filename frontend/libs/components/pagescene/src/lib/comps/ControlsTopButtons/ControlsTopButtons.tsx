@@ -6,6 +6,7 @@ import { Button } from "@storyteller/ui-button";
 import { useCheatsheetPin } from "@storyteller/keybinds";
 import { twMerge } from "tailwind-merge";
 
+import type { ExternalScenes } from "../../adapter";
 import { EngineContext } from "../../contexts/EngineContext/EngineContext";
 import {
   usePageSceneStore,
@@ -19,7 +20,11 @@ import { TOOLBAR_BUTTON_CLASS_NAME } from "../toolbarStyles";
 
 const isNumberString = (s: string): boolean => /^\d+$/.test(s);
 
-export const ControlsTopButtons = () => {
+export const ControlsTopButtons = ({
+  externalScenes,
+}: {
+  externalScenes?: ExternalScenes;
+}) => {
   const editor = useContext(EngineContext);
   const cheatsheetPinned = useCheatsheetPin((s) => s.pinned);
   const toggleCheatsheet = useCheatsheetPin((s) => s.togglePinned);
@@ -157,6 +162,28 @@ export const ControlsTopButtons = () => {
     editor?.loadScene(sceneTokenSelected).catch((err) => {
       editor.adapter.showToast(ToastTypes.ERROR, err.message);
     });
+  };
+
+  // A scene from elsewhere is a new scene here: saving it never writes over
+  // the one it came from, or over the scene that was open.
+  const openExternalScene = async ({
+    title,
+    json,
+  }: {
+    title: string;
+    json: string;
+  }): Promise<boolean> => {
+    if (!editor) return false;
+    // The scene that was open is gone from the first step of the load on, so
+    // its token goes first: a save after a failed load must not write over it.
+    editor.adapter.onSceneTitleChange?.({
+      title,
+      token: undefined,
+      ownerToken: currentUserToken,
+      isModified: true,
+    });
+    handleResetScene();
+    return (await editor.applyJson(json)).applied;
   };
 
   const handleSceneSelection = (token: string) => {
@@ -305,6 +332,14 @@ export const ControlsTopButtons = () => {
                     onClick: () => editor?.adapter.promptSignup?.("load"),
                   }),
             },
+            ...(externalScenes && editor
+              ? [
+                  {
+                    label: externalScenes.label,
+                    onClick: () => externalScenes.onRequest(openExternalScene),
+                  },
+                ]
+              : []),
             // Primary Save item. For visitors of someone else's scene
             // it relabels to "Save copy" and reuses the Save-as-copy
             // dialog (forks the scene to the visitor's account). Anon

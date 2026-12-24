@@ -1,4 +1,4 @@
-import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -25,6 +25,16 @@ export interface BoardCopyView {
   confirmDelete(boardId: string, copyId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */
   assign?(boardId: string): void;
+}
+
+/** What Settings needs from the scene copier (`SceneMirror` satisfies it). */
+export interface SceneCopyView {
+  summary(): SceneMirrorSummary;
+  subscribe(listener: () => void): () => void;
+  /** Only `replace` authorizes overwriting a pod copy that something else changed. */
+  retry(token: string, action: 'retry' | 'replace'): void;
+  /** Asks the pod again whether the library is private. */
+  recheck(): void;
 }
 
 /** What the gallery and settings need from a mirror. `PodMirror` satisfies it. */
@@ -59,6 +69,8 @@ export interface PodMirrorView {
   forgetAccount(): Promise<void>;
   /** Present while the board copier runs. Without it, boards themselves are not copied. */
   boards?: BoardCopyView;
+  /** The copier of 3D scenes; `failed` when it could not start, so scenes are not copied. Absent until it is known. */
+  scenes?: SceneCopyView | 'failed';
 }
 
 const PodMirrorViewContext = createContext<PodMirrorView | null>(null);

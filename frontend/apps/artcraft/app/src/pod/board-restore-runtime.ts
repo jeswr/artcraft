@@ -1,8 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import { createMemoryJournal } from "@jeswr/pod-media-store";
-import { openProjectDocumentStore, type ProjectDocumentStore } from "@jeswr/pod-media-store/documents";
-import { createTypeIndex } from "@jeswr/pod-type-index";
-import { createPodClient } from "@jeswr/storage-client";
+import type { ProjectDocumentStore } from "@jeswr/pod-media-store/documents";
 import {
   type BoardRestoreDeps,
   type LocalBoardEdits,
@@ -12,11 +9,9 @@ import {
   listPodBoards,
   lookupHostedTwins,
   openBoardJournal,
-  openCreativeAssetStore,
   openMirrorJournal,
   type PodBoardHandle,
   type PodBoardList,
-  type PodReadFailure,
   type RestoreResult,
   restorePodBoard,
   type TakePodVersionDeps,
@@ -25,7 +20,7 @@ import {
 } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
-import { profileDocumentOf } from "./mirror-store";
+import { createPodReader, EMPTY_STORE, type PodOpenFailure } from "./pod-reader";
 
 export interface BoardRestoreRuntimeDeps {
   session: PodSession;
@@ -45,7 +40,7 @@ export interface BoardRestoreRuntimeDeps {
   placeholderSrc: string;
 }
 
-export type BoardRestoreOpenFailure = PodReadFailure | "sign-in";
+export type BoardRestoreOpenFailure = PodOpenFailure;
 
 export interface BoardRestoreRuntime {
   list(signal?: AbortSignal): Promise<PodBoardList | { ok: false; reason: "sign-in" }>;
@@ -59,63 +54,14 @@ export interface BoardRestoreRuntime {
   close(): void;
 }
 
-type Opened = { store: Pick<ProjectDocumentStore, "list" | "get">; storageRoot: string } | { store: null; storageRoot: string };
-
-const EMPTY_STORE: Pick<ProjectDocumentStore, "list" | "get"> = {
-  list: async () => ({ ok: true, value: [] }),
-  get: async () => ({ ok: false, error: { kind: "not-found", reason: "no-library" } }),
-};
-
 /**
  * "Open from my pod" (design phase 3, restore): lists the boards on the pod and brings one back.
- * Every pod request goes through the session's background fetch for the gallery, read per request:
- * it never opens the browser or the app's dialog, an address the window may not contact is refused
- * and recorded for the gallery, and an ended session stops reads. The store is opened read only:
- * its exposure probe answers "unknown" and nothing allows an unknown container, so a pod without a
- * library gets none created (the list is empty) and no write could pass the store's own gate.
+ * The pod is only read (`createPodReader`).
  */
 export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<BoardRestoreRuntime> {
   const journal = await openBoardJournal();
-  let rejected = false;
-  const podFetch: typeof fetch = async (input, init) => {
-    const current = deps.session.getBackgroundFetch("gallery");
-    if (!current) {
-      rejected = true;
-      throw new TypeError("Session ended");
-    }
-    const response = await current(input, init);
-    if (response.status === 401) rejected = true;
-    return response;
-  };
-
-  let opened: Promise<Opened> | null = null;
-  const open = (signal?: AbortSignal): Promise<Opened> => {
-    opened ??= (async () => {
-      const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(deps.webId), ...(signal ? { signal } : {}) });
-      const typeIndex = createTypeIndex({ storage, features, profile: deps.webId, fetch: podFetch });
-      const unknown = async () => "unknown" as const;
-      const media = await openCreativeAssetStore({ storage, features, typeIndex, exposure: unknown, journal: createMemoryJournal(), ...(signal ? { signal } : {}) });
-      if (!media.ok) throw media.error;
-      const library = await media.value.ensureLibrary(signal ? { signal } : {});
-      if (!library.ok) throw library.error;
-      if (!library.value.url) return { store: null, storageRoot: storage.root };
-      const documents = openProjectDocumentStore({ storage, typeIndex, exposure: unknown, libraryUrl: library.value.url });
-      if (!documents.ok) throw documents.error;
-      return { store: documents.value, storageRoot: storage.root };
-    })().catch((error: unknown) => {
-      opened = null; // a failed open is not remembered
-      throw error;
-    });
-    return opened;
-  };
-
-  const failure = (error: unknown): BoardRestoreOpenFailure => {
-    if (rejected) return "sign-in";
-    const kind = (error as { kind?: unknown } | null)?.kind;
-    if (kind === "forbidden") return "forbidden";
-    if (kind === "offline" || error instanceof TypeError) return "offline";
-    return "failed";
-  };
+  const pod = createPodReader(deps.session, deps.webId);
+  const { open, failure } = pod;
 
   const restoreDeps = (store: Pick<ProjectDocumentStore, "list" | "get">, storageRoot: string): BoardRestoreDeps & TakePodVersionDeps => ({
     account: { webId: deps.webId, ownerId: deps.ownerId },
@@ -133,31 +79,31 @@ export async function openBoardRestore(deps: BoardRestoreRuntimeDeps): Promise<B
 
   return {
     async list(signal) {
-      rejected = false;
+      pod.begin();
       try {
         const { store, storageRoot } = await open(signal);
         const result = await listPodBoards(restoreDeps(store ?? EMPTY_STORE, storageRoot), signal);
-        return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
+        return !result.ok && pod.rejected() ? { ok: false, reason: "sign-in" } : result;
       } catch (error) {
         return { ok: false, reason: failure(error) };
       }
     },
     async restore(handle, signal) {
-      rejected = false;
+      pod.begin();
       try {
         const { store, storageRoot } = await open(signal);
         const result = await restorePodBoard(restoreDeps(store ?? EMPTY_STORE, storageRoot), handle, signal);
-        return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
+        return !result.ok && pod.rejected() ? { ok: false, reason: "sign-in" } : result;
       } catch (error) {
         return { ok: false, reason: failure(error) };
       }
     },
     async takePodVersion(target, confirmed, signal) {
-      rejected = false;
+      pod.begin();
       try {
         const { store, storageRoot } = await open(signal);
         const result = await takePodVersion(restoreDeps(store ?? EMPTY_STORE, storageRoot), target, confirmed, signal);
-        return !result.ok && rejected ? { ok: false, reason: "sign-in" } : result;
+        return !result.ok && pod.rejected() ? { ok: false, reason: "sign-in" } : result;
       } catch (error) {
         return { ok: false, reason: failure(error) };
       }

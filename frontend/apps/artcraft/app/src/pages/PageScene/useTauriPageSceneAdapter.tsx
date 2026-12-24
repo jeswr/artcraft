@@ -41,6 +41,7 @@ import {
   pageWidth,
   signalScene,
 } from "~/signals";
+import { sceneSaved } from "~/pod/scene-seams";
 import { sceneOutputAdapter } from "./sceneOutputAdapter";
 
 const apiHost = () =>
@@ -122,12 +123,25 @@ const setSceneCoverImage = async (
 
 const loadSceneState = async (
   scene_media_file_token: string,
+  init?: { signal?: AbortSignal },
 ): Promise<unknown> => {
   const url = `${apiHost()}/v1/media_files/file/${scene_media_file_token}`;
   const response = await fetch(url);
   if (response.status > 200) throw new Error("Failed to load scene");
 
   const json = await response.json();
+  const bucket_path = json["media_file"]["public_bucket_path"];
+  const media_url = `${GetCdnOrigin()}${bucket_path}`;
+
+  const file_response = await fetch(media_url);
+  if (!file_response.ok) throw new Error("Failed to download file");
+
+  const scene = JSON.parse(await file_response.text());
+  if (!Array.isArray(scene?.scene)) throw new Error("Failed to read scene");
+  // The stage gets this scene's token only once there is a scene to put on it, and
+  // not when another one is loading by now: saving what is on the stage would
+  // otherwise write over this one.
+  init?.signal?.throwIfAborted();
   if (json?.media_file) {
     if (json.media_file.maybe_title === null) {
       console.warn(`Scene /w Token: ${scene_media_file_token} has no title`);
@@ -139,19 +153,7 @@ const loadSceneState = async (
       isModified: false,
     });
   }
-  const bucket_path = json["media_file"]["public_bucket_path"];
-  const media_url = `${GetCdnOrigin()}${bucket_path}`;
-
-  const file_response = await fetch(media_url);
-  if (!file_response.ok) throw new Error("Failed to download file");
-
-  const blob = await file_response.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(JSON.parse(reader.result as string));
-    reader.onerror = reject;
-    reader.readAsText(blob);
-  });
+  return scene;
 };
 
 // — Hook ──────────────────────────────────────────────────────────────
@@ -201,6 +203,13 @@ export const useTauriPageSceneAdapter = (
           : await uploadNewScene(file, sceneTitle);
 
         if (uploadSceneResponse["success"] === false) return "";
+
+        // ArtCraft has the scene: a connected pod gets a copy, in its own time.
+        sceneSaved({
+          token: uploadSceneResponse["media_file_token"],
+          title: sceneTitle,
+          json: saveJson,
+        });
 
         if (sceneThumbnail) {
           const image_resp = await uploadSceneCoverImage(

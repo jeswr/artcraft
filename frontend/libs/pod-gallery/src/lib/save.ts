@@ -1,8 +1,11 @@
 // AUTHORED-BY Claude Opus 5.5
 import { defaultSniff, SNIFF_WINDOW, type Sniffed } from '@jeswr/pod-media-loader';
+import { SNIFF_BYTES, defaultSniff as sniffStored } from '@jeswr/pod-media-store';
+import { unwrapPodMediaAddress } from './address.js';
 import type { PodLibrary } from './library.js';
 import { readPodOriginal } from './read.js';
 import { POD_SAVE_MAX_BYTES, type PodDiskSaver, podSaveFileName } from './saveFile.js';
+import { extensionOf } from './source.js';
 import type { PodAsset } from './types.js';
 
 /**
@@ -54,7 +57,7 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
     return { ok: false, error: 'failed' };
   }
   if (signal?.aborted) return { ok: false, error: 'aborted' };
-  const sniffed = sniffForSave(bytes.subarray(0, SNIFF_WINDOW), bytes.byteLength);
+  const sniffed = sniffForSave(bytes.subarray(0, SNIFF_WINDOW), bytes.byteLength, extensionOf(unwrapPodMediaAddress(asset.content)));
   const suggestedName = podSaveFileName(asset.name, sniffed?.extension);
   let answer: Awaited<ReturnType<PodDiskSaver['save']>>;
   try {
@@ -78,22 +81,11 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
   }
 }
 
-const ascii = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
-const startsWith = (bytes: Uint8Array, magic: Uint8Array) => bytes.length >= magic.length && magic.every((byte, i) => bytes[i] === byte);
-/** A PLY point cloud or mesh (splats are usually PLY): the header's first line is `ply`. */
-const PLY = [ascii('ply\n'), ascii('ply\r\n')];
-/** A binary FBX model. */
-const FBX = ascii('Kaydara FBX Binary  \0');
-
 /**
- * The loader's sniffer, plus two 3D formats it does not know that have a magic number: PLY and
- * binary FBX. Only for naming a saved file (these are never shown). glTF JSON, OBJ, SPZ and ASCII
- * FBX have no magic number to recognise, so they still save as `.bin`.
+ * The loader's sniffer, then the store's own, which also knows the 3D formats (these are never
+ * shown). Only for naming a saved file. Formats without a signature (SPZ, OBJ, text FBX) need the
+ * extension the pod file has, and the bytes still have to check out. Anything else saves as `.bin`.
  */
-export function sniffForSave(bytes: Uint8Array, size: number): Sniffed | undefined {
-  const sniffed = defaultSniff(bytes, size);
-  if (sniffed) return sniffed;
-  if (PLY.some((magic) => startsWith(bytes, magic))) return { contentType: 'application/x-ply', extension: '.ply' };
-  if (startsWith(bytes, FBX)) return { contentType: 'application/x-fbx', extension: '.fbx' };
-  return undefined;
+export function sniffForSave(bytes: Uint8Array, size: number, extension?: string | null): Sniffed | undefined {
+  return defaultSniff(bytes, size) ?? sniffStored(bytes.subarray(0, SNIFF_BYTES), extension ? { extension } : undefined);
 }

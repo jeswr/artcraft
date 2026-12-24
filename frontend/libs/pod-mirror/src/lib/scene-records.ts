@@ -1,0 +1,70 @@
+// AUTHORED-BY Claude Opus 5.6
+import { JournalError } from './journal.js';
+
+/**
+ * What this computer remembers of an account's scenes, so a check of the library asks for changed
+ * scenes only. A cache: the pod and the hosted library are the truth, and losing it costs requests.
+ */
+export interface SceneRecord {
+  /** `left`: made before the first connection and only copied with the library. `copied`: on the pod. */
+  state: 'left' | 'copied';
+  /** The hosted time of change that was seen last. */
+  revision?: string;
+  /** `sceneHash` of what the pod holds. */
+  hash?: string;
+  /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
+  problem?: 'too-large' | 'unreadable-scene';
+}
+
+export interface SceneRecords {
+  /** The records by hosted token, and whether the library was listed once. */
+  load(): Promise<{ listed: boolean; scenes: Map<string, SceneRecord> }>;
+  put(token: string, record: SceneRecord): Promise<void>;
+  setListed(): Promise<void>;
+  clear(): Promise<void>;
+  close(): void;
+}
+
+const DB_NAME = 'artcraft-pod-scenes';
+const STORE = 'scenes';
+/** Not a hosted token: marks that the library was listed once for the account. */
+const LISTED = '';
+
+/** The records of one WebID and ArtCraft account. */
+export async function openSceneRecords(account: { webId: string; ownerId: string }, factory: IDBFactory | undefined = globalThis.indexedDB): Promise<SceneRecords> {
+  if (!factory) throw new JournalError('unavailable');
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = factory.open(DB_NAME, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(new JournalError('unavailable'));
+  });
+  db.onversionchange = () => db.close();
+  const { webId, ownerId } = account;
+  const range = IDBKeyRange.bound([webId, ownerId], [webId, ownerId, []]);
+  const run = <T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => T): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const failed = () => reject(new JournalError('unavailable'));
+      try {
+        const tx = db.transaction(STORE, mode);
+        const result = act(tx.objectStore(STORE));
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = failed;
+        tx.onabort = failed;
+      } catch {
+        failed();
+      }
+    });
+  return {
+    async load() {
+      const { keys, values } = await run('readonly', (store) => ({ keys: store.getAllKeys(range), values: store.getAll(range) }));
+      const scenes = new Map<string, SceneRecord>();
+      keys.result.forEach((key, index) => scenes.set((key as string[])[2] as string, values.result[index] as SceneRecord));
+      return { listed: scenes.delete(LISTED), scenes };
+    },
+    put: (token, record) => run('readwrite', (store) => void store.put(record, [webId, ownerId, token])),
+    setListed: () => run('readwrite', (store) => void store.put({}, [webId, ownerId, LISTED])),
+    clear: () => run('readwrite', (store) => void store.delete(range)),
+    close: () => db.close(),
+  };
+}

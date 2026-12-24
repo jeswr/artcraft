@@ -20,7 +20,7 @@ injected by the app.
 Rules kept here: pod requests use only the session's `fetch` (through the store); the hosted
 token is never written to the pod; the library is checked private before the first write and the
 mirror pauses (`exposed` / `exposure-unknown`) rather than write; access rules are never written;
-scenes and intermediate files are skipped with a visible reason.
+project files (3D scenes and the like) and intermediate files are not copied as media, with a visible reason.
 
 Images, videos, 3D models and audio are copied. An item an older build skipped as audio is queued
 again at the next start (one from a cancelled import waits for the next import instead).
@@ -29,6 +29,22 @@ When ArtCraft offers no thumbnail, or it still cannot be fetched after its retri
 makes one from the item's bytes, or a video's first frames, after the item is saved. It never delays
 or fails the copy, and items saved earlier without a thumbnail get one the same way. If the webview
 cannot decode the file, the item stays saved without one and is not tried again.
+
+## 3D scenes
+
+`SceneMirror` copies the account's 3D Stage scenes, one project document each, next to the mood boards
+(`schemaVersion` tells them apart: `artcraft-scene/1` and `artcraft-mood-board/1`; a document with
+neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the hosted lists are read at
+start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
+library". The document id is a hash of the hosted token, so every computer writes the same document, and
+a digest in it lets any of them recognise ArtCraft's own untouched copy and replace it on the validators
+just read. A copy that something else changed waits for the person. A scene that cannot be copied as it is
+(too large, unreadable, no file) is remembered with its version, named in Settings and not downloaded again
+until it changes; a full pod or a refused write is named with a Retry button, and only an outage is waited out. Nothing deletes a scene from the pod.
+
+`listPodScenes` and `openPodScene` read them back. `readPodScene` is the only way from pod JSON to the
+scene loader: it builds a new scene from allowed fields, because the loader follows any address it finds.
+When the scene file format gains a field, add it there, or it is lost on opening from the pod.
 
 ## Shared pod copies, delete, and the verification pass
 
@@ -265,9 +281,11 @@ measured at 48 MiB, about six times the file; not measured at 100 MiB), plus the
 for a small webview. Folding the download into `Blob` segments as it streams was tried and removed:
 no difference could be measured in Node.
 
-Splats: PLY, and SPZ when the hosted record declares it (`media_type` or file name), are written as
-`model3d` with the store's sniffed type (`application/octet-stream`, `.ply` / `.spz`). Other mesh
-formats (FBX, OBJ, glTF) are not recognised by the store's sniffer and end `skipped(unsupported-type)`.
+3D files: GLB, PLY, FBX, PMX and PMD are recognised by their bytes; SPZ, OBJ and text FBX only when the
+hosted record also declares them (`media_type` or file name). They are written as `model3d` with the store's
+sniffed type (`model/gltf-binary`, `model/obj`, otherwise `application/octet-stream` with the extension).
+Other formats (glTF JSON) end `skipped(unsupported-type)`. Items an earlier build skipped for that reason are
+tried once more by a build that knows more formats (`FORMATS` in `mirror.ts`, `skippedFormats` in the journal).
 
 Unknown exposure: a container the probe cannot judge is written to only after the person confirmed it;
 the confirmation is stored per container and WebID and handed to the store as
