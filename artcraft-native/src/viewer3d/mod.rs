@@ -227,9 +227,11 @@ impl ModelView {
       _ => None,
     };
     let missing = model.incomplete.then_some("Some of its colours or pictures are missing: they aren't in this file, or can't be shown.");
-    for (line, text) in [missing, too_much].into_iter().flatten().enumerate() {
-      let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0 + line as f32 * 18.0), vec2(rect.width() - 24.0, 18.0));
-      let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    // Made also without lines: what comes after it would lose the keyboard focus when they change.
+    let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 36.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    child.spacing_mut().item_spacing.y = 2.0;
+    for text in [missing, too_much].into_iter().flatten() {
       announce(&child.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::INK)).truncate()));
     }
     self.buttons(ui, rect);
@@ -355,6 +357,8 @@ mod tests {
       },
       layers(rt.handle().clone(), 1200),
     );
+    view.run_steps(2);
+    view.get_by_label("Zoom in").focus();
     let mut until = |distance: f32, done: fn(&Harness<ModelView>) -> bool| {
       view.state_mut().camera.distance = distance;
       let waiting = std::time::Instant::now();
@@ -365,7 +369,7 @@ mod tests {
       }
     };
     until(12.0, |view| view.state().picture().is_some());
-    until(0.5, |view| view.query_by_label_contains("too detailed to show from here").is_some());
+    until(0.5, |view| view.query_by_label_contains("too detailed to show from here").is_some() && view.get_by_label("Zoom in").is_focused());
     until(12.0, |view| view.state().picture().is_some() && view.query_by_label_contains("too detailed").is_none());
   }
 
