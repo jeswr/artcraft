@@ -305,7 +305,7 @@ impl Library {
           Err(PodError::NotFound) => false,
           Err(PodError::TooLarge) => true,
           // Either it isn't a description any more, or the server has trouble.
-          Err(PodError::Unexpected(_)) => self.session.read_bytes(&description, http::MAX_DOCUMENT).await.map(|_| true)?,
+          Err(PodError::Unexpected(_)) => self.session.read_bytes(&description, http::MAX_DOCUMENT).await.map(|found| rdf::parse(&found, &description).ok().is_none_or(|found| fingerprint(&found) != *print))?,
           Err(error) => return Err(error),
         },
         None => self.session.exists(&description).await?,
