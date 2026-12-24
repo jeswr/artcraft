@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,6 +116,15 @@ export class PodServer {
         return entry.isDirectory() ? [`${at}/`, ...walk(path.join(directory, entry.name), `${at}/`)] : [at];
       });
     return walk(path.join(this.data, account.name), account.root);
+  }
+
+  /** The owner, on the provider's own page, lets everyone read a folder; what comes back closes it again. WAC only. */
+  openToEveryone(account: PodAccount, folder: string): () => void {
+    const file = path.join(this.data, account.name, folder, ".acl");
+    const before = existsSync(file) ? readFileSync(file) : null;
+    const rule = (who: string, modes: string) => `[] a acl:Authorization; ${who}; acl:accessTo <./>; acl:default <./>; acl:mode ${modes}.\n`;
+    writeFileSync(file, `@prefix acl: <http://www.w3.org/ns/auth/acl#>.\n@prefix foaf: <http://xmlns.com/foaf/0.1/>.\n${rule(`acl:agent <${account.root}profile/card#me>`, "acl:Read, acl:Write, acl:Control")}${rule("acl:agentClass foaf:Agent", "acl:Read")}`);
+    return () => (before ? writeFileSync(file, before) : rmSync(file));
   }
 
   /** Whether any file of the pod has this text in it. */

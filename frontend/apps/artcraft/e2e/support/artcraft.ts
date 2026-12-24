@@ -38,6 +38,9 @@ const WORDS = {
   seeIt: /^see it$/i,
   firstSaved: /picture is in your pod/i,
   libraryCopied: (n: number) => new RegExp(`library is in your pod: ${n} items`, "i"),
+  pausedForOthers: /other people may be able to see/i,
+  checkAgain: /^check again$/i,
+  seeWhich: /^see which$/i,
   topBarPod: /^solid pod:/i,
   ready: /new work is copied/i,
   savedAll: (n: number) => new RegExp(`\\b${n} items? saved|in your pod: ${n} items?\\b`, "i"),
@@ -180,6 +183,22 @@ export class ArtCraft {
   /** Either place that speaks of the copy to the pod says that the pod is what it waits for. */
   async expectWaitingForPod(): Promise<void> {
     await expect(this.podInTopBar).toHaveAccessibleName(WORDS.waitingForPod);
+  }
+
+  /** Copying has stopped because others may see its folder, and Settings names it. */
+  async expectPausedForOthers(folder: string): Promise<void> {
+    await this.openPodSettings();
+    await expect(this.pod).toContainText(WORDS.pausedForOthers);
+    await expect(this.pod).toContainText(folder);
+  }
+  async checkAgain(): Promise<void> {
+    await this.pod.getByRole("button", { name: WORDS.checkAgain }).click();
+  }
+  /** Opens the list of what is not in the pod. */
+  async whatWasNotCopied(): Promise<Locator> {
+    await this.openPodSettings();
+    await this.pod.getByRole("button", { name: WORDS.seeWhich }).click();
+    return this.pod.getByRole("listitem");
   }
 
   async copyLibrary(): Promise<void> {

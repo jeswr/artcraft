@@ -74,7 +74,7 @@ export const PodCopyStatus = ({ approval }: { approval?: OriginApproval }) => {
             {text}
           </p>
         )}
-        {copy.progress && (
+        {copy.progress && !advice && (
           <progress
             className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-base-fg/15 [&::-moz-progress-bar]:bg-status-progress [&::-webkit-progress-bar]:bg-base-fg/15 [&::-webkit-progress-value]:bg-status-progress"
             aria-label="Saving to your pod"
