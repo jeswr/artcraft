@@ -31,7 +31,8 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   uploadAndUse: /^upload/i,
   openFromPod: /open from my pod/i,
-  boardSaved: /^saved to your pod/i,
+  // Not the pod button of the top bar, whose name also ends so. The second is a board whose pictures are not on the pod.
+  boardSaved: /^(saved to your pod|board saved)/i,
   boardUpdated: /changed on another computer/i,
   twoVersions: /two versions of this board/i,
   keepBoth: /^keep both/i,
