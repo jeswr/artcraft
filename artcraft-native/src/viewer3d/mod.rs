@@ -46,8 +46,8 @@ pub struct ModelView {
   /// The picture on screen, and what it shows.
   shown: Option<(TextureHandle, Shot)>,
   drawing: Option<Drawing>,
-  /// A smooth picture is too much work.
-  rough_only: bool,
+  /// The last picture that was too much work.
+  too_much: Option<Shot>,
   fetching: JoinHandle<()>,
   #[cfg(test)]
   pixels: Vec<Color32>,
@@ -113,7 +113,7 @@ impl ModelView {
       let _ = tx.send(model);
       ctx.request_repaint();
     });
-    Self { url: url.to_owned(), rt, state: State::Loading(rx), camera: Camera::default(), shown: None, drawing: None, rough_only: false, fetching, closed, #[cfg(test)] pixels: Vec::new() }
+    Self { url: url.to_owned(), rt, state: State::Loading(rx), camera: Camera::default(), shown: None, drawing: None, too_much: None, fetching, closed, #[cfg(test)] pixels: Vec::new() }
   }
 
   pub fn url(&self) -> &str {
@@ -185,8 +185,8 @@ impl ModelView {
         self.shown = Some((texture, shot));
       },
       Ok(Err(Halt::Stopped)) => {},
-      Ok(Err(Halt::TooMuch)) if shot.smooth => self.rough_only = true,
-      Ok(Err(Halt::TooMuch)) => self.state = State::Failed(ReadError { message: mesh::TOO_DETAILED, retry: false }),
+      Ok(Err(Halt::TooMuch)) if self.shown.is_none() => self.state = State::Failed(ReadError { message: mesh::TOO_DETAILED, retry: false }),
+      Ok(Err(Halt::TooMuch)) => self.too_much = Some(shot),
       Err(_) => self.state = State::Failed(ReadError { message: mesh::BROKEN, retry: false }),
     }
   }
@@ -211,20 +211,26 @@ impl ModelView {
     if self.drawing.as_ref().is_some_and(|drawing| drawing.shot.smooth && drawing.shot != smooth) {
       self.drawing = None;
     }
-    let last = if self.rough_only { rough } else { smooth };
-    if self.drawing.is_none() && now != Some(last) {
-      // Quickly while it moves, then smoothly once it stands still.
-      self.draw(ui.ctx(), model, if now == Some(rough) { smooth } else { rough });
+    // Quickly while it moves, then smoothly once it stands still.
+    let next = if now == Some(rough) { smooth } else { rough };
+    if self.drawing.is_none() && now != Some(smooth) && self.too_much != Some(next) {
+      self.draw(ui.ctx(), model, next);
     }
     if let Some((texture, _)) = &self.shown {
       egui::Image::new(texture).paint_at(ui, rect);
     } else {
       icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Color32::WHITE);
     }
-    if model.incomplete {
-      let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 20.0));
+    let too_much = match self.too_much {
+      Some(shot) if shot == rough => Some("It is too detailed to show from here, so this is an earlier view. Turn it or zoom out."),
+      Some(shot) if shot == smooth => Some("It is too detailed to show smoothly from here."),
+      _ => None,
+    };
+    let missing = model.incomplete.then_some("Some of its colours or pictures are missing: they aren't in this file, or can't be shown.");
+    for (line, text) in [missing, too_much].into_iter().flatten().enumerate() {
+      let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0 + line as f32 * 18.0), vec2(rect.width() - 24.0, 18.0));
       let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-      announce(&child.add(egui::Label::new(egui::RichText::new("Some of its colours or pictures are missing: they aren't in this file, or can't be read.").size(12.0).color(theme::INK)).truncate()));
+      announce(&child.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::INK)).truncate()));
     }
     self.buttons(ui, rect);
   }
@@ -327,5 +333,48 @@ fn still(ui: &mut Ui, rect: Rect, poster: Option<&TextureHandle>, tint: Color32)
   if let Some(poster) = poster {
     let fit = crate::overlays::lightbox::fit_inside(poster.size_vec2(), rect.shrink(8.0).size());
     egui::Image::new(poster).tint(tint).paint_at(ui, Rect::from_center_size(rect.center(), fit));
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::Duration;
+
+  use egui_kittest::Harness;
+  use egui_kittest::kittest::Queryable;
+
+  use super::*;
+
+  /// One close look at a dense place used to take the model away for good.
+  #[test]
+  fn a_place_that_is_too_detailed_keeps_the_view_there_was() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut view = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui_state(
+      |ui, view: &mut ModelView| {
+        view.ui(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0)), "Layers", None);
+      },
+      layers(rt.handle().clone(), 1200),
+    );
+    let mut until = |distance: f32, done: fn(&Harness<ModelView>) -> bool| {
+      view.state_mut().camera.distance = distance;
+      let waiting = std::time::Instant::now();
+      while !done(&view) {
+        assert!(waiting.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+        view.step();
+      }
+    };
+    until(12.0, |view| view.state().picture().is_some());
+    until(0.5, |view| view.query_by_label_contains("too detailed to show from here").is_some());
+    until(12.0, |view| view.state().picture().is_some() && view.query_by_label_contains("too detailed").is_none());
+  }
+
+  fn layers(rt: Handle, count: usize) -> ModelView {
+    let obj = String::from("v -1 -1 0\nv 1 -1 0\nv 0 1 0\n") + &"f 1 2 3\n".repeat(count);
+    let closed = Arc::new(AtomicBool::new(false));
+    let model = mesh::read(obj.as_bytes(), "obj", &closed).unwrap();
+    let camera = Camera { yaw: 0.0, pitch: 0.0, distance: 12.0, ..Camera::default() };
+    let fetching = rt.spawn(async {});
+    ModelView { url: String::new(), rt, state: State::Ready(Arc::new(model)), camera, shown: None, drawing: None, too_much: None, fetching, pixels: Vec::new(), closed }
   }
 }

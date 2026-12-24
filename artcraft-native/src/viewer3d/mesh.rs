@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, TextureRef, Wrap, mat_mul, transform_normal, transform_point};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 /// More than this takes too long to turn around without a graphics card.
 const MAX_TRIANGLES: usize = 2_000_000;
@@ -24,7 +23,7 @@ pub struct Model {
   pub triangles: Vec<Triangle>,
   pub looks: Vec<Look>,
   pub textures: Vec<Texture>,
-  /// Whether colours or pictures are left out because they are in another file or can't be read.
+  /// Whether colours or pictures are left out: they are in another file, or can't be read or shown.
   pub incomplete: bool,
 }
 
@@ -131,7 +130,7 @@ fn check_tree(glb: &[u8]) -> Result<(), &'static str> {
   #[derive(Deserialize)]
   struct Children {
     #[serde(default)]
-    children: Vec<IgnoredAny>,
+    children: Vec<usize>,
   }
   let word = |at: usize| glb.get(at..at + 4).and_then(|word| word.try_into().ok()).map(u32::from_le_bytes).ok_or(BROKEN);
   if word(4)? != 2 {
@@ -142,8 +141,13 @@ fn check_tree(glb: &[u8]) -> Result<(), &'static str> {
   }
   let json = glb.get(20..).and_then(|rest| rest.get(..word(12).ok()? as usize)).ok_or(BROKEN)?;
   let document: Document = serde_json::from_slice(json).map_err(|_| BROKEN)?;
-  let children: usize = document.nodes.iter().map(|node| node.children.len()).sum();
-  if children > document.nodes.len() { Err(BROKEN) } else { Ok(()) }
+  let mut taken = vec![false; document.nodes.len()];
+  for child in document.nodes.iter().flat_map(|node| &node.children) {
+    if std::mem::replace(taken.get_mut(*child).ok_or(BROKEN)?, true) {
+      return Err(BROKEN);
+    }
+  }
+  Ok(())
 }
 
 /// One for each material, then those of faces without one: with colours of their own, and plain.
@@ -337,6 +341,7 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
     look.glow_texture = glow.filter(|glow| base.is_none_or(|base| (base.uv_set, base.transform) == (glow.uv_set, glow.transform))).and_then(|texture| known.get(&texture.image).copied());
     if glow.is_some() && look.glow_texture.is_none() {
       // Glowing all over would hide everything else.
+      model.incomplete |= look.glow != [0.0; 3];
       look.glow = [0.0; 3];
     }
   }

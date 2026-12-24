@@ -15,8 +15,13 @@ pub const HALF_VIEW: f32 = 0.32;
 const NEAR: f32 = 0.02;
 /// Rows of the picture that are drawn in one go.
 const BAND: usize = 32;
-/// Pixels one picture may look at, hidden ones too: a second or two on a slow computer.
+/// What one picture may cost, in pixels looked at: some seconds on a slow computer. A smooth one
+/// may cost more, because it is given up as soon as the model is moved.
 const MAX_WORK: u64 = if cfg!(test) { 30_000_000 } else { 1_500_000_000 };
+const MAX_SMOOTH_WORK: u64 = MAX_WORK * 3;
+/// What it costs to colour a pixel, and to look its colour up in a picture.
+const COLOR_WORK: u64 = 4;
+const TEXTURE_WORK: u64 = 8;
 /// How much of it is done before looking whether to go on.
 const WORK_BETWEEN_LOOKS: u64 = 10_000;
 /// The way to the main light from the eye's side: from the upper left, a little behind the viewer.
@@ -93,7 +98,8 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
   let bands = sort_into_bands(model, &seen, &screen);
   let next = AtomicUsize::new(0);
   let work = AtomicU64::new(0);
-  let halted = || stop.load(Ordering::Relaxed) || work.load(Ordering::Relaxed) > MAX_WORK;
+  let most = if smooth { MAX_SMOOTH_WORK } else { MAX_WORK };
+  let halted = || stop.load(Ordering::Relaxed) || work.load(Ordering::Relaxed) > most;
   let done: Mutex<Vec<(usize, Vec<Color32>)>> = Mutex::default();
   let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, 8);
   std::thread::scope(|scope| {
@@ -210,7 +216,7 @@ impl Canvas {
     Self { width: screen.width, top, bottom, colors: vec![[0.0; 4]; count], near: vec![0.0; count] }
   }
 
-  /// Returns how many pixels it looked at.
+  /// Returns what it cost, in pixels looked at.
   fn triangle(&mut self, model: &Model, seen: &[Seen], axes: &[[f32; 3]; 3], triangle: &Triangle, screen: &Screen) -> u64 {
     let [a, b, c] = triangle.corners.map(|corner| corner as usize);
     let (Some(va), Some(vb), Some(vc), Some(look)) = (model.vertices.get(a), model.vertices.get(b), model.vertices.get(c), model.looks.get(triangle.look as usize)) else { return 1 };
@@ -253,6 +259,7 @@ impl Canvas {
     let top = (a.y.min(b.y).min(c.y).max(0.0) as usize).max(self.top);
     let bottom = (a.y.max(b.y).max(c.y).max(0.0).ceil() as usize).min(self.bottom);
     let solid = surface.look.alpha != AlphaMode::Blend;
+    let color_work = COLOR_WORK + TEXTURE_WORK * [surface.texture, surface.glow_texture].iter().flatten().count() as u64;
     for y in top..bottom {
       let py = y as f32 + 0.5;
       let (left, right) = edges.iter().fold((left, right), |range, edge| edge.narrow(range, py));
@@ -260,12 +267,17 @@ impl Canvas {
       work += 1 + right.saturating_sub(left) as u64;
       for x in left..right {
         let [Some(wa), Some(wb), Some(wc)] = [&edges[0], &edges[1], &edges[2]].map(|edge| edge.inside(x as f32 + 0.5, py)) else { continue };
+        // They add up to one, but not in a triangle so narrow that rounding decides about it. That
+        // would show through what is in front.
+        let whole = wa + wb + wc;
+        let (wa, wb, wc) = (wa / whole, wb / whole, wc / whole);
         let near = wa * a.near + wb * b.near + wc * c.near;
         let at = (y - self.top) * self.width + x;
         let Some((front, color)) = self.near.get_mut(at).zip(self.colors.get_mut(at)) else { continue };
-        if near <= *front {
+        if !(near > *front && near.is_finite()) {
           continue;
         }
+        work += color_work;
         let share = [0, 1, 2].map(|corner| (wa * a.near * a.share[corner] + wb * b.near * b.share[corner] + wc * c.near * c.share[corner]) / near);
         let Some([red, green, blue, alpha]) = surface.color(share) else { continue };
         if solid {
@@ -586,5 +598,29 @@ mod tests {
     let near = Camera { distance: 0.4, ..FRONT };
     assert_eq!(draw(&wall, near, 700, 700, false, &AtomicBool::new(true)), Err(Halt::Stopped));
     assert_eq!(draw(&wall, near, 700, 700, false, &AtomicBool::new(false)), Err(Halt::TooMuch));
+  }
+
+  /// Colouring a pixel takes far longer than finding it hidden, so glass is given up earlier.
+  #[test]
+  fn glass_costs_more_than_a_wall() {
+    let mut layers = String::from("v -1 -1 0\nv 1 -1 0\nv 0 1 0\n");
+    (0..400).for_each(|_| layers.push_str("f 1 2 3\n"));
+    let mut layers = model(layers.as_bytes()).unwrap();
+    assert!(draw(&layers, FRONT, 300, 300, false, &AtomicBool::new(false)).is_ok());
+    layers.looks.iter_mut().for_each(|look| look.alpha = AlphaMode::Blend);
+    assert_eq!(draw(&layers, FRONT, 300, 300, false, &AtomicBool::new(false)), Err(Halt::TooMuch));
+  }
+
+  /// Rounding put some of them in front of everything.
+  #[test]
+  fn the_thinnest_triangles_stay_behind_a_wall() {
+    let mut obj = String::from("v -1 -1 0 0 1 0\nv 1 -1 0 0 1 0\nv 1 1 0 0 1 0\nv -1 1 0 0 1 0\nf 1 2 3 4\n");
+    for at in 0..3000 {
+      let x = f64::from(at) / 3000.0 * 0.2;
+      obj.push_str(&format!("v {} -.9 -.5 1 0 0\nv {} .9 -.5 1 0 0\nv {} .9000001 -.5 1 0 0\n", x - 0.9, x + 0.7, x + 0.7));
+      obj.push_str(&format!("f {} {} {}\n", at * 3 + 5, at * 3 + 6, at * 3 + 7));
+    }
+    let image = picture(&model(obj.as_bytes()).unwrap(), FRONT, 1400, 1400, false);
+    assert!((0..1400).all(|y| (0..1400).all(|x| strongest(&image, x, y) != Some(0))));
   }
 }

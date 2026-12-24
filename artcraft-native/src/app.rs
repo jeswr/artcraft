@@ -76,6 +76,8 @@ impl Default for Saved {
 }
 
 pub struct ArtcraftApp {
+  /// Before `backend`, which waits for running work when it goes: this tells a 3D model's to stop.
+  lightbox: Option<Lightbox>,
   backend: Backend,
   cache: MediaCache,
   player: AudioPlayer,
@@ -102,7 +104,6 @@ pub struct ArtcraftApp {
   pending_recreate: Option<(MediaKind, String)>,
   /// Which feed a batch expansion belongs to.
   batch_kinds: HashMap<String, MediaKind>,
-  lightbox: Option<Lightbox>,
   picker: Option<LibraryPicker>,
   login: Option<LoginDialog>,
   characters_modal: Option<CharactersModal>,
