@@ -4,7 +4,7 @@ import { createPublicBytesFetcher, type HostedScene, openSceneRecords, type PodM
 import { sceneSavedNotice } from "@storyteller/pod-mirror-ui";
 import type { PodSession } from "@storyteller/pod-session";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
-import { createDocumentsOpener } from "./mirror-store";
+import type { PodStores } from "./mirror-store";
 import { notifyPodNotice } from "./pod-notice";
 
 export interface SceneMirrorDeps {
@@ -17,6 +17,8 @@ export interface SceneMirrorDeps {
   currentUsername: () => string | null;
   /** The running asset mirror: item states, pause, library copy and exposure confirmations come from it. */
   mirror: PodMirror;
+  /** The running asset mirror's own (`RunningMirror`), so that the pod is set up once for both. */
+  documentsOpener: PodStores["documentsOpener"];
 }
 
 export interface RunningSceneMirror {
@@ -25,7 +27,7 @@ export interface RunningSceneMirror {
 }
 
 /** Builds and starts the scene copier next to a running asset mirror. Throws when its records cannot be opened. */
-export async function startSceneMirror({ session, webId, ownerId, username, currentUsername, mirror }: SceneMirrorDeps): Promise<RunningSceneMirror> {
+export async function startSceneMirror({ session, webId, ownerId, username, currentUsername, mirror, documentsOpener }: SceneMirrorDeps): Promise<RunningSceneMirror> {
   const records = await openSceneRecords({ webId, ownerId });
   const fetchBytes = createPublicBytesFetcher();
   const currentHost = () => StorytellerApiHostStore.getInstance().getApiSchemeAndHost();
@@ -35,11 +37,7 @@ export async function startSceneMirror({ session, webId, ownerId, username, curr
     listScenes: (signal) => listHostedScenes({ username, ownerId }, signal),
     sameAccount: () => currentUsername() === username && currentHost() === host,
     fetchScene: async (url, maxBytes, signal) => (await fetchBytes(url, { maxBytes, signal })).text(),
-    openDocuments: createDocumentsOpener({
-      podFetch: () => session.getBackgroundFetch("mirror"),
-      webId,
-      allowUnknownExposureFor: (url) => mirror.isExposureConfirmed(url),
-    }),
+    openDocuments: documentsOpener(),
     assets: {
       stateOf: (token) => mirror.stateOf(token),
       // The assets' wait for a failing pod is theirs: scenes back off by themselves.

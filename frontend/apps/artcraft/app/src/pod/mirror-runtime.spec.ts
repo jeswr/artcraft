@@ -24,7 +24,7 @@ vi.mock("./mirror-hosted", () => ({ createHostedClient: (username: string) => ({
 vi.mock("./mirror-events", () => ({ createTauriMirrorEvents: () => "events" }));
 vi.mock("./mirror-ports", () => ({ browserNetworkPort: () => "network", sessionPortFor: (_s: unknown, webId: string) => ({ session: webId }) }));
 vi.mock("./mirror-description-edit", () => ({ editAssetDescription: "description-editor" }));
-vi.mock("./mirror-store", () => ({ createStoreOpener: (deps: { webId: string }) => ({ opener: deps.webId }) }));
+vi.mock("./mirror-store", () => ({ createPodStores: (deps: { webId: string }) => ({ openStore: { opener: deps.webId } }) }));
 
 import { RECONCILE_INTERVAL_MS, startPodMirror } from "./mirror-runtime";
 

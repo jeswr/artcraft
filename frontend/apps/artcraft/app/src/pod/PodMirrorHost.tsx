@@ -82,7 +82,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       let scenes: Awaited<ReturnType<typeof import("./pod-runtimes").startSceneMirror>> | null = null;
       try {
         const { startSceneMirror } = await import("./pod-runtimes");
-        scenes = await startSceneMirror({ session, webId, ownerId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, mirror: started.mirror });
+        scenes = await startSceneMirror({ session, webId, ownerId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, mirror: started.mirror, documentsOpener: started.documentsOpener });
       } catch {
         if (!cancelled) setSceneCopier("failed");
       }
@@ -113,7 +113,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       let boards: Awaited<ReturnType<typeof import("./pod-runtimes").startBoardMirror>> | null = null;
       try {
         const { startBoardMirror } = await import("./pod-runtimes");
-        boards = await startBoardMirror({ session, webId, ownerId, mirror: started.mirror });
+        boards = await startBoardMirror({ session, webId, ownerId, mirror: started.mirror, documentsOpener: started.documentsOpener });
       } catch {
         return;
       }
