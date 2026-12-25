@@ -89,12 +89,14 @@ before; without a pod nothing changes.
   is going, with a button for what is wrong. Pictures, video and audio open there, and Recreate works
   from the saved prompt and settings. The search
   finds items by name, prompt, model or month (Ctrl/Cmd+F), and the buttons beside it keep one kind.
-- **3D models** open in the viewer (`viewer3d`): drag or the arrow keys turn them, the wheel or plus
+- **3D models** get pictures on their cards, drawn in the background as they come into view. When
+  the file can't be drawn, the card keeps its 3D icon. In the viewer (`viewer3d`), drag or the arrow keys turn them, the wheel or plus
   and minus zoom, Shift+drag or Shift+arrows move them. GLB, OBJ, FBX and PLY are read with `craft-mesh` and drawn on
   the processor, up to two million triangles, with base colour and glow textures and vertex colours but no
   normal maps, reflections or animation. Colours and pictures kept in other files, such as an OBJ's
-  `.mtl`, are left out, and the viewer says so. PMX, PMD, SPZ, point clouds and compressed GLB can only be
-  downloaded.
+  `.mtl`, are left out, and the viewer says so. PMX 2.0 and 2.1 show the static triangle mesh and
+  diffuse material colours, up to one million vertices. Texture paths, scripts, rigging and physics
+  are ignored. PMD, SPZ, point clouds and compressed GLB can only be downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. Retrying an upload sends the same request ID for that account

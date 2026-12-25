@@ -6,6 +6,9 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team. They are not covered
 by the license above.
 
+The PMX and model-card test shapes in artcraft-native are original examples generated in Rust
+for these tests. They contain no imported models or textures.
+
 Third-party material
 
 This product bundles third-party material under its own licenses, listed below.

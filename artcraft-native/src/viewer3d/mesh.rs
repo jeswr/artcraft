@@ -1,6 +1,8 @@
 //! Reads a 3D file into triangles that are ready to be drawn: placed, turned upright, centred on
 //! the origin and scaled to fit a ball of radius 1.
 
+mod pmx;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -76,6 +78,9 @@ pub struct Level {
 /// `extension` (no dot) is what the bytes were found to be. The error is fit to show. Gives up soon
 /// after `stop` is set.
 pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &'static str> {
+  if extension == "pmx" {
+    return pmx_model(bytes, stop);
+  }
   let limits = Limits { max_vertices: MAX_TRIANGLES * 3, max_triangles: MAX_TRIANGLES, max_data_bytes: 256 << 20, ..Limits::default() };
   let mut upright = craft_mesh::IDENTITY;
   // Other files a model names, such as an OBJ's materials, aren't kept with it.
@@ -114,8 +119,47 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
     // Points only, such as a scanned cloud.
     return Err(OTHER_KIND);
   }
-  fit(&mut model, &positions)?;
+  fit(&mut model, &positions, stop)?;
   add_textures(&scene, &mut model, stop);
+  Ok(model)
+}
+
+/// Use the same framing, lighting and transparency as the other static models. A PMX has no
+/// embedded texture pixels, so there are no texture coordinates to pass to the renderer.
+fn pmx_model(bytes: &[u8], stop: &AtomicBool) -> Result<Model, &'static str> {
+  let geometry = pmx::read(bytes, MAX_TRIANGLES, stop).map_err(|err| match err {
+    pmx::Error::TooLarge => TOO_DETAILED,
+    pmx::Error::Unsupported => OTHER_KIND,
+    pmx::Error::Stopped | pmx::Error::Broken => BROKEN,
+  })?;
+  let mut model = Model { incomplete: geometry.incomplete, ..Model::default() };
+  let mut positions = Vec::new();
+  positions.try_reserve_exact(geometry.points.len()).map_err(|_| TOO_DETAILED)?;
+  model.vertices.try_reserve_exact(geometry.points.len()).map_err(|_| TOO_DETAILED)?;
+  for point in geometry.points {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
+    positions.push(point.position.map(f64::from));
+    model.vertices.push(Vertex { position: [0.0; 3], normal: point.normal, uv: [0.0; 2], color: [1.0; 4] });
+  }
+  model.triangles.try_reserve_exact(geometry.faces.len()).map_err(|_| TOO_DETAILED)?;
+  let mut faces = geometry.faces.into_iter();
+  for part in geometry.materials {
+    let index = model.looks.len() as u32;
+    let mut surface = look(&Material::plain("", part.color));
+    if part.color[3] < 1.0 {
+      surface.alpha = AlphaMode::Blend;
+    }
+    model.looks.push(surface);
+    for corners in faces.by_ref().take(part.faces) {
+      if stop.load(Ordering::Relaxed) {
+        return Err(BROKEN);
+      }
+      model.triangles.push(Triangle { corners, look: index });
+    }
+  }
+  fit(&mut model, &positions, stop)?;
   Ok(model)
 }
 
@@ -275,22 +319,35 @@ fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], 
 }
 
 /// Centres the model and scales it to a radius of 1.
-fn fit(model: &mut Model, positions: &[[f64; 3]]) -> Result<(), &'static str> {
+fn fit(model: &mut Model, positions: &[[f64; 3]], stop: &AtomicBool) -> Result<(), &'static str> {
   model.triangles.retain(|triangle| triangle.corners.iter().all(|corner| positions.get(*corner as usize).is_some_and(|position| position.iter().all(|value| value.is_finite()))));
   let used = || model.triangles.iter().flat_map(|triangle| triangle.corners).filter_map(|corner| positions.get(corner as usize));
   let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
   for position in used() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
     for axis in 0..3 {
       low[axis] = low[axis].min(position[axis]);
       high[axis] = high[axis].max(position[axis]);
     }
   }
   let middle = [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0);
-  let radius = used().map(|position| (0..3).map(|axis| (position[axis] - middle[axis]).powi(2)).sum::<f64>()).fold(0.0, f64::max).sqrt();
+  let mut radius_squared = 0.0f64;
+  for position in used() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
+    radius_squared = radius_squared.max((0..3).map(|axis| (position[axis] - middle[axis]).powi(2)).sum());
+  }
+  let radius = radius_squared.sqrt();
   if !radius.is_finite() || radius <= 0.0 {
     return Err(BROKEN);
   }
   for (vertex, position) in model.vertices.iter_mut().zip(positions) {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
     vertex.position = [0, 1, 2].map(|axis| ((position[axis] - middle[axis]) / radius) as f32);
   }
   Ok(())
@@ -395,7 +452,7 @@ mod tests {
   use super::*;
   use craft_mesh::{Image, Mesh, Node, Part, Skin};
 
-  const GO: AtomicBool = AtomicBool::new(false);
+  static GO: AtomicBool = AtomicBool::new(false);
 
   fn square(size: f64) -> Mesh {
     let positions = vec![[0.0, 0.0, 0.0], [size, 0.0, 0.0], [size, size, 0.0], [0.0, size, 0.0]];
@@ -454,6 +511,17 @@ mod tests {
     let positions = place(&scene, &craft_mesh::IDENTITY, &Limits::default(), &mut model, &GO).unwrap();
     let widest = positions.iter().map(|position| position[0]).fold(0.0, f64::max);
     assert_eq!(widest, 6.0, "the second bone carries its side away");
+  }
+
+  #[test]
+  fn pmx_materials_reach_the_viewer_and_preview() {
+    let bytes = pmx::example();
+    assert_eq!(solid_pod::identify(&bytes, None).unwrap().extension, ".pmx");
+    let model = read(&bytes, "pmx", &GO).unwrap();
+    assert!(model.incomplete, "external pictures stay outside the viewer");
+    let picture = crate::viewer3d::raster::draw(&model, Default::default(), 128, 128, false, &GO).unwrap();
+    assert!(picture.pixels.iter().any(|pixel| pixel.r() > pixel.b()));
+    assert!(picture.pixels.iter().any(|pixel| pixel.b() > pixel.r()));
   }
 
   #[test]
