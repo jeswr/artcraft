@@ -23,12 +23,7 @@ fn png(tail: &str) -> Vec<u8> {
 }
 
 fn new_file(tail: &str) -> NewFile {
-  let details = Details {
-    name: Some(format!("Live test {tail}")),
-    created: Some("2026-11-30T23:59:59.123Z".parse().unwrap()),
-    duration: None,
-    generation: Some(Generation { prompt: Some("a \"quoted\"\nprompt \\ 🦊".into()), model: Some(Model { name: Some("Test".into()), ..Model::default() }), settings: vec![("aspect_ratio".into(), "square".into())], sources: vec![] }),
-  };
+  let details = Details { name: Some(format!("Live test {tail}")), created: Some("2026-11-30T23:59:59.123Z".parse().unwrap()), duration: None, generation: Some(Generation { prompt: Some("a \"quoted\"\nprompt \\ 🦊".into()), model: Some(Model { name: Some("Test".into()), ..Model::default() }), settings: vec![("aspect_ratio".into(), "square".into())], sources: vec![] }) };
   NewFile { bytes: png(tail).into(), declared_extension: None, thumbnail: Some(png("thumb").into()), details }
 }
 

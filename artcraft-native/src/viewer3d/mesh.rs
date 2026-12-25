@@ -280,7 +280,9 @@ fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model, stop
 }
 
 fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut Model, positions: &mut Vec<[f64; 3]>, stop: &AtomicBool) -> Result<(), &'static str> {
-  let Some(mesh) = scene.meshes.get(placed.mesh) else { return Ok(()) };
+  let Some(mesh) = scene.meshes.get(placed.mesh) else {
+    return Ok(());
+  };
   let plain = scene.materials.len() + usize::from(mesh.colors.is_empty());
   for part in &mesh.parts {
     let look = part.material.filter(|material| *material < scene.materials.len()).unwrap_or(plain);
@@ -332,7 +334,11 @@ fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], 
           sum.iter_mut().zip(bone).for_each(|(sum, value)| *sum += value * f64::from(*weight));
         }
       }
-      if total > 0.0 { sum.map(|value| value / total) } else { *world }
+      if total > 0.0 {
+        sum.map(|value| value / total)
+      } else {
+        *world
+      }
     },
     _ => *world,
   };
@@ -414,7 +420,9 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
     model.textures.push(texture);
   }
   for (at, material) in scene.materials.iter().enumerate().filter(|(at, _)| used(at)) {
-    let Some(look) = model.looks.get_mut(at) else { continue };
+    let Some(look) = model.looks.get_mut(at) else {
+      continue;
+    };
     let (base, glow) = (material.base_color_texture, material.emissive_texture);
     if let Some(texture) = base.or(glow) {
       look.wrap = texture.wrap;

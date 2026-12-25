@@ -366,11 +366,7 @@ impl Library {
         }
         for file in files {
           let thumbnail = file.as_str().strip_prefix(description.as_str()).is_some_and(|suffix| suffix.starts_with("-thumb."));
-          let (expected, limit) = if thumbnail {
-            (made.0.get(file).and_then(Option::as_deref), MAX_THUMBNAIL)
-          } else {
-            (recorded_digest(&self.folder, file), MAX_FILE)
-          };
+          let (expected, limit) = if thumbnail { (made.0.get(file).and_then(Option::as_deref), MAX_THUMBNAIL) } else { (recorded_digest(&self.folder, file), MAX_FILE) };
           let reply = match self.session.read_file(file, limit).await {
             Ok(reply) => reply,
             Err(PodError::NotFound) => {
@@ -387,14 +383,18 @@ impl Library {
         }
         continue;
       };
-      let Some(print) = print else { return Ok(Removed::Kept) };
+      let Some(print) = print else {
+        return Ok(Removed::Kept);
+      };
       let (found, headers) = match self.session.read_graph(description).await {
         Ok(found) => found,
         Err(PodError::NotFound | PodError::TooLarge) => return Ok(Removed::Kept),
         // Either it isn't a description any more, or the server has trouble.
         Err(PodError::Unexpected(_)) => {
           let reply = self.session.read_file(description, http::MAX_DOCUMENT).await?;
-          let Ok(graph) = rdf::parse(&reply.body, description) else { return Ok(Removed::Kept) };
+          let Ok(graph) = rdf::parse(&reply.body, description) else {
+            return Ok(Removed::Kept);
+          };
           (graph, reply.headers)
         },
         Err(error) => return Err(error),

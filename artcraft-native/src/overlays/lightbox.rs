@@ -39,9 +39,7 @@ pub enum Place {
     pod_copy: Option<bool>,
   },
   /// In the person's pod; a video plays from this local copy.
-  Pod {
-    video: LocalFile,
-  },
+  Pod { video: LocalFile },
 }
 
 #[derive(Debug, PartialEq)]

@@ -135,7 +135,9 @@ async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, &
     return Ok(false);
   }
   while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
-    let Some(rest) = expected.strip_prefix(chunk.as_ref()) else { return Ok(false) };
+    let Some(rest) = expected.strip_prefix(chunk.as_ref()) else {
+      return Ok(false);
+    };
     expected = rest;
   }
   Ok(expected.is_empty())

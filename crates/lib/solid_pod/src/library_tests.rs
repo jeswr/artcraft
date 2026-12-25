@@ -108,7 +108,9 @@ impl Pod {
         return;
       }
       bytes.extend_from_slice(&buffer[..read]);
-      let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else { continue };
+      let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
+        continue;
+      };
       let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
       let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")).map_or(0, |length| length.parse().unwrap());
       if bytes.len() >= end + 4 + length {
@@ -659,11 +661,7 @@ async fn a_replacement_description_keeps_the_original_after_a_delete_started() {
 #[tokio::test]
 async fn a_description_somebody_changed_later_is_kept() {
   type Change = fn(&str) -> String;
-  let changes: [(&str, Change, Removed); 3] = [
-    ("a detail of another app", |old| format!("{old}\n<#it> <https://schema.org/keywords> \"mine\"."), Removed::Kept),
-    ("another document", |_| "not a description".into(), Removed::Kept),
-    ("only its layout", |old| format!("# Written by the server.\n{old}"), Removed::All),
-  ];
+  let changes: [(&str, Change, Removed); 3] = [("a detail of another app", |old| format!("{old}\n<#it> <https://schema.org/keywords> \"mine\"."), Removed::Kept), ("another document", |_| "not a description".into(), Removed::Kept), ("only its layout", |old| format!("# Written by the server.\n{old}"), Removed::All)];
   for (what, change, expected) in changes {
     let pod = Pod::start().await;
     let library = pod.library().await;

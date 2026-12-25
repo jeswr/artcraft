@@ -554,7 +554,9 @@ fn a_program_posing_as_a_video_is_never_handed_to_the_computer() {
   rig.sign_in("alice");
   assert_eq!(rig.local("evil.exe"), LocalFile::Failed);
   assert_eq!(rig.local("evil.mp4"), LocalFile::Failed);
-  let LocalFile::Ready(path) = rig.local("holiday.exe") else { panic!("a real video opens") };
+  let LocalFile::Ready(path) = rig.local("holiday.exe") else {
+    panic!("a real video opens")
+  };
   assert_eq!(path.extension().unwrap(), "mp4", "whatever it was called");
 }
 

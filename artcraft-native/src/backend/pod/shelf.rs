@@ -76,7 +76,10 @@ pub(super) struct LocalFiles(HashMap<String, Fetched>);
 enum Fetched {
   Coming,
   /// Deleted from disk when dropped.
-  Here { path: TempPath, since: Instant },
+  Here {
+    path: TempPath,
+    since: Instant,
+  },
   /// When to ask again, if that can help.
   Failed(Option<Instant>),
 }
@@ -257,18 +260,7 @@ pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>
   let model = details.generation.as_ref().and_then(|generation| generation.model.as_ref()).and_then(|model| mapping::short_text(model.identifier.as_deref().or(model.name.as_deref())));
   let prompt = details.generation.as_ref().map(|generation| {
     let setting = |name: &str| generation.settings.iter().find(|(key, _)| key == name).and_then(|(_, value)| mapping::short_text(Some(value)));
-    Prompt {
-      token: token.clone(),
-      maybe_positive_prompt: mapping::prompt_text(generation.prompt.as_deref()),
-      maybe_negative_prompt: setting("negative_prompt"),
-      maybe_model_type: model.clone(),
-      maybe_aspect_ratio: setting("aspect_ratio"),
-      maybe_resolution: setting("resolution"),
-      maybe_duration_seconds: setting("duration_seconds").and_then(|value| value.parse().ok()),
-      maybe_generate_audio: setting("generate_audio").and_then(|value| value.parse().ok()),
-      maybe_batch_count: setting("batch_count").and_then(|value| value.parse().ok()),
-      ..Default::default()
-    }
+    Prompt { token: token.clone(), maybe_positive_prompt: mapping::prompt_text(generation.prompt.as_deref()), maybe_negative_prompt: setting("negative_prompt"), maybe_model_type: model.clone(), maybe_aspect_ratio: setting("aspect_ratio"), maybe_resolution: setting("resolution"), maybe_duration_seconds: setting("duration_seconds").and_then(|value| value.parse().ok()), maybe_generate_audio: setting("generate_audio").and_then(|value| value.parse().ok()), maybe_batch_count: setting("batch_count").and_then(|value| value.parse().ok()), ..Default::default() }
   });
   let mut prompt = prompt.filter(|prompt| prompt.maybe_positive_prompt.is_some());
   if let (Some(prompt), Some(generation)) = (&mut prompt, &details.generation) {
@@ -279,19 +271,7 @@ pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>
     });
     prompt.maybe_context_images = Some(sources.collect::<Vec<_>>()).filter(|sources| !sources.is_empty());
   }
-  let item = FeedItem {
-    kind,
-    title: mapping::short_text(details.name.as_deref()),
-    thumbnail: thumbnail.map(address),
-    full_url: address(&description.file.url),
-    created_at: details.created.map_or(0, |created| created.timestamp()),
-    model_id: model,
-    prompt_token: prompt.is_some().then(|| token.clone()),
-    batch_token: None,
-    duration_secs: details.duration.as_deref().and_then(seconds),
-    animated: None,
-    token,
-  };
+  let item = FeedItem { kind, title: mapping::short_text(details.name.as_deref()), thumbnail: thumbnail.map(address), full_url: address(&description.file.url), created_at: details.created.map_or(0, |created| created.timestamp()), model_id: model, prompt_token: prompt.is_some().then(|| token.clone()), batch_token: None, duration_secs: details.duration.as_deref().and_then(seconds), animated: None, token };
   (item, prompt)
 }
 

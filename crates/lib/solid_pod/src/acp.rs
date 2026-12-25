@@ -40,7 +40,9 @@ impl Session {
       if !head.status.is_success() {
         return unreadable(http::failure(head.status));
       }
-      let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next().filter(is_rules) else { return Ok(Visibility::Unknown) };
+      let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next().filter(is_rules) else {
+        return Ok(Visibility::Unknown);
+      };
       match self.read_graph(&rules).await {
         Ok((graph, _)) => match judge(&graph, &at, at == *folder, self.web_id()) {
           Verdict::Owner => granted = true,
@@ -61,7 +63,9 @@ impl Session {
           _ => Visibility::Unknown,
         });
       }
-      let Ok(parent) = at.join("..") else { return Ok(Visibility::Unknown) };
+      let Ok(parent) = at.join("..") else {
+        return Ok(Visibility::Unknown);
+      };
       if parent == at {
         return Ok(Visibility::Unknown);
       }
@@ -79,7 +83,9 @@ impl Session {
   /// Whether the signed-in person is turned away above the pod at `root`, if anything is there.
   async fn is_kept_out(&self, root: &Url) -> Result<bool> {
     // Rules aren't passed on to a pod with a host name of its own.
-    let Some(above) = root.join("..").ok().filter(|above| above != root) else { return Ok(true) };
+    let Some(above) = root.join("..").ok().filter(|above| above != root) else {
+      return Ok(true);
+    };
     match self.head(&nothing_in(&above)?).await {
       // Trouble up there is none of the pod's, so it only leaves the question open.
       Ok(reply) => Ok(matches!(told(reply.status), Ok(Some(true)))),
@@ -157,7 +163,9 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
         controls.push(control);
       } else {
         // This doesn't reach the folder, but whoever controls these rules can change what does.
-        let Some(policies) = nodes(&control, "apply") else { return Verdict::Unclear };
+        let Some(policies) = nodes(&control, "apply") else {
+          return Verdict::Unclear;
+        };
         for policy in policies.iter().filter(|policy| rdf::links(graph, policy, &acp("allow")).contains(&format!("{ACL}Control"))) {
           match who(graph, policy, web_id) {
             Verdict::Owner => {},
@@ -171,7 +179,9 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
     return Verdict::Unclear;
   }
   for control in controls {
-    let Some(policies) = nodes(&control, "apply").filter(|policies| !policies.is_empty()) else { return Verdict::Unclear };
+    let Some(policies) = nodes(&control, "apply").filter(|policies| !policies.is_empty()) else {
+      return Verdict::Unclear;
+    };
     for policy in policies {
       let allows = rdf::objects(graph, &policy, &acp("allow")).next().is_some();
       if !allows {
@@ -268,14 +278,7 @@ mod tests {
 
   #[test]
   fn rules_that_are_not_understood_are_unclear() {
-    for policy in [
-      "acp:allow acl:Read; acp:anyOf [ acp:agent acp:CreatorAgent ]",
-      "acp:allow acl:Read; acp:anyOf [ acp:client <https://app.example/id> ]",
-      "acp:allow acl:Read",
-      "acp:allow acl:Read; acp:anyOf [ acp:agent acp:PublicAgent ]; acp:noneOf [ acp:agent </bob#me> ]",
-      "acp:allow acl:Read; acp:anyOf [ acp:agent </alice/profile/card#me>; acp:somethingNew </bob#me> ]",
-      "",
-    ] {
+    for policy in ["acp:allow acl:Read; acp:anyOf [ acp:agent acp:CreatorAgent ]", "acp:allow acl:Read; acp:anyOf [ acp:client <https://app.example/id> ]", "acp:allow acl:Read", "acp:allow acl:Read; acp:anyOf [ acp:agent acp:PublicAgent ]; acp:noneOf [ acp:agent </bob#me> ]", "acp:allow acl:Read; acp:anyOf [ acp:agent </alice/profile/card#me>; acp:somethingNew </bob#me> ]", ""] {
       assert_eq!(verdict(&with(policy), false), Verdict::Unclear, "{policy}");
     }
     for rules in ["", "<#acr> acp:accessControl OWNER; acp:memberAccessControl OWNER.", "<#acr> acp:resource </alice>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl OWNER. <#b> acp:resource </bob/>; acp:memberAccessControl OWNER.", "<#acr> acp:resource <./>; acp:memberAccessControl <https://pod.example/shared#rules>.", "<#acr> acp:resource <./>, \"https://pod.example/alice/art/\"; acp:accessControl OWNER; acp:memberAccessControl OWNER."] {

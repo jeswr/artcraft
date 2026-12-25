@@ -50,20 +50,7 @@ pub fn details(file: &MediaFile, prompt: Option<&Prompt>, sources: Vec<String>) 
 
 fn settings(prompt: &Prompt, provider_is_address: bool) -> Vec<(String, String)> {
   let text = |value: &Option<String>| value.clone();
-  let entries = [
-    ("negative_prompt", text(&prompt.maybe_negative_prompt)),
-    ("generation_provider", prompt.maybe_generation_provider.clone().filter(|_| !provider_is_address)),
-    ("model_class", text(&prompt.maybe_model_class)),
-    ("generation_mode", text(&prompt.maybe_generation_mode)),
-    ("aspect_ratio", text(&prompt.maybe_aspect_ratio)),
-    ("resolution", text(&prompt.maybe_resolution)),
-    ("duration_seconds", prompt.maybe_duration_seconds.map(|v| v.to_string())),
-    ("strength", prompt.maybe_strength.map(|v| v.to_string())),
-    ("batch_count", prompt.maybe_batch_count.map(|v| v.to_string())),
-    ("generate_audio", prompt.maybe_generate_audio.map(|v| v.to_string())),
-    ("style_name", text(&prompt.maybe_style_name)),
-    ("frame_skip", prompt.maybe_frame_skip.map(|v| v.to_string())),
-  ];
+  let entries = [("negative_prompt", text(&prompt.maybe_negative_prompt)), ("generation_provider", prompt.maybe_generation_provider.clone().filter(|_| !provider_is_address)), ("model_class", text(&prompt.maybe_model_class)), ("generation_mode", text(&prompt.maybe_generation_mode)), ("aspect_ratio", text(&prompt.maybe_aspect_ratio)), ("resolution", text(&prompt.maybe_resolution)), ("duration_seconds", prompt.maybe_duration_seconds.map(|v| v.to_string())), ("strength", prompt.maybe_strength.map(|v| v.to_string())), ("batch_count", prompt.maybe_batch_count.map(|v| v.to_string())), ("generate_audio", prompt.maybe_generate_audio.map(|v| v.to_string())), ("style_name", text(&prompt.maybe_style_name)), ("frame_skip", prompt.maybe_frame_skip.map(|v| v.to_string()))];
   entries.into_iter().filter_map(|(name, value)| Some((name.to_owned(), clean(value.as_deref(), MAX_SETTING)?))).collect()
 }
 

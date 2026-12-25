@@ -33,13 +33,19 @@ fn part<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
 }
 
 fn is_pmx(head: &[u8]) -> bool {
-  let Some(version) = head.strip_prefix(b"PMX ").and_then(|rest| part(rest, 0)).map(f32::from_le_bytes) else { return false };
-  let (Some([settings, encoding, extra, sizes @ ..]), Some(name)) = (part::<9>(head, 8), part(head, 17).map(i32::from_le_bytes)) else { return false };
+  let Some(version) = head.strip_prefix(b"PMX ").and_then(|rest| part(rest, 0)).map(f32::from_le_bytes) else {
+    return false;
+  };
+  let (Some([settings, encoding, extra, sizes @ ..]), Some(name)) = (part::<9>(head, 8), part(head, 17).map(i32::from_le_bytes)) else {
+    return false;
+  };
   (version == 2.0 || version == 2.1) && settings == 8 && encoding <= 1 && extra <= 4 && sizes.iter().all(|size| matches!(size, 1 | 2 | 4)) && name >= 0
 }
 
 fn is_pmd(head: &[u8]) -> bool {
-  let Some(version) = head.strip_prefix(b"Pmd").and_then(|rest| part(rest, 0)).map(f32::from_le_bytes) else { return false };
+  let Some(version) = head.strip_prefix(b"Pmd").and_then(|rest| part(rest, 0)).map(f32::from_le_bytes) else {
+    return false;
+  };
   version == 1.0 && part(head, 283).map(u32::from_le_bytes).is_some_and(|vertices| (1..=0x10000).contains(&vertices))
 }
 
@@ -62,7 +68,9 @@ fn plain_lines(head: &[u8], whole: bool) -> Option<Vec<&str>> {
 /// OBJ has no signature: every line has to be a statement of one, with at least a face's corners.
 fn is_obj(head: &[u8], whole: bool) -> bool {
   const WITH_TEXT: [&str; 13] = ["o", "g", "usemtl", "mtllib", "usemap", "maplib", "mg", "lod", "bevel", "c_interp", "d_interp", "shadow_obj", "trace_obj"];
-  let Some(lines) = plain_lines(head, whole) else { return false };
+  let Some(lines) = plain_lines(head, whole) else {
+    return false;
+  };
   let (mut corners, mut shapes) = (0, 0);
   for line in lines {
     if line.is_empty() || line.starts_with('#') {
@@ -80,7 +88,15 @@ fn is_obj(head: &[u8], whole: bool) -> bool {
       },
       "f" | "l" | "p" => {
         shapes += 1;
-        references && rest.len() >= if statement == "f" { 3 } else if statement == "l" { 2 } else { 1 }
+        references
+          && rest.len()
+            >= if statement == "f" {
+              3
+            } else if statement == "l" {
+              2
+            } else {
+              1
+            }
       },
       "vn" => numbers && rest.len() == 3,
       "vt" | "vp" => numbers && (1..=3).contains(&rest.len()),
@@ -116,7 +132,9 @@ fn is_reference(word: &str) -> bool {
 
 /// The exporter's opening comment, the header node, and a version there is.
 fn is_text_fbx(head: &[u8], whole: bool) -> bool {
-  let Some(lines) = plain_lines(head, whole) else { return false };
+  let Some(lines) = plain_lines(head, whole) else {
+    return false;
+  };
   let opening = lines.first().and_then(|line| line.strip_prefix("; FBX ")).and_then(|line| line.strip_suffix(" project file"));
   let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
   let version = opening.is_some_and(|version| matches!(version.split('.').collect::<Vec<_>>().as_slice(), ["6" | "7", minor, patch] if digits(minor) && digits(patch)));

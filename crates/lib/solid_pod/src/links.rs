@@ -7,12 +7,14 @@ use url::Url;
 pub(crate) fn targets(headers: &HeaderMap, base: &Url, relation: &str) -> Vec<Url> {
   let mut found = Vec::new();
   for value in headers.get_all(LINK) {
-    let Ok(value) = value.to_str() else { continue };
+    let Ok(value) = value.to_str() else {
+      continue;
+    };
     for link in split(value, ',') {
-      let Some((target, parameters)) = link.trim().strip_prefix('<').and_then(|link| link.split_once('>')) else { continue };
-      let matches = split(parameters, ';').iter().any(|parameter| {
-        parameter.split_once('=').is_some_and(|(name, value)| name.trim().eq_ignore_ascii_case("rel") && value.trim().trim_matches('"').split_ascii_whitespace().any(|rel| rel.eq_ignore_ascii_case(relation)))
-      });
+      let Some((target, parameters)) = link.trim().strip_prefix('<').and_then(|link| link.split_once('>')) else {
+        continue;
+      };
+      let matches = split(parameters, ';').iter().any(|parameter| parameter.split_once('=').is_some_and(|(name, value)| name.trim().eq_ignore_ascii_case("rel") && value.trim().trim_matches('"').split_ascii_whitespace().any(|rel| rel.eq_ignore_ascii_case(relation))));
       if matches && let Ok(target) = base.join(target) {
         found.push(target);
       }

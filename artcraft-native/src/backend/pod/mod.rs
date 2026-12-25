@@ -184,20 +184,7 @@ impl State {
     let (skipped, undeleted, failed) = (count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
-    self.view.connected = Some(Connected {
-      label,
-      address: connection.account.web_id,
-      saved,
-      waiting: old.as_ref().map_or(0, |old| old.waiting),
-      failed,
-      skipped,
-      undeleted,
-      activity: old.as_ref().map(|old| old.activity).unwrap_or_default(),
-      trouble: old.as_ref().and_then(|old| old.trouble),
-      whole_library: connection.start.is_none(),
-      paused: connection.paused,
-      lasting: old.is_none_or(|old| old.lasting),
-    });
+    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
   }
 
   /// Stops this account's work and forgets its session (not its connection).

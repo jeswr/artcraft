@@ -376,7 +376,9 @@ fn the_keyboard_is_enough_to_look_through_a_pod() {
     for _ in 0..80 {
       person.press(egui::Key::Tab);
       let focused = person.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect());
-      let Some(rect) = focused else { continue };
+      let Some(rect) = focused else {
+        continue;
+      };
       met += 1;
       if met == wanted {
         return rect;
@@ -451,7 +453,9 @@ impl Person {
     let output = self.app.output();
     let shapes = self.app.ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
     shapes.into_iter().find_map(|shape| {
-      let egui::epaint::Primitive::Mesh(mesh) = shape.primitive else { return None };
+      let egui::epaint::Primitive::Mesh(mesh) = shape.primitive else {
+        return None;
+      };
       let bounds = mesh.calc_bounds();
       (mesh.texture_id != egui::TextureId::default() && card.contains(bounds.center()) && bounds.height() > card.height() * 0.7).then_some(mesh.texture_id)
     })

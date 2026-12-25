@@ -162,14 +162,7 @@ async fn run_sign_in(app: &App, address: &str, open: impl FnOnce(&str), keep: Ke
   let web_id = web_id_from(tokens.id_token.as_deref(), provider.issuer.as_str(), &client.id, &nonce)?;
   confirm_issuer(&http, &web_id, &provider.issuer).await?;
 
-  let account = Account {
-    web_id: web_id.to_string(),
-    issuer: provider.issuer.clone(),
-    token_endpoint: provider.token_endpoint.to_string(),
-    revocation_endpoint: provider.revocation_endpoint.map(String::from),
-    client_id: client.id,
-    client_auth: client.auth,
-  };
+  let account = Account { web_id: web_id.to_string(), issuer: provider.issuer.clone(), token_endpoint: provider.token_endpoint.to_string(), revocation_endpoint: provider.revocation_endpoint.map(String::from), client_id: client.id, client_auth: client.auth };
   let live = Tokens { expires: tokens.expires(), access: Some(tokens.access_token), refresh: tokens.refresh_token, ended: false, renewed: None };
   Session::build(http, account, key, client.secret, live, keep)
 }
@@ -214,7 +207,9 @@ impl Session {
     let mut tokens = self.inner.tokens.lock().await;
     tokens.ended = true;
     tokens.access = None;
-    let (Some(refresh), Some(endpoint)) = (tokens.refresh.take(), self.inner.account.revocation_endpoint.as_deref().and_then(|url| safe_url(url).ok())) else { return };
+    let (Some(refresh), Some(endpoint)) = (tokens.refresh.take(), self.inner.account.revocation_endpoint.as_deref().and_then(|url| safe_url(url).ok())) else {
+      return;
+    };
     drop(tokens);
     if self.inner.grant(&endpoint).send(&[("token", refresh.as_str()), ("token_type_hint", "refresh_token")]).await.is_err() {
       log::info!("The pod provider could not be told about the sign-out");
@@ -535,13 +530,7 @@ async fn discover(http: &reqwest::Client, issuer: &Url) -> Result<Provider> {
   let text = |name: &str| metadata.get(name).and_then(Value::as_str);
   let endpoint = |name: &str| text(name).and_then(|url| safe_url(url).ok());
   let named = text("issuer").filter(|named| same_issuer(named, issuer.as_str())).ok_or(PodError::NotSolid)?;
-  Ok(Provider {
-    issuer: named.to_string(),
-    authorization_endpoint: endpoint("authorization_endpoint").ok_or(PodError::NotSolid)?,
-    token_endpoint: endpoint("token_endpoint").ok_or(PodError::NotSolid)?,
-    registration_endpoint: endpoint("registration_endpoint").ok_or(PodError::NotSolid)?,
-    revocation_endpoint: endpoint("revocation_endpoint"),
-  })
+  Ok(Provider { issuer: named.to_string(), authorization_endpoint: endpoint("authorization_endpoint").ok_or(PodError::NotSolid)?, token_endpoint: endpoint("token_endpoint").ok_or(PodError::NotSolid)?, registration_endpoint: endpoint("registration_endpoint").ok_or(PodError::NotSolid)?, revocation_endpoint: endpoint("revocation_endpoint") })
 }
 
 /// Introduces this installation to the provider.

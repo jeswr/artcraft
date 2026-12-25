@@ -266,7 +266,7 @@ mod tests {
 
   fn copy(token: &str, content: &str, ours: bool) -> Copy {
     let at = |suffix: &str| Url::parse(&format!("https://pod.example/creative-assets/2026/12/{content}{suffix}")).unwrap();
-let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
+    let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
     let made = if ours { serde_json::from_value(serde_json::json!({ saved.description.as_str(): null, saved.file.as_str(): null })).unwrap() } else { Made::default() };
     Copy { saved: Some(saved), made, ..Copy::new(&storage(), token, CopyState::Saved) }
   }

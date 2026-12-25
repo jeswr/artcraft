@@ -125,7 +125,19 @@ impl ModelView {
       let _ = tx.send(model);
       ctx.request_repaint();
     });
-    Self { url: url.to_owned(), rt, state: State::Loading(rx), camera: Camera::default(), shown: None, drawing: None, too_much: None, fetching, closed, #[cfg(test)] pixels: Vec::new() }
+    Self {
+      url: url.to_owned(),
+      rt,
+      state: State::Loading(rx),
+      camera: Camera::default(),
+      shown: None,
+      drawing: None,
+      too_much: None,
+      fetching,
+      closed,
+      #[cfg(test)]
+      pixels: Vec::new(),
+    }
   }
 
   pub fn url(&self) -> &str {
@@ -178,7 +190,9 @@ impl ModelView {
         };
       }
     }
-    let Some((shot, drawn)) = self.drawing.as_ref().map(|drawing| (drawing.shot, drawing.picture.try_recv())) else { return };
+    let Some((shot, drawn)) = self.drawing.as_ref().map(|drawing| (drawing.shot, drawing.picture.try_recv())) else {
+      return;
+    };
     if matches!(drawn, Err(TryRecvError::Empty)) {
       return;
     }

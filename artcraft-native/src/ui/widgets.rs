@@ -253,7 +253,9 @@ pub fn focus_ring(ctx: &egui::Context) {
   if !ctx.data(|data| data.get_temp::<bool>(shown)).unwrap_or_default() || ctx.text_edit_focused() {
     return;
   }
-  let Some(control) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else { return };
+  let Some(control) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else {
+    return;
+  };
   let painter = ctx.layer_painter(control.layer_id).with_clip_rect(control.interact_rect.expand(4.0));
   painter.rect_stroke(control.rect.expand(1.0), theme::RADIUS, Stroke::new(2.0, theme::ACCENT_400), egui::StrokeKind::Outside);
 }
