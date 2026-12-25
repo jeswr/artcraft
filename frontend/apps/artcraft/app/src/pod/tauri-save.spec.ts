@@ -3,10 +3,12 @@ import { POD_SAVE_MAX_BYTES } from "@storyteller/pod-gallery";
 import { describe, expect, it, vi } from "vitest";
 import { createTauriPodDiskSaver, NAME_HEADER, SAVE_COMMAND } from "./tauri-save";
 
+type SendFile = NonNullable<Parameters<typeof createTauriPodDiskSaver>[0]>;
+
 describe("the app's pod file saver", () => {
   it("sends the bytes unframed with the name in a header, and maps the app's answers", async () => {
     const answers: unknown[] = ["saved", "cancelled", "surprise"];
-    const call = vi.fn(async (_command: string, _body: Uint8Array, _options: { headers: Record<string, string> }) => answers.shift());
+    const call = vi.fn<SendFile>(async () => answers.shift());
     const saver = createTauriPodDiskSaver(call);
     const bytes = Uint8Array.from([1, 2, 3]);
     expect(await saver.save({ bytes, suggestedName: "Été 50%.png" })).toBe("saved");
@@ -48,8 +50,8 @@ describe("the app's pod file saver", () => {
 describe("a single folder for a selection", () => {
   it("uses the same native selection for each file, then closes it and refuses any later save", async () => {
     const id = crypto.randomUUID();
-    const control = vi.fn(async (command: string, _args: object) => command === "pod_choose_save_folder_command" ? id : null);
-    const send = vi.fn(async (_command: string, _bytes: Uint8Array, _options: { headers: Record<string, string> }) => "saved");
+    const control = vi.fn(async (command: string) => command === "pod_choose_save_folder_command" ? id : null);
+    const send = vi.fn<SendFile>(async () => "saved");
     const saver = createTauriPodDiskSaver(send, control);
     const folder = await saver.chooseFolder(2);
     if (typeof folder === "string") throw new Error("No folder");

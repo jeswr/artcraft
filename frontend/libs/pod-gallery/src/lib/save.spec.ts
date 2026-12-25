@@ -203,10 +203,10 @@ describe('saving a pod item to the computer', () => {
   });
 });
 
-function setup(bytes: Uint8Array, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
+function setup(bytes: Uint8Array<ArrayBuffer>, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
   vi.stubGlobal('fetch', async () => new Response(bytes));
   const loader = fakeLoader();
-  const save = vi.fn(async (_file: Parameters<PodDiskSaver['save']>[0]) => answer);
+  const save = vi.fn<PodDiskSaver['save']>(async () => answer);
   const library: PodLibrary = { source: fakeSource([]), tileLoader: fakeLoader(), viewerLoader: fakeLoader(), saveLoader: loader as MediaLoader, sessionEnded: () => ended };
   return { loader, save, saver: { save } as PodDiskSaver, library };
 }
