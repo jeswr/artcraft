@@ -37,6 +37,19 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
     () => view?.copiesDeletedWith?.(tokens) ?? 0,
     () => 0,
   );
+  // The scene copier has its own records. A media lookup cannot rule out a scene,
+  // especially on a computer that has only just connected.
+  const scenesStay = useSyncExternalStore(
+    view ? view.subscribe : none,
+    () => {
+      if (!view || !tokens.length) return false;
+      return Boolean(view.scenes) || tokens.some((token) => {
+        const state = view.stateOf(token);
+        return state?.kind === 'skipped' && state.reason === 'scene';
+      });
+    },
+    () => false,
+  );
   const asked = JSON.stringify([going, ...tokens]);
   const [answer, setAnswer] = useState<{ asked: string; kept: number | null } | null>(null);
   const askOthers = going > 0 && view?.copiesKeptForOthers !== undefined;
@@ -50,19 +63,15 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
     };
     // `asked` stands for the tokens, which are a new array at every render.
   }, [view, asked, askOthers]);
-  // A look in this computer's own record: nothing is claimed for the moment it takes.
-  if (askOthers && answer?.asked !== asked) return null;
+  // Wait for the local check before saying which media copies will be removed.
+  const checking = askOthers && answer?.asked !== asked;
   const kept = askOthers ? (answer?.kept ?? null) : 0;
-  const text = describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
-  const sceneSelected = view && tokens.some((token) => {
-    const state = view.stateOf(token);
-    return state?.kind === 'skipped' && state.reason === 'scene';
-  });
-  if (!text && !sceneSelected) return null;
+  const text = checking ? null : describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
+  if (!text && !scenesStay) return null;
   return (
-    <p className="text-sm font-medium text-base-fg">
+    <p role="status" className="text-sm font-medium text-base-fg">
       {text}
-      {(sceneSelected || view?.scenes) && ' Any 3D scene copies stay in your pod.'}
+      {scenesStay && ' Any 3D scene copies stay in your pod.'}
     </p>
   );
 }

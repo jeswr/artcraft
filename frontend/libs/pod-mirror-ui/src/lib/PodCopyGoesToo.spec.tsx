@@ -36,6 +36,17 @@ describe('what a delete in ArtCraft says about the pod', () => {
     expect(scene.text()).not.toMatch(/deleted too/);
   });
 
+  it('explains that scenes stay even before the local record can identify the selection', async () => {
+    const unknown = show(['new-here'], [], undefined, ['other-scene']);
+    expect(unknown.text()).toMatch(/3D scene copies stay in your pod/);
+    expect(unknown.text()).not.toMatch(/deleted too/);
+    const checking = show(['image'], ['image'], async () => 0, ['other-scene']);
+    expect(checking.text()).toMatch(/3D scene copies stay in your pod/);
+    expect(checking.text()).not.toMatch(/deleted too/);
+    await act(async () => undefined);
+    expect(checking.text()).toMatch(/deleted too.*3D scene copies stay in your pod/);
+  });
+
   it('says that the copy goes too, and says nothing when there is none to go', () => {
     expect(show(['a'], ['a']).text()).toMatch(/copy in your pod is deleted too/);
     expect(show(['a'], []).text()).toBe('');
