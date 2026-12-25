@@ -10,7 +10,6 @@ import {
   type BoardRestoreUnavailable,
   type BoardRestoreView,
   BoardsOnPod,
-  boardUpdatedNotice,
   type KeepBoth,
   type TakePodVersion,
   usePodMirrorView,
@@ -21,7 +20,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { authentication } from "~/signals";
 import { lateBoardSource, moodboardSeamNow } from "./board-seams";
 import { personIsBusy } from "./person-busy";
-import { notifyPodNotice } from "./pod-notice";
+import { showBoardUpdated } from "./mirror-notice";
 import { podSession } from "./pod-session";
 import { usePodToConnect } from "./pod-to-connect";
 
@@ -167,7 +166,7 @@ export function useBoardOnScreen(boardId: string | null): BoardOnScreen {
             subscribe: (listener) => boards.subscribe(listener),
             noteConflict: async (id) => boards.noteConflict?.(id),
           },
-          onUpdated: (name) => notifyPodNotice(boardUpdatedNotice(name)),
+          onUpdated: showBoardUpdated,
           visible: () => document.visibilityState !== "hidden",
         });
         setChecker(made);

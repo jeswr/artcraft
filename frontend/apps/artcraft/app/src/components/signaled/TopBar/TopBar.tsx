@@ -562,12 +562,12 @@ export const TopBar = ({ pageName }: Props) => {
                   </span>
                 }
                 buttonClassName="h-8 px-3 ps-2.5 bg-transparent hover:bg-base-fg/10 border border-ui-controls-border hover:border-base-fg/30 shadow-none text-base-fg/80 rounded-[3px] gap-1.5"
-                panelClassName="mt-2 bg-[#101014] border border-white/15 text-white rounded-[3px]"
+                panelClassName="mt-2 bg-ui-panel border border-ui-panel-border text-base-fg rounded-[3px]"
               >
                 {(close) => (
-                  <div className="w-72 p-3 text-white">
+                  <div className="w-72 p-3 text-base-fg">
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="text-sm font-medium text-white/70">
+                      <span className="text-sm font-medium text-base-fg/70">
                         Your credit balance
                       </span>
                       <button
@@ -580,13 +580,13 @@ export const TopBar = ({ pageName }: Props) => {
                         Buy credits
                       </button>
                     </div>
-                    <div className="flex items-center gap-2 text-3xl font-semibold tracking-tight text-white">
+                    <div className="flex items-center gap-2 text-3xl font-semibold tracking-tight text-base-fg">
                       <CoinsIcon className="text-xl text-primary" />
                       {sumTotalCredits.toLocaleString()}
                     </div>
 
                     <button
-                      className="mt-2 flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-white/50 transition-colors hover:text-white"
+                      className="mt-2 flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-base-fg/70 transition-colors hover:text-base-fg"
                       onClick={() => {
                         close();
                         useCostBreakdownModalStore.getState().openModal();

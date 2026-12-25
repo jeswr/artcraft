@@ -29,6 +29,17 @@ it("is busy from the press of a drag to its end, wherever that is", () => {
   expect(personIsBusy()).toBe(false);
 });
 
+// A field that lost the focus as the drag began used to count as the window losing it, so the board under the drag could be replaced.
+it("stays busy when a field loses the focus as a drag begins, until the window itself does", () => {
+  const field = add("<textarea></textarea>");
+  field.focus();
+  field.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  field.blur();
+  expect(personIsBusy()).toBe(true);
+  window.dispatchEvent(new Event("blur"));
+  expect(personIsBusy()).toBe(false);
+});
+
 it("is busy with a dialog open, and not with a focused button or the board's own popover", () => {
   add("<button>Fit</button>").focus();
   expect(personIsBusy()).toBe(false);

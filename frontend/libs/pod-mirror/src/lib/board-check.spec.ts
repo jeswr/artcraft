@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BoardChecker } from './board-check.js';
 import type { BoardCopyState } from './board-mirror.js';
-import type { PodVersionCheck } from './board-restore.js';
+import type { PodVersionCheck, ReplacedBoard } from './board-restore.js';
 import type { PauseReason } from './types.js';
 
 beforeEach(() => void vi.useFakeTimers());
@@ -124,18 +124,20 @@ it('nobody looking: nothing is asked until they are back', async () => {
   expect(s.asked).toHaveLength(1);
 });
 
+const replaced = { board: { id: 'b1', name: 'Before', items: {}, itemOrder: [] }, canvas: null, copyName: 'Before (from this computer)' } as unknown as ReplacedBoard;
+
 it('stops asking about a board that left the screen, but still tells of one already updated', async () => {
   const s = setup();
   s.hold();
   s.checker.show('b1');
   s.checker.show('b2');
   expect(s.asked[0]!.signal.aborted).toBe(true);
-  s.asked[0]!.answer({ ok: true, outcome: 'updated', name: 'Colours' });
+  s.asked[0]!.answer({ ok: true, outcome: 'updated', name: 'Colours', replaced });
   await tick();
   expect(s.updated).toEqual(['Colours']);
   expect(s.checker.stateOf('b2')).toBe('checking');
   s.checker.stop();
-  s.asked[1]!.answer({ ok: true, outcome: 'updated', name: 'Shapes' });
+  s.asked[1]!.answer({ ok: true, outcome: 'updated', name: 'Shapes', replaced });
   await tick();
   expect(s.updated).toEqual(['Colours', 'Shapes']);
 });

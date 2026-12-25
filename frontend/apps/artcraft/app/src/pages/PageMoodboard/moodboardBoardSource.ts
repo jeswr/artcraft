@@ -4,6 +4,7 @@ import {
   type Board,
   type BoardItem,
   type MoodboardCanvasDocument,
+  addBoardCopy,
   copyBoard,
   dropBoardCopy,
   EMPTY_CANVAS_DOCUMENT,
@@ -77,6 +78,7 @@ export function moodboardSeam(): MoodboardSeam {
     restore: (parts) => importBoard(toMoodboard(parts)),
     replace: (parts) => replaceBoard(toMoodboard(parts)),
     copy: (boardId, as) => copyBoard(boardId, as),
+    keep: (was, as) => addBoardCopy(was as unknown as Parameters<typeof addBoardCopy>[0], as),
     discard: (boardId) => dropBoardCopy(boardId),
     open: (boardId) => switchActiveBoard(boardId),
   };

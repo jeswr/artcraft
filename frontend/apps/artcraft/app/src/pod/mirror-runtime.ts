@@ -49,7 +49,13 @@ export interface RunningMirror {
  */
 export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards, onNotice }: MirrorDeps): Promise<RunningMirror> {
   const journal = await openMirrorJournal();
-  const stores = createPodStores({ podFetch: () => session.getBackgroundFetch("mirror"), webId, journal, allowUnknownExposureFor: (url) => mirror.isExposureConfirmed(url) });
+  const stores = createPodStores({
+    podFetch: () => session.getBackgroundFetch("mirror"),
+    signedInAbove: (storage, signal) => session.accessAboveStorage(storage, { signal }),
+    webId,
+    journal,
+    allowUnknownExposureFor: (url) => mirror.isExposureConfirmed(url),
+  });
   const mirror: PodMirror = new PodMirror({
     account: { webId, username },
     journal,

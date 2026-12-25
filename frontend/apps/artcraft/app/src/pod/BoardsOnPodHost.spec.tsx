@@ -24,7 +24,7 @@ vi.mock("~/signals", () => ({ authentication: { userInfo: world.user } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
 vi.mock("./pod-session", () => ({ podSession: { getBackgroundFetch: () => null } }));
 vi.mock("@storyteller/ui-moodboard", () => ({ EXTERNAL_MEDIA_SRC: "data:image/svg+xml,placeholder" }));
-vi.mock("./pod-notice", () => ({ notifyPodNotice: (notice: { message: string }) => world.notices.push(notice) }));
+vi.mock("./mirror-notice", () => ({ showBoardUpdated: (name: string, replaced: { copyName: string }) => world.notices.push({ message: `“${name}” ${replaced.copyName}` }) }));
 const runtimes = () => ({
   BoardChecker,
   openBoardRestore: async (deps: Record<string, unknown>) => {
@@ -166,7 +166,7 @@ describe("BoardsOnPodHost", () => {
   });
 
   it("asks the pod once about the board that comes on screen, and says so when the newer version took its place", async () => {
-    world.answer = { ok: true, outcome: "updated", name: "Forest" };
+    world.answer = { ok: true, outcome: "updated", name: "Forest", replaced: { board: { id: "b1", name: "Woods" }, canvas: null, copyName: "Woods (from this computer)" } };
     const mirror = savedBoards();
     function OnScreen({ id }: { id: string | null }) {
       return <p>{useBoardOnScreen(id).check?.state ?? "no pod"}</p>;

@@ -68,7 +68,12 @@ export function plainName(name: string): string {
 }
 
 /** The notice when a board that was not edited here got the pod's newer version. */
-export const boardUpdatedNotice = (name: string) => ({ level: 'success' as const, message: `“${plainName(name)}” was changed on another computer. You now see that version.` });
+export const boardUpdatedNotice = (name: string) => ({
+  message: `“${plainName(name)}” was changed on another computer. You now see that version.`,
+  keep: 'Keep the old one too',
+  kept: (copyName: string) => `The version from this computer is now a board of its own: “${plainName(copyName)}”.`,
+  notKept: 'ArtCraft could not save the old version. This computer may be out of space.',
+});
 
 /** Why the list of boards could not be read. */
 export function listFailureText(reason: 'offline' | 'forbidden' | 'failed' | BoardRestoreUnavailable['reason']): string {

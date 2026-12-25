@@ -8,7 +8,8 @@ vi.mock("@storyteller/ui-gallery-modal", () => ({ openMyPod }));
 
 import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { Toaster, toast } from "@storyteller/ui-toaster";
-import { showMirrorNotice } from "./mirror-notice";
+import { type MoodboardSeam, registerMoodboardSeam } from "./board-seams";
+import { showBoardUpdated, showMirrorNotice } from "./mirror-notice";
 
 // The toaster asks for reduced motion, which jsdom does not know.
 beforeAll(() => vi.stubGlobal("matchMedia", () => ({ matches: true })));
@@ -43,4 +44,21 @@ it("counts what is in the pod when nothing is missing", async () => {
   render(<Toaster />);
   showMirrorNotice({ kind: "library-copied", saved: 214, left: 0 });
   expect((await screen.findByRole("status")).textContent).toMatch(/Your library is in your pod: 214 items/);
+});
+
+// The pod's version used to take the place of the board with no way back.
+it.each([
+  [true, /now a board of its own: “Woods \(from this computer\)”/],
+  [false, /could not save the old version/],
+])("offers to keep the board that the pod's version replaced, and says whether it was kept (%s)", async (kept, said) => {
+  const user = userEvent.setup();
+  const keep = vi.fn(() => kept);
+  registerMoodboardSeam({ keep } as unknown as MoodboardSeam);
+  render(<Toaster />);
+  const was = { board: { id: "b1", name: "Woods" }, canvas: null } as unknown as Parameters<NonNullable<MoodboardSeam["keep"]>>[0];
+  showBoardUpdated("Forest", { ...was, copyName: "Woods (from this computer)" });
+  expect((await screen.findByRole("status")).textContent).toMatch(/“Forest” was changed on another computer/);
+  await user.click(screen.getByRole("button", { name: "Keep the old one too" }));
+  expect(keep).toHaveBeenCalledWith(was, { id: expect.any(String), name: "Woods (from this computer)" });
+  expect(await screen.findByText(said)).toBeTruthy();
 });

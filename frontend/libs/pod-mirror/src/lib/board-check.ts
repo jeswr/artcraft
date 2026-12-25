@@ -1,7 +1,7 @@
 // AUTHORED-BY Claude Opus 5.6
 import { backoffDelay } from './backoff.js';
 import type { BoardMirror } from './board-mirror.js';
-import type { PodVersionCheck } from './board-restore.js';
+import type { PodVersionCheck, ReplacedBoard } from './board-restore.js';
 import type { PauseReason } from './types.js';
 
 /** What is known of the pod copy of a board since it came on screen. */
@@ -19,8 +19,8 @@ export interface BoardCheckerOptions {
   /** `checkPodVersion` for one board. */
   check(boardId: string, signal: AbortSignal): Promise<PodVersionCheck | { ok: false; reason: string }>;
   boards: Pick<BoardMirror, 'stateOf' | 'summary' | 'subscribe' | 'noteConflict'>;
-  /** The pod's newer version took the board's place. Also called when it did so while this was stopped. */
-  onUpdated(name: string): void;
+  /** The pod's newer version took the board's place; `replaced` is what was here. Also called when it did so while this was stopped. */
+  onUpdated(name: string, replaced: ReplacedBoard): void;
   /** False while nobody sees the window: nothing is asked then. */
   visible?(): boolean;
   /** A board that was asked about more recently than this is not asked about again. */
@@ -125,7 +125,7 @@ export class BoardChecker {
       .catch((): { ok: false; reason: string } => ({ ok: false, reason: 'failed' }))
       .then(async (result) => {
         // The board was replaced, whoever still listens: the person must hear of it.
-        if (result.ok && result.outcome === 'updated') this.o.onUpdated(result.name);
+        if (result.ok && result.outcome === 'updated') this.o.onUpdated(result.name, result.replaced);
         if (result.ok && result.outcome === 'differs') await this.o.boards.noteConflict(boardId).catch(() => undefined);
         if (this.running !== mine) return;
         this.running = null;

@@ -13,5 +13,7 @@ export function personIsBusy(): boolean {
 let pressed = false;
 if (typeof window !== "undefined") {
   window.addEventListener("pointerdown", () => (pressed = true), true);
-  for (const end of ["pointerup", "pointercancel", "dragend", "blur"]) window.addEventListener(end, () => (pressed = false), true);
+  for (const end of ["pointerup", "pointercancel", "dragend"]) window.addEventListener(end, () => (pressed = false), true);
+  // The window's own: a field that loses the focus as a drag begins sends one through here too.
+  window.addEventListener("blur", (event) => void (event.target instanceof Node || (pressed = false)), true);
 }

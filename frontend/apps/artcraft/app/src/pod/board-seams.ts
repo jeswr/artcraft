@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.5
-import type { BoardSource, LocalBoardParts } from "@storyteller/pod-mirror";
+import type { BoardSource, LocalBoard, LocalBoardParts } from "@storyteller/pod-mirror";
 import type { BoardDeleteGuardResult } from "@storyteller/ui-moodboard";
 
 /**
@@ -18,6 +18,8 @@ export interface MoodboardSeam {
   /** Adds a copy of a board as it is now, without a pod copy; false when it could not. `discard` takes it back. */
   copy?(boardId: string, as: { id: string; name: string }): boolean;
   discard?(boardId: string): void;
+  /** Adds a board from what one was before the pod's version took its place; false when it could not. */
+  keep?(was: LocalBoard, as: { id: string; name: string }): boolean;
   /** Shows a board of the library. */
   open?(boardId: string): void;
 }

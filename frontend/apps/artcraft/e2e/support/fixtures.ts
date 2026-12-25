@@ -47,6 +47,8 @@ export const test = base.extend<Story, { suite: Suite }>({
       const front = await Front.start(directory);
       const browser = await chromium.launch({
         executablePath: process.env.E2E_CHROMIUM || undefined,
+        // A proxy of the computer's own would be asked for the names that only exist here.
+        env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !/_proxy$/i.test(entry[0]))),
         args: [
           `--host-resolver-rules=MAP * 127.0.0.1:${front.port}`,
           "--no-proxy-server",

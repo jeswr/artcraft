@@ -56,6 +56,30 @@ test("a board changed on another computer is brought up to date, and two differe
   await expect.poll(() => provider.mentions(account, "A blue boat"), { timeout: 40_000 }).toBe(true);
 });
 
+test("a version from another computer that took the place of the one here can be kept beside it", async ({ artcraft: first, provider, account, newComputer }) => {
+  test.setTimeout(240_000);
+  await first.connect();
+  await first.openMoodBoards();
+  await first.writeNote("Harbour at dusk");
+  await expect.poll(() => provider.mentions(account, "Harbour at dusk"), { timeout: 40_000 }).toBe(true);
+  const second = await newComputer();
+  await second.connect();
+  await second.openMoodBoards();
+  await second.openBoardFromPod();
+  await second.expectBoardSaved();
+
+  await first.writeNote("Lamps along the quay");
+  await expect.poll(() => provider.mentions(account, "Lamps along the quay"), { timeout: 40_000 }).toBe(true);
+  await second.comeBackToBoard();
+  await second.expectBoardUpdated();
+  await second.keepOldVersionToo();
+  await expect(second.page.getByText("Lamps along the quay")).toBeVisible();
+  await second.openVersionOfThisComputer();
+  await expect(second.page.getByText("Harbour at dusk")).toBeVisible();
+  await expect(second.page.getByText("Lamps along the quay")).toBeHidden();
+  await second.expectBoardSaved();
+});
+
 test("without a pod, opening a board from it leads to connecting one", async ({ artcraft }) => {
   await artcraft.openMoodBoards();
   await artcraft.connectFromBoards();

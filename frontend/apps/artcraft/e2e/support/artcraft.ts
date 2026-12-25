@@ -10,6 +10,9 @@ import type { SystemBrowser } from "./system-browser.js";
  * sentence breaks no test. A control that cannot be found by its role and name is a fault of the app.
  */
 const WORDS = {
+  podNotPrivate: /new folder in your pod would be open to other people/i,
+  keepOld: /keep the old one/i,
+  oldKept: /now a board of its own/i,
   connectLink: /keep your own copy/i,
   podSection: /solid pod/i,
   havePod: /i have a pod/i,
@@ -258,6 +261,12 @@ export class ArtCraft {
     await expect(this.pod).toContainText(WORDS.pausedForOthers);
     await expect(this.pod).toContainText(folder);
   }
+  /** The pod would let others see a new folder: nothing is made in it, and the artist is told. */
+  async expectPodNotPrivate(): Promise<void> {
+    await this.openPodSettings();
+    await expect(this.page.getByText(WORDS.podNotPrivate).first()).toBeVisible({ timeout: 40_000 });
+  }
+
   async checkAgain(): Promise<void> {
     await this.pod.getByRole("button", { name: WORDS.checkAgain }).click();
   }
@@ -481,6 +490,11 @@ export class ArtCraft {
   async expectBoardUpdated(): Promise<void> {
     await expect(this.page.getByText(WORDS.boardUpdated)).toBeVisible();
   }
+  async keepOldVersionToo(): Promise<void> {
+    await this.page.getByRole("button", { name: WORDS.keepOld }).click();
+    await expect(this.page.getByText(WORDS.oldKept)).toBeVisible();
+  }
+
   async expectTwoVersions(): Promise<void> {
     await expect(this.page.getByRole("button", { name: WORDS.twoVersions })).toBeVisible({ timeout: 40_000 });
   }

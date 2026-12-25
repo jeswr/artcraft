@@ -19,3 +19,19 @@ test("a pod with ACP is connected, saves new work, takes the library, and keeps 
   const answers = await Promise.all(written.map(async (url) => ({ url, status: (await provider.fetch(url)).status })));
   expect(answers.filter(({ status }) => status !== 401 && status !== 403)).toEqual([]);
 });
+
+// The pod's own rules look private here, and used to be all that ArtCraft asked about.
+test("a pod that everyone with an account at the provider can read gets nothing, until that is closed", async ({ artcraft, provider, account }) => {
+  const before = provider.contents(account);
+  const close = provider.openAboveToSignedIn();
+  try {
+    await artcraft.connect();
+    await artcraft.createImage("a letter in a drawer");
+    await artcraft.expectPodNotPrivate();
+    expect(provider.contents(account)).toEqual(before);
+  } finally {
+    close();
+  }
+  await artcraft.checkAgain();
+  await artcraft.expectSaved(1);
+});

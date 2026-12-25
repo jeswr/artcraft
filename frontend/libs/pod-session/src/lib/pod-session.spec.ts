@@ -2118,6 +2118,27 @@ describe('the service of the last sign-in', () => {
   });
 });
 
+describe('what is above the pod', () => {
+  it('is asked of pod-auth by a connected session only, and is unknown otherwise', async () => {
+    const above = vi.fn(async () => 'closed' as const);
+    const t = setup({ podWindow: true, issuer: ISSUER, fresh: ISSUER });
+    t.auth.accessAboveStorage = above;
+    expect(await t.session.accessAboveStorage(`${ISSUER}/alice/`)).toBe('unknown');
+    expect(above).not.toHaveBeenCalled();
+    await t.session.start();
+    const started = t.signIn();
+    await vi.waitFor(() => expect(t.auth.calls).toContain('login'));
+    t.auth.finish(WEBID);
+    await started;
+    const options = { signal: new AbortController().signal };
+    expect(await t.session.accessAboveStorage(`${ISSUER}/alice/`, options)).toBe('closed');
+    expect(above).toHaveBeenCalledWith(`${ISSUER}/alice/`, options);
+    // A pod-auth that cannot say is no permission.
+    delete t.auth.accessAboveStorage;
+    expect(await t.session.accessAboveStorage(`${ISSUER}/alice/`)).toBe('unknown');
+  });
+});
+
 describe('a background read to an address the window does not list', () => {
   const FILES = 'https://files.example';
 

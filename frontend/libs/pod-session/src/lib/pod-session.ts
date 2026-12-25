@@ -75,6 +75,11 @@ export interface PodAuthPort {
    * connected session always has a background fetch.
    */
   nonInteractiveFetch: typeof fetch;
+  /**
+   * Whether the folder above one of the account's own storages turns away a signed-in stranger
+   * (`closed`): one request that carries the credentials there and nowhere else.
+   */
+  accessAboveStorage?(storage: string, options?: { signal?: AbortSignal | undefined }): Promise<'closed' | 'open' | 'none' | 'unknown'>;
   /** pod-auth's events; the session listens for `expired` (its stored sign-in is gone). */
   on?(event: 'expired', handler: () => void): () => void;
 }
@@ -257,6 +262,11 @@ export interface PodSession {
    * here, never the interactive fetch in its place.
    */
   getBackgroundFetch(reader?: BackgroundReader): typeof fetch | null;
+  /**
+   * What the folder above the person's pod gives any signed-in account, for the check that only the
+   * person can read a folder. `unknown` without a session.
+   */
+  accessAboveStorage(storage: string, options?: { signal?: AbortSignal | undefined }): Promise<'closed' | 'open' | 'none' | 'unknown'>;
   /**
    * The click on "Allow <origin>" in Settings, for the address a background read was refused
    * (the connected state's `approval`): asks the app through the same origin gate and limits as
@@ -1160,6 +1170,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       return gated.fetch;
     },
 
+    accessAboveStorage: async (storage, options) =>
+      (state.kind === 'connected' ? await auth?.accessAboveStorage?.(storage, options) : undefined) ?? 'unknown',
     getBackgroundFetch(reader) {
       if (state.kind !== 'connected' || !auth) return null;
       // The type requires it; an untyped port without it still fails closed rather than falling

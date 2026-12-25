@@ -245,10 +245,25 @@ export function copyBoard(
   boardId: string,
   as: { id: string; name: string },
 ): boolean {
+  const board = useBoardLibraryStore.getState().boards[boardId];
+  return (
+    board !== undefined &&
+    addBoardCopy({ board, canvas: getCanvasSnapshotForBoard(boardId) }, as)
+  );
+}
+
+// The same from a board and canvas as they were at some earlier moment, which
+// need not be in the library any more.
+export function addBoardCopy(
+  {
+    board,
+    canvas,
+  }: { board: Board; canvas: MoodboardCanvasDocument | null },
+  as: { id: string; name: string },
+): boolean {
   const { boards, insertBoard } = useBoardLibraryStore.getState();
-  const board = boards[boardId];
-  if (!board || boards[as.id]) return false;
-  const canvas = getCanvasSnapshotForBoard(boardId);
+  if (boards[as.id]) return false;
+  ensureLoaded();
   if (canvas) {
     canvasByBoard.set(as.id, structuredClone(canvas));
     if (!writeToStorage()) {

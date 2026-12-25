@@ -8,7 +8,7 @@ import { BoardCard } from "../grid/BoardCard";
 import { ItemInspector } from "../grid/ItemInspector";
 import { PresentationView } from "../grid/PresentationView";
 import { useMoodboardStore } from "../canvas/MoodboardStore";
-import { copyBoard, dropBoardCopy, getCanvasSnapshotForBoard, importBoard, persistCanvasReplicaNow, replaceBoard, switchActiveBoard } from "./canvasBridge";
+import { addBoardCopy, copyBoard, dropBoardCopy, getCanvasSnapshotForBoard, importBoard, persistCanvasReplicaNow, replaceBoard, switchActiveBoard } from "./canvasBridge";
 import { carryPodRefs, EMPTY_CANVAS_DOCUMENT, EXTERNAL_MEDIA_SRC, type MoodboardCanvasDocument, serializeMoodboardDocument } from "./documents";
 
 const ASSET = "https://pod.example/alice/creative-assets/2026/12/a#it";
@@ -138,6 +138,17 @@ describe("the pod's version put over a board that is here", () => {
     expect(library().boards.kept).toBeUndefined();
     expect(getCanvasSnapshotForBoard("kept")).toBeNull();
     expect(copyBoard("gone", { id: "x", name: "x" })).toBe(false);
+  });
+
+  it("adds a board from what one was before it was replaced, with its canvas", () => {
+    const { id } = boardsHere();
+    const was = now(id);
+    expect(replaceBoard({ board: restored(id), canvas })).toBe(true);
+    expect(addBoardCopy(was, { id: "kept", name: "Here (kept)" })).toBe(true);
+    expect(library().boards.kept).toMatchObject({ name: "Here (kept)", items: was.board.items, itemOrder: was.board.itemOrder });
+    expect(getCanvasSnapshotForBoard("kept")?.nodes).toEqual(was.canvas?.nodes);
+    expect(addBoardCopy(was, { id: "kept", name: "Twice" })).toBe(false);
+    expect(library().boards.kept.name).toBe("Here (kept)");
   });
 
   it("refuses a board that is not in the library", () => {

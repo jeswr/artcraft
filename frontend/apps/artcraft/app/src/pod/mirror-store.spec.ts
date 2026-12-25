@@ -20,8 +20,9 @@ import { createMemoryMirrorJournal } from "@storyteller/pod-mirror";
 import { createPodStores, type PodStoresDeps, profileDocumentOf, withQueuedRegistrations } from "./mirror-store";
 
 /** The stores of one copier alone. */
-const createStoreOpener = (deps: Omit<PodStoresDeps, "allowUnknownExposureFor">) => createPodStores({ ...deps, allowUnknownExposureFor: () => false }).openStore;
-const createDocumentsOpener = (deps: Omit<PodStoresDeps, "journal">) => createPodStores({ ...deps, journal: createMemoryMirrorJournal() }).documentsOpener();
+const signedInAbove = vi.fn<PodStoresDeps["signedInAbove"]>(async () => "closed");
+const createStoreOpener = (deps: Omit<PodStoresDeps, "allowUnknownExposureFor" | "signedInAbove">) => createPodStores({ signedInAbove, ...deps, allowUnknownExposureFor: () => false }).openStore;
+const createDocumentsOpener = (deps: Omit<PodStoresDeps, "journal" | "signedInAbove">) => createPodStores({ signedInAbove, ...deps, journal: createMemoryMirrorJournal() }).documentsOpener();
 
 const WEB_ID = "https://alice.example/profile/card#me";
 const ROOT = "https://alice.example/";
@@ -154,6 +155,18 @@ describe("opening the pod store", () => {
   });
 });
 
+// The request still under way when set-up failed used to make a pod that had answered look like one that does not.
+it("does not take a request still under way for a pod that does not answer", async () => {
+  const fetched = (url: string) => (url.endsWith("slow") ? new Promise(() => undefined) : Promise.resolve(new Response("", { status: 502 })));
+  sdk.createPodClient.mockImplementation(async ({ fetch }: { fetch: typeof globalThis.fetch }) => {
+    await fetch(`${ROOT}first`);
+    void fetch(`${ROOT}slow`);
+    throw new Error("no storage");
+  });
+  const open = createStoreOpener({ podFetch: () => fetched as unknown as typeof fetch, webId: WEB_ID, journal: createMemoryMirrorJournal() });
+  expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "failed" });
+});
+
 describe("the access model of the pod", () => {
   const probe = async (features: unknown = UNADVERTISED) => {
     sdk.createPodClient.mockResolvedValue({ storage: { root: ROOT, features }, features: { protocol: "solid" } });
@@ -169,6 +182,24 @@ describe("the access model of the pod", () => {
     const seen = storageSeenByCheck();
     expect(seen.features.accessControl).toMatchObject({ state: "available", detail: { model: "wac" } });
     expect(seen.root).toBe(ROOT);
+  });
+
+  it("asks what is above an ACP pod until it is closed, and keeps no other answer", async () => {
+    sdk.accessModel.mockResolvedValue("acp");
+    const answers: string[] = [];
+    sdk.checkOwnerOnlyAuto.mockImplementation(async (options: { signedInAbove(root: string, signal?: AbortSignal): Promise<string> }) => {
+      const above = await options.signedInAbove(ROOT, signal);
+      answers.push(above);
+      return { private: above === "closed", reasons: above === "closed" ? [] : [{ reason: "unknown-policy" }] };
+    });
+    signedInAbove.mockResolvedValueOnce("open");
+    const exposure = await probe();
+    expect(await exposure(`${ROOT}a/`)).toBe("unknown");
+    expect(await exposure(`${ROOT}a/`)).toBe("private");
+    expect(await exposure(`${ROOT}b/`)).toBe("private");
+    expect(answers).toEqual(["open", "closed", "closed"]);
+    expect(signedInAbove).toHaveBeenCalledTimes(2);
+    expect(signedInAbove).toHaveBeenCalledWith(ROOT, signal);
   });
 
   it("detects once, and not at all when the server already advertises a model", async () => {
@@ -297,7 +328,7 @@ describe("copiers that run side by side", () => {
   const options = { allowUnknownExposureFor: () => false };
   const pod = () => {
     let podFetch = session;
-    const stores = createPodStores({ podFetch: () => podFetch, webId: WEB_ID, journal: createMemoryMirrorJournal(), ...options });
+    const stores = createPodStores({ podFetch: () => podFetch, signedInAbove, webId: WEB_ID, journal: createMemoryMirrorJournal(), ...options });
     return { stores, renewSession: () => void (podFetch = vi.fn() as unknown as typeof fetch) };
   };
   /** A media store that makes its library when `made` is called. */

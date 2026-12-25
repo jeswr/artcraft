@@ -534,7 +534,14 @@ export async function takePodVersion(
   });
 }
 
-type LocalBoard = { board: BoardSnapshot; canvas: CanvasSnapshot | null };
+/** A board the pod's version took the place of. */
+export type ReplacedBoard = LocalBoard & {
+  /** What to call it when it is kept as a board of its own. */
+  copyName: string;
+};
+
+/** A board of this computer as it was at one moment: its grid and its canvas. */
+export type LocalBoard = { board: BoardSnapshot; canvas: CanvasSnapshot | null };
 
 type Swapped =
   | { kind: 'replaced'; parts: LocalBoardParts }
@@ -638,8 +645,8 @@ export interface CheckPodVersionDeps extends TakePodVersionDeps {
 export type PodVersionCheck =
   /** The pod holds what this computer last saved. */
   | { ok: true; outcome: 'same' }
-  /** Nothing was edited here, so the pod's newer version took its place. */
-  | { ok: true; outcome: 'updated'; name: string }
+  /** Nothing was edited here, so the pod's newer version took its place. `replaced` is what was here, to keep it as well. */
+  | { ok: true; outcome: 'updated'; name: string; replaced: ReplacedBoard }
   /** Two versions: the record holds the conflict, and the copier asks (`BoardMirror.noteConflict`). */
   | { ok: true; outcome: 'differs' }
   /** Not now: there are edits to save, a save or a choice is under way, or the person is busy. */
@@ -652,6 +659,8 @@ export type PodVersionCheck =
  * Asks the pod, when a board comes on screen, whether its copy is still the one this computer last
  * saved or opened: one read when it is. A newer one takes the board's place only when nothing at all
  * was edited here and nothing would be lost; otherwise the person is asked, as for any conflict.
+ * That includes a pod version that looks like a mishap rather than someone's work: one that is empty
+ * where the board here is not, or that is older than what this computer saved.
  * Never writes to the pod.
  */
 export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string, signal?: AbortSignal): Promise<PodVersionCheck> {
@@ -741,13 +750,13 @@ export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string
       if (!parsed.ok) return await differs();
       if (!untouched()) return later;
       const swapped = await bringPodVersion(deps, { row, doc, board: parsed.board, local, ownerId }, {
-        acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf),
+        acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf) && !(isEmpty(restored) && !isEmpty(local)) && !isOlder(doc, row),
         untouched,
         put: (parts) => deps.replace(parts),
       }, signal);
       switch (swapped.kind) {
         case 'replaced':
-          return { ok: true, outcome: 'updated', name: swapped.parts.board.name };
+          return { ok: true, outcome: 'updated', name: swapped.parts.board.name, replaced: { ...local, copyName: keptCopyName(local.board.name) } };
         case 'refused':
           return await differs();
         case 'late':
@@ -868,6 +877,17 @@ function losesUnsavedMedia(
   };
   const missing = (here: Readonly<Record<string, object>>, there: Readonly<Record<string, object>>) => Object.entries(here).some(([id, entry]) => !Object.hasOwn(there, id) && unsaved(entry));
   return missing(local.board.items, pod.board.items) || missing(local.canvas?.nodes ?? {}, pod.canvas?.nodes ?? {});
+}
+
+/** Nothing on the grid and nothing on the canvas. */
+function isEmpty({ board, canvas }: { board: { items: object }; canvas: { nodes: object } | null }): boolean {
+  return Object.keys(board.items).length === 0 && Object.keys(canvas?.nodes ?? {}).length === 0;
+}
+
+/** Whether a pod document says it was changed before this computer's last save: an old copy put back, or a clock that is behind. */
+function isOlder(doc: ProjectDocument, row: BoardRecord): boolean {
+  const changed = doc.description.dateModified?.getTime();
+  return changed !== undefined && row.writtenModifiedAt !== undefined && changed < row.writtenModifiedAt;
 }
 
 /** What of a record `takePodVersion` changes, as it was, to put it back. */

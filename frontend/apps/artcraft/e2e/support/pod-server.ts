@@ -127,6 +127,18 @@ export class PodServer {
     return () => (before ? writeFileSync(file, before) : rmSync(file));
   }
 
+  /** Whoever runs the server lets every account with it read everything below its root, pods included; what comes back undoes it. ACP only. */
+  openAboveToSignedIn(): () => void {
+    const file = path.join(this.data, ".acr");
+    const before = existsSync(file) ? readFileSync(file) : null;
+    writeFileSync(file, `@prefix acl: <http://www.w3.org/ns/auth/acl#>.
+@prefix acp: <http://www.w3.org/ns/solid/acp#>.
+[] a acp:AccessControlResource; acp:resource <./>; acp:memberAccessControl [ a acp:AccessControl; acp:apply [
+  a acp:Policy; acp:allow acl:Read; acp:anyOf [ a acp:Matcher; acp:agent acp:AuthenticatedAgent ] ] ].
+`);
+    return () => (before ? writeFileSync(file, before) : rmSync(file));
+  }
+
   /** Whether any file of the pod has this text in it. */
   mentions(account: PodAccount, text: string): boolean {
     const root = path.join(this.data, account.name);

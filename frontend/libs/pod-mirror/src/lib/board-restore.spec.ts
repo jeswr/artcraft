@@ -416,7 +416,14 @@ describe('a board that comes on screen is checked against its pod copy (checkPod
     const { pod, a } = await changedElsewhere();
     const puts = pod.puts();
     expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
-    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'updated', name: 'From the other computer' });
+    const { board, canvas } = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({
+      ok: true,
+      outcome: 'updated',
+      name: 'From the other computer',
+      // What was here, so that the person can still keep it.
+      replaced: { board, canvas, copyName: `${board!.name} (from this computer)` },
+    });
     expect(a.boards.get('b1')!.name).toBe('From the other computer');
     await a.settle(DEBOUNCE);
     expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
@@ -489,6 +496,38 @@ describe('a board that comes on screen is checked against its pod copy (checkPod
     expect(withoutTimes(a.here('b1').row)).toEqual(withoutTimes(before.row));
     expect(a.here('b1').board).toEqual(before.board);
     expect(await checkPodVersion(a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+  });
+
+  // Both used to take the place of a good board without a word that it could be got back.
+  it('asks, and changes nothing here, when the pod version is empty and the board here is not', async () => {
+    const { a } = await changedElsewhere((b) => ({ ...b, items: {}, itemOrder: [] }), {
+      emptyCanvas: true,
+      // Everything on it is safely in the pod, so it is the emptiness alone that makes it ask.
+      states: { m_1: saved('a'), m_2: saved('b'), m_3: saved('c'), m_4: saved('d') },
+    });
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    expect(a.here('b1').board).toEqual(before.board);
+    expect(a.here('b1').canvas).toEqual(before.canvas);
+  });
+
+  it('asks when the pod version says it is older than what this computer saved', async () => {
+    const { pod, a } = await changedElsewhere();
+    const deps = a.takeDeps();
+    const { writtenModifiedAt } = a.here('b1').row!;
+    const at = (ms: number) => ({
+      ...deps,
+      store: {
+        ...pod.store,
+        async get(id: string, signal?: AbortSignal) {
+          const got = await pod.store.get(id, signal);
+          return got.ok ? { ...got, value: { ...got.value, description: { ...got.value.description, dateModified: new Date(ms) } } } : got;
+        },
+      },
+    });
+    const before = a.here('b1');
+    expect(await checkPodVersion(at(writtenModifiedAt! - 7 * 86_400_000), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    expect(a.here('b1').board).toEqual(before.board);
   });
 
   it('asks, and changes nothing here, when a picture that never reached the pod would go', async () => {
@@ -596,7 +635,7 @@ describe('a board that comes on screen is checked against its pod copy (checkPod
       a.boards.set('b1', { ...a.boards.get('b1')!, name: `A ${name}` });
       await a.settle(DEBOUNCE);
       expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
-      expect(await checkPodVersion(b.takeDeps(), id)).toEqual({ ok: true, outcome: 'updated', name: `A ${name}` });
+      expect(await checkPodVersion(b.takeDeps(), id)).toMatchObject({ ok: true, outcome: 'updated', name: `A ${name}` });
       b.boards.set(id, { ...b.boards.get(id)!, name: `B ${name}` });
       await b.settle(DEBOUNCE);
       expect(b.mirror!.stateOf(id)).toEqual({ kind: 'saved' });
@@ -1092,9 +1131,9 @@ async function listed(c: ReturnType<typeof computer>): Promise<PodBoardRow[]> {
 }
 
 /** A board saved on computer A, then changed on the pod by computer B. A has not looked since. */
-async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b) => ({ ...b, name: 'From the other computer' })) {
+async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b) => ({ ...b, name: 'From the other computer' }), { emptyCanvas = false, states = { m_1: saved('a') } as Record<string, ItemState> } = {}) {
   const pod = await memoryPod();
-  const a = computer(pod, { m_1: saved('a') });
+  const a = computer(pod, states);
   a.boards.set('b1', boardWith());
   a.canvases.set('b1', canvasWith());
   await a.run();
@@ -1104,6 +1143,7 @@ async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b
   await b.run();
   const id = b.journal.rows()[0]!.boardId;
   b.boards.set(id, change(b.boards.get(id)!));
+  if (emptyCanvas) b.canvases.set(id, { ...canvasWith(), nodes: {}, rootOrder: [] });
   await b.settle(DEBOUNCE);
   expect(b.mirror!.stateOf(id)).toEqual({ kind: 'saved' });
   return { pod, a, b };

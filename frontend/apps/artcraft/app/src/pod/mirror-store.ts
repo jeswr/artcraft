@@ -14,6 +14,7 @@ export function profileDocumentOf(webId: string): string {
 }
 
 type Storage = Parameters<typeof checkOwnerOnly>[0]["storage"];
+type SignedInAbove = NonNullable<Parameters<typeof checkOwnerOnlyAuto>[0]["signedInAbove"]>;
 
 /**
  * Whether only the person can read a container, on pods with either kind of access rules.
@@ -25,9 +26,20 @@ type Storage = Parameters<typeof checkOwnerOnly>[0]["storage"];
  * model. Everything else goes to the SDK's self-detecting check, which reads the ACP dialect from
  * each access document and answers "undecided" (here "unknown", so the person's per-container
  * confirmation applies) when that does not settle it. Nothing is parsed here.
+ *
+ * With ACP a rule in a folder above the pod reaches into it, where the person cannot see it. That is
+ * asked twice: as a stranger (`anonymousFetch`) and as somebody signed in (`signedInAbove`).
  */
-export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fetch; ownerWebId: string; signal: AbortSignal }): ExposureCheck {
+export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fetch; signedInAbove: SignedInAbove; ownerWebId: string; signal: AbortSignal }): ExposureCheck {
   const { storage, podFetch, ownerWebId } = deps;
+  let closedAbove = false;
+  /** Asked until it says "closed", which then holds for this set-up; no other answer is kept. */
+  const signedInAbove: SignedInAbove = async (root, signal) => {
+    if (closedAbove) return "closed";
+    const answer = await deps.signedInAbove(root, signal);
+    closedAbove = answer === "closed";
+    return answer;
+  };
   const advertised = storage.features.accessControl;
   const model = advertised.state === "available" ? advertised.detail.model : undefined;
   let detected: Promise<Storage | null> | undefined;
@@ -52,7 +64,7 @@ export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fet
     const signal = probeSignal ?? deps.signal;
     const wac = await asWac(signal);
     if (wac) return checkOwnerOnly({ storage: wac, url, ownerWebId, signal, ...question });
-    return checkOwnerOnlyAuto({ storage, url, ownerWebId, signal, publicFetch: anonymousFetch, ...question });
+    return checkOwnerOnlyAuto({ storage, url, ownerWebId, signal, publicFetch: anonymousFetch, signedInAbove, ...question });
   });
 }
 
@@ -77,6 +89,8 @@ export type OpenDocuments = (signal: AbortSignal) => Promise<OpenDocumentsResult
 export interface PodStoresDeps {
   /** The session's authenticated `fetch` right now, or null without a session. */
   podFetch: () => typeof fetch | null;
+  /** What the folder above the pod gives any signed-in account (`PodSession.accessAboveStorage`). */
+  signedInAbove: SignedInAbove;
   webId: string;
   journal: MirrorJournal;
   /** Whether the person confirmed a container whose exposure cannot be determined (asked per container). */
@@ -158,7 +172,7 @@ class PodSetup {
    * without credentials (the session could not tell that the URL is in their pod).
    */
   refused = false;
-  /** Whether the last request got an answer: a pod that answers with errors is not "not answering". */
+  /** Whether the request that ended last got an answer: a pod that answers with errors is not "not answering". One still under way says nothing yet. */
   private answered = false;
   /** Still being opened. */
   opening = true;
@@ -222,18 +236,20 @@ class PodSetup {
     }
   }
 
-  private async run({ webId, journal, allowUnknownExposureFor }: PodStoresDeps): Promise<OpenedSetup | SetupFailure> {
+  private async run({ webId, journal, signedInAbove, allowUnknownExposureFor }: PodStoresDeps): Promise<OpenedSetup | SetupFailure> {
     const { signal } = this.cancel;
     const podFetch: typeof fetch = async (input, init) => {
-      this.answered = false;
-      const response = await this.sessionFetch(input, init);
+      const response = await this.sessionFetch(input, init).catch((error: unknown) => {
+        this.answered = false;
+        throw error;
+      });
       this.answered = true;
       if (response.status === 401) this.refused = true;
       return response;
     };
     try {
       const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(webId), signal });
-      const exposure = ownerOnlyExposure({ storage, podFetch, ownerWebId: webId, signal });
+      const exposure = ownerOnlyExposure({ storage, podFetch, signedInAbove, ownerWebId: webId, signal });
       const typeIndex = withQueuedRegistrations(createTypeIndex({ storage, features, profile: webId, fetch: podFetch, ownerOnlyInside: ownerOnlyInside(exposure, storage, webId) }), signal);
       const opened = await openCreativeAssetStore({
         storage,
