@@ -194,6 +194,33 @@ describe('a pod copy that something else changed', () => {
     expect((await scenesOn(pod)).map((item) => item.prompt).sort()).toEqual(['newest', 'second']);
   });
 
+  it('can keep both again if another computer filled the separate copy first', async () => {
+    const { pod, a } = await edited();
+    const b = computer(pod);
+    await b.start();
+    b.save('m_1', 'Harbour', 'on the laptop');
+    await b.settle();
+    b.mirror.retry('m_1', 'both');
+    await b.settle();
+    const before = await scenesOn(pod);
+    expect(before.map(({ prompt }) => prompt)).toEqual(['edited elsewhere', 'on the laptop']);
+
+    // The first answer was only about the original. A new conflict gets a fresh answer.
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(a.mirror.summary().problems).toEqual([]);
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['edited elsewhere', 'on the laptop', 'second']);
+
+    // A computer that remembers the earlier copy must leave it alone on the next save.
+    b.save('m_1', 'Harbour', 'next edit');
+    await b.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['edited elsewhere', 'next edit', 'on the laptop']);
+  });
+
   it('reports a failed Keep both and retries the separate copy without replacing the original', async () => {
     const { pod, a } = await edited();
     pod.refuse = { kind: 'too-large', reason: 'insufficient-storage' };

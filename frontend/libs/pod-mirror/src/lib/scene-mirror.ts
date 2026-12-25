@@ -504,18 +504,29 @@ export class SceneMirror {
     };
     if (!existing && choice) return { kind: 'problem', reason: 'copy-changed' };
     if (existing && choice && (choice.hash !== hash || !sameProjectVersion(choice.version, existing.version))) return conflict(existing);
-    // Other computers may have chosen Keep both more than once. Follow the edits
-    // until we find our own untouched copy, or the next unused address.
+    // Another computer can have chosen Keep both for a copy we still remember as
+    // untouched. Follow separate copies to the last one before updating any of them.
     let lookups = 0;
-    while (existing && choice?.action !== 'replace' && !(await isUntouchedScene(existing.content, existing.description, copyId))) {
+    while (existing && choice?.action !== 'replace') {
+      const untouched = await isUntouchedScene(existing.content, existing.description, copyId);
+      if (!choice && copyNumber === 0 && untouched) break;
+      // An explicit Keep both always steps past the version in the question. If
+      // someone filled that next place first, only an identical scene will do.
+      if (choice && lookups > 0) {
+        if (untouched) break;
+        return conflict(existing);
+      }
       const kept = this.records.get(job.token)?.kept;
       if (!choice && kept && kept.hash === hash && sameProjectVersion(kept.version, existing.version)) return { kind: 'kept' };
-      if (lookups >= MAX_COPY_LOOKUPS || (choice && lookups > 0)) return conflict(existing);
+      if (lookups >= MAX_COPY_LOOKUPS) return conflict(existing);
       if (signal.aborted || this.pauseReason() !== null) return { kind: 'stopped' };
       const nextId = await sceneCopyId(job.token, copyNumber + 1);
       const next = await this.read(job, docs, nextId, signal);
       if (next.kind !== 'read') return next;
-      if (!next.document && choice?.action !== 'both') return conflict(existing);
+      if (!next.document && !choice) {
+        if (untouched) break;
+        return conflict(existing);
+      }
       copyId = nextId;
       copyNumber++;
       lookups++;
