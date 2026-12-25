@@ -245,6 +245,23 @@ async fn a_folder_that_others_can_see_gets_nothing() {
 }
 
 #[tokio::test]
+async fn a_folder_shared_while_downloading_receives_nothing() {
+  for shared in ["/creative-assets/", "/creative-assets/2026/", "/creative-assets/2026/12/"] {
+    let pod = Pod::start().await;
+    pod.put("/creative-assets/2026/", "");
+    pod.put(shared, "");
+    let library = pod.library().await;
+    let new = picture();
+    library.check_private(new.details.created.unwrap(), false).await.unwrap();
+    pod.share(shared);
+    let before = pod.puts();
+    let mut made = Made::default();
+    assert_eq!(library.save(&new, true, &mut made, &|_| {}).await, Err(PodError::Shared), "{shared}");
+    assert_eq!((pod.puts(), made.is_empty()), (before, true));
+  }
+}
+
+#[tokio::test]
 async fn a_pod_that_is_open_to_everyone_is_not_private() {
   let pod = Pod::start().await;
   let library = pod.library().await;

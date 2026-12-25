@@ -33,7 +33,7 @@ const FOLDER: &str = "creative-assets";
 /// The largest file saved or opened.
 pub const MAX_FILE: usize = 100 * 1024 * 1024;
 const MAX_THUMBNAIL: usize = 5 * 1024 * 1024;
-/// How long an answer about who can see a folder is relied on.
+/// How long an answer can be used to decide whether to start a download.
 const VISIBILITY_AGE: Duration = Duration::from_secs(60);
 
 /// The library in one pod.
@@ -44,6 +44,12 @@ pub struct Library {
   root: Url,
   folder: Url,
   visibility: Arc<Mutex<HashMap<Url, (Visibility, Instant)>>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+  Preflight,
+  Saving,
 }
 
 /// A file to save.
@@ -189,17 +195,21 @@ impl Library {
   /// Who else can see what is saved. Answers are kept for a minute, except that others can: the
   /// person is told to change that, and should see at once that it helped.
   pub async fn visibility(&self) -> Result<Visibility> {
-    self.visibility_of(&self.folder).await
+    self.visibility_of(&self.folder, Check::Preflight).await
   }
 
-  async fn visibility_of(&self, folder: &Url) -> Result<Visibility> {
-    let known = lock(&self.visibility).get(folder).filter(|(_, at)| at.elapsed() < VISIBILITY_AGE).map(|(known, _)| *known);
-    if let Some(known) = known {
-      return Ok(known);
+  async fn visibility_of(&self, folder: &Url, check: Check) -> Result<Visibility> {
+    if check == Check::Preflight
+      && let Some((known, _)) = lock(&self.visibility).get(folder).filter(|(_, at)| at.elapsed() < VISIBILITY_AGE)
+    {
+      return Ok(*known);
     }
     let found = self.session.visibility(folder).await?;
-    if found != Visibility::Shared {
-      lock(&self.visibility).insert(folder.clone(), (found, Instant::now()));
+    let mut cache = lock(&self.visibility);
+    if found == Visibility::Shared {
+      cache.remove(folder);
+    } else {
+      cache.insert(folder.clone(), (found, Instant::now()));
     }
     Ok(found)
   }
@@ -226,10 +236,13 @@ impl Library {
     let hash = sha256(&new.bytes);
     let created = new.details.created.unwrap_or_else(Utc::now);
     let month = self.month_folder(created)?;
-    self.require_private(&month, accept_unknown).await?;
+    self.require_private(&month, accept_unknown, Check::Preflight).await?;
 
     let filename = format!("{hash}{}", file_type.extension);
     let (month, existing) = batch.destination(self, month, &hash, &filename, made, accept_unknown).await?;
+    // Sharing can change while the file downloads or earlier months are searched. Only a
+    // fresh answer for the actual destination counts when it is time to write.
+    self.require_private(&month, accept_unknown, Check::Saving).await?;
     let (description_url, file_url) = (place(&month, &hash)?, place(&month, &filename)?);
     let mut maker = Maker { session: &self.session, made, record };
 
@@ -290,17 +303,17 @@ impl Library {
   /// Whether a file made at `created` may be saved, without needing the file. The error is the one
   /// [`Library::save`] would give.
   pub async fn check_private(&self, created: DateTime<Utc>, accept_unknown: bool) -> Result<()> {
-    self.require_private(&self.month_folder(created)?, accept_unknown).await
+    self.require_private(&self.month_folder(created)?, accept_unknown, Check::Preflight).await
   }
 
-  async fn require_private(&self, month: &Url, accept_unknown: bool) -> Result<()> {
-    let mut visibility = self.visibility_of(&self.folder).await?;
+  async fn require_private(&self, month: &Url, accept_unknown: bool, check: Check) -> Result<()> {
+    let mut visibility = self.visibility_of(&self.folder, check).await?;
     if visibility != Visibility::Shared {
       // The closest folder there is decides; a month not made yet will take its rules from it.
       let year = month.join("..").map_err(|_| PodError::unexpected("a month without a year"))?;
       for folder in [month, &year] {
         if self.session.exists(folder).await? {
-          visibility = self.visibility_of(folder).await?;
+          visibility = self.visibility_of(folder, check).await?;
           break;
         }
       }
@@ -449,7 +462,7 @@ impl SaveBatch {
     self.search(library).await?;
     let previous = made.folder_of(&library.folder, hash).or_else(|| self.folders.get(hash).map(|folder| folder.as_ref().clone()));
     if let Some(previous) = previous.filter(|previous| previous != &month) {
-      library.require_private(&previous, accept_unknown).await?;
+      library.require_private(&previous, accept_unknown, Check::Preflight).await?;
       let description = library.existing(&place(&previous, hash)?).await?;
       if description.is_some() || library.session.exists(&place(&previous, filename)?).await? {
         return Ok((previous, description));
