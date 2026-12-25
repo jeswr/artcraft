@@ -215,6 +215,40 @@ fn an_unavailable_month_keeps_its_place_while_other_creations_arrive() {
 }
 
 #[test]
+fn a_message_leaves_the_pod_controls_free_at_both_widths() {
+  const NOTICE: &str = "The download finished and the file is ready to open.";
+  let mut person = Person::with_pod();
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add("pending", "first");
+    world.fail("GET", "/cdn/pending.png", 503);
+    world.add("other", "second");
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved, 1 waiting.");
+  person.sees("Search my pod");
+  for width in [960.0, 390.0] {
+    let size = egui::vec2(width, 740.0);
+    person.app.state_mut().sidebar_open = width > 600.0;
+    person.app.set_size(size);
+    person.app.state_mut().toasts.success(NOTICE);
+    person.settle();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let message = person.app.get_by_label(NOTICE).rect();
+    assert!(screen.contains_rect(message));
+    for name in ["Try again", "Pod settings", "Search my pod", "Images", "3D models"] {
+      let control = person.app.get_by_label(name).rect();
+      assert!(screen.contains_rect(control), "{name} must stay on screen at {width}");
+      assert!(control.bottom() <= message.top(), "{name} must stay clear of messages at {width}");
+    }
+  }
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
+}
+
+#[test]
 fn a_pod_that_was_down_catches_up_when_asked() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");

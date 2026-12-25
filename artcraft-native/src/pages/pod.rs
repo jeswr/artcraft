@@ -59,6 +59,7 @@ impl PodPage {
     if let Some(action) = pod_bar(ui, view) {
       env.requests.push(AppRequest::Pod(action));
     }
+    env.toasts.below(ui.available_rect_before_wrap().top());
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.shelf(ui, env, connected));
   }
 
@@ -108,6 +109,7 @@ impl PodPage {
     }
     if self.feed.has_content() {
       self.search.ui(ui, &self.feed, env.prompts, env.catalog, self.error.is_some(), self.generation);
+      env.toasts.below(ui.available_rect_before_wrap().top());
       if self.search.found().is_some_and(|found| found.is_empty()) && !self.feed.loading && !self.feed.has_more {
         let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
         if self.search.nothing(&mut rest, self.error.is_some()) {
