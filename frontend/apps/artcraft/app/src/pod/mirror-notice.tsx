@@ -4,10 +4,13 @@ import { boardUpdatedNotice, mirrorNoticeText } from "@storyteller/pod-mirror-ui
 import { openPodSettings } from "@storyteller/pod-session";
 import { openMyPod } from "@storyteller/ui-gallery-modal";
 import { toast } from "@storyteller/ui-toaster";
+import { answerBoardOffer, type BoardOffer, nextBoardOffer } from "./board-offers";
 import { moodboardSeamNow } from "./board-seams";
 
 /** Long enough to read it and reach the button. */
 const SHOWN_MS = 12_000;
+const BOARD_NOTICE = "artcraft-board-update";
+const RESULT = { duration: 7_000, position: "bottom-left" } as const;
 
 /** Shows what the copy to the pod has to say, wherever the person is, with a button that goes there. */
 export function showMirrorNotice(notice: MirrorNotice): void {
@@ -16,38 +19,65 @@ export function showMirrorNotice(notice: MirrorNotice): void {
     toast.success(message);
     return;
   }
-  toastWithButton(message, action.label, { duration: SHOWN_MS }, () => {
+  toastWithButton(message, action.label, () => {
     if (action.opens === "pod") openMyPod();
     else openPodSettings();
-    return true;
   });
 }
 
-/** Longer: once it is gone, so is the old version. So it is out of the way of the board's own buttons, and can be closed. */
-const UPDATED_SHOWN_MS = 60_000;
+/** Show one offer at a time. The previous board stays in local storage while the notice is away. */
+export function resumeBoardOffers(ownerId: string | null): () => void {
+  const first = ownerId ? nextBoardOffer(ownerId) : null;
+  if (first) showOffer(first);
+  return () => toast.remove(BOARD_NOTICE);
+}
 
-/**
- * Says that a board got the pod's newer version, which came unasked, and offers to keep the one that
- * was here as a board of its own.
- */
 export function showBoardUpdated(name: string, replaced: ReplacedBoard): void {
-  const text = boardUpdatedNotice(name);
-  const id = crypto.randomUUID();
-  let done = false;
-  toastWithButton(text.message, text.keep, { duration: UPDATED_SHOWN_MS, position: "bottom-left", style: { maxWidth: 480 } }, () => {
-    if (done) return true;
-    const { copyName, ...was } = replaced;
-    done = moodboardSeamNow()?.keep?.(was, { id, name: copyName }) ?? false;
-    if (done) toast.success(text.kept(copyName), { duration: 7_000 });
-    else toast.error(text.notKept, { duration: 7_000 });
-    return done;
-  });
+  const owner = replaced.board.ownerId;
+  const first = owner ? nextBoardOffer(owner) : null;
+  if (first) showOffer(first);
+  // Still let the person keep it if storage became unavailable after the swap.
+  else showOffer({ name, replaced, id: crypto.randomUUID(), order: 0 }, false);
 }
 
-type ToastOptions = NonNullable<Parameters<typeof toast.success>[1]>;
+function showOffer(offer: BoardOffer, stored = true): void {
+  const { id, name, replaced: { copyName, board, canvas } } = offer;
+  const text = boardUpdatedNotice(name);
+  let done = false;
+  const answer = (keep: boolean) => {
+    if (done) return;
+    const seam = moodboardSeamNow();
+    // Saving the new board may have succeeded just before a reload or a failed storage removal.
+    const save = () => Boolean(seam?.source?.get(id)) || (seam?.keep?.({ board, canvas }, { id, name: copyName }) ?? false);
+    done = stored ? answerBoardOffer(offer, keep ? save : null) : !keep || save();
+    if (!done) {
+      toast.error(keep ? text.notKept : text.notDiscarded, RESULT);
+      return;
+    }
+    toast.remove(BOARD_NOTICE);
+    if (keep) toast.success(text.kept(copyName), RESULT);
+    const next = board.ownerId && nextBoardOffer(board.ownerId);
+    if (next) showOffer(next);
+  };
+  toast.success(
+    () => (
+      <span className="flex min-w-0 flex-col gap-2">
+        <span className="[overflow-wrap:anywhere]">{text.message}</span>
+        <span className="flex flex-wrap gap-x-4 gap-y-2">
+          <button type="button" className="rounded-[3px] font-semibold text-blue-700 underline underline-offset-2" onClick={() => answer(true)}>
+            {text.keep}
+          </button>
+          <button type="button" className="rounded-[3px] text-gray-700 underline underline-offset-2" onClick={() => answer(false)}>
+            {text.decline}
+          </button>
+        </span>
+      </span>
+    ),
+    { id: BOARD_NOTICE, duration: Infinity, position: "bottom-left", style: { maxWidth: "min(480px, calc(100vw - 24px))" } },
+  );
+}
 
-/** `onPress` says whether it worked. Once it has not, the notice stays until it does or is closed. */
-function toastWithButton(message: string, label: string, options: ToastOptions, onPress: () => boolean): void {
+function toastWithButton(message: string, label: string, onPress: () => void): void {
   toast.success(
     (shown) => (
       <span className="flex items-center gap-3">
@@ -56,8 +86,8 @@ function toastWithButton(message: string, label: string, options: ToastOptions, 
           type="button"
           className="shrink-0 rounded-[3px] px-1 font-semibold text-blue-700 underline underline-offset-2"
           onClick={() => {
-            if (onPress()) toast.dismiss(shown.id);
-            else toastWithButton(message, label, { ...options, id: shown.id, duration: Infinity }, onPress);
+            onPress();
+            toast.dismiss(shown.id);
           }}
         >
           {label}
@@ -67,6 +97,6 @@ function toastWithButton(message: string, label: string, options: ToastOptions, 
         </button>
       </span>
     ),
-    options,
+    { duration: SHOWN_MS, position: "bottom-left" },
   );
 }

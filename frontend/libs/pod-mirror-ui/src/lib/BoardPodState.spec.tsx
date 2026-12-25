@@ -815,7 +815,7 @@ describe('the choice between two versions of a board', () => {
 });
 
 describe('a saved board and what its pod holds now (finding 3)', () => {
-  function show(state: 'checking' | 'current' | 'unreached' | 'gone', paused: PauseReason | null = null) {
+  function show(state: 'checking' | 'current' | 'unreached' | 'local' | 'gone', paused: PauseReason | null = null) {
     const fake = fakeView({});
     const again = vi.fn();
     const saveAgain = vi.fn(async () => undefined);
@@ -826,7 +826,7 @@ describe('a saved board and what its pod holds now (finding 3)', () => {
   }
 
   it('calls it saved only when the pod was asked', () => {
-    for (const state of ['checking', 'unreached', 'gone'] as const) {
+    for (const state of ['checking', 'unreached', 'local', 'gone'] as const) {
       show(state);
       expect(icon().getAttribute('aria-label')).not.toMatch(/^saved/i);
       expect(icon().querySelector('.lucide-cloud-check')).toBeNull();
@@ -834,6 +834,13 @@ describe('a saved board and what its pod holds now (finding 3)', () => {
     }
     show('current');
     expect(icon().getAttribute('aria-label')).toBe('Saved to your pod');
+  });
+
+  it('explains a local storage failure without blaming the pod', () => {
+    const { again } = show('local');
+    expect(detail().textContent).toMatch(/saved on this computer.*unchanged/);
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+    expect(again).toHaveBeenCalledTimes(1);
   });
 
   it('offers to ask a pod that did not answer again, and Settings when signed out', () => {

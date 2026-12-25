@@ -72,6 +72,10 @@ test("a version from another computer that took the place of the one here can be
   await expect.poll(() => provider.mentions(account, "Lamps along the quay"), { timeout: 40_000 }).toBe(true);
   await second.comeBackToBoard();
   await second.expectBoardUpdated();
+  // The previous grid and canvas are still available after closing this window.
+  await second.shell.launch();
+  await second.openMoodBoards();
+  await second.expectBoardUpdated();
   await second.keepOldVersionToo();
   await expect(second.page.getByText("Lamps along the quay")).toBeVisible();
   await second.openVersionOfThisComputer();

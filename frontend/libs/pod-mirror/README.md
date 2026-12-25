@@ -473,6 +473,11 @@ created.
   links equal to the ones here, stay as they are here (`keepLocalMedia`). The board becomes
   `origin: "pod"` (below). The library and the canvas are two storage keys: a crash exactly between
   them can leave the old grid with the new canvas, with the pod copy intact and the question open.
+- **Automatic updates.** Before an automatic swap, the desktop app stores this computer's grid and
+  canvas together, outside the board library. If storage refuses, the board stays as it was. A photo
+  still uploading delays the swap. The offer to keep the old version returns when this ArtCraft account
+  opens Mood Boards again, including after a reload. Only saving a separate board or explicitly
+  discarding the old version clears that offer. Multiple updates wait in order.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
   the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
   component keeps the result and, when the dialog has closed, shows it as a notice with

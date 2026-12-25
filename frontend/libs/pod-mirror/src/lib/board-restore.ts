@@ -429,8 +429,8 @@ const askedAbout = new WeakMap<LocalBoardEdits, string>();
 export interface TakePodVersionDeps extends Omit<BoardRestoreDeps, 'insert'> {
   /** The local board and its canvas as they are now (the live canvas for the board on screen). */
   local(boardId: string): { board: BoardSnapshot; canvas: CanvasSnapshot | null } | undefined;
-  /** Puts the content over the local board of the same id, all or nothing; false when it could not. */
-  replace(parts: LocalBoardParts): boolean;
+  /** An automatic update supplies the previous board to keep locally before replacing it. False refuses the swap. */
+  replace(parts: LocalBoardParts, previous?: ReplacedBoard): boolean;
 }
 
 export type TakePodVersionResult =
@@ -683,7 +683,8 @@ export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string
     if (row.confirmed || row.writing !== undefined || !row.version) return later;
     if (row.lastError === 'conflict' || row.conflictVersion) return { ok: true, outcome: 'differs' };
     const local = deps.local(boardId);
-    if (!local) return later;
+    // Object URLs cannot be part of an offer that survives a window reload.
+    if (!local || uploading(local)) return later;
     if (local.board.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
     const read = contentKey(local);
     const saved = await buildPodBoardContent(local.board, local.canvas, deps.stateOf, deps.storageRoot, row.copyId);
@@ -751,14 +752,15 @@ export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string
       const parsed = parsePodBoardContent(doc.content, doc.description, deps.storageRoot);
       if (!parsed.ok) return await differs();
       if (!untouched()) return later;
+      const replaced = { ...local, copyName: keptCopyName(local.board.name) };
       const swapped = await bringPodVersion(deps, { row, doc, board: parsed.board, local, ownerId }, {
         acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf) && !losesMost(local, restored) && !isOlder(doc, row),
         untouched,
-        put: (parts) => deps.replace(parts),
+        put: (parts) => deps.replace(parts, replaced),
       }, signal);
       switch (swapped.kind) {
         case 'replaced':
-          return { ok: true, outcome: 'updated', name: swapped.parts.board.name, replaced: { ...local, copyName: keptCopyName(local.board.name) } };
+          return { ok: true, outcome: 'updated', name: swapped.parts.board.name, replaced };
         case 'refused':
           return await differs();
         case 'late':

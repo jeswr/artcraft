@@ -9,7 +9,8 @@ vi.mock("@storyteller/ui-gallery-modal", () => ({ openMyPod }));
 import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { Toaster, toast } from "@storyteller/ui-toaster";
 import { type MoodboardSeam, registerMoodboardSeam } from "./board-seams";
-import { showBoardUpdated, showMirrorNotice } from "./mirror-notice";
+import { resumeBoardOffers, showBoardUpdated, showMirrorNotice } from "./mirror-notice";
+import { nextBoardOffer, withBoardOffer } from "./board-offers";
 
 // The toaster asks for reduced motion, which jsdom does not know.
 beforeAll(() => vi.stubGlobal("matchMedia", () => ({ matches: true })));
@@ -95,5 +96,45 @@ it("keeps the notice for as long as it takes when the old version could not be s
     expect(screen.queryByRole("button", { name: "Keep the old one too" })).toBeNull();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it("keeps an unanswered update across time, a window reload and an account change until an explicit answer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const keep = vi.fn(() => true);
+    registerMoodboardSeam({ keep } as unknown as MoodboardSeam);
+    const before = {
+      board: { id: "b1", name: "Woods", ownerId: "artist", itemOrder: [], items: {}, sections: [] },
+      canvas: { nodes: {}, rootOrder: [] },
+      copyName: "Woods (from this computer)",
+    };
+    expect(withBoardOffer("Forest", before, () => true)).toBe(true);
+    const firstWindow = render(<Toaster />);
+    showBoardUpdated("Forest", before);
+    expect(await screen.findByRole("button", { name: "Keep the old one too" })).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(screen.getByRole("button", { name: "Keep the old one too" })).toBeTruthy();
+    firstWindow.unmount();
+    toast.remove();
+    render(<Toaster />);
+    const leave = resumeBoardOffers("someone else");
+    expect(screen.queryByText(/Forest/)).toBeNull();
+    leave();
+    const stop = resumeBoardOffers("artist");
+    await user.click(await screen.findByRole("button", { name: "Keep the old one too" }));
+    expect(keep).toHaveBeenCalledWith({ board: before.board, canvas: before.canvas }, { id: expect.any(String), name: before.copyName });
+    expect(nextBoardOffer("artist")).toBeNull();
+    stop();
+    expect(withBoardOffer("Night", before, () => true)).toBe(true);
+    const close = resumeBoardOffers("artist");
+    await user.click(await screen.findByRole("button", { name: "Discard old version" }));
+    expect(nextBoardOffer("artist")).toBeNull();
+    expect(keep).toHaveBeenCalledTimes(1);
+    close();
+  } finally {
+    vi.useRealTimers();
+    localStorage.clear();
   }
 });

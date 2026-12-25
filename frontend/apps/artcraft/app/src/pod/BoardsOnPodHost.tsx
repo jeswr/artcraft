@@ -18,9 +18,10 @@ import { EXTERNAL_MEDIA_SRC } from "@storyteller/ui-moodboard";
 import type { BoardChecker } from "@storyteller/pod-mirror";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { authentication } from "~/signals";
+import { withBoardOffer } from "./board-offers";
 import { lateBoardSource, moodboardSeamNow } from "./board-seams";
 import { personIsBusy } from "./person-busy";
-import { showBoardUpdated } from "./mirror-notice";
+import { resumeBoardOffers, showBoardUpdated } from "./mirror-notice";
 import { podSession } from "./pod-session";
 import { usePodToConnect } from "./pod-to-connect";
 
@@ -108,7 +109,10 @@ function useBoardRestoreRuntime(): RestoreAccess {
               const board = lateBoardSource.get(boardId);
               return board && { board, canvas: lateBoardSource.canvasFor(boardId) };
             },
-            replace: (parts) => moodboardSeamNow()?.replace?.(parts) ?? false,
+            replace: (parts, previous) => {
+              const swap = () => moodboardSeamNow()?.replace?.(parts) ?? false;
+              return previous ? withBoardOffer(parts.board.name, previous, swap) : swap();
+            },
             copy: (boardId, as) => moodboardSeamNow()?.copy?.(boardId, as) ?? false,
             discard: (boardId) => moodboardSeamNow()?.discard?.(boardId),
             busy: personIsBusy,
@@ -149,6 +153,8 @@ export function useBoardOnScreen(boardId: string | null): BoardOnScreen {
   const boards = ready && view && !view.unavailable ? view.boards : undefined;
   const [checker, setChecker] = useState<BoardChecker | null>(null);
 
+  useEffect(() => resumeBoardOffers(runtime.ownerId), [runtime.ownerId]);
+
   useEffect(() => {
     if (!boards) return undefined;
     let gone = false;
@@ -166,7 +172,10 @@ export function useBoardOnScreen(boardId: string | null): BoardOnScreen {
             subscribe: (listener) => boards.subscribe(listener),
             noteConflict: async (id) => boards.noteConflict?.(id),
           },
-          onUpdated: showBoardUpdated,
+          onUpdated: (name, previous) => {
+            // If the account changed, the offer waits for its owner to return.
+            if (!gone) showBoardUpdated(name, previous);
+          },
           visible: () => document.visibilityState !== "hidden",
         });
         setChecker(made);
