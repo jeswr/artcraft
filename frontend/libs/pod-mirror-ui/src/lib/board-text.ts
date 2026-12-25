@@ -72,7 +72,7 @@ export const boardUpdatedNotice = (name: string) => ({
   message: `“${plainName(name)}” was changed on another computer. You now see that version.`,
   keep: 'Keep the old one too',
   kept: (copyName: string) => `The version from this computer is now a board of its own: “${plainName(copyName)}”.`,
-  notKept: 'ArtCraft could not save the old version. This computer may be out of space.',
+  notKept: 'ArtCraft could not save the old version. Make some space on this computer, then press “Keep the old one too” again.',
 });
 
 /** Why the list of boards could not be read. */

@@ -14,6 +14,7 @@ export function profileDocumentOf(webId: string): string {
 }
 
 type Storage = Parameters<typeof checkOwnerOnly>[0]["storage"];
+const CLOSED_ABOVE_MS = 5 * 60_000;
 type SignedInAbove = NonNullable<Parameters<typeof checkOwnerOnlyAuto>[0]["signedInAbove"]>;
 
 /**
@@ -32,12 +33,12 @@ type SignedInAbove = NonNullable<Parameters<typeof checkOwnerOnlyAuto>[0]["signe
  */
 export function ownerOnlyExposure(deps: { storage: Storage; podFetch: typeof fetch; signedInAbove: SignedInAbove; ownerWebId: string; signal: AbortSignal }): ExposureCheck {
   const { storage, podFetch, ownerWebId } = deps;
-  let closedAbove = false;
-  /** Asked until it says "closed", which then holds for this set-up; no other answer is kept. */
+  let closedUntil = 0;
+  /** "closed" holds for some minutes: it is asked about before every write. No other answer is kept. */
   const signedInAbove: SignedInAbove = async (root, signal) => {
-    if (closedAbove) return "closed";
+    if (Date.now() < closedUntil) return "closed";
     const answer = await deps.signedInAbove(root, signal);
-    closedAbove = answer === "closed";
+    if (answer === "closed") closedUntil = Date.now() + CLOSED_ABOVE_MS;
     return answer;
   };
   const advertised = storage.features.accessControl;

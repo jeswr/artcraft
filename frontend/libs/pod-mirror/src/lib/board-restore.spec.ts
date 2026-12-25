@@ -511,23 +511,60 @@ describe('a board that comes on screen is checked against its pod copy (checkPod
     expect(a.here('b1').canvas).toEqual(before.canvas);
   });
 
-  it('asks when the pod version says it is older than what this computer saved', async () => {
-    const { pod, a } = await changedElsewhere();
-    const deps = a.takeDeps();
-    const { writtenModifiedAt } = a.here('b1').row!;
-    const at = (ms: number) => ({
+  it('asks when most of the board here is missing from the pod version, and not for one thing less', async () => {
+    const states = { m_1: saved('a'), m_2: saved('b'), m_3: saved('c'), m_4: saved('d') };
+    const without = (...gone: string[]) => (b: BoardSnapshot) => ({ ...b, items: Object.fromEntries(Object.entries(b.items).filter(([id]) => !gone.includes(id))), itemOrder: b.itemOrder.filter((id) => !gone.includes(id)) });
+    const cut = await changedElsewhere(without('i1', 'i2', 'i3', 't'), { states });
+    expect(await checkPodVersion(cut.a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    const less = await changedElsewhere(without('i1'), { states });
+    expect(await checkPodVersion(less.a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+  });
+
+  describe('asks when the pod version is older than the one known here', () => {
+    /** The pod answers with a copy that says it is years old: a backup put back. */
+    const withBackup = <T extends { store: ProjectDocumentStore | Pick<ProjectDocumentStore, 'list' | 'get'> }>(deps: T, pod: { store: ProjectDocumentStore }): T => ({
       ...deps,
       store: {
         ...pod.store,
-        async get(id: string, signal?: AbortSignal) {
+        async get(id: Parameters<ProjectDocumentStore['get']>[0], signal?: AbortSignal) {
           const got = await pod.store.get(id, signal);
-          return got.ok ? { ...got, value: { ...got.value, description: { ...got.value.description, dateModified: new Date(ms) } } } : got;
+          return got.ok ? { ...got, value: { ...got.value, description: { ...got.value.description, dateModified: new Date('2021-01-01') } } } : got;
         },
       },
     });
-    const before = a.here('b1');
-    expect(await checkPodVersion(at(writtenModifiedAt! - 7 * 86_400_000), 'b1')).toEqual({ ok: true, outcome: 'differs' });
-    expect(a.here('b1').board).toEqual(before.board);
+
+    it('because this computer saved it', async () => {
+      const { pod, a } = await changedElsewhere();
+      const before = a.here('b1');
+      expect(await checkPodVersion(withBackup(a.takeDeps(), pod), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+      expect(a.here('b1').board).toEqual(before.board);
+    });
+
+    it('because it was opened from the pod here', async () => {
+      const pod = await memoryPod();
+      const a = computer(pod, { m_1: saved('a') });
+      a.boards.set('b1', boardWith());
+      await a.run();
+      const b = computer(pod, {});
+      expect(await restorePodBoard(b.deps(), (await listed(b))[0]!.handle)).toMatchObject({ outcome: 'restored' });
+      await b.run();
+      const id = b.journal.rows()[0]!.boardId;
+      a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Put back' });
+      await a.settle(DEBOUNCE);
+      expect(await checkPodVersion(withBackup(b.takeDeps(), pod), id)).toEqual({ ok: true, outcome: 'differs' });
+      expect(b.boards.get(id)!.name).toBe('Colour studies');
+    });
+
+    it('because it took this board’s place before', async () => {
+      const { pod, a, b } = await changedElsewhere();
+      expect(await checkPodVersion(a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+      await a.settle(DEBOUNCE);
+      const id = b.journal.rows()[0]!.boardId;
+      b.boards.set(id, { ...b.boards.get(id)!, name: 'Put back' });
+      await b.settle(DEBOUNCE);
+      expect(await checkPodVersion(withBackup(a.takeDeps(), pod), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+      expect(a.boards.get('b1')!.name).toBe('From the other computer');
+    });
   });
 
   it('asks, and changes nothing here, when a picture that never reached the pod would go', async () => {

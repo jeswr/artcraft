@@ -37,6 +37,8 @@ export interface BoardRecord {
   writingJsonHash?: string;
   /** The `dateModified` (ms) of the last confirmed write, to recognise its description on the pod. */
   writtenModifiedAt?: number;
+  /** The `dateModified` (ms) of the pod's version that was last opened here or took this board's place. */
+  takenModifiedAt?: number;
   boardName?: string;
   /** When the board was first copied (ms): the pod copy's `dateCreated`. */
   firstCopiedAt: number;
@@ -166,7 +168,7 @@ function readRecord(value: unknown): BoardRecord | undefined {
   if (typeof r.attempts !== 'number' || !Number.isFinite(r.attempts)) return undefined;
 
   if (r.confirmed !== undefined && r.confirmed !== (r.state === 'active' ? 'replace' : 'delete')) return undefined;
-  const times = [r.writing, r.writtenModifiedAt, r.deleteRequestedAt, r.nextAttemptAt];
+  const times = [r.writing, r.writtenModifiedAt, r.takenModifiedAt, r.deleteRequestedAt, r.nextAttemptAt];
   if (!times.every((n) => n === undefined || Number.isSafeInteger(n))) return undefined;
   const strings = [r.boardName, r.descriptionUrl, r.contentUrl, r.lastError];
   if (!strings.every((s) => s === undefined || typeof s === 'string')) return undefined;

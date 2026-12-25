@@ -16,14 +16,15 @@ export function showMirrorNotice(notice: MirrorNotice): void {
     toast.success(message);
     return;
   }
-  toastWithButton(message, action.label, SHOWN_MS, () => {
+  toastWithButton(message, action.label, { duration: SHOWN_MS }, () => {
     if (action.opens === "pod") openMyPod();
     else openPodSettings();
+    return true;
   });
 }
 
-/** Longer: once it is gone, so is the old version. */
-const UPDATED_SHOWN_MS = 30_000;
+/** Longer: once it is gone, so is the old version. So it is out of the way of the board's own buttons, and can be closed. */
+const UPDATED_SHOWN_MS = 60_000;
 
 /**
  * Says that a board got the pod's newer version, which came unasked, and offers to keep the one that
@@ -31,15 +32,22 @@ const UPDATED_SHOWN_MS = 30_000;
  */
 export function showBoardUpdated(name: string, replaced: ReplacedBoard): void {
   const text = boardUpdatedNotice(name);
-  toastWithButton(text.message, text.keep, UPDATED_SHOWN_MS, () => {
+  const id = crypto.randomUUID();
+  let done = false;
+  toastWithButton(text.message, text.keep, { duration: UPDATED_SHOWN_MS, position: "bottom-left", style: { maxWidth: 480 } }, () => {
+    if (done) return true;
     const { copyName, ...was } = replaced;
-    const kept = moodboardSeamNow()?.keep?.(was, { id: crypto.randomUUID(), name: copyName }) ?? false;
-    if (kept) toast.success(text.kept(copyName), { duration: 7_000 });
+    done = moodboardSeamNow()?.keep?.(was, { id, name: copyName }) ?? false;
+    if (done) toast.success(text.kept(copyName), { duration: 7_000 });
     else toast.error(text.notKept, { duration: 7_000 });
+    return done;
   });
 }
 
-function toastWithButton(message: string, label: string, duration: number, onPress: () => void): void {
+type ToastOptions = NonNullable<Parameters<typeof toast.success>[1]>;
+
+/** `onPress` says whether it worked: until it has, the notice and its button stay. */
+function toastWithButton(message: string, label: string, options: ToastOptions, onPress: () => boolean): void {
   toast.success(
     (shown) => (
       <span className="flex items-center gap-3">
@@ -48,14 +56,16 @@ function toastWithButton(message: string, label: string, duration: number, onPre
           type="button"
           className="shrink-0 rounded-[3px] px-1 font-semibold text-blue-700 underline underline-offset-2"
           onClick={() => {
-            toast.dismiss(shown.id);
-            onPress();
+            if (onPress()) toast.dismiss(shown.id);
           }}
         >
           {label}
         </button>
+        <button type="button" aria-label="Close" className="shrink-0 rounded-[3px] px-1.5 text-lg leading-none text-gray-600 hover:text-black" onClick={() => toast.dismiss(shown.id)}>
+          <span aria-hidden="true">×</span>
+        </button>
       </span>
     ),
-    { duration },
+    options,
   );
 }

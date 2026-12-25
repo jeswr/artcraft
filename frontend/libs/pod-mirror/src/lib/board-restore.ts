@@ -364,6 +364,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       writtenHash: exact ? projected.hash : undefined,
       writtenJsonHash: ours ? podJsonHash : undefined,
       writtenModifiedAt: ours ? row?.writtenModifiedAt : undefined,
+      takenModifiedAt: doc.description.dateModified?.getTime(),
       updatedAt: at,
     };
 
@@ -609,6 +610,7 @@ async function bringPodVersion(
       writtenHash: exact ? projected.hash : undefined,
       writtenJsonHash: ours ? podJsonHash : undefined,
       writtenModifiedAt: ours ? row.writtenModifiedAt : undefined,
+      takenModifiedAt: doc.description.dateModified?.getTime(),
     });
     if (!patched || patched.copyId !== copyId) return { kind: 'failed', reason: 'journal' };
     if (patched.state !== 'active') {
@@ -659,8 +661,8 @@ export type PodVersionCheck =
  * Asks the pod, when a board comes on screen, whether its copy is still the one this computer last
  * saved or opened: one read when it is. A newer one takes the board's place only when nothing at all
  * was edited here and nothing would be lost; otherwise the person is asked, as for any conflict.
- * That includes a pod version that looks like a mishap rather than someone's work: one that is empty
- * where the board here is not, or that is older than what this computer saved.
+ * That includes a pod version that looks like a mishap rather than someone's work: one without most of
+ * what is on the board here, or one older than what this computer saved or took from the pod last.
  * Never writes to the pod.
  */
 export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string, signal?: AbortSignal): Promise<PodVersionCheck> {
@@ -750,7 +752,7 @@ export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string
       if (!parsed.ok) return await differs();
       if (!untouched()) return later;
       const swapped = await bringPodVersion(deps, { row, doc, board: parsed.board, local, ownerId }, {
-        acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf) && !(isEmpty(restored) && !isEmpty(local)) && !isOlder(doc, row),
+        acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf) && !losesMost(local, restored) && !isOlder(doc, row),
         untouched,
         put: (parts) => deps.replace(parts),
       }, signal);
@@ -879,21 +881,25 @@ function losesUnsavedMedia(
   return missing(local.board.items, pod.board.items) || missing(local.canvas?.nodes ?? {}, pod.canvas?.nodes ?? {});
 }
 
-/** Nothing on the grid and nothing on the canvas. */
-function isEmpty({ board, canvas }: { board: { items: object }; canvas: { nodes: object } | null }): boolean {
-  return Object.keys(board.items).length === 0 && Object.keys(canvas?.nodes ?? {}).length === 0;
+type Content = { board: { items: object }; canvas: { nodes: object } | null };
+
+/** Whether fewer than half of the things on this board, grid and canvas together, are on the pod's version. */
+function losesMost(local: Content, pod: Content): boolean {
+  const here = [...Object.keys(local.board.items).map((id) => id in pod.board.items), ...Object.keys(local.canvas?.nodes ?? {}).map((id) => id in (pod.canvas?.nodes ?? {}))];
+  return here.filter(Boolean).length * 2 < here.length;
 }
 
-/** Whether a pod document says it was changed before this computer's last save: an old copy put back, or a clock that is behind. */
+/** Whether a pod document says it was changed before the version known here: an old copy put back, or a clock that is behind. */
 function isOlder(doc: ProjectDocument, row: BoardRecord): boolean {
   const changed = doc.description.dateModified?.getTime();
-  return changed !== undefined && row.writtenModifiedAt !== undefined && changed < row.writtenModifiedAt;
+  const known = row.writtenModifiedAt ?? row.takenModifiedAt;
+  return changed !== undefined && known !== undefined && changed < known;
 }
 
 /** What of a record `takePodVersion` changes, as it was, to put it back. */
 function recordedCopy(row: BoardRecord): BoardRecordPatch {
-  const { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt } = row;
-  return { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt };
+  const { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt, takenModifiedAt } = row;
+  return { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt, takenModifiedAt };
 }
 
 /** Everything the person can edit on a board, to notice any change of it. The view is no edit. */

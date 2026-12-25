@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
@@ -46,13 +46,21 @@ it("counts what is in the pod when nothing is missing", async () => {
   expect((await screen.findByRole("status")).textContent).toMatch(/Your library is in your pod: 214 items/);
 });
 
+it("can be closed", async () => {
+  const user = userEvent.setup();
+  render(<Toaster />);
+  showMirrorNotice({ kind: "first-saved", what: "image" });
+  await user.click(await screen.findByRole("button", { name: "Close" }));
+  await waitForElementToBeRemoved(() => screen.queryByRole("button", { name: "See it" }), { timeout: 3000 });
+});
+
 // The pod's version used to take the place of the board with no way back.
 it.each([
   [true, /now a board of its own: “Woods \(from this computer\)”/],
   [false, /could not save the old version/],
 ])("offers to keep the board that the pod's version replaced, and says whether it was kept (%s)", async (kept, said) => {
   const user = userEvent.setup();
-  const keep = vi.fn(() => kept);
+  const keep = vi.fn((_was: unknown, _as: unknown) => kept);
   registerMoodboardSeam({ keep } as unknown as MoodboardSeam);
   render(<Toaster />);
   const was = { board: { id: "b1", name: "Woods" }, canvas: null } as unknown as Parameters<NonNullable<MoodboardSeam["keep"]>>[0];
@@ -61,4 +69,10 @@ it.each([
   await user.click(screen.getByRole("button", { name: "Keep the old one too" }));
   expect(keep).toHaveBeenCalledWith(was, { id: expect.any(String), name: "Woods (from this computer)" });
   expect(await screen.findByText(said)).toBeTruthy();
+  // Not kept: the old version is still in the notice, so it can be tried again. Kept: a second press adds no second board.
+  const again = screen.queryByRole("button", { name: "Keep the old one too" });
+  if (!kept) expect(again).toBeTruthy();
+  if (again) await user.click(again);
+  expect(keep).toHaveBeenCalledTimes(kept ? 1 : 2);
+  if (!kept) expect(keep.mock.calls[1]).toEqual(keep.mock.calls[0]);
 });

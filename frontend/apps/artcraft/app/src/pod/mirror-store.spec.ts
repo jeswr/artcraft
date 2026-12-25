@@ -184,7 +184,7 @@ describe("the access model of the pod", () => {
     expect(seen.root).toBe(ROOT);
   });
 
-  it("asks what is above an ACP pod until it is closed, and keeps no other answer", async () => {
+  it("asks what is above an ACP pod until it is closed, keeps no other answer, and asks again after a while", async () => {
     sdk.accessModel.mockResolvedValue("acp");
     const answers: string[] = [];
     sdk.checkOwnerOnlyAuto.mockImplementation(async (options: { signedInAbove(root: string, signal?: AbortSignal): Promise<string> }) => {
@@ -199,6 +199,10 @@ describe("the access model of the pod", () => {
     expect(await exposure(`${ROOT}b/`)).toBe("private");
     expect(answers).toEqual(["open", "closed", "closed"]);
     expect(signedInAbove).toHaveBeenCalledTimes(2);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    signedInAbove.mockResolvedValueOnce("open");
+    expect(await exposure(`${ROOT}b/`)).toBe("unknown");
+    vi.mocked(Date.now).mockRestore();
     expect(signedInAbove).toHaveBeenCalledWith(ROOT, signal);
   });
 

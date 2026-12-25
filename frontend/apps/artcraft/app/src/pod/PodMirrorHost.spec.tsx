@@ -21,7 +21,7 @@ const world = vi.hoisted(() => {
   };
   function fakeMirror() {
     const summary = { version: 1, running: true, paused: null, exposureTarget: null, counts: { saved: 0, pending: 0, failed: 0, skipped: 0, removing: 0, updating: 0, updateFailed: 0, updateNotCopied: 0 }, goneFromArtcraft: 0, mediaHostBlocked: false, import: { state: "idle", pausedBy: null, walked: 0, total: null, queued: 0, saved: 0, skipped: 0, failed: 0, pending: 0, startedAt: null, finishedAt: null } };
-    return { stateOf: vi.fn(), summary: vi.fn(() => summary), subscribe: vi.fn(() => () => undefined), retry: vi.fn(), retryAllFailed: vi.fn(), recheckExposure: vi.fn(), confirmPrivate: vi.fn(), forgetAccount: vi.fn(async () => undefined), removeGoneFromPod: vi.fn(async () => 3), estimateImport: vi.fn(async () => ({ total: 7 })), startImport: vi.fn(async () => true), pauseImport: vi.fn(async () => undefined), resumeImport: vi.fn(async () => true), cancelImport: vi.fn(async () => undefined) };
+    return { stateOf: vi.fn(), summary: vi.fn(() => summary), subscribe: vi.fn(() => () => undefined), retry: vi.fn(), retryAllFailed: vi.fn(), recheckExposure: vi.fn(), confirmPrivate: vi.fn(), forgetAccount: vi.fn(async () => undefined), removeGoneFromPod: vi.fn(async () => 3), copiesDeletedWith: vi.fn(async () => 2), copiesKeptForOthers: vi.fn(async () => 1), estimateImport: vi.fn(async () => ({ total: 7 })), startImport: vi.fn(async () => true), pauseImport: vi.fn(async () => undefined), resumeImport: vi.fn(async () => true), cancelImport: vi.fn(async () => undefined) };
   }
 });
 vi.mock("~/signals", () => ({ authentication: { userInfo: world.username } }));
@@ -133,6 +133,17 @@ describe("the host that runs the mirror", () => {
     expect(world.started[0].mirror.startImport).toHaveBeenCalledWith(7);
     await controls!.import!.cancel();
     expect(world.started[0].mirror.cancelImport).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the delete question ask which pod copies go and which stay for another account", async () => {
+    const pod = fakePodSession(connected(ALICE));
+    let view: ReturnType<typeof usePodMirrorView> = null;
+    const Grab = () => { view = usePodMirrorView(); return null; };
+    render(<PodMirrorHost session={pod.session}><Grab /></PodMirrorHost>);
+    await waitFor(() => expect(view?.copiesDeletedWith).toBeDefined());
+    expect(await view!.copiesDeletedWith!(["m_1", "m_2"])).toBe(2);
+    expect(await view!.copiesKeptForOthers!(["m_1", "m_2"])).toBe(1);
+    expect(world.started[0].mirror.copiesKeptForOthers).toHaveBeenCalledWith(["m_1", "m_2"]);
   });
 
   it("offers deleting a pod item only while the mirror runs", async () => {
