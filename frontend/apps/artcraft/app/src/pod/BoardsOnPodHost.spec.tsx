@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.5
 import { PodGalleryProvider, type PodGalleryAccess } from "@storyteller/pod-gallery";
-import { BOARDS_ON_POD_TEXT, type PodMirrorView, PodMirrorViewProvider } from "@storyteller/pod-mirror-ui";
-import { setPodSettingsOpener, type PodSession, PodSessionProvider } from "@storyteller/pod-session";
+import { BOARDS_ON_POD_TEXT, SCENES_ON_POD_TEXT, type PodMirrorView, PodMirrorViewProvider } from "@storyteller/pod-mirror-ui";
+import { setPodSettingsOpener, type PodSession, PodSessionProvider, type PodSessionState } from "@storyteller/pod-session";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BoardChecker } from "@storyteller/pod-mirror";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMoodboardSeam } from "./board-seams";
 import { BoardsOnPodHost, useBoardsOnPodOffered, useBoardOnScreen } from "./BoardsOnPodHost";
+import { PodGalleryHost } from "./PodGalleryHost";
+import { ScenesOnPodHost } from "./ScenesOnPodHost";
 
 const world = vi.hoisted(() => ({
   user: { value: { username: "alice_hosted", user_token: "U:alice" } as { username: string; user_token: string } | null },
@@ -224,5 +226,61 @@ describe("BoardsOnPodHost", () => {
     vi.doMock("./pod-runtimes", () => runtimes());
     fireEvent.click(screen.getByRole("button", { name: BOARDS_ON_POD_TEXT.refresh }));
     expect(await screen.findByText(BOARDS_ON_POD_TEXT.empty)).toBeTruthy();
+  });
+});
+
+// Both dialogs said "Sign in" while a sign-in was part-way, and pressing it did nothing.
+describe.each([
+  ["boards", () => <BoardsOnPodHost open onOpenChange={() => undefined} />],
+  ["scenes", () => <ScenesOnPodHost apply={async () => true} onClose={() => undefined} />],
+])("a sign-in that is part-way, in the dialog with the %s", (_, dialog) => {
+  function show(state: PodSessionState, canSignInAgain = false) {
+    const session = {
+      ...noPodSession(),
+      inPodMode: () => true,
+      getState: () => state,
+      canSignInAgain: () => canSignInAgain,
+      canTryAnotherAddress: () => false,
+      signInAgain: vi.fn(),
+      openBrowser: vi.fn(),
+    };
+    render(
+      <PodSessionProvider session={session as unknown as PodSession} startNow={false}>
+        <PodGalleryHost session={session as unknown as PodSession}>{dialog()}</PodGalleryHost>
+      </PodSessionProvider>,
+    );
+    return session;
+  }
+  const noSignIn = () => expect(screen.queryByRole("button", { name: SCENES_ON_POD_TEXT.signIn })).toBeNull();
+
+  it("opens the browser from here once the provider is known", () => {
+    const session = show({ kind: "confirm-provider", provider: "https://idp.example" });
+    noSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in at https://idp.example" }));
+    expect(session.openBrowser).toHaveBeenCalledTimes(1);
+    expect(session.signInAgain).not.toHaveBeenCalled();
+  });
+
+  it("leads to Settings for an address that needs permission", () => {
+    const settings = vi.fn();
+    const stop = setPodSettingsOpener(settings);
+    show({ kind: "needs-approval", origin: "https://idp.example", phase: "sign-in", purpose: "sign-in" });
+    noSignIn();
+    expect(screen.getByText(/permission to contact https:\/\/idp\.example/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(settings).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("says to finish in the browser, with nothing to press", () => {
+    show({ kind: "signing-in", issuer: "https://pod.example", provider: "https://idp.example" });
+    expect(screen.getByText(/Finish signing in at https:\/\/idp\.example/)).toBeTruthy();
+    noSignIn();
+  });
+
+  it("still offers Sign in where that starts one", () => {
+    const session = show({ kind: "error", error: "session-ended" }, true);
+    fireEvent.click(screen.getByRole("button", { name: SCENES_ON_POD_TEXT.signIn }));
+    expect(session.signInAgain).toHaveBeenCalledTimes(1);
   });
 });

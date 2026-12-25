@@ -246,7 +246,7 @@ export function BoardsOnPodHost({ open, onOpenChange, addToLibrary }: {
       takePodVersion: (target, confirmed, signal) => through(runtime, (current) => current.takePodVersion(target, confirmed, signal)),
       open: (boardId) => moodboardSeamNow()?.open?.(boardId),
       canRestore: ownerId !== null,
-      signedOut: signedOut
+      signedOut: signedOut && !notConnected
         ? { signInAgain: () => signedOut.signInAgain(), problem: signedOut.problem ?? null, anotherAddress: signedOut.anotherAddress }
         : null,
       blocked,

@@ -501,6 +501,32 @@ describe('without a pod (finding 8)', () => {
     expect(view.load).not.toHaveBeenCalled();
   });
 
+  // It said "Sign in", which did nothing while a sign-in was already part-way.
+  it('shows the step a sign-in is at, with its own button, and keeps the keyboard in the dialog', async () => {
+    const pressed = vi.fn();
+    const view = viewWith({ notConnected: { status: 'Your account signs in at idp.example.', action: { label: 'Sign in at idp.example', press: pressed } } });
+    const at = (v: BoardRestoreView) => <BoardsOnPod view={v} open onOpenChange={() => undefined} />;
+    const page = render(at(view));
+    const status = screen.getByText('Your account signs in at idp.example.');
+    expect(status.getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.connect.action })).toBeNull();
+    await press('Sign in at idp.example');
+    expect(pressed).toHaveBeenCalledTimes(1);
+    await act(async () => page.rerender(at({ ...view, notConnected: { status: 'Finish in your browser.', action: null } })));
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toBe('Finish in your browser.');
+    expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull();
+    expect(view.load).not.toHaveBeenCalled();
+  });
+
+  it('closes before a step that opens Settings', async () => {
+    const pressed = vi.fn();
+    await openDialog(viewWith({ notConnected: { status: 'Needs your permission.', action: { label: 'Open Settings', press: pressed, leaves: true } } }));
+    await press('Open Settings');
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('lists the boards by itself once the pod has connected', async () => {
     const view = viewWith({ notConnected: 'connecting' });
     const at = (v: BoardRestoreView) => <BoardsOnPod view={v} open onOpenChange={() => undefined} />;

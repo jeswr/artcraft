@@ -131,3 +131,20 @@ it.each([
   stop();
   expect(order).toEqual(['closed', 'settings']);
 });
+
+// It said "Sign in", which did nothing while a sign-in was already part-way.
+it('shows the step a sign-in is at, closing only for one that opens Settings', async () => {
+  const pressed = vi.fn();
+  const { view, onClose } = await show({ notConnected: { status: 'Your account signs in at idp.example.', action: { label: 'Sign in at idp.example', press: pressed } } });
+  await press('Sign in at idp.example');
+  expect(pressed).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(document.activeElement?.textContent).toBe('Your account signs in at idp.example.');
+  expect(screen.queryByRole('button', { name: TEXT.connect.action })).toBeNull();
+  expect(view.load).not.toHaveBeenCalled();
+  cleanup();
+  const second = await show({ notConnected: { status: 'Needs your permission.', action: { label: 'Open Settings', press: pressed, leaves: true } } });
+  await press('Open Settings');
+  expect(second.onClose).toHaveBeenCalledTimes(1);
+  expect(pressed).toHaveBeenCalledTimes(2);
+});

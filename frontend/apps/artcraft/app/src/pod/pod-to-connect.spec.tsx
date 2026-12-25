@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // AUTHORED-BY Claude Opus 5.6
+import { type PodGallerySignedOut, PodGalleryProvider } from "@storyteller/pod-gallery";
 import { type PodSession, PodSessionProvider, type PodSessionState } from "@storyteller/pod-session";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
@@ -9,6 +10,7 @@ afterEach(cleanup);
 
 function Probe() {
   const toConnect = usePodToConnect();
+  if (toConnect !== null && typeof toConnect === "object" && "status" in toConnect) return <p>{`${toConnect.status} [${toConnect.action?.label}]`}</p>;
   return <p>{toConnect === null ? "nothing" : toConnect === "connecting" ? "connecting" : "connect"}</p>;
 }
 
@@ -45,4 +47,20 @@ it("leads to Settings, which says why, when nothing is under way", () => {
     { kind: "confirm-provider", provider: "https://idp.example" },
   ];
   for (const state of waitsForNobody) expect(offered(state)).toBe("connect");
+});
+
+/** What the dialogs offer when "My pod" offers this. */
+function besideMyPod(signedOut: Partial<PodGallerySignedOut>) {
+  render(<PodGalleryProvider access={null} signedOut={{ signInAgain: () => undefined, ...signedOut }}><Probe /></PodGalleryProvider>);
+  const text = screen.getByText(/./).textContent;
+  cleanup();
+  return text;
+}
+
+// "Sign in" was offered in each of these, and pressing it did nothing.
+it("offers Sign in only where pressing it starts one", () => {
+  expect(besideMyPod({ canPress: true, problem: "It did not work." })).toBe("nothing");
+  expect(besideMyPod({ asking: true, canPress: false })).toBe("connecting");
+  expect(besideMyPod({ canPress: false, problem: "Restart ArtCraft to be asked again." })).toBe("Restart ArtCraft to be asked again. [Open Settings]");
+  expect(besideMyPod({ step: { status: "Your account signs in elsewhere.", action: { label: "Go on", press: () => undefined } } })).toBe("Your account signs in elsewhere. [Go on]");
 });

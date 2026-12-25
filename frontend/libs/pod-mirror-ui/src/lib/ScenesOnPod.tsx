@@ -4,6 +4,7 @@ import { openPodSettings } from '@storyteller/pod-session';
 import { Button } from '@storyteller/ui-button';
 import { Modal } from '@storyteller/ui-modal';
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type PodNotConnected, pressStep, stepOf } from './not-connected.js';
 import { count, type PodScenesUnavailable, sceneFailureText, sceneLosses, SCENES_ON_POD_TEXT as TEXT } from './scene-text.js';
 
 /**
@@ -25,8 +26,8 @@ export interface ScenesOnPodView {
   apply(scene: { title: string; json: string }): Promise<boolean>;
   /** Set when there is no pod session and the person can sign in (their click only). */
   signedOut: { signInAgain(): void; problem?: string | null; /** Leads to typing another address, where the one that was tried may be wrong. */ anotherAddress?: (() => void) | null } | null;
-  /** Set when no pod is connected: how to connect one, or that it is on its way. */
-  notConnected?: { connect(): void } | 'connecting' | null;
+  /** Set when no pod is connected: how to connect one, that it is on its way, or where its sign-in stands. */
+  notConnected?: PodNotConnected | null;
   /** The sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The sentence for an account whose storage is not known. */
@@ -45,6 +46,8 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
   const life = useRef<AbortController | null>(null);
   const question = useRef<HTMLDivElement>(null);
   const { notConnected = null } = view;
+  const step = stepOf(notConnected, TEXT.connect.waiting);
+  const stepText = useRef<HTMLParagraphElement>(null);
   const anotherAddress = view.signedOut?.anotherAddress;
   // Closed first: one Escape would close this dialog together with what opens on top of it.
   const leaveFor = (next: () => void) => {
@@ -124,8 +127,12 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
                 <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{TEXT.notConnected}</p>
               </Step>
             )}
-            {notConnected === 'connecting' && <p role="status">{TEXT.connect.waiting}</p>}
-            {notConnected && notConnected !== 'connecting' && (
+            {step && (
+              <Step label={step.action?.label ?? ''} onPress={step.action && (() => pressStep(step.action, leaveFor, stepText.current))}>
+                <p ref={stepText} role="status" tabIndex={-1} className="min-w-0 break-words focus:outline-none">{step.status}</p>
+              </Step>
+            )}
+            {notConnected && notConnected !== 'connecting' && 'connect' in notConnected && (
               <Step label={TEXT.connect.action} onPress={() => leaveFor(notConnected.connect)}>
                 <p>{TEXT.connect.text}</p>
               </Step>
@@ -163,12 +170,12 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
 }
 
 /** A sentence and what to do about it. */
-function Step({ children, label, onPress, other }: { children: ReactNode; label: string; onPress(): void; other?: { label: string; press(): void } | null }) {
+function Step({ children, label, onPress, other }: { children: ReactNode; label: string; onPress?: (() => void) | null; other?: { label: string; press(): void } | null }) {
   return (
     <div className="flex items-center justify-between gap-3">
       {children}
       <div className="flex shrink-0 flex-col items-end gap-2">
-        <Button variant="primary" className="border border-ui-divider" onClick={onPress}>{label}</Button>
+        {onPress && <Button variant="primary" className="border border-ui-divider" onClick={onPress}>{label}</Button>}
         {other && <Button variant="secondary" onClick={other.press}>{other.label}</Button>}
       </div>
     </div>

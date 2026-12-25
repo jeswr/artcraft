@@ -1,21 +1,38 @@
 // AUTHORED-BY Claude Opus 5.6
-import { usePodGalleryAccess, usePodGallerySignedOut } from "@storyteller/pod-gallery";
+import { type PodGallerySignedOut, usePodGalleryAccess, usePodGallerySignedOut } from "@storyteller/pod-gallery";
+import type { PodNotConnected } from "@storyteller/pod-mirror-ui";
 import { openPodSettings, type PodSession, type PodSessionState, usePodSessionOrNull } from "@storyteller/pod-session";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 const IN_PROGRESS: ReadonlySet<PodSessionState["kind"]> = new Set(["connecting", "signing-in", "connected"]);
 const CONNECT = { connect: openPodSettings };
 
 /**
- * How to come to a pod while there is none: connect one, or wait for the one that is connecting. Null
- * with a pod, with a session that can be signed in to again, and where ArtCraft cannot use pods.
+ * How to come to a pod while there is none: connect one, wait for the one that is connecting, or
+ * take the step its sign-in is at, as "My pod" shows it. Null with a pod, with a session that can be
+ * signed in to again, and where ArtCraft cannot use pods.
  */
-export function usePodToConnect(): { connect(): void } | "connecting" | null {
+export function usePodToConnect(): PodNotConnected | null {
   const session = usePodSessionOrNull();
-  const connected = usePodGalleryAccess() !== null || usePodGallerySignedOut() !== null;
+  const connected = usePodGalleryAccess() !== null;
+  const signedOut = usePodGallerySignedOut();
+  const step = useMemo(() => (signedOut ? stepOf(signedOut) : null), [signedOut]);
   const state = useSessionState(session);
-  if (connected || !session || state === null) return null;
+  if (connected) return null;
+  if (signedOut) return step;
+  if (!session || state === null) return null;
   return state === "connecting" ? "connecting" : CONNECT;
+}
+
+/** The step of a sign-in that pressing "Sign in" would not start: it is under way, or cannot be asked for again. */
+function stepOf({ step, asking, canPress, problem }: PodGallerySignedOut): PodNotConnected | null {
+  if (step) {
+    const { status, action } = step;
+    return { status, action: action ? { label: action.label, press: action.press, leaves: action.press === openPodSettings } : null };
+  }
+  if (asking) return "connecting";
+  if (canPress === false && problem) return { status: problem, action: { label: "Open Settings", press: openPodSettings, leaves: true } };
+  return null;
 }
 
 /** "connecting" while a sign-in or the connection at the start is under way, "none" with no pod, null where pods cannot be used. */

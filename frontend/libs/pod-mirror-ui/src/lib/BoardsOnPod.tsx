@@ -4,6 +4,7 @@ import { openPodSettings } from '@storyteller/pod-session';
 import { Button } from '@storyteller/ui-button';
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BOARDS_ON_POD_TEXT, type BoardRestoreUnavailable, plainName, listFailureText, restoreFailureText } from './board-text.js';
+import { type PodNotConnected, pressStep, stepOf } from './not-connected.js';
 import { type PodVersionTaken, type TakePodVersion, USE_POD_VERSION_TEXT, useTakePodVersion } from './UsePodVersion.js';
 
 /**
@@ -31,8 +32,8 @@ export interface BoardRestoreView {
    * with the provider unreachable it did not (webview round 11, R11-2).
    */
   signedOut: { signInAgain(): void; problem?: string | null; /** Leads to typing another address, where the one that was tried may be wrong. */ anotherAddress?: (() => void) | null } | null;
-  /** Set when no pod is connected: how to connect one, or that it is on its way. */
-  notConnected?: { connect(): void } | 'connecting' | null;
+  /** Set when no pod is connected: how to connect one, that it is on its way, or where its sign-in stands. */
+  notConnected?: PodNotConnected | null;
   /** Offers to add the pictures of a board that is on screen to the ArtCraft library, where that can be done. */
   addToLibrary?: ((boardId: string) => void) | null;
   /** The gallery's sentence for an address this window may not contact yet. */
@@ -280,6 +281,8 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
   const [list, setList] = useState<ListState>({ kind: 'idle' });
   const life = useRef<AbortController>(new AbortController());
   const { notConnected = null } = view;
+  const step = stepOf(notConnected, BOARDS_ON_POD_TEXT.connect.waiting);
+  const stepText = useRef<HTMLParagraphElement>(null);
   const anotherAddress = view.signedOut?.anotherAddress;
   // Closed first: the dialog would keep Tab and Escape from what opens on top of it.
   const leaveFor = (next: () => void) => {
@@ -376,8 +379,12 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
             <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{BOARDS_ON_POD_TEXT.notConnected}</p>
           </Action>
         )}
-        {notConnected === 'connecting' && <p role="status">{BOARDS_ON_POD_TEXT.connect.waiting}</p>}
-        {notConnected && notConnected !== 'connecting' && (
+        {step && (
+          <Action label={step.action?.label ?? ''} onPress={step.action && (() => pressStep(step.action, leaveFor, stepText.current))}>
+            <p ref={stepText} role="status" tabIndex={-1} className="min-w-0 break-words focus:outline-none">{step.status}</p>
+          </Action>
+        )}
+        {notConnected && notConnected !== 'connecting' && 'connect' in notConnected && (
           <Action
             label={BOARDS_ON_POD_TEXT.connect.action}
             onPress={() => leaveFor(notConnected.connect)}
@@ -452,7 +459,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
 }
 
 /** A sentence and what to do about it. */
-function Action({ children, label, onPress, other }: { children: ReactNode; label: string; onPress?: () => void; other?: { label: string; press(): void } | null }) {
+function Action({ children, label, onPress, other }: { children: ReactNode; label: string; onPress?: (() => void) | null; other?: { label: string; press(): void } | null }) {
   return (
     <div className="flex items-center justify-between gap-3">
       {children}
