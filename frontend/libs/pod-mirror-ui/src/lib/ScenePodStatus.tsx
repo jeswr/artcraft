@@ -34,7 +34,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
   if (line === null && summary.problems.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="pod-scene-status">
-      {line !== null && <p>{line}</p>}
+      {line !== null && <p role="status">{line}</p>}
       {summary.recheckable && (
         <Button variant="secondary" className="w-fit" onClick={() => scenes.recheck()}>
           Check again for 3D scenes
@@ -42,14 +42,19 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
       )}
       {summary.problems.length > 0 && (
         <ul className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
-          {summary.problems.map(({ token, name, reason }) => (
+          {summary.problems.map(({ token, name, reason, cannotReplace }) => (
             <li key={token} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
-              <p className="min-w-0 text-status-warning">
-                {reason === 'conflict' ? VERSIONS.question(name) : `“${name}” is not saved to your pod: ${sceneProblemText(reason)}.`}
+              <p className="min-w-0 text-status-warning [overflow-wrap:anywhere]">
+                {reason === 'conflict'
+                  ? (cannotReplace ? VERSIONS.occupied(name) : VERSIONS.question(name))
+                  : `“${name}” is not saved to your pod. ${sceneProblemText(reason)}.`}
               </p>
               {reason === 'conflict' ? (
                 <div className="flex flex-wrap gap-2">
-                  {(['replace', 'leave'] as const).map((action) => (
+                  <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => scenes.retry(token, 'both')}>
+                    {VERSIONS.both}
+                  </Button>
+                  {!cannotReplace && (['replace', 'leave'] as const).map((action) => (
                     <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={() => setAsking({ token, name, action })}>
                       {VERSIONS[action]}
                     </Button>

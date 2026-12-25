@@ -62,38 +62,42 @@ export function sceneLosses({ missing, leftOut }: { missing: number | null; left
 
 /** The choice between two versions of a scene. The one in ArtCraft is never changed by it. */
 export const SCENE_VERSIONS_TEXT = {
-  question: (name: string) => `There are two versions of “${name}”: the one in ArtCraft and the one in your pod. Which should your pod keep?`,
+  question: (name: string) => `“${name}” is different in ArtCraft and in your pod. “Keep both” saves the ArtCraft version as a separate scene in your pod.`,
+  occupied: (name: string) => `Another file is in the way of “${name}”. “Keep both” saves the scene separately and leaves that file alone.`,
+  both: 'Keep both',
   replace: 'Keep the one from ArtCraft',
   leave: 'Keep the one in my pod',
   title: 'Keep the one from ArtCraft?',
   consequence: (name: string) => `The version of “${name}” in your pod will be replaced. You cannot undo this.`,
   leaveTitle: 'Keep the one in your pod?',
   leaveConsequence: (name: string) =>
-    `Nothing is lost: ArtCraft keeps its version of “${name}”, and your pod keeps its own. The one in ArtCraft is not copied to your pod. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
+    `ArtCraft keeps its version of “${name}” and your pod keeps its own. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
   cancel: 'Cancel',
 } as const;
 
 const PROBLEMS: Record<SceneCopyFailure, string> = {
-  conflict: 'your pod holds a different version of it. Settings lets you choose which one it keeps',
-  'too-large': 'it is larger than 2 MB, the most ArtCraft copies for a scene',
+  conflict: 'Your pod holds a different version. Open Settings to keep both or choose one',
+  'too-large': 'It is larger than 2 MB, the most ArtCraft copies for a scene',
   'unreadable-scene': 'ArtCraft could not read the scene file',
   'missing-file': 'ArtCraft lists it, but its file could not be found yet. ArtCraft keeps checking',
-  'file-unreachable': 'its file could not be downloaded from ArtCraft. ArtCraft keeps trying',
-  'unreadable-copy': 'your pod has something in its place that ArtCraft cannot read',
-  forbidden: 'your pod refused the write',
-  'pod-full': 'your pod is full. Free some space, then retry',
-  'too-large-for-pod': 'your pod refused it for its size',
-  store: 'your pod could not save it',
+  'file-unreachable': 'Its file could not be downloaded from ArtCraft. ArtCraft keeps trying',
+  'unreadable-copy': 'Your pod has something in its place that ArtCraft cannot read',
+  'copy-changed': 'The copy in your pod changed. Retry to check again',
+  forbidden: 'Your pod refused the write',
+  'pod-full': 'Your pod is full. Free some space, then retry',
+  'too-large-for-pod': 'Your pod refused it for its size',
+  store: 'Your pod could not save it',
 };
 
 /** Why a scene is not on the pod as it is in ArtCraft. */
 export const sceneProblemText = (reason: SceneCopyFailure): string => PROBLEMS[reason];
 
 /** The notice after a save: what happened on the pod. The hosted save has its own. */
-export function sceneSavedNotice({ name, problem }: { name: string; problem: SceneCopyFailure | null }): { level: 'success' | 'error'; message: string } {
+export function sceneSavedNotice({ name, problem, keptBoth }: { name: string; problem: SceneCopyFailure | null; keptBoth?: true }): { level: 'success' | 'error'; message: string } {
+  if (keptBoth && problem === null) return { level: 'success', message: `Both versions are in your pod. Open “${name}” from the 3D Stage.` };
   return problem === null
     ? { level: 'success', message: `“${name}” is also on your pod.` }
-    : { level: 'error', message: `“${name}” is saved in ArtCraft, but not on your pod: ${PROBLEMS[problem]}.` };
+    : { level: 'error', message: `“${name}” is saved in ArtCraft. The pod copy couldn’t be saved. ${sceneProblemText(problem)}.` };
 }
 
 /** How copying scenes is going, or null when there is nothing to say. */

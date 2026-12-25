@@ -9,6 +9,8 @@ import { JournalError } from './journal.js';
 export interface SceneRecord {
   /** `left`: made before the first connection and only copied with the library. `copied`: on the pod. */
   state: 'left' | 'copied';
+  /** After Keep both, later saves follow the separate copy. Absent for the original. */
+  copyNumber?: number;
   /** The hosted time of change that was seen last. */
   revision?: string;
   /** `sceneHash` of what the pod holds. */

@@ -38,7 +38,10 @@ neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the 
 start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
 library". The document id is a hash of the hosted token, so every computer writes the same document, and
 a digest in it lets any of them recognise ArtCraft's own untouched copy and replace it on the validators
-just read. A copy that something else changed waits for the person. A scene that cannot be copied as it is
+just read. A copy that something else changed waits for the person. In Settings, “Keep both” leaves that
+document in place and writes a separate scene labelled “(from ArtCraft)”. Later saves follow the separate
+scene. Its id is derived from the same token and a copy number so another computer can find it too.
+A scene that cannot be copied as it is
 (too large, unreadable, no file) is remembered with its version, named in Settings and not downloaded again
 until it changes; a full pod or a refused write is named with a Retry button, and only an outage is waited out. Nothing deletes a scene from the pod.
 

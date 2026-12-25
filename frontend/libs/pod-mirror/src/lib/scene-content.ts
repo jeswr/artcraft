@@ -39,8 +39,18 @@ export interface PodSceneDocument {
  * The document id of a hosted scene. Derived from its token (which is random, and cannot be read
  * back from the hash), so every computer that saves the scene writes the same document.
  */
-export function sceneCopyId(token: string): Promise<string> {
-  return jsonHash(JSON.stringify(['artcraft-scene', token]));
+export function sceneCopyId(token: string, copyNumber = 0): Promise<string> {
+  // Keep the original id for existing scenes. The next id can be found from
+  // another computer too, without a token or a pointer in either document.
+  return jsonHash(JSON.stringify(copyNumber === 0 ? ['artcraft-scene', token] : ['artcraft-scene', token, copyNumber]));
+}
+
+/** Keep the distinguishing suffix even when the scene already has a long name. */
+export function sceneCopyName(title: string | null, copyNumber: number): string {
+  const name = sceneName(title);
+  if (!copyNumber) return name;
+  const suffix = copyNumber === 1 ? ' (from ArtCraft)' : ` (from ArtCraft ${copyNumber})`;
+  return Array.from(name).slice(0, MAX_SCENE_NAME - suffix.length).join('').trimEnd() + suffix;
 }
 
 /** A scene's name as one plain line, never empty. */

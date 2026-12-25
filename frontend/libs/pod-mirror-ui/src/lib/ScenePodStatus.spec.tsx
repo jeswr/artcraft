@@ -2,7 +2,7 @@
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SCENE_VERSIONS_TEXT } from './scene-text.js';
+import { SCENE_VERSIONS_TEXT, sceneSavedNotice } from './scene-text.js';
 import { ScenePodStatus } from './ScenePodStatus.js';
 
 afterEach(cleanup);
@@ -29,7 +29,7 @@ it('names the scenes that only copying the library brings', () => {
 it('changes nothing about two versions of a scene until its question is answered', () => {
   const { scenes } = show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }, { token: 'm_2', name: 'Big', reason: 'too-large' }, { token: 'm_3', name: 'Refused', reason: 'forbidden' }] });
   // A retry changes nothing for a scene that is too large.
-  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([`${SCENE_VERSIONS_TEXT.replace}: Harbour`, `${SCENE_VERSIONS_TEXT.leave}: Harbour`, 'Retry: Refused']);
+  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Keep both: Harbour', `${SCENE_VERSIONS_TEXT.replace}: Harbour`, `${SCENE_VERSIONS_TEXT.leave}: Harbour`, 'Retry: Refused']);
   fireEvent.click(screen.getByRole('button', { name: 'Retry: Refused' }));
   expect(scenes.retry).toHaveBeenLastCalledWith('m_3', 'retry');
   scenes.retry.mockClear();
@@ -48,6 +48,17 @@ it('changes nothing about two versions of a scene until its question is answered
   }
 });
 
+it('offers a separate scene without asking to replace the pod version or another kind of document', () => {
+  const { scenes } = show({ problems: [
+    { token: 'm_1', name: 'Harbour', reason: 'conflict' },
+    { token: 'm_2', name: 'Studio', reason: 'conflict', cannotReplace: true },
+  ] });
+  expect(screen.queryByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Studio` })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep both: Harbour' }));
+  expect(scenes.retry.mock.calls).toEqual([['m_1', 'both']]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('offers to check again only for a pause of its own', () => {
   const { scenes } = show({ paused: 'exposed', recheckable: true, waiting: 1 });
   expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/Other people may be able to see/);
@@ -56,4 +67,10 @@ it('offers to check again only for a pause of its own', () => {
   cleanup();
   show({ paused: 'exposed', recheckable: false, waiting: 1 });
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('points to the separate scene by name only after Keep both succeeds', () => {
+  const saved = sceneSavedNotice({ name: 'Harbour (from ArtCraft)', keptBoth: true, problem: null });
+  expect(saved).toMatchObject({ level: 'success', message: expect.stringMatching(/both.*Harbour \(from ArtCraft\).*3D Stage/i) });
+  expect(sceneSavedNotice({ name: 'Harbour', problem: 'copy-changed' })).toMatchObject({ level: 'error', message: expect.stringMatching(/changed.*retry/i) });
 });

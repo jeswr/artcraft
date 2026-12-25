@@ -10,6 +10,6 @@ beforeEach(() => vi.clearAllMocks());
 it("shows a success as a success toast and a problem as an error toast", () => {
   notifyPodNotice({ level: "success", message: "ok" });
   notifyPodNotice({ level: "error", message: "bad" });
-  expect(toast.success).toHaveBeenCalledWith("ok", expect.anything());
-  expect(toast.error).toHaveBeenCalledWith("bad", expect.anything());
+  expect(toast.success).toHaveBeenCalledWith("ok", expect.objectContaining({ position: "bottom-left" }));
+  expect(toast.error).toHaveBeenCalledWith("bad", expect.objectContaining({ position: "bottom-left" }));
 });

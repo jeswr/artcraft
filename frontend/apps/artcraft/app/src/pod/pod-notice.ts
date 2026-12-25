@@ -9,6 +9,7 @@ const SHOWN_FOR_MS = 7_000;
 
 /** Shows a session notice as a toast, wherever the person is in the app. */
 export function notifyPodNotice(notice: Notice): void {
-  if (notice.level === "success") toast.success(notice.message, { duration: SHOWN_FOR_MS });
-  else toast.error(notice.message, { duration: SHOWN_FOR_MS });
+  const options = { duration: SHOWN_FOR_MS, position: "bottom-left" } as const;
+  if (notice.level === "success") toast.success(notice.message, options);
+  else toast.error(notice.message, options);
 }

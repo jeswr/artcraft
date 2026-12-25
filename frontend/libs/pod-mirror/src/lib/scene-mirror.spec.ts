@@ -121,6 +121,93 @@ describe('a pod copy that something else changed', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
   });
 
+  it('keeps both as separately openable scenes and follows only ArtCraft’s copy after a restart', async () => {
+    const { pod, a } = await edited();
+    const id = await sceneCopyId('m_1');
+    const original = await pod.docs.get(id);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
+    expect(await pod.docs.get(id)).toEqual(original);
+    const list = await listPodScenes(pod.docs);
+    if (!list.ok) throw new Error(list.reason);
+    expect(new Set(list.rows.map((row) => row.name)).size).toBe(2);
+    const opened = await Promise.all(list.rows.map((row) => openPodScene(pod.docs, row.handle)));
+    expect(opened.map((read) => read.ok && JSON.parse(read.json).positivePrompt).sort()).toEqual(['edited elsewhere', 'second']);
+    const copy = list.rows.find((row) => row.name !== 'Harbour')!;
+    expect(copy.name).toMatch(/Harbour.*ArtCraft/);
+    expect(a.told.at(-1)).toMatchObject({ problem: null, name: copy.name, keptBoth: true });
+    await a.mirror.stop();
+
+    const again = computer(pod, a.records);
+    again.host('m_1', 'Harbour', 'second', 'r2');
+    const puts = pod.puts();
+    await again.start();
+    expect(pod.puts()).toBe(puts);
+    again.save('m_1', 'Harbour', 'third');
+    await again.settle();
+    expect(await pod.docs.get(id)).toEqual(original);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: copy.name, prompt: 'third' }]);
+  });
+
+  it('finds the separate ArtCraft copy on another computer, without writing a third one', async () => {
+    const { pod, a } = await edited();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    const b = computer(pod);
+    await b.start();
+    b.save('m_1', 'New set', 'next edit');
+    await b.settle();
+    expect(b.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: expect.stringMatching(/New set/), prompt: 'next edit' }]);
+  });
+
+  it('preserves later edits to either scene and follows a second Keep both on another computer', async () => {
+    const { pod, a } = await edited();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'another edit', 1);
+    a.save('m_1', 'Harbour', 'third');
+    await a.settle();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    const b = computer(pod);
+    await b.start();
+    b.save('m_1', 'Harbour', 'fourth');
+    await b.settle();
+    const scenes = await scenesOn(pod);
+    expect(new Set(scenes.map(({ name }) => name)).size).toBe(3);
+    expect(scenes.map(({ prompt }) => prompt).sort()).toEqual(['another edit', 'edited elsewhere', 'fourth']);
+  });
+
+  it('asks again when the pod copy changed before Keep both, then leaves that newest version alone', async () => {
+    const { pod, a } = await edited();
+    await editOnPod(pod, 'm_1', 'newest');
+    const puts = pod.puts();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect((await scenesOn(pod)).map((item) => item.prompt).sort()).toEqual(['newest', 'second']);
+  });
+
+  it('reports a failed Keep both and retries the separate copy without replacing the original', async () => {
+    const { pod, a } = await edited();
+    pod.refuse = { kind: 'too-large', reason: 'insufficient-storage' };
+    a.mirror.retry('m_1', 'both');
+    for (let tries = 0; tries < 7; tries++) await a.settle(LIST_EVERY);
+    expect(a.mirror.summary()).toMatchObject({ saved: 0, problems: [{ reason: 'pod-full' }] });
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+    pod.refuse = undefined;
+    a.mirror.retry('m_1');
+    await a.settle();
+    expect((await scenesOn(pod)).map((item) => item.prompt)).toEqual(['edited elsewhere', 'second']);
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+  });
+
   it('stays when the person keeps it, without asking again, until the scene is changed', async () => {
     const { pod, a } = await edited();
     a.mirror.retry('m_1', 'leave');
@@ -347,6 +434,13 @@ describe('scenes and boards in one store', () => {
     const kept = await pod.docs.get(id);
     expect(kept.ok && kept.value.description.schemaVersion).toBe(BOARD_POD_FORMAT);
     expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'replace');
+    await a.settle();
+    expect(await pod.docs.get(id)).toEqual(kept);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(await pod.docs.get(id)).toEqual(kept);
+    expect(await scenesOn(pod)).toMatchObject([{ prompt: 'x' }]);
   });
 });
 
@@ -595,8 +689,8 @@ async function scenesOn(pod: Pod) {
 }
 
 /** Another app's edit: the document stays valid, but is not what ArtCraft wrote. */
-async function editOnPod(pod: Pod, token: string, prompt: string) {
-  const id = await sceneCopyId(token);
+async function editOnPod(pod: Pod, token: string, prompt: string, copyNumber = 0) {
+  const id = await sceneCopyId(token, copyNumber);
   const got = await pod.docs.get(id);
   if (!got.ok) throw new Error(got.error.reason);
   const { description, content, version } = got.value;
