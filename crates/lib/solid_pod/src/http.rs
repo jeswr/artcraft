@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_NONE_MATCH};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode};
 use url::Url;
 
@@ -139,7 +139,11 @@ impl Session {
   }
 
   pub(crate) async fn read_bytes(&self, url: &Url, limit: usize) -> Result<Vec<u8>> {
-    Ok(self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit }).await?.ok()?.body)
+    Ok(self.read_file(url, limit).await?.body)
+  }
+
+  pub(crate) async fn read_file(&self, url: &Url, limit: usize) -> Result<Reply> {
+    self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit }).await?.ok()
   }
 
   /// Creates something new. `Conflict` when anything is already there; nothing is ever replaced.
@@ -155,8 +159,9 @@ impl Session {
   }
 
   /// Deletes; already gone is success.
-  pub(crate) async fn remove(&self, url: &Url) -> Result<()> {
-    match self.ask(Ask { method: Method::DELETE, url, headers: vec![], body: None, limit: MAX_DOCUMENT }).await?.ok() {
+  pub(crate) async fn remove(&self, url: &Url, etag: Option<HeaderValue>) -> Result<()> {
+    let headers = etag.into_iter().map(|tag| (IF_MATCH, tag)).collect();
+    match self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?.ok() {
       Ok(_) | Err(PodError::NotFound) => Ok(()),
       Err(error) => Err(error),
     }

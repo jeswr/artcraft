@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Utc};
+use reqwest::header::{ETAG, HeaderValue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -323,31 +324,58 @@ impl Library {
   /// Deletes what this app made for an item, and only that. A file that somebody else described
   /// stays with its description, which would otherwise point at nothing.
   pub async fn delete(&self, made: &Made) -> Result<Removed> {
-    let mut parts = Vec::new();
+    let mut parts: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for url in made.0.keys() {
       let hash = recorded_digest(&self.folder, url).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
       let description = place(url, hash)?;
-      let theirs = match made.0.get(&description) {
-        Some(Some(print)) => match self.session.read_graph(&description).await {
-          Ok((found, _)) => fingerprint(&found) != *print,
-          Err(PodError::NotFound) => false,
-          Err(PodError::TooLarge) => true,
-          // Either it isn't a description any more, or the server has trouble.
-          Err(PodError::Unexpected(_)) => self.session.read_bytes(&description, http::MAX_DOCUMENT).await.map(|found| rdf::parse(&found, &description).ok().is_none_or(|found| fingerprint(&found) != *print))?,
-          Err(error) => return Err(error),
-        },
-        // Also keep a description noted by an older version without its fingerprint.
-        Some(None) | None => self.session.exists(&description).await?,
+      let media = *url != description;
+      let files = parts.entry(description).or_default();
+      if media {
+        files.push(url);
+      }
+    }
+    let mut checked = Vec::new();
+    for description in parts.keys() {
+      let Some(Some(print)) = made.0.get(description) else {
+        // An interrupted write may have left an orphan, or an old record may lack a fingerprint.
+        if self.session.exists(description).await? {
+          return Ok(Removed::Kept);
+        }
+        continue;
       };
-      if theirs {
+      let (found, headers) = match self.session.read_graph(description).await {
+        Ok(found) => found,
+        Err(PodError::NotFound) => continue,
+        Err(PodError::TooLarge) => return Ok(Removed::Kept),
+        // Either it isn't a description any more, or the server has trouble.
+        Err(PodError::Unexpected(_)) => {
+          let reply = self.session.read_file(description, http::MAX_DOCUMENT).await?;
+          let Ok(graph) = rdf::parse(&reply.body, description) else { return Ok(Removed::Kept) };
+          (graph, reply.headers)
+        },
+        Err(error) => return Err(error),
+      };
+      if fingerprint(&found) != *print {
         return Ok(Removed::Kept);
       }
-      parts.push((*url != description, url));
+      checked.push((description, headers.get(ETAG).filter(|tag| strong_etag(tag)).cloned()));
     }
-    // The description goes first, so a half-finished delete never leaves one pointing at nothing.
-    parts.sort();
-    for (_, url) in parts {
-      self.session.remove(url).await?;
+    // Delete descriptions first. Where a server supplies a strong validator, an intervening
+    // edit must cause a precondition failure, leaving the media intact.
+    for (description, tag) in checked {
+      let conditional = tag.is_some();
+      match self.session.remove(description, tag).await {
+        Err(PodError::Conflict) if conditional => return Ok(Removed::Kept),
+        result => result?,
+      }
+    }
+    for (description, files) in parts {
+      for file in files {
+        if self.session.exists(&description).await? {
+          return Ok(Removed::Kept);
+        }
+        self.session.remove(file, None).await?;
+      }
     }
     Ok(Removed::All)
   }
@@ -577,6 +605,12 @@ fn fingerprint(graph: &oxrdf::Graph) -> String {
   let mut statements: Vec<String> = graph.iter().map(|statement| statement.to_string()).collect();
   statements.sort_unstable();
   sha256(statements.join("\n").as_bytes())
+}
+
+/// If-Match uses strong comparison. Never echo a wildcard or a list supplied by a server.
+fn strong_etag(value: &HeaderValue) -> bool {
+  let bytes = value.as_bytes();
+  bytes.len() >= 2 && bytes.first() == Some(&b'"') && bytes.last() == Some(&b'"') && !bytes[1..bytes.len() - 1].contains(&b'"')
 }
 
 fn sha256(bytes: &[u8]) -> String {

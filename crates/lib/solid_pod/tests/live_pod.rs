@@ -58,6 +58,10 @@ async fn a_file_goes_to_the_pod_and_back() {
 
   let mut second = Made::default();
   assert_eq!(library.save(&new, false, &mut second, &|_| {}).await.unwrap(), saved, "saving twice finds the first copy");
+  let mut later = new_file("one");
+  later.details.created = Some("2027-01-01T00:00:00Z".parse().unwrap());
+  later.thumbnail = None;
+  assert_eq!(again.save(&later, false, &mut second, &|_| {}).await.unwrap(), saved, "another computer finds the copy in another month");
   assert!(second.is_empty());
 
   let month = library.months().await.unwrap().into_iter().find(|month| (month.year, month.month) == (2026, 11)).unwrap();
