@@ -59,6 +59,21 @@ it('offers a separate scene without asking to replace the pod version or another
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it('keeps keyboard focus on the result when Keep both removes its button', () => {
+  let summary: SceneMirrorSummary = { ...SUMMARY, problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  const button = screen.getByRole('button', { name: 'Keep both: Harbour' });
+  button.focus();
+  fireEvent.click(button);
+  summary = { ...SUMMARY, version: 2, waiting: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('status'));
+  summary = { ...SUMMARY, version: 3, saved: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement?.textContent).toMatch(/saved to your pod/);
+});
+
 it('offers to check again only for a pause of its own', () => {
   const { scenes } = show({ paused: 'exposed', recheckable: true, waiting: 1 });
   expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/Other people may be able to see/);

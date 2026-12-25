@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import { cleanup, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
+import { act, cleanup, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ import { Toaster, toast } from "@storyteller/ui-toaster";
 import { type MoodboardSeam, registerMoodboardSeam } from "./board-seams";
 import { resumeBoardOffers, showBoardUpdated, showMirrorNotice } from "./mirror-notice";
 import { nextBoardOffer, withBoardOffer } from "./board-offers";
+import { notifyPodNotice } from "./pod-notice";
 
 // The toaster asks for reduced motion, which jsdom does not know.
 beforeAll(() => vi.stubGlobal("matchMedia", () => ({ matches: true })));
@@ -18,6 +19,22 @@ afterEach(() => {
   toast.remove();
   cleanup();
   vi.clearAllMocks();
+});
+
+it("replaces a scene's conflict warning with its result, leaving other notices alone", () => {
+  render(<Toaster />);
+  let id: string;
+  act(() => {
+    notifyPodNotice({ level: "success", message: "Connected" });
+    id = notifyPodNotice({ level: "error", message: "Two versions of Harbour" });
+  });
+  expect(screen.getByText("Two versions of Harbour")).toBeTruthy();
+  act(() => {
+    notifyPodNotice({ level: "success", message: "Both versions saved" }, id);
+  });
+  expect(screen.getByText("Both versions saved")).toBeTruthy();
+  expect(screen.queryByText("Two versions of Harbour")).toBeNull();
+  expect(screen.getByText("Connected")).toBeTruthy();
 });
 
 it("says the first picture is in the pod, announced, and See it opens My pod", async () => {

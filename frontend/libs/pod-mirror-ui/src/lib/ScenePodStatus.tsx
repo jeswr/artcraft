@@ -3,7 +3,7 @@ import type { SceneCopyFailure } from '@storyteller/pod-mirror';
 import { Button } from '@storyteller/ui-button';
 import { ActionReminderModal } from '@storyteller/ui-action-reminder-modal';
 import { CloudIcon, CloudUploadIcon } from 'lucide-react';
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { describeScenes, SCENE_VERSIONS_TEXT as VERSIONS, sceneProblemText } from './scene-text.js';
 import type { SceneCopyView } from './view.js';
 
@@ -25,6 +25,13 @@ export function ScenePodStatus({ scenes }: { scenes: SceneCopyView | 'failed' })
 function Running({ scenes }: { scenes: SceneCopyView }) {
   const summary = useSyncExternalStore((listener) => scenes.subscribe(listener), () => scenes.summary());
   const line = describeScenes(summary);
+  const status = useRef<HTMLParagraphElement>(null);
+  const keepingBoth = useRef(false);
+  useEffect(() => {
+    if (!keepingBoth.current) return;
+    keepingBoth.current = false;
+    if (document.activeElement === document.body) status.current?.focus();
+  }, [summary]);
   const [asking, setAsking] = useState<{ token: string; name: string; action: 'replace' | 'leave' } | null>(null);
   // The words stay while the dialog fades out.
   const said = useRef(asking);
@@ -34,7 +41,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
   if (line === null && summary.problems.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="pod-scene-status">
-      {line !== null && <p role="status">{line}</p>}
+      {line !== null && <p ref={status} role="status" tabIndex={-1}>{line}</p>}
       {summary.recheckable && (
         <Button variant="secondary" className="w-fit" onClick={() => scenes.recheck()}>
           Check again for 3D scenes
@@ -51,7 +58,10 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
               </p>
               {reason === 'conflict' ? (
                 <div className="flex flex-wrap gap-2">
-                  <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => scenes.retry(token, 'both')}>
+                  <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => {
+                    keepingBoth.current = true;
+                    scenes.retry(token, 'both');
+                  }}>
                     {VERSIONS.both}
                   </Button>
                   {!cannotReplace && (['replace', 'leave'] as const).map((action) => (

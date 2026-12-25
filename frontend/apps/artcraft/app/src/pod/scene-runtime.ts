@@ -32,6 +32,8 @@ export async function startSceneMirror({ session, webId, ownerId, username, curr
   const fetchBytes = createPublicBytesFetcher();
   const currentHost = () => StorytellerApiHostStore.getInstance().getApiSchemeAndHost();
   const host = currentHost();
+  // A conflict and its answer share one notice. Only the toaster's own id reaches the UI.
+  const notices = new Map<string, string>();
   const scenes = new SceneMirror({
     records,
     listScenes: (signal) => listHostedScenes({ username, ownerId }, signal),
@@ -47,7 +49,9 @@ export async function startSceneMirror({ session, webId, ownerId, username, curr
     },
     session: sessionPortFor(session, webId),
     network: browserNetworkPort(),
-    onSaved: (outcome) => notifyPodNotice(sceneSavedNotice(outcome)),
+    onSaved: (outcome, token) => {
+      notices.set(token, notifyPodNotice(sceneSavedNotice(outcome), notices.get(token)));
+    },
   });
   try {
     await scenes.start();

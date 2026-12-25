@@ -90,7 +90,7 @@ export interface SceneMirrorOptions {
   sameAccount?(): boolean;
   network?: NetworkPort;
   /** How a scene the person just saved ended up. */
-  onSaved?(outcome: { name: string; problem: SceneCopyFailure | null; keptBoth?: true }): void;
+  onSaved?(outcome: { name: string; problem: SceneCopyFailure | null; keptBoth?: true }, token: string): void;
   listIntervalMs?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -442,7 +442,7 @@ export class SceneMirror {
     if (!job.live && !both) return;
     job.live = false; // once per save
     try {
-      this.o.onSaved?.({ name, problem, ...(both && !problem ? { keptBoth: true } : {}) });
+      this.o.onSaved?.({ name, problem, ...(both && !problem ? { keptBoth: true } : {}) }, job.token);
     } catch {
       // Telling the person must not stop the copier.
     }
