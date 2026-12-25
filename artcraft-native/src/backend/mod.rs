@@ -619,7 +619,7 @@ impl Backend {
         Ok(batch) => {
           let _ = tx.send(Event::Batch { job_token, items: batch.media_files });
         },
-        Err(err) => warn!("Loading batch {batch_token} failed: {err}"),
+        Err(_) => warn!("Loading batch results failed"),
       }
     });
   }
@@ -632,8 +632,8 @@ impl Backend {
         Ok(r) if r.success => {
           let _ = tx.send(Event::Prompt(Box::new(r.prompt)));
         },
-        Ok(_) => warn!("Prompt {prompt_token} not found"),
-        Err(err) => warn!("Loading prompt {prompt_token} failed: {err}"),
+        Ok(_) => warn!("Prompt not found"),
+        Err(_) => warn!("Loading prompt failed"),
       }
     });
   }

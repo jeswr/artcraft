@@ -280,7 +280,7 @@ async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str, ret
   let response = match http.get(url).send().await.and_then(|r| r.error_for_status()) {
     Ok(response) => response,
     Err(err) => {
-      warn!("Image download failed for {url}: {err}");
+      warn!("Image download failed: {}", err.without_url());
       return None;
     },
   };

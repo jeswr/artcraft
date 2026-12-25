@@ -294,8 +294,8 @@ impl Pod {
     drop(state);
     let inner = self.inner.clone();
     self.rt.spawn_blocking(move || {
-      if let Err(err) = inner.secrets.remove(&handle(&username, &connection.account)) {
-        warn!("Couldn't remove the pod session from the keychain: {err}");
+      if inner.secrets.remove(&handle(&username, &connection.account)).is_err() {
+        warn!("Couldn't remove the pod session from the keychain");
       }
     });
     if let Some(session) = session {
@@ -431,8 +431,8 @@ impl Inner {
     let session = match stored {
       Ok(Some(secrets)) => Session::restore(&self.app, connection.account.clone(), secrets, keep).ok(),
       Ok(None) => None,
-      Err(err) => {
-        warn!("Couldn't read the pod session from the keychain: {err}");
+      Err(_) => {
+        warn!("Couldn't read the pod session from the keychain");
         None
       },
     };
@@ -488,12 +488,12 @@ impl Inner {
     let old_handle = replaced.map(|old| handle(username, &old.account));
     let handle = handle(username, session.account());
     let (secrets, store, name) = (session.secrets().await, self.secrets.clone(), handle.clone());
-    let stored = tokio::task::spawn_blocking(move || store.put(&name, &secrets)).await.map_err(|err| err.to_string()).and_then(|stored| stored);
-    if let Err(err) = &stored {
-      warn!("Couldn't store the pod session in the keychain: {err}");
+    let stored = matches!(tokio::task::spawn_blocking(move || store.put(&name, &secrets)).await, Ok(Ok(())));
+    if !stored {
+      warn!("Couldn't store the pod session in the keychain");
     }
-    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.is_ok().then(|| handle.clone());
-    let lasting = stored.is_ok() && session.is_lasting().await;
+    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.then(|| handle.clone());
+    let lasting = stored && session.is_lasting().await;
 
     let connection = match previous.filter(|old| old.storage == *library.storage()) {
       // Signing in again picks up where it left off.

@@ -48,7 +48,8 @@ pub struct Connections {
 impl Connections {
   pub fn load(data_root: &Path) -> Self {
     let path = data_root.join("state").join(CONNECTIONS);
-    let loaded = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Self>(&text).map_err(|err| warn!("Ignoring unreadable {}: {err}", path.display())).ok());
+    // The parser's error can quote the connection data.
+    let loaded = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Self>(&text).map_err(|err| warn!("Ignoring unreadable {} at line {}, column {}", path.display(), err.line(), err.column())).ok());
     Self { path, ..loaded.unwrap_or_default() }
   }
 
