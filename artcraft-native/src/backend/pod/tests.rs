@@ -246,6 +246,19 @@ fn trouble_at_the_media_servers_costs_no_item_its_tries() {
 }
 
 #[test]
+fn a_retry_requested_during_a_download_survives_its_late_failure() {
+  let rig = Rig::start();
+  rig.add("slow", "one");
+  rig.fail("GET", "/cdn/slow.png", 503);
+  rig.slow("GET", "/cdn/slow.png", 300);
+  rig.sign_in("alice");
+  rig.until("downloading", |rig| rig.hits("/cdn/slow.png") > 0);
+  rig.pod.try_again();
+  rig.until("retried", |rig| rig.hits("/cdn/slow.png") > 1);
+  rig.until("resting again", |rig| rig.copy("slow").is_some_and(|copy| copy.waits == 2 && copy.retry_after.is_some()));
+}
+
+#[test]
 fn a_persistent_server_failure_rests_across_restarts_until_asked() {
   let rig = Rig::start();
   rig.add("stuck", "not available yet");
@@ -1170,7 +1183,7 @@ impl Rig {
   fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
     let start = Instant::now();
     while !done(self) {
-      assert!(start.elapsed() < Duration::from_secs(20), "never {what}: {:?}\n{:#?}", self.pod.view(), self.world.lock().unwrap().requests);
+      assert!(start.elapsed() < Duration::from_secs(20), "never {what}: {:?}, {} requests", self.pod.view().connected.map(|pod| (pod.activity, pod.trouble, pod.waiting, pod.undeleted)), self.world.lock().unwrap().requests.len());
       std::thread::sleep(Duration::from_millis(10));
     }
   }

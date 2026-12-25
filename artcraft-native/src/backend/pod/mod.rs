@@ -132,14 +132,19 @@ struct Inner {
   state: Mutex<State>,
 }
 
+enum Retry {
+  Folders,
+  All,
+}
+
 struct State {
   /// The signed-in ArtCraft account.
   username: Option<String>,
   /// Counts the times the account or its pod changed. Work that started in an earlier epoch must
   /// not touch this state any more, or one account's items could end up in another's pod.
   epoch: u64,
-  /// Counts the presses of "Try again".
-  asked: u64,
+  /// Applied by the worker after any requests already in flight finish.
+  retry: Option<Retry>,
   /// The stored session is still being read from the keychain.
   resuming: bool,
   connections: Connections,
@@ -190,6 +195,7 @@ impl State {
   /// Stops this account's work and forgets its session (not its connection).
   fn stop(&mut self) {
     self.epoch += 1;
+    self.retry = None;
     self.resuming = false;
     for task in [self.signing_in.take(), self.syncing.take()].into_iter().flatten() {
       task.abort();
@@ -210,7 +216,7 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, signing_in: None, syncing: None };
+    let state = State { username: None, epoch: 0, retry: None, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
     Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
@@ -305,7 +311,7 @@ impl Pod {
   pub fn accept_unknown(&self) {
     let mut state = self.inner.lock();
     state.update_connection(|connection| connection.accept_unknown = true);
-    state.asked += 1;
+    state.retry.get_or_insert(Retry::Folders);
     drop(state);
     self.inner.wake.notify_one();
   }
@@ -313,13 +319,8 @@ impl Pod {
   /// Gives items that didn't copy, and copies that didn't go, another chance, and checks the pod now rather than later.
   pub fn try_again(&self) {
     let mut state = self.inner.lock();
-    state.asked += 1;
-    if let Some(storage) = state.connection().map(|connection| connection.storage.clone()) {
-      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| copy.belongs_to(state.username.as_deref()) && matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
-      for copy in failed {
-        state.copies.put(state::Copy { attempts: 0, retry_after: None, ..copy });
-      }
-      state.refresh_view();
+    if state.connection().is_some() {
+      state.retry = Some(Retry::All);
       state.view.error = None;
       let runs = state.session.is_some() && state.syncing.as_ref().is_some_and(|worker| !worker.is_finished());
       if let Some(connected) = state.view.connected.as_mut().filter(|_| runs) {

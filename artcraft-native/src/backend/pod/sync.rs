@@ -18,7 +18,7 @@ use url::Url;
 
 use super::shelf::shelf_item;
 use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
-use super::{Activity, Inner, State, Trouble, mapping, retry};
+use super::{Activity, Inner, Retry, State, Trouble, mapping, retry};
 use crate::backend::Api;
 use crate::backend::wire::{MediaFile, MediaFileResponse, Prompt, PromptResponse, UserMediaList};
 
@@ -137,8 +137,6 @@ pub(super) struct Worker {
   held: Option<(String, NewFile)>,
   /// Short rests. Longer waits for a file are recorded on the copy itself.
   resting: HashMap<String, Rest>,
-  /// The presses of "Try again" that `resting` takes into account.
-  asked: u64,
   /// Until when a full pod is left alone.
   full_until: Option<Instant>,
   /// How long the next such wait is.
@@ -195,7 +193,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, full_until: None, block_for: RECHECK, folders: BTreeMap::new(), unlucky: HashSet::new(), turned_away: HashSet::new(), troubles: 0 }
+    Self { inner, epoch, held: None, resting: HashMap::new(), full_until: None, block_for: RECHECK, folders: BTreeMap::new(), unlucky: HashSet::new(), turned_away: HashSet::new(), troubles: 0 }
   }
 
   /// Runs until the connection ends or the session does.
@@ -243,13 +241,7 @@ impl Worker {
 
   async fn pass(&mut self) -> Result<(), Halt> {
     let library = self.inner.library(self.epoch).await?;
-    let asked = self.state()?.asked;
-    if std::mem::replace(&mut self.asked, asked) != asked {
-      self.resting.clear();
-      self.folders.clear();
-      self.unlucky.clear();
-      self.full_until = None;
-    }
+    self.apply_retry(library.storage())?;
     let connection = self.connection()?;
     if self.finish_deletes(&library).await? {
       // That made room.
@@ -306,6 +298,28 @@ impl Worker {
         return Err(Halt::Pod(trouble));
       }
     }
+    Ok(())
+  }
+
+  /// Clear waits at the start of the requested pass. Clearing them in the UI lets a
+  /// late failure from the previous pass put the item straight back to sleep.
+  fn apply_retry(&mut self, storage: &Url) -> Result<(), Halt> {
+    let mut state = self.state()?;
+    let Some(retry) = state.retry.take() else {
+      return Ok(());
+    };
+    if matches!(retry, Retry::All) {
+      let failed: Vec<_> = state.copies.of(storage).filter(|copy| copy.belongs_to(state.username.as_deref()) && matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
+      for copy in failed {
+        state.copies.put(Copy { attempts: 0, retry_after: None, ..copy });
+      }
+      state.refresh_view();
+    }
+    drop(state);
+    self.resting.clear();
+    self.folders.clear();
+    self.unlucky.clear();
+    self.full_until = None;
     Ok(())
   }
 
