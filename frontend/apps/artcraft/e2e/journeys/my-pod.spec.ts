@@ -103,8 +103,13 @@ test("cancelling a folder saves nothing, and a failed file stays selected while 
   await artcraft.connect();
   await artcraft.copyLibrary();
   await artcraft.expectLibraryCopied();
+  await artcraft.closeEverything();
+  const invitation = artcraft.libraryCopiedNotice(4);
+  await expect(invitation).toHaveCount(1);
   await artcraft.openMyPod();
   await artcraft.tick("Earlier picture 1", "Earlier picture 2", "Earlier picture 3");
+  // Opening My pod from the gallery also retires "See it", before it can cover the save controls.
+  expect(await invitation.count()).toBe(0);
   await artcraft.page.setViewportSize({ width: 320, height: 700 });
   await expect(artcraft.library).toBeInViewport({ ratio: 0.99 });
   await expect(artcraft.ticked.getByRole("button", { name: /save to computer/i })).toBeInViewport({ ratio: 0.99 });

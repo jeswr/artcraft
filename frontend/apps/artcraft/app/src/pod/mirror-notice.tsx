@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { MirrorNotice, ReplacedBoard } from "@storyteller/pod-mirror";
-import { boardUpdatedNotice, mirrorNoticeText } from "@storyteller/pod-mirror-ui";
+import { boardUpdatedNotice, mirrorNoticeText, OPEN_MY_POD_NOTICE_ID } from "@storyteller/pod-mirror-ui";
 import { openPodSettings } from "@storyteller/pod-session";
 import { openMyPod } from "@storyteller/ui-gallery-modal";
 import { toast } from "@storyteller/ui-toaster";
@@ -19,10 +19,11 @@ export function showMirrorNotice(notice: MirrorNotice): void {
     toast.success(message);
     return;
   }
+  const id = action.opens === "pod" ? OPEN_MY_POD_NOTICE_ID : undefined;
   toastWithButton(message, action.label, () => {
     if (action.opens === "pod") openMyPod();
     else openPodSettings();
-  });
+  }, id);
 }
 
 /** Show one offer at a time. The previous board stays in local storage while the notice is away. */
@@ -77,7 +78,7 @@ function showOffer(offer: BoardOffer, stored = true): void {
   );
 }
 
-function toastWithButton(message: string, label: string, onPress: () => void): void {
+function toastWithButton(message: string, label: string, onPress: () => void, id?: string): void {
   toast.success(
     (shown) => (
       <span className="flex items-center gap-3">
@@ -97,6 +98,6 @@ function toastWithButton(message: string, label: string, onPress: () => void): v
         </button>
       </span>
     ),
-    { duration: SHOWN_MS, position: "bottom-left" },
+    { duration: SHOWN_MS, position: "bottom-left", ...(id && { id }) },
   );
 }

@@ -89,7 +89,7 @@ import {
   usePrompts,
 } from "@storyteller/ui-generation-list";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
-import { PodCopyGoesToo } from "@storyteller/pod-mirror-ui";
+import { OPEN_MY_POD_NOTICE_ID, PodCopyGoesToo } from "@storyteller/pod-mirror-ui";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import {
   showActionReminder,
@@ -679,6 +679,9 @@ export const GalleryModal = React.memo(
     useEffect(() => {
       if (!galleryVisible) setSwitchFocus(false);
     }, [galleryVisible]);
+    useEffect(() => {
+      if (mode === "view" && galleryVisible && showPod) toast.remove(OPEN_MY_POD_NOTICE_ID);
+    }, [mode, galleryVisible, showPod]);
     const minColumns = 3;
     const maxColumns = 12;
     // Default gridColumns to 5 on desktop; narrow screens are locked to 2 columns

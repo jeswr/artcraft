@@ -219,6 +219,9 @@ const FIRST: Record<Extract<MirrorNotice, { kind: 'first-saved' }>['what'], stri
   model3d: 'Your 3D file is in your pod.',
 };
 
+/** The gallery clears the invitation once the person is looking at My pod. */
+export const OPEN_MY_POD_NOTICE_ID = 'artcraft-open-my-pod';
+
 /** A notice of the mirror in words, and the button it offers: `pod` opens "My pod", `settings` the list of what is missing. */
 export function mirrorNoticeText(notice: MirrorNotice): { message: string; action: { label: string; opens: 'pod' | 'settings' } | null } {
   if (notice.kind === 'first-saved') return { message: `${FIRST[notice.what]} New work is copied there by itself.`, action: { label: 'See it', opens: 'pod' } };
