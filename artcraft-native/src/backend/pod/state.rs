@@ -91,7 +91,7 @@ pub struct Copy {
   /// How often trouble at ArtCraft's media servers put it off. Not a reason to give up on it.
   #[serde(default)]
   pub waits: u8,
-  /// Earliest automatic retry after a media server failure, including after a restart.
+  /// Earliest automatic retry after a media server or deletion failure, even after a restart.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub retry_after: Option<DateTime<Utc>>,
 }

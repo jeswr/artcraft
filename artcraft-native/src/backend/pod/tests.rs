@@ -478,6 +478,33 @@ fn a_delete_the_pod_refuses_is_not_forgotten() {
 }
 
 #[test]
+fn an_unavailable_file_waits_across_restarts_even_halfway_through_a_delete() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let saved = rig.copy("a").unwrap().saved.unwrap();
+  rig.fail("DELETE", ".png", 503);
+  rig.delete("a");
+  rig.until("deferred", |rig| rig.view().undeleted == 1);
+  let failed = rig.copy("a").unwrap();
+  assert!(failed.retry_after.is_some());
+  assert!(!failed.made.contains(&saved.description) && failed.made.contains(&saved.file));
+  let tries = rig.hits("DELETE ");
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.recover();
+  rig.add("fresh", "two");
+  rig.sign_in("alice");
+  rig.until("another item copied", |rig| rig.state("fresh") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("DELETE "), tries);
+  assert!(rig.has(saved.file.path()));
+  rig.pod.try_again();
+  rig.until("removed", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert!(!rig.has(saved.file.path()));
+}
+
+#[test]
 fn an_item_deleted_elsewhere_is_not_a_failure() {
   let rig = Rig::start();
   rig.add("a", "one");

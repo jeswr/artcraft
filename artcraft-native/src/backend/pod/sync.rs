@@ -135,7 +135,7 @@ pub(super) struct Worker {
   epoch: u64,
   /// The item a pod turned away, so that it isn't downloaded again for the next try.
   held: Option<(String, NewFile)>,
-  /// Short rests. A media server's longer waits are recorded on the copy itself.
+  /// Short rests. Longer waits for a file are recorded on the copy itself.
   resting: HashMap<String, Rest>,
   /// The presses of "Try again" that `resting` takes into account.
   asked: u64,
@@ -369,14 +369,14 @@ impl Worker {
             Removed::All => any = true,
             Removed::Kept => info!("Left an item in the pod that another app or computer described"),
           }
-          (copy.state, copy.made) = (CopyState::Deleted, Made::default());
+          (copy.state, copy.made, copy.retry_after) = (CopyState::Deleted, Made::default(), None);
         },
         Err(PodError::Offline) if library.ping().await.is_err() => return Err(Halt::Pod(Trouble::Offline)),
         Err(PodError::SignedOut) => return Err(Halt::Pod(Trouble::SignedOut)),
         Err(err) => {
           warn!("Couldn't delete an item from the pod: {err}");
           copy.attempts = copy.attempts.saturating_add(1);
-          self.rest(&copy.token);
+          copy.retry_after = next_retry(copy.attempts);
         },
       }
       let mut state = self.inner.lock();
@@ -674,7 +674,11 @@ impl Worker {
 
 fn defer_media(copy: &mut Copy) {
   copy.waits = copy.waits.saturating_add(1);
-  copy.retry_after = chrono::Duration::from_std(retry::media(copy.waits)).ok().and_then(|wait| Utc::now().checked_add_signed(wait));
+  copy.retry_after = next_retry(copy.waits);
+}
+
+fn next_retry(failures: u8) -> Option<DateTime<Utc>> {
+  chrono::Duration::from_std(retry::media(failures)).ok().and_then(|wait| Utc::now().checked_add_signed(wait))
 }
 
 pub(super) async fn list_page(api: &Api, username: &str, page: u32) -> Result<UserMediaList, Halt> {

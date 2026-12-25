@@ -11,7 +11,7 @@ pub(super) fn ordinary(count: u8) -> Duration {
   delay(count).min(HOUR)
 }
 
-/// A media server error doesn't use up an item's limited tries, so these can go on for months.
+/// Media server errors and deletes have no fixed number of tries. These can go on for months.
 pub(super) fn media(waits: u8) -> Duration {
   delay(waits).min(WEEK)
 }
