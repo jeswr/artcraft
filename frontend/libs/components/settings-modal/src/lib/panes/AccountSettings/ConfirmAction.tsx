@@ -12,7 +12,7 @@ export const ConfirmAction = ({
   title,
   primary = false,
   danger = false,
-  startOpen = false,
+  takeOpenRequest,
   onOpen,
   run,
   children,
@@ -24,40 +24,42 @@ export const ConfirmAction = ({
   title: string;
   primary?: boolean;
   danger?: boolean;
-  /** The first button was already pressed, elsewhere: begin at the question. */
-  startOpen?: boolean;
+  /** A one-time request from another screen to begin at the question. */
+  takeOpenRequest?: () => boolean;
   onOpen?: () => void;
   run: () => Promise<unknown>;
   children: ReactNode;
 }) => {
-  const [open, setOpen] = useState(startOpen);
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const question = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const detail = useId();
 
+  // A render can be discarded. Consume the request only after mounting, and
+  // leave the question open if StrictMode runs the effect a second time.
   useEffect(() => {
-    if (startOpen) onOpen?.();
-    // Once: what it starts with, not what it becomes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (takeOpenRequest?.()) setOpen(true);
+  }, [takeOpenRequest]);
 
   useEffect(() => {
-    if (open) question.current?.focus();
-    else if (opened.current) trigger.current?.querySelector("button")?.focus();
+    if (opened.current === open) return;
     opened.current = open;
-  }, [open]);
+    if (open) {
+      question.current?.focus();
+      onOpen?.();
+    } else {
+      trigger.current?.querySelector("button")?.focus();
+    }
+  }, [open, onOpen]);
 
   if (!open) {
     return (
       <div ref={trigger}>
         <Button
           variant={primary ? "primary" : "secondary"}
-          onClick={() => {
-            setOpen(true);
-            onOpen?.();
-          }}
+          onClick={() => setOpen(true)}
         >
           {label}
         </Button>
