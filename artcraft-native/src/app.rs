@@ -76,6 +76,8 @@ impl Default for Saved {
 }
 
 pub struct ArtcraftApp {
+  /// Before `backend`, which waits for running work when it goes: this tells a 3D model's to stop.
+  lightbox: Option<Lightbox>,
   backend: Backend,
   cache: MediaCache,
   player: AudioPlayer,
@@ -102,7 +104,6 @@ pub struct ArtcraftApp {
   pending_recreate: Option<(MediaKind, String)>,
   /// Which feed a batch expansion belongs to.
   batch_kinds: HashMap<String, MediaKind>,
-  lightbox: Option<Lightbox>,
   picker: Option<LibraryPicker>,
   login: Option<LoginDialog>,
   characters_modal: Option<CharactersModal>,
@@ -787,7 +788,7 @@ impl ArtcraftApp {
   fn overlays(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
     if let Some((kind, token)) = self.lightbox.as_ref().map(|lb| (lb.kind, lb.token.clone())) {
       let key = self.page_feed().filter(|key| matches!(key, FeedKey::Library | FeedKey::Pod)).unwrap_or(FeedKey::of(kind));
-      let order = self.feed(key).ordered_tokens();
+      let order = if key == FeedKey::Pod { self.pod_page.ordered_tokens() } else { self.feed(key).ordered_tokens() };
       match self.find_item(&token).cloned() {
         Some(item) => {
           let place = match is_pod(&item.full_url) {

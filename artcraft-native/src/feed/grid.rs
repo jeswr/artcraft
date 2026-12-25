@@ -55,6 +55,8 @@ pub struct FeedView<'a> {
   pub pending: &'a [PendingJob],
   pub failed: &'a [FailedJob],
   pub items: &'a [FeedItem],
+  /// Leaves out all other items.
+  pub only: Option<&'a HashSet<String>>,
   pub has_more: bool,
   pub loading: bool,
   /// Items that are new this session (shown even before the library catches up).
@@ -92,7 +94,7 @@ impl Entry<'_> {
 pub struct RatioCache(HashMap<String, f32>);
 
 pub fn show(ui: &mut Ui, view: &FeedView<'_>, cache: &mut MediaCache, ratios: &mut RatioCache, audio: &mut AudioPlayer, names: &dyn ModelNames) -> Vec<FeedAction> {
-  let mut entries: Vec<Entry<'_>> = view.pending.iter().map(Entry::Pending).chain(view.failed.iter().map(Entry::Failed)).chain(view.items.iter().map(Entry::Item)).collect();
+  let mut entries: Vec<Entry<'_>> = view.pending.iter().map(Entry::Pending).chain(view.failed.iter().map(Entry::Failed)).chain(view.items.iter().filter(|item| view.only.is_none_or(|only| only.contains(&item.token))).map(Entry::Item)).collect();
   entries.sort_by_key(|e| std::cmp::Reverse(e.time()));
   let mut actions = Vec::new();
   let now = chrono::Utc::now().timestamp();

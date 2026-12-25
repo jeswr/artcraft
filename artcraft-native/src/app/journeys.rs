@@ -48,10 +48,123 @@ fn my_pod_fills_while_it_is_open() {
   person.sees("Download");
 }
 
+/// Models could only be downloaded.
+#[test]
+fn a_3d_model_opens_and_turns() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("slab", "dimensional", "obj", b"v -9 0 -1\nv 9 0 -1\nv 9 0 1\nv -9 0 1\nv -9 .1 -1\nv 9 .1 -1\nf 1 2 3 4\nf 1 2 6 5\n");
+  person.world.lock().unwrap().add_file("odd", "dimensional", "obj", b"o Odd\nv 0 0 0\nv 0 0 0\nv 0 0 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("2 items saved. Up to date.");
+  let slab = "Title of slab. 3D model";
+  person.open("3D model: a prompt", 1);
+  person.sees(slab);
+  person.model_stands_still();
+  let first = person.model_view();
+
+  // By keyboard: the arrows turn it instead of leading to the next item.
+  person.app.get_by_label_contains(slab).focus();
+  person.settle();
+  person.press(egui::Key::ArrowLeft);
+  person.press(egui::Key::ArrowUp);
+  person.sees(slab);
+  person.model_stands_still();
+  let turned = person.model_view();
+  assert_ne!(turned, first);
+  assert!(person.app.get_by_label_contains(slab).is_focused());
+  person.app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+  person.model_stands_still();
+  assert_ne!(person.model_view(), turned, "Shift moves it");
+  person.press(egui::Key::Num0);
+  person.model_stands_still();
+  assert_eq!(person.model_view(), first);
+
+  // By mouse.
+  let middle = person.app.get_by_label_contains(slab).rect().center();
+  person.app.drag_at(middle);
+  person.app.step();
+  person.app.hover_at(middle + egui::vec2(80.0, 0.0));
+  person.app.step();
+  person.app.drop_at(middle + egui::vec2(80.0, 0.0));
+  person.model_stands_still();
+  assert_ne!(person.model_view(), first);
+  person.click("Back to the first view");
+  person.model_stands_still();
+  assert_eq!(person.model_view(), first);
+  person.click("Zoom in");
+  person.model_stands_still();
+  assert_ne!(person.model_view(), first);
+
+  // One that can't be shown says so, and the way on is still there.
+  person.click("Previous item");
+  person.sees("This 3D model couldn't be read");
+  person.sees("Download");
+  assert!(!person.shows("Try again"));
+  person.click("Next item");
+  person.sees(slab);
+}
+
+#[test]
+fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("3D model: a prompt");
+  person.world.lock().unwrap().fail("GET", ".obj", 503);
+  person.click("3D model: a prompt");
+  person.sees("Your pod can't be reached right now.");
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("Title of cube. 3D model");
+}
+
+#[test]
+fn things_in_the_pod_are_found_by_name_and_kind() {
+  let mut person = Person::with_pod();
+  for name in ["harbour", "forest", "harbour-night"] {
+    person.world.lock().unwrap().add(name, name);
+  }
+  person.world.lock().unwrap().add_file("harbour-crane", "dimensional", "obj", b"o Crane\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("4 items saved. Up to date.");
+  let pictures = |person: &Person| person.app.query_all_by_label(PICTURE).count();
+
+  person.app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+  person.settle();
+  let field = person.app.get_by_label("Search my pod");
+  assert!(field.is_focused(), "Ctrl+F goes to the search");
+  field.type_text("HARBOUR december");
+  person.sees("3 items found");
+  assert_eq!(pictures(&person), 2);
+  person.click("Images");
+  person.sees("2 items found");
+  assert!(!person.shows("3D model: a prompt"));
+
+  // The viewer stays among what was found.
+  person.open(PICTURE, 0);
+  person.sees("Title of harbour-night");
+  person.click("Next item");
+  person.stops_seeing("harbour-night");
+  assert!(!person.app.query_all_by_label("Next item").any(|_| true), "the forest isn't one of them");
+  person.press(egui::Key::Escape);
+
+  person.app.get_by_label("Search my pod").focus();
+  person.settle();
+  person.app.get_by_label("Search my pod").type_text(" zebra");
+  person.sees("None of the images in your pod match");
+  person.click("Show everything");
+  person.sees("3D model: a prompt");
+  assert_eq!(pictures(&person), 3);
+}
+
 #[test]
 fn a_pod_that_was_down_catches_up_when_asked() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
 
@@ -73,6 +186,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
   for n in 0..3 {
     person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
   }
+  person.app.state().backend.pod().nudge();
   person.sees("Your pod: 3 items saved. Up to date.");
   person.world.lock().unwrap().fail("", "/alice/", 503);
   person.click("My pod");
@@ -84,11 +198,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
   person.world.lock().unwrap().recover();
   person.click("Try again");
   person.sees("4 items saved. Up to date.");
-  let start = Instant::now();
-  while person.app.query_all_by_label(PICTURE).count() < 4 {
-    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", person.texts());
-    person.settle();
-  }
+  person.sees_pictures(4);
 }
 
 /// Other trouble with the pod than being out of reach took the page's only way to load away.
@@ -96,6 +206,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
 fn a_pod_that_comes_back_shared_is_still_shown() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.sees("Your pod: 1 item saved. Up to date.");
   person.world.lock().unwrap().fail("", "/alice/", 503);
   person.click("My pod");
@@ -116,6 +227,7 @@ fn a_pod_that_comes_back_shared_is_still_shown() {
 fn an_arrival_does_not_start_a_page_with_pictures_over() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
   person.sees(PICTURE);
@@ -125,13 +237,14 @@ fn an_arrival_does_not_start_a_page_with_pictures_over() {
   person.app.state().backend.pod().nudge();
   person.sees("2 items saved. Up to date.");
   assert_eq!(person.app.state().pod_page.generation, before);
-  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 2);
+  person.sees_pictures(2);
 }
 
 #[test]
 fn copying_can_be_paused_and_the_pod_let_go() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
   person.click("Pod settings");
@@ -167,6 +280,7 @@ fn the_keyboard_is_enough_to_look_through_a_pod() {
   for n in 0..24 {
     person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
   }
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("24 items saved. Up to date.");
   let reach = |person: &mut Person, wanted: usize| {
@@ -202,6 +316,8 @@ struct Person {
 }
 
 impl Person {
+  /// The app may have looked for creations already, and looks again only after a minute: `nudge`
+  /// once some are made, as the app does when one is finished.
   fn with_pod() -> Self {
     Self::start(Some("alice"))
   }
@@ -229,6 +345,30 @@ impl Person {
     self.settle();
   }
 
+  /// Opens the `nth` of the items with this name.
+  #[track_caller]
+  fn open(&mut self, label: &str, nth: usize) {
+    self.app.query_all_by_label(label).nth(nth).unwrap_or_else(|| panic!("no {label}")).click();
+    self.settle();
+  }
+
+  /// What the 3D viewer shows.
+  fn model_view(&self) -> Option<Vec<egui::Color32>> {
+    self.app.state().lightbox.as_ref().and_then(|lightbox| lightbox.model_picture())
+  }
+
+  /// Until the last, smooth picture of the model is there.
+  #[track_caller]
+  fn model_stands_still(&mut self) {
+    let start = Instant::now();
+    self.settle();
+    while self.model_view().is_none() {
+      assert!(start.elapsed() < Duration::from_secs(20), "{:?}", self.texts());
+      std::thread::sleep(Duration::from_millis(5));
+      self.app.step();
+    }
+  }
+
   /// A dialog that closes lets go of the page behind it a few frames later.
   fn press(&mut self, key: egui::Key) {
     self.app.key_press(key);
@@ -248,6 +388,15 @@ impl Person {
   #[track_caller]
   fn sees(&mut self, text: &str) {
     self.until(text, true);
+  }
+
+  #[track_caller]
+  fn sees_pictures(&mut self, count: usize) {
+    let start = Instant::now();
+    while self.app.query_all_by_label(PICTURE).count() != count {
+      assert!(start.elapsed() < Duration::from_secs(20), "{:?}", self.texts());
+      self.settle();
+    }
   }
 
   #[track_caller]

@@ -13,6 +13,7 @@ use crate::feed::types::{FeedItem, MediaKind};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::{creator_icons, waveform, widgets};
+use crate::viewer3d::ModelView;
 
 const SIDE_WIDTH: f32 = 280.0;
 /// The audio panel's widest (`max-w-xl`) and its padding.
@@ -26,6 +27,8 @@ pub struct Lightbox {
   prompt_expanded: bool,
   /// The in-app player for videos (when FFmpeg is installed).
   player: Option<VideoPlayer>,
+  /// The 3D model that is being looked at.
+  model: Option<ModelView>,
 }
 
 /// Where the item is, which decides what can be done with it.
@@ -56,7 +59,13 @@ pub enum LightboxAction {
 
 impl Lightbox {
   pub fn new(kind: MediaKind, token: String) -> Self {
-    Self { kind, token, confirm_delete: false, prompt_expanded: false, player: None }
+    Self { kind, token, confirm_delete: false, prompt_expanded: false, player: None, model: None }
+  }
+
+  /// What the 3D model's picture shows once it stands still.
+  #[cfg(test)]
+  pub fn model_picture(&self) -> Option<Vec<Color32>> {
+    self.model.as_ref().and_then(ModelView::picture)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -104,12 +113,25 @@ impl Lightbox {
   #[allow(clippy::too_many_arguments)]
   fn media(&mut self, ui: &mut Ui, rect: Rect, item: &FeedItem, place: &Place, cache: &mut MediaCache, audio: &mut AudioPlayer, prev: &Option<String>, next: &Option<String>, actions: &mut Vec<LightboxAction>) {
     if item.kind == MediaKind::Audio {
-      self.player = None;
+      (self.player, self.model) = (None, None);
       ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
       audio_panel(ui, rect, item, audio);
       self.nav_buttons(ui, rect, prev, next, actions);
       return;
     }
+    if item.kind == MediaKind::Model {
+      self.player = None;
+      let poster = match item.thumbnail.as_deref().map(|u| cache.get(ui.ctx(), u)) {
+        Some(Lookup::Ready(t)) => Some(t),
+        _ => None,
+      };
+      let mut view = self.model.take().filter(|view| view.url() == item.full_url).unwrap_or_else(|| ModelView::new(ui.ctx(), cache.files(), &item.full_url));
+      let again = view.ui(ui, rect, item.title.as_deref().unwrap_or("Untitled"), poster.as_ref());
+      self.model = (!again).then_some(view);
+      self.nav_buttons(ui, rect, prev, next, actions);
+      return;
+    }
+    self.model = None;
     // What a video player can open: the item's address, or the local copy of a pod file.
     let video = match place {
       Place::ArtCraft { .. } => Some(item.full_url.clone()),
@@ -146,13 +168,9 @@ impl Lightbox {
         }
         icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), theme::MUTED);
       },
-      _ if item.kind == MediaKind::Model => icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(72.0, 72.0)), Icon::Box, theme::FAINT),
       _ => {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Image not available", FontId::new(14.0, egui::FontFamily::Proportional), theme::FAINT);
       },
-    }
-    if item.kind == MediaKind::Model {
-      ui.painter().text(rect.center_bottom() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "3D models can't be turned around here yet. Download it to open it in a 3D program.", FontId::new(14.0, egui::FontFamily::Proportional), theme::MUTED);
     }
     if let (MediaKind::Video, Some(video)) = (item.kind, video) {
       let play = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
@@ -175,7 +193,7 @@ impl Lightbox {
     self.nav_buttons(ui, rect, prev, next, actions);
   }
 
-  /// Previous / next arrows at the media's sides (shown while hovering it).
+  /// Previous / next arrows at the media's sides (shown while hovering it, or with the keyboard on them).
   fn nav_buttons(&self, ui: &mut Ui, rect: Rect, prev: &Option<String>, next: &Option<String>, actions: &mut Vec<LightboxAction>) {
     let hovering = ui.rect_contains_pointer(rect);
     for (target, left, tip) in [(prev, true, "Previous item"), (next, false, "Next item")] {
@@ -185,7 +203,8 @@ impl Lightbox {
       let x = if left { rect.left() + 28.0 } else { rect.right() - 28.0 };
       let button = Rect::from_center_size(pos2(x, rect.center().y), vec2(40.0, 40.0));
       let resp = ui.interact(button, Id::new(("lightbox-nav", tip)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-      if hovering || resp.hovered() {
+      resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+      if hovering || resp.hovered() || resp.has_focus() {
         ui.painter().circle_filled(button.center(), 20.0, Color32::from_black_alpha(if resp.hovered() { 210 } else { 140 }));
         icons::paint(ui.painter(), button.shrink(11.0), if left { Icon::ChevronLeft } else { Icon::ChevronRight }, Color32::WHITE);
       }
@@ -244,8 +263,9 @@ impl Lightbox {
     ui.add_space(14.0);
     widgets::hud(ui, "Information", theme::FAINT);
     ui.add_space(4.0);
-    // Nothing else tells one model from another when it has no picture.
-    if let Some(title) = item.title.as_deref().filter(|_| item.kind == MediaKind::Model) {
+    // Nothing else tells one model from another when it has no picture, and what is in the pod can
+    // be searched by name.
+    if let Some(title) = item.title.as_deref().filter(|_| item.kind == MediaKind::Model || matches!(place, Place::Pod { .. })) {
       info_row(ui, "Name", |ui| {
         ui.add(egui::Label::new(egui::RichText::new(title).size(12.5)).truncate());
       });
