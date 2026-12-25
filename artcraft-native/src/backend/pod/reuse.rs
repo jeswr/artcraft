@@ -99,7 +99,8 @@ impl PodFiles {
 /// Before a first sync (or while paused) this computer doesn't know the token. Look for an
 /// original created at the same time or an upload made by this app. Neither hint is proof.
 async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, name: &str, bytes: &[u8]) -> Result<Option<String>, &'static str> {
-  let created = description.details.created;
+  // The pod stores milliseconds. The hosted listing can carry more fractional digits.
+  let created = description.details.created.map(|time| time.timestamp_millis());
   let mut page = 0;
   loop {
     let list = sync::list_page(api, owner, page).await.map_err(|_| UNAVAILABLE)?;
@@ -108,7 +109,7 @@ async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind
       if file.token.is_empty() || file.media_class.as_deref() != Some(kind.noun()) {
         continue;
       }
-      let original = created.is_some() && mapping::created_at(&file) == created;
+      let original = created.is_some() && mapping::created_at(&file).map(|time| time.timestamp_millis()) == created;
       let upload = file.origin_category == "upload" && file.maybe_original_filename.as_deref() == Some(name);
       if (original || upload) && same_bytes(api, &file.media_links.cdn_url, bytes).await? {
         return Ok(Some(file.token));

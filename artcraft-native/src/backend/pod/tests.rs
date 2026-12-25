@@ -527,6 +527,8 @@ fn a_copied_item_is_used_without_uploading_it() {
 fn a_second_computer_can_use_an_original_before_it_starts_copying() {
   let first = Rig::start();
   first.add("original", "sky");
+  // ArtCraft can give a time more precise than the milliseconds in a pod description.
+  first.world.lock().unwrap().items[0]["created_at"] = json!("2026-12-01T03:24:56.123456Z");
   first.sign_in("alice");
   first.until("copied", |rig| rig.state("original") == Some(CopyState::Saved));
   let path = format!("creative-assets/2026/12/{}", first.digest("original"));
