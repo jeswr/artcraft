@@ -80,6 +80,9 @@ pub struct Level {
 /// `extension` (no dot) is what the bytes were found to be. The error is fit to show. Gives up soon
 /// after `stop` is set.
 pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &'static str> {
+  if stop.load(Ordering::Relaxed) {
+    return Err(BROKEN);
+  }
   if extension == "pmx" {
     return pmx_model(bytes, stop);
   }
@@ -172,15 +175,8 @@ fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
   struct Document {
     #[serde(default)]
     nodes: Vec<Children>,
-    #[serde(default, rename = "extensionsRequired")]
-    required: Vec<Extension>,
-  }
-  #[derive(Deserialize)]
-  enum Extension {
-    #[serde(rename = "EXT_meshopt_compression")]
-    Meshopt,
-    #[serde(other)]
-    Other,
+    #[serde(default, rename = "extensionsRequired", deserialize_with = "expand::required")]
+    compressed: bool,
   }
   #[derive(Deserialize)]
   struct Children {
@@ -202,7 +198,7 @@ fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
       return Err(BROKEN);
     }
   }
-  Ok(document.required.iter().any(|extension| matches!(extension, Extension::Meshopt)).then_some(json))
+  Ok(document.compressed.then_some(json))
 }
 
 /// One for each material, then those of faces without one: with colours of their own, and plain.

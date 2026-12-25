@@ -3,7 +3,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde::Deserialize;
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::{BROKEN, MAX_TRIANGLES, OTHER_KIND, TOO_DETAILED, meshopt};
@@ -34,6 +35,28 @@ struct Packing {
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+/// Check required extension names as they arrive, without keeping a copy of the list.
+pub(super) fn required<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+  struct Names;
+
+  impl<'de> Visitor<'de> for Names {
+    type Value = bool;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      formatter.write_str("a list of extension names")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> std::result::Result<bool, A::Error> {
+      let mut found = false;
+      while let Some(name) = names.next_element::<String>()? {
+        found |= name == EXT;
+      }
+      Ok(found)
+    }
+  }
+  input.deserialize_seq(Names)
+}
 
 pub(super) fn meshopt(glb: &[u8], json: &[u8], stop: &AtomicBool) -> Result<Vec<u8>> {
   if stop.load(Ordering::Relaxed) {
@@ -167,6 +190,17 @@ mod tests {
       let [a, b, c] = model.triangles[0].corners.map(|i| model.vertices[i as usize].position);
       assert!(a[0] < b[0] && a[1] < c[1] && b[1] < c[1]);
     }
+  }
+
+  #[test]
+  fn other_extension_names_do_not_hide_compressed_views() {
+    let (mut doc, data) = triangle(true);
+    doc["extensionsRequired"] = json!(["KHR_mesh_quantization", EXT]);
+    doc["extensionsUsed"] = doc["extensionsRequired"].clone();
+    let glb = file(&doc, &data);
+    assert!(super::super::check_tree(&glb).unwrap().is_some());
+    doc["extensionsRequired"] = json!([42, EXT]);
+    assert!(super::super::check_tree(&file(&doc, &data)).is_err());
   }
 
   #[test]
