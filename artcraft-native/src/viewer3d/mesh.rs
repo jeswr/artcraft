@@ -8,7 +8,7 @@ mod pmx;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, TextureRef, Wrap, mat_mul, transform_normal, transform_point};
+use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, Wrap, mat_mul, transform_normal, transform_point};
 use serde::Deserialize;
 
 /// More than this takes too long to turn around without a graphics card.
@@ -515,7 +515,7 @@ impl Level {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use craft_mesh::{Image, Mesh, Node, Part, Skin};
+  use craft_mesh::{Image, Mesh, Node, Part, Skin, TextureRef};
 
   static GO: AtomicBool = AtomicBool::new(false);
 

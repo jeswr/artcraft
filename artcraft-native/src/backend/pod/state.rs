@@ -171,10 +171,6 @@ impl Copies {
     self.copies.values().filter(move |copy| copy.storage == *storage)
   }
 
-  pub fn count(&self, storage: &Url, state: CopyState) -> usize {
-    self.of(storage).filter(|copy| copy.state == state).count()
-  }
-
   /// Records a change, on disk first.
   pub fn put(&mut self, copy: Copy) {
     if let Err(err) = append(&self.path, &copy) {
@@ -287,7 +283,7 @@ mod tests {
 
     let reloaded = Copies::load(dir.path());
     assert_eq!(reloaded.get(&storage(), "m1"), Some(&copy("m1", "a", true)));
-    assert_eq!(reloaded.count(&storage(), CopyState::Saved), 2);
+    assert_eq!(reloaded.of(&storage()).filter(|copy| copy.state == CopyState::Saved).count(), 2);
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2, "replaced and torn lines are gone");
   }
 

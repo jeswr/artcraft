@@ -394,8 +394,8 @@ fn thumbnail_u16(image: &Image, max_side: u32) -> Option<Image> {
       let mut sums = [0_u64; 4];
       for row in band.clone() {
         for pixel in row.get(bytes.clone())?.chunks_exact(pixel_bytes) {
-          for (sum, sample) in sums.iter_mut().zip(pixel.chunks_exact(2)) {
-            *sum += u64::from(u16::from_ne_bytes([sample[0], sample[1]]));
+          for (sum, &sample) in sums.iter_mut().zip(pixel.as_chunks::<2>().0) {
+            *sum += u64::from(u16::from_ne_bytes(sample));
           }
         }
       }

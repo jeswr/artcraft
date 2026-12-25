@@ -218,7 +218,7 @@ mod tests {
     let (mut doc, mut data) = triangle(false);
     // Store just the three deltas per column without padding in literal mode.
     let mut packed = vec![0xa1, 0xff, 0xff, 0xff];
-    for column in data[1..].chunks_exact(17).take(12) {
+    for column in data[1..].as_chunks::<17>().0.iter().take(12) {
       packed.extend_from_slice(&column[1..4]);
     }
     packed.extend([0; 24]);
