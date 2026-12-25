@@ -37,6 +37,7 @@ const WORDS = {
   waitingForPod: /not answer|can.t reach|could not reach|trying again|try again/i,
   sessionEnded: /signed out of your pod/i,
   copyLibrary: /copy my library/i,
+  copyLibraryFromMyPod: /copy my library to my pod/i,
   startCopying: /start copying/i,
   finishedCopying: /finished copying/i,
   myPod: /^my pod/i,
@@ -281,6 +282,14 @@ export class ArtCraft {
     await this.openPodSettings();
     await this.pod.getByRole("button", { name: WORDS.copyLibrary }).click();
     await this.pod.getByRole("alertdialog").getByRole("button", { name: WORDS.startCopying }).click();
+  }
+  /** From an empty My pod: its button leads straight to the question in Settings, answered there. */
+  async copyLibraryFromMyPod(): Promise<void> {
+    await this.openLibrarySource();
+    await this.page.getByRole("button", { name: WORDS.copyLibraryFromMyPod }).click();
+    const question = this.pod.getByRole("alertdialog");
+    await expect(question).toBeFocused();
+    await question.getByRole("button", { name: WORDS.startCopying }).click();
   }
   get copyProgress(): Locator {
     return this.pod.getByRole("progressbar");

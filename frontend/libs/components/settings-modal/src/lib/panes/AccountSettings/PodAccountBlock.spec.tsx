@@ -8,6 +8,8 @@ import {
   POD_PROVIDERS,
   type PodSession,
   PodSessionProvider,
+  openPodSettings,
+  openPodSettingsToCopyLibrary,
   type PodSessionErrorKind,
   STORAGE_UNKNOWN_TEXT,
   type PodSessionState,
@@ -132,6 +134,9 @@ it("takes a person without a pod to a service's own sign-up page, and back to co
   await user.click(screen.getByRole("button", { name: "I need a pod" }));
   // Only services where a person can sign up.
   expect(screen.getAllByRole("button", { name: /^Sign up at/ })).toHaveLength(POD_PROVIDERS.filter((p) => p.signUpUrl).length);
+  // It may close: a new person is not sent there. A person with a pod there can still choose it.
+  expect(screen.queryByRole("button", { name: "Sign up at Inrupt PodSpaces" })).toBeNull();
+  expect(POD_PROVIDERS.map((p) => p.name)).toContain("Inrupt PodSpaces");
   const signUp = screen.getByRole("button", { name: `Sign up at ${provider.name}` });
 
   openUrl.mockRejectedValueOnce(new Error("no browser"));
@@ -583,6 +588,31 @@ it("says what copying the existing library will do before it starts, and starts 
   expect(view.import?.start).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Start copying" }));
   expect(view.import?.start).toHaveBeenCalledWith(120);
+});
+
+// "Copy my library to my pod" in the empty library led to a second button saying the same.
+it("begins at the question when the person has just asked for it in the library, and only that once", async () => {
+  const user = userEvent.setup();
+  openPodSettingsToCopyLibrary();
+  const view = renderWithMirror(SUMMARY);
+  expect((await screen.findByTestId("pod-import-disclosure")).textContent).toMatch(/the 120 items/);
+  expect(document.activeElement).toBe(screen.getByRole("alertdialog"));
+  expect(view.import?.start).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Not now" }));
+  expect(screen.getByRole("button", { name: "Copy my library" })).toBeTruthy();
+  cleanup();
+  openPodSettings();
+  renderWithMirror(SUMMARY);
+  expect(screen.queryByTestId("pod-import-disclosure")).toBeNull();
+});
+
+it("does not begin at the question in a Settings opened later for something else", () => {
+  const now = vi.spyOn(Date, "now");
+  openPodSettingsToCopyLibrary();
+  now.mockReturnValue(Date.now() + 60_000);
+  renderWithMirror(SUMMARY);
+  expect(screen.queryByTestId("pod-import-disclosure")).toBeNull();
+  now.mockRestore();
 });
 
 it("names the whole library when the number is not known, and Not now starts nothing", async () => {

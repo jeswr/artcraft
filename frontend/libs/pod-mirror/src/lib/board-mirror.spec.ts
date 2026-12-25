@@ -1042,6 +1042,10 @@ describe('BoardMirror: a lost board journal (webview round 10, R10-4)', () => {
     expect(h.mirror.stateOf('b1')).toEqual({ kind: 'saved' });
     // The pairing never claims authorship of what is on the pod.
     expect(h.journal.rows()[0]!.writtenJsonHash).toBeUndefined();
+    // But it knows how old that is, so that an old backup put there later is asked about, not taken.
+    const doc = await h.docs.get(copyId);
+    expect(doc.ok && doc.value.description.dateModified?.getTime()).toBe(h.journal.rows()[0]!.takenModifiedAt);
+    expect(h.journal.rows()[0]!.takenModifiedAt).toEqual(expect.any(Number));
     // A later edit updates the same document.
     h.source.set({ ...h.source.get('b1')!, name: 'Evening colours' });
     await h.settle(DEBOUNCE);

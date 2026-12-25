@@ -43,7 +43,7 @@ export function PodTile(props: PodTileProps) {
       library={library}
       asset={asset}
       size={size}
-      className={twMerge("h-full w-full bg-black/30", imageFit === "contain" ? "object-contain" : "object-cover")}
+      className={twMerge("h-full w-full bg-base-fg/10", imageFit === "contain" ? "object-contain" : "object-cover")}
     >
       {(media) => <TileBody {...props} media={media} />}
     </PodTilePicture>
@@ -102,23 +102,23 @@ function TileBody({ media, sessionEnded, asset, onOpen, onMenu, onTick, ticked =
         {media.status === "ready" && media.media ? (
           media.media
         ) : failed ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-failed-tile">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-base-fg/10 px-2 text-center text-base-fg/80" data-testid="pod-failed-tile">
             <ImageOffIcon className="text-xl" aria-hidden="true" />
             <span className="text-[11px] leading-tight">{problem}</span>
           </div>
         ) : waiting ? (
           <div className="h-full w-full motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-loading-tile" />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-generic-tile">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-base-fg/10 px-2 text-center text-base-fg/80" data-testid="pod-generic-tile">
             <KindIcon className="text-2xl" aria-hidden="true" />
             <span className="line-clamp-2 break-words text-[11px] leading-tight">{label}</span>
             {motionNote && (
-              <span id={motionId} className="text-[10px] text-white/60">
+              <span id={motionId} className="text-[10px] text-base-fg/70">
                 {motionNote}
               </span>
             )}
             {showKind && (
-              <span id={kindId} className="text-[10px] uppercase tracking-wide text-white/60">
+              <span id={kindId} className="text-[10px] uppercase tracking-wide text-base-fg/70">
                 {kindWord(asset)}
               </span>
             )}

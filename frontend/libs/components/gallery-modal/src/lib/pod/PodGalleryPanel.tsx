@@ -4,7 +4,7 @@ import { LoadingSpinner } from "@storyteller/ui-loading-spinner";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import { podAssetKey, usePodAssets, usePodGalleryBlocked, type PodAsset, type PodAssetKind, type PodFolder, type PodGalleryAccess, type PodLibrary } from "@storyteller/pod-gallery";
-import { openPodSettings } from "@storyteller/pod-session";
+import { openPodSettings, openPodSettingsToCopyLibrary } from "@storyteller/pod-session";
 import { ArrowUpIcon, ChevronRightIcon, FolderIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { PodEmptyDetail } from "./PodEmpty";
@@ -92,6 +92,10 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const toSettings = useCallback(() => {
     onClose();
     openPodSettings();
+  }, [onClose]);
+  const toCopyLibrary = useCallback(() => {
+    onClose();
+    openPodSettingsToCopyLibrary();
   }, [onClose]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ scrollTop: 0, width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT });
@@ -475,7 +479,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
           <div className="flex h-64 items-center justify-center px-6">
             <div className="flex max-w-sm flex-col items-center gap-2 text-center outline-none" tabIndex={-1} data-pod-focus-target>
               <div className="text-sm text-base-fg/70">{emptyTitle}</div>
-              {!folder && !picker && ready.items.length === 0 && <PodEmptyDetail onSettings={toSettings} />}
+              {!folder && !picker && ready.items.length === 0 && <PodEmptyDetail onCopyLibrary={toCopyLibrary} />}
               {ready.unreadable > 0 && <UnreadableNote count={ready.unreadable} />}
             </div>
           </div>

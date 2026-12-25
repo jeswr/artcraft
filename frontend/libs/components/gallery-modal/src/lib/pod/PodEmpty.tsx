@@ -8,7 +8,7 @@ import { COPY_LIBRARY_LABEL, COPYING_LIBRARY_DETAIL, EMPTY_DETAIL } from "./podM
  * Under "Nothing in your pod yet": what will appear here, or why nothing can right now, and the way to copy
  * what is already in ArtCraft. The copy itself is started in Settings, which says what it involves first.
  */
-export function PodEmptyDetail({ onSettings }: { onSettings: () => void }) {
+export function PodEmptyDetail({ onCopyLibrary }: { onCopyLibrary: () => void }) {
   const view = usePodMirrorView();
   const summary = usePodMirrorSummary();
   const copying = summary?.import.state;
@@ -40,7 +40,7 @@ export function PodEmptyDetail({ onSettings }: { onSettings: () => void }) {
     <>
       <div className="text-xs text-base-fg/60">{detail}</div>
       {offer && something && (
-        <Button variant="secondary" className="mt-2" onClick={onSettings}>
+        <Button variant="secondary" className="mt-2" onClick={onCopyLibrary}>
           {COPY_LIBRARY_LABEL}
         </Button>
       )}

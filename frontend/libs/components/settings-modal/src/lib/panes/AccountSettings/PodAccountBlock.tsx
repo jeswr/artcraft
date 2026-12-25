@@ -496,7 +496,7 @@ const GetAPod = ({ connectTo }: { connectTo: (service: string) => void }) => {
   };
   return (
     <div className="flex flex-col gap-3">
-      <p>Pick a service to keep your pod. You sign up on its website. These services are not run by ArtCraft.</p>
+      <p>A service keeps your pod for you. You sign up on its own website. It is not run by ArtCraft.</p>
       <ul className="flex flex-col gap-2">
         {POD_PROVIDERS.filter((provider) => provider.signUpUrl).map((provider) => (
           <li key={provider.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-ui-panel-border p-2">

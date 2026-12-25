@@ -18,3 +18,12 @@ test("the pictures made before there was a pod are copied, with progress, once t
   // Copying removes nothing.
   expect(hosted.tokens()).toHaveLength(12);
 });
+
+// It used to take the same button twice: once in My pod and again in Settings.
+test("from an empty My pod, one press and one yes copy what was already made", async ({ artcraft, hosted }) => {
+  hosted.seedLibrary(3);
+  await artcraft.connect();
+  await artcraft.copyLibraryFromMyPod();
+  await artcraft.expectLibraryCopied();
+  await artcraft.expectSaved(3);
+});

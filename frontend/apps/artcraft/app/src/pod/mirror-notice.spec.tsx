@@ -76,3 +76,24 @@ it.each([
   expect(keep).toHaveBeenCalledTimes(kept ? 1 : 2);
   if (!kept) expect(keep.mock.calls[1]).toEqual(keep.mock.calls[0]);
 });
+
+// A minute after the notice appeared the only copy of the old version went with it, even when saving had failed.
+it("keeps the notice for as long as it takes when the old version could not be saved", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const keep = vi.fn(() => false);
+    registerMoodboardSeam({ keep } as unknown as MoodboardSeam);
+    render(<Toaster />);
+    showBoardUpdated("Forest", { board: { id: "b1", name: "Woods" }, canvas: null, copyName: "Woods (from this computer)" } as unknown as Parameters<typeof showBoardUpdated>[1]);
+    await user.click(await screen.findByRole("button", { name: "Keep the old one too" }));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    keep.mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Keep the old one too" }));
+    expect(keep).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(screen.queryByRole("button", { name: "Keep the old one too" })).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

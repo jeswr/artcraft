@@ -61,14 +61,18 @@ export const SettingsModal = ({
   }, [isOpen, initialSection]);
 
   // Only the pod's own ways in open Settings at Accounts: put the focus where the person was going,
-  // not on the first section. The dialog takes the focus first, so this waits until it has.
+  // not on the first section: a question that is already open there, or the pod's heading. The dialog
+  // takes the focus first, so this waits until it has.
   useEffect(() => {
     if (!isOpen || initialSection !== "accounts") return;
     let frames = 30;
     let next = requestAnimationFrame(function look() {
       const heading = document.getElementById(POD_HEADING_ID);
       const inside = heading?.closest('[role="dialog"]')?.contains(document.activeElement);
-      if (heading && (inside || frames === 0)) return heading.focus();
+      if (heading && (inside || frames === 0)) {
+        const question = heading.closest("section")?.querySelector<HTMLElement>('[role="alertdialog"]');
+        return (question ?? heading).focus();
+      }
       if (frames-- > 0) next = requestAnimationFrame(look);
     });
     return () => cancelAnimationFrame(next);

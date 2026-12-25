@@ -936,6 +936,8 @@ export class BoardMirror {
         descriptionUrl: doc.descriptionUrl,
         contentUrl: doc.contentUrl,
         version: { ...doc.version },
+        // What the pod's version is dated, so an older one put there later is asked about, not taken.
+        takenModifiedAt: doc.description.dateModified?.getTime(),
         ...(doc.description.name !== undefined ? { boardName: doc.description.name.slice(0, 200) } : {}),
         ...(exact ? { writtenHash: content.hash } : { lastError: 'conflict', conflictVersion: { ...doc.version } }),
       });

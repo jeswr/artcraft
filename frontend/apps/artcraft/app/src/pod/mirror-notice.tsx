@@ -46,7 +46,7 @@ export function showBoardUpdated(name: string, replaced: ReplacedBoard): void {
 
 type ToastOptions = NonNullable<Parameters<typeof toast.success>[1]>;
 
-/** `onPress` says whether it worked: until it has, the notice and its button stay. */
+/** `onPress` says whether it worked. Once it has not, the notice stays until it does or is closed. */
 function toastWithButton(message: string, label: string, options: ToastOptions, onPress: () => boolean): void {
   toast.success(
     (shown) => (
@@ -57,6 +57,7 @@ function toastWithButton(message: string, label: string, options: ToastOptions, 
           className="shrink-0 rounded-[3px] px-1 font-semibold text-blue-700 underline underline-offset-2"
           onClick={() => {
             if (onPress()) toast.dismiss(shown.id);
+            else toastWithButton(message, label, { ...options, id: shown.id, duration: Infinity }, onPress);
           }}
         >
           {label}
