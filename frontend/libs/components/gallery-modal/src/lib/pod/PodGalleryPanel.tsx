@@ -434,6 +434,8 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       <div
         ref={setScrollNode}
         className="flex-1 overflow-y-auto bg-ui-panel"
+        // Focus can scroll a tile into view before the scroll event. Mount the next row for Tab.
+        onFocus={measure}
         onScroll={(event) => {
           const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
           setView((current) => (current.scrollTop === scrollTop ? current : { ...current, scrollTop }));

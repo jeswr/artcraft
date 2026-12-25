@@ -300,6 +300,25 @@ describe("the My pod panel: tiles that fail", () => {
     expect(pod.reads.length).toBeLessThan(100);
   });
 
+  it("makes the next row reachable by Tab as soon as keyboard focus scrolls the last mounted row into view", async () => {
+    const items = Array.from({ length: 30 }, (_, index) => asset(index + 1));
+    const pod = testPod([page(items)], { files: pngFiles(items.length, false) });
+    const { container } = mount(pod, { gridColumns: 1 });
+    const grid = await screen.findByTestId("pod-grid");
+    const tiles = grid.querySelectorAll<HTMLElement>("[data-pod-tile]");
+    const last = tiles[tiles.length - 1]!;
+    const next = items[tiles.length]!.name!;
+    expect(screen.queryByRole("button", { name: next })).toBeNull();
+
+    // The browser scrolls before focusin, but may not dispatch scroll until after the next Tab.
+    const scroller = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    scroller.scrollTop = parseFloat(last.style.top);
+    const button = last.querySelector("button")!;
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(screen.getByRole("button", { name: next })).toBeTruthy();
+  });
+
   it("virtualises by row: scrolling mounts the rows now in view and releases the ones that left", async () => {
     const items = Array.from({ length: 30 }, (_, index) => asset(index + 1));
     const pod = testPod([page(items)], { files: pngFiles(30, false) });
