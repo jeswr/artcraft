@@ -908,7 +908,11 @@ impl Api {
     let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio").to_owned();
     let form = reqwest::multipart::Form::new().text("uuid_idempotency_token", uuid::Uuid::new_v4().to_string()).text("maybe_visibility", "public").part("file", reqwest::multipart::Part::bytes(bytes).file_name(name));
-    let url = format!("{}/v1/media_files/upload/audio", self.host.to_api_hostname_and_scheme());
+    self.post_upload("audio", form).await
+  }
+
+  async fn post_upload(&self, route: &str, form: reqwest::multipart::Form) -> Result<String, String> {
+    let url = format!("{}/v1/media_files/upload/{route}", self.host.to_api_hostname_and_scheme());
     let mut request = self.http.post(url).header("Accept", "application/json").header("Origin", self.host.request_origin()).multipart(form);
     if let Some(cookie) = self.creds.as_ref().and_then(StorytellerCredentialSet::maybe_as_cookie_header) {
       request = request.header("Cookie", cookie);
@@ -920,7 +924,7 @@ impl Api {
       return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
     }
     let upload: UploadResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if upload.media_file_token.is_empty() {
+    if !upload.success || upload.media_file_token.is_empty() {
       return Err("The server didn't return a media token.".to_owned());
     }
     Ok(upload.media_file_token)

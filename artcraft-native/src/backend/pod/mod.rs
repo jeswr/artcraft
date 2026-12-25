@@ -124,9 +124,8 @@ struct Inner {
   wake: Notify,
   /// Rings when [`State::resuming`] ends.
   resumed: Notify,
-  /// Read while a pod item is being uploaded to ArtCraft. New items are looked for afterwards, or
-  /// the upload could be copied back before anyone knows what it is; so are deletes.
-  uploading: tokio::sync::RwLock<()>,
+  /// A second use of the item, a fresh listing and deletes must see the result of the upload.
+  uploading: tokio::sync::Mutex<()>,
   state: Mutex<State>,
 }
 

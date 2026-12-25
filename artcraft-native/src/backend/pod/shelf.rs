@@ -167,7 +167,7 @@ impl PodFiles {
   }
 }
 
-pub(super) fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
+fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
   let mut file = tempfile::Builder::new().prefix(LOCAL_PREFIX).suffix(suffix).tempfile()?;
   file.write_all(bytes)?;
   Ok(file.into_temp_path())

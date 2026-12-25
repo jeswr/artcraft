@@ -315,7 +315,7 @@ impl Worker {
     let inner = self.inner.clone();
     for copy in deletes {
       // A file that is being used goes later, or not at all when what it is used for needs it.
-      let Ok(_unused) = inner.uploading.try_write() else {
+      let Ok(_unused) = inner.uploading.try_lock() else {
         break;
       };
       let Some(mut copy) = self.state()?.copies.get(&copy.storage, &copy.token).filter(|now| now.state == CopyState::Deleting).cloned() else {
@@ -361,7 +361,7 @@ impl Worker {
       }
     }
     // What was just uploaded from the pod may be listed; wait until it is noted what it is.
-    drop(self.inner.uploading.write().await);
+    drop(self.inner.uploading.lock().await);
     let retries: Vec<String> = {
       let state = self.state()?;
       let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));

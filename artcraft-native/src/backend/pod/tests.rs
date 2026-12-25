@@ -459,6 +459,75 @@ fn a_copied_item_is_used_without_uploading_it() {
 }
 
 #[test]
+fn two_prompts_asking_for_the_same_reference_send_it_only_once() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in("alice");
+  rig.slow_answer("POST", "/v1/media_files/upload", 200);
+  std::thread::scope(|scope| {
+    let first = scope.spawn(|| rig.bring(&item, RefKind::Image));
+    rig.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    let second = rig.bring(&item, RefKind::Image);
+    assert_eq!(second, Ok("upload0".to_owned()));
+    assert_eq!(first.join().unwrap(), second);
+  });
+  assert_eq!(rig.hits("/v1/media_files/upload"), 1);
+}
+
+#[test]
+fn a_lost_upload_reply_can_be_retried_from_another_computer() {
+  let first = Rig::start();
+  let item = first.put_picture("sunset");
+  first.sign_in("alice");
+  first.pod.set_paused(true);
+  first.interrupt_upload(&item);
+  assert_eq!(first.state("upload0"), None);
+  first.pod.set_user(None);
+
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  // An intermediate reference doesn't appear in the library listing.
+  second.world.lock().unwrap().late.clear();
+  {
+    let mut state = second.pod.inner.lock();
+    let mut connection = state.connections.get("alice").unwrap().clone();
+    connection.paused = true;
+    state.connections.set("alice", Some(connection));
+  }
+  second.sign_in("alice");
+  assert_eq!(second.bring(&item, RefKind::Image), Ok("upload0".to_owned()));
+  assert_eq!(second.world.lock().unwrap().uploads.len(), 1);
+  assert_eq!(second.pod.copy_of("upload0"), Some(false));
+  let other = second.put_picture("another");
+  assert_ne!(second.bring(&other, RefKind::Image).unwrap(), "upload0");
+  let world = second.world.lock().unwrap();
+  assert_eq!(world.uploads.len(), 2);
+  assert!(world.uploads.iter().all(|body| !String::from_utf8_lossy(body).contains("creative-assets")));
+}
+
+#[test]
+fn an_upload_listed_after_the_app_closed_is_not_copied_back() {
+  let first = Rig::start();
+  // The upload in this world has the bytes of this original.
+  first.add("original", "uploaded");
+  first.sign_in("alice");
+  first.until("copied", |rig| rig.state("original") == Some(CopyState::Saved));
+  let original = first.copy("original").unwrap().saved.unwrap();
+  let path = format!("creative-assets/2026/12/{}", first.digest("original"));
+  first.world.lock().unwrap().items.clear();
+  first.interrupt_upload(&path);
+  first.pod.set_user(None);
+
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  let writes = second.hits("PUT /creative-assets/");
+  second.sign_in("alice");
+  second.until("found", |rig| rig.state("upload0") == Some(CopyState::Saved));
+  assert_eq!(second.copy("upload0").unwrap().saved, Some(original));
+  assert_eq!((second.hits("PUT /creative-assets/"), second.pictures()), (writes, 1));
+  assert_eq!(second.bring(&path, RefKind::Image), Ok("upload0".to_owned()));
+  assert_eq!(second.hits("/v1/media_files/upload"), 1);
+}
+
+#[test]
 fn an_upload_is_known_for_what_it_is_before_anything_can_copy_it_back() {
   let rig = Rig::start();
   let item = rig.put_picture("sunset");
@@ -574,6 +643,7 @@ pub(crate) struct World {
   cdn: BTreeMap<String, Vec<u8>>,
   items: Vec<Value>,
   uploads: Vec<Vec<u8>>,
+  upload_keys: BTreeMap<String, String>,
   requests: Vec<String>,
   /// Method (or nothing for all), part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
@@ -661,6 +731,12 @@ impl World {
     }
     if path.starts_with("/v1/media_files/upload/") {
       let token = format!("upload{}", self.items.len());
+      if let Some(key) = String::from_utf8_lossy(&body).split_once("name=\"uuid_idempotency_token\"\r\n\r\n").and_then(|(_, rest)| rest.lines().next()) {
+        if let Some(earlier) = self.upload_keys.get(key).filter(|earlier| self.items.iter().any(|item| item["token"] == earlier.as_str())) {
+          return json(json!({ "success": true, "media_file_token": earlier }));
+        }
+        self.upload_keys.insert(key.to_owned(), token.clone());
+      }
       let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
       bytes.extend(b"uploaded");
       self.cdn.insert(format!("/cdn/{token}.png"), bytes);
@@ -833,6 +909,18 @@ impl Rig {
   fn bring(&self, path: &str, kind: RefKind) -> Result<String, String> {
     let address = format!("pod:{}{path}", self.storage("alice"));
     self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind)).map(|media| media.token)
+  }
+
+  /// A server stores the whole upload, but the app never receives its reply.
+  fn interrupt_upload(&self, path: &str) {
+    self.slow_answer("POST", "/v1/media_files/upload", 1500);
+    let files = self.pod.files();
+    let api = self.pod.inner.api();
+    let address = format!("pod:{}{path}", self.storage("alice"));
+    let sending = self.rt.spawn(async move { files.bring(&api, &address, RefKind::Image).await });
+    self.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
+    sending.abort();
+    assert!(self.rt.block_on(sending).is_err());
   }
 
   /// Puts a picture in Alice's pod as another app would; returns where it is described.

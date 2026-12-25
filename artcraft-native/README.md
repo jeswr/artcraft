@@ -75,6 +75,8 @@ before; without a pod nothing changes.
   costs it no tries. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
+  The copier checks earlier months for the same bytes, including files left without a description
+  by an interrupted copy. It keeps the first description and counts it once.
 - **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
   can see what. It reads both kinds of access rules Solid servers use (WAC and ACP), and asks when it
   can't tell. On a server with ACP, a rule for every pod that lets in only one particular person or
@@ -94,9 +96,9 @@ before; without a pod nothing changes.
   downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
-  used as it is, any other is uploaded. The upload is not copied back to the pod
-  by this computer; the app on another computer with the same pod sees it as a new item, and so does this
-  one if the app is closed or the connection lost halfway through the upload.
+  used as it is, any other is uploaded. Retrying an upload sends the same request ID for that account
+  and file, even from a second computer. If the upload turns up in ArtCraft's library before the app
+  gets the reply, the copier can still match it to the original in the pod.
 
 Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.

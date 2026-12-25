@@ -3,12 +3,14 @@
 
 use std::time::Duration;
 
+use reqwest::multipart::{Form, Part};
+use sha2::{Digest, Sha256};
 use solid_pod::PodError;
 use solid_pod::asset::{Description, Kind};
 use solid_pod::library::{Made, Saved};
 use url::Url;
 
-use super::shelf::{PodFiles, SCHEME, trouble_text, write_temp};
+use super::shelf::{PodFiles, SCHEME, trouble_text};
 use super::state::{Copy, CopyState};
 use crate::backend::{Api, UploadedMedia};
 use crate::prompt_box::refs::RefKind;
@@ -21,19 +23,23 @@ impl PodFiles {
   /// is fit to show.
   pub(in crate::backend) async fn bring(&self, api: &Api, address: &str, kind: RefKind) -> Result<UploadedMedia, String> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or("it isn't in your pod")?;
-    let (epoch, storage, owner) = {
-      let state = self.inner().lock();
-      (state.epoch, state.connection().ok_or("your pod isn't connected")?.storage.clone(), state.username.clone())
+    // Look up earlier uses under the same lock as the upload. Two prompts can pick a reference
+    // before either of them has a token for it.
+    let epoch = self.epoch();
+    let using = self.inner().uploading.lock().await;
+    let (storage, owner, tokens) = {
+      let state = self.inner().at(epoch).ok_or("your pod changed")?;
+      let storage = &state.connection().ok_or("your pod isn't connected")?.storage;
+      let is_this = |copy: &&Copy| copy.state == CopyState::Saved && copy.belongs_to(state.username.as_deref()) && copy.saved.as_ref().is_some_and(|saved| saved.description == url);
+      let tokens: Vec<String> = state.copies.of(storage).filter(is_this).map(|copy| copy.token.clone()).collect();
+      (storage.clone(), state.username.clone().ok_or("you're signed out")?, tokens)
     };
-    for token in self.artcraft_tokens(&url) {
+    for token in tokens {
       // It can have been deleted on another computer.
       if let Some(media) = api.find_upload(&token).await.map_err(|_| "ArtCraft didn't answer. Try again in a moment")? {
         return Ok(media);
       }
     }
-    // Until it is noted what the upload is, it looks like any other new item; and the pod's file
-    // must not be deleted while it is being used.
-    let using = self.inner().uploading.read().await;
     let library = self.inner().library(epoch).await.map_err(|halt| trouble_text(&halt))?;
     let description = library.read(&url).await.map_err(|err| plain(&err))?;
     if ref_kind(description.kind) != Some(kind) {
@@ -45,23 +51,25 @@ impl PodFiles {
     if kind == RefKind::Video && found.extension != ".mp4" {
       return Err("ArtCraft only takes MP4 videos".to_owned());
     }
-    let extension = found.extension;
-    let file = tokio::task::spawn_blocking(move || write_temp(&bytes, extension)).await.ok().and_then(Result::ok).ok_or("it couldn't be stored on this computer")?;
-    let token = tokio::time::timeout(UPLOAD_TIMEOUT, api.upload_reference(kind, &file)).await.map_err(|_| "it took too long")??;
-    self.note_upload(&storage, owner, &description, &token);
+    let (owner, form) = tokio::task::spawn_blocking(move || {
+      let form = reference(&owner, kind, bytes, found.extension);
+      (owner, form)
+    })
+    .await
+    .map_err(|_| "the file couldn't be prepared")?;
+    if self.epoch() != epoch {
+      return Err("your pod changed".to_owned());
+    }
+    let route = match kind {
+      RefKind::Image => "image",
+      RefKind::Video => "new_video",
+      RefKind::Audio => "audio",
+    };
+    let token = tokio::time::timeout(UPLOAD_TIMEOUT, api.post_upload(route, form)).await.map_err(|_| "it took too long")??;
+    self.note_upload(&storage, Some(owner), &description, &token);
     drop(using);
     self.inner().wake.notify_one();
     Ok(api.describe_upload(token).await)
-  }
-
-  /// The ArtCraft items that a pod item is the copy of, or was uploaded as.
-  fn artcraft_tokens(&self, description: &Url) -> Vec<String> {
-    let state = self.inner().lock();
-    let Some(storage) = state.connection().map(|connection| &connection.storage) else {
-      return Vec::new();
-    };
-    let is_this = |copy: &&Copy| copy.state == CopyState::Saved && copy.belongs_to(state.username.as_deref()) && copy.saved.as_ref().is_some_and(|saved| saved.description == *description);
-    state.copies.of(storage).filter(is_this).map(|copy| copy.token.clone()).collect()
   }
 
   /// Remembers that an upload is in the pod already, so that it isn't copied back there and what
@@ -72,6 +80,25 @@ impl PodFiles {
     let mut state = self.inner().lock();
     state.copies.finish(Copy { owner, saved: Some(saved), made: Made::default(), ..Copy::new(storage, token, CopyState::Saved) });
     state.refresh_view();
+  }
+}
+
+/// An interrupted POST may already have stored the file. Retry with the same idempotency key
+/// even on another computer. Neither the filename nor the key contains a pod address.
+fn reference(owner: &str, kind: RefKind, bytes: Vec<u8>, extension: &str) -> Form {
+  let mut hash = Sha256::new();
+  hash.update(b"ArtCraft reference\0");
+  hash.update((owner.len() as u64).to_be_bytes());
+  hash.update(owner.as_bytes());
+  hash.update(&bytes);
+  let mut key = [0; 16];
+  key.copy_from_slice(&hash.finalize()[..16]);
+  let id = uuid::Builder::from_custom_bytes(key).into_uuid();
+  let form = Form::new().text("uuid_idempotency_token", id.to_string()).part("file", Part::bytes(bytes).file_name(format!("reference{extension}")));
+  match kind {
+    RefKind::Image => form.text("is_intermediate_system_file", "true"),
+    RefKind::Video => form,
+    RefKind::Audio => form.text("maybe_visibility", "private"),
   }
 }
 
