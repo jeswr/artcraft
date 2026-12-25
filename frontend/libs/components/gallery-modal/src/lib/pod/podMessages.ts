@@ -191,7 +191,8 @@ export function deleteTitle(names: readonly string[]): string {
   const name = Array.from(names[0]!);
   return `Delete "${name.length > TITLE_NAME_LENGTH ? `${name.slice(0, TITLE_NAME_LENGTH).join("").trimEnd()}…` : names[0]}" from your pod?`;
 }
-export const deleteDetail = (count: number): string => `You cannot undo this. ${count === 1 ? "If it is also in your ArtCraft library, it stays there." : "Those that are also in your ArtCraft library stay there."}`;
+export const deleteDetail = (count: number): string =>
+  `You cannot undo this. ${count === 1 ? "If it is also in your ArtCraft library, it stays there." : "Those that are also in your ArtCraft library stay there."} Any 3D scene copies stay in your pod.`;
 /** Behind a line of its own: it matters only to someone with ArtCraft on two computers. */
 export const OTHER_COMPUTER_TITLE = "If you use ArtCraft on another computer";
 export const otherComputerDetail = (count: number): string => `ArtCraft there may copy ${count === 1 ? "it" : "them"} to your pod again.`;

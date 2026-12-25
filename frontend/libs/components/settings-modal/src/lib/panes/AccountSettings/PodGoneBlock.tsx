@@ -25,7 +25,7 @@ export const PodGoneBlock = ({ count, kept = 0, remove }: { count: number; /** H
         danger
         run={remove}
       >
-        This deletes {one ? "the copy" : `${removed} copies`} from your pod and cannot be undone.{left} Nothing changes in ArtCraft.
+        This deletes {one ? "the copy" : `${removed} copies`} from your pod and cannot be undone.{left} Any 3D scene copies stay in your pod. Nothing changes in ArtCraft.
       </ConfirmAction>}
     </div>
   );

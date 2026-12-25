@@ -45,6 +45,7 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   deleteQuestion: /^delete .*from your pod/i,
   podCopyGoesToo: /cop(y|ies) in your pod/i,
+  sceneCopiesStay: /3D scene copies stay in your pod/i,
   saveToComputer: /save to computer/i,
   selectedItems: /selected/i,
   podNotAnswering: /pod is not answering/i,
@@ -389,6 +390,7 @@ export class ArtCraft {
     return this.page.getByRole("dialog", { name: WORDS.deleteQuestion });
   }
   async meanIt(): Promise<void> {
+    await expect(this.deleteQuestion).toContainText(WORDS.sceneCopiesStay);
     await this.deleteQuestion.getByRole("button", { name: /^delete/i }).click();
   }
 
@@ -420,6 +422,7 @@ export class ArtCraft {
     await this.library.getByRole("button", { name: /^delete/i }).click();
     const question = this.page.getByRole("dialog", { name: /^delete \d+ items?/i });
     await expect(question).toContainText(WORDS.podCopyGoesToo);
+    await expect(question).toContainText(WORDS.sceneCopiesStay);
     await question.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(question).toBeHidden();
   }

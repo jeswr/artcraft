@@ -7,9 +7,11 @@ import { type PodMirrorView, PodMirrorViewProvider } from './view.js';
 
 afterEach(cleanup);
 
-function show(tokens: string[], onPod: string[] | null, copiesKeptForOthers?: PodMirrorView['copiesKeptForOthers']) {
+function show(tokens: string[], onPod: string[] | null, copiesKeptForOthers?: PodMirrorView['copiesKeptForOthers'], scenes: string[] = []) {
   const listeners = new Set<() => void>();
   const view = {
+    stateOf: (token: string) => (scenes.includes(token) ? { kind: 'skipped', reason: 'scene' } : undefined),
+    scenes: scenes.length ? { summary: () => ({ saved: scenes.length }) } : undefined,
     copiesDeletedWith: (asked: readonly string[]) => asked.filter((token) => onPod?.includes(token)).length,
     copiesKeptForOthers,
     subscribe: (listener: () => void) => {
@@ -26,6 +28,14 @@ function show(tokens: string[], onPod: string[] | null, copiesKeptForOthers?: Po
 }
 
 describe('what a delete in ArtCraft says about the pod', () => {
+  it('distinguishes a scene that stays from an image that will go, even when only the scene is selected', () => {
+    const mixed = show(['image', 'scene'], ['image'], undefined, ['scene']);
+    expect(mixed.text()).toMatch(/1 of them .*deleted too.*3D scene copies stay in your pod/);
+    const scene = show(['scene'], [], undefined, ['scene']);
+    expect(scene.text()).toMatch(/3D scene copies stay in your pod/);
+    expect(scene.text()).not.toMatch(/deleted too/);
+  });
+
   it('says that the copy goes too, and says nothing when there is none to go', () => {
     expect(show(['a'], ['a']).text()).toMatch(/copy in your pod is deleted too/);
     expect(show(['a'], []).text()).toBe('');

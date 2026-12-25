@@ -28,7 +28,7 @@ function keptText(kept: number, total: number): string {
 
 /**
  * The line a delete question of the ArtCraft library adds about the pod copies of the items. It follows the
- * mirror while the question is open. Nothing without a connected pod, or when there is no copy.
+ * mirror while the question is open. Scene documents are separate from the media they use.
  */
 export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
   const view = usePodMirrorView();
@@ -54,5 +54,15 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
   if (askOthers && answer?.asked !== asked) return null;
   const kept = askOthers ? (answer?.kept ?? null) : 0;
   const text = describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
-  return text ? <p className="text-sm font-medium text-base-fg">{text}</p> : null;
+  const sceneSelected = view && tokens.some((token) => {
+    const state = view.stateOf(token);
+    return state?.kind === 'skipped' && state.reason === 'scene';
+  });
+  if (!text && !sceneSelected) return null;
+  return (
+    <p className="text-sm font-medium text-base-fg">
+      {text}
+      {(sceneSelected || view?.scenes) && ' Any 3D scene copies stay in your pod.'}
+    </p>
+  );
 }
