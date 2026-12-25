@@ -2685,7 +2685,7 @@ export const GalleryModal = React.memo(
           className={twMerge(
             "h-[780px] max-h-[90vh] w-full max-w-5xl",
             mode === "view" &&
-              "h-[780px] min-h-[640px] min-w-[66rem] w-[66rem] max-w-none",
+              "h-[780px] min-h-[min(640px,90vh)] min-w-[min(66rem,100vw)] w-[66rem] max-w-[100vw]",
           )}
           childPadding={false}
           showClose={false}

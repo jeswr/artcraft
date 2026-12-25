@@ -386,14 +386,14 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       {searchable && (
         <div className="flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2" role="search" aria-label="My pod">
           {offered.length > 1 && (
-            <div className="flex items-center gap-1" role="group" aria-label="Show">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Show">
               {(["all", ...offered] as const).map((one) => (
                 <button
                   key={one}
                   type="button"
                   aria-pressed={kind === one}
                   onClick={() => setKind(one)}
-                  className={`rounded-[3px] px-3 py-1 text-sm font-medium transition-colors ${kind === one ? "bg-ui-controls text-base-fg" : "text-base-fg/60 hover:text-base-fg"}`}
+                  className={`rounded-[3px] px-2 py-1 text-sm font-medium transition-colors sm:px-3 ${kind === one ? "bg-ui-controls text-base-fg" : "text-base-fg/60 hover:text-base-fg"}`}
                 >
                   {KIND_LABELS[one]}
                 </button>

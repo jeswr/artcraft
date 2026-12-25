@@ -77,7 +77,7 @@ export function PodSelectionBar({ ticked, actions, onClear, escape }: { ticked: 
         </button>
         {actions.saveMany && ticked.length > 1 && <span className="text-xs text-base-fg/60">{SAVE_FOLDER_HINT}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {actions.saveMany && (
           <Button variant="secondary" {...off} className={busy ? "opacity-50" : ""} onClick={() => !busy && actions.saveMany?.(ticked)}>
             {SAVE_LABEL}

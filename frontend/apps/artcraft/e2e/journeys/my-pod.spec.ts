@@ -105,10 +105,15 @@ test("cancelling a folder saves nothing, and a failed file stays selected while 
   await artcraft.expectLibraryCopied();
   await artcraft.openMyPod();
   await artcraft.tick("Earlier picture 1", "Earlier picture 2", "Earlier picture 3");
+  await artcraft.page.setViewportSize({ width: 320, height: 700 });
+  await expect(artcraft.library).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.ticked.getByRole("button", { name: /save to computer/i })).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.ticked.getByRole("button", { name: /delete from pod/i })).toBeInViewport({ ratio: 0.99 });
   await artcraft.saveTicked(false);
   await expect(artcraft.ticked.getByText("3 items selected")).toBeVisible();
   expect(artcraft.shell.savedFiles).toHaveLength(0);
 
+  await artcraft.page.setViewportSize({ width: 1440, height: 900 });
   artcraft.shell.failWrites.add("Earlier picture 2.png");
   await artcraft.saveTicked();
   await expect(artcraft.said(/saved 2 of 3 items.*1 could not be saved.*still selected/i)).toBeAttached();
