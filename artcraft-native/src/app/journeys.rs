@@ -54,6 +54,7 @@ fn a_3d_model_opens_and_turns() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add_file("slab", "dimensional", "obj", b"v -9 0 -1\nv 9 0 -1\nv 9 0 1\nv -9 0 1\nv -9 .1 -1\nv 9 .1 -1\nf 1 2 3 4\nf 1 2 6 5\n");
   person.world.lock().unwrap().add_file("odd", "dimensional", "obj", b"o Odd\nv 0 0 0\nv 0 0 0\nv 0 0 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("2 items saved. Up to date.");
   let slab = "Title of slab. 3D model";
@@ -108,6 +109,7 @@ fn a_3d_model_opens_and_turns() {
 fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("3D model: a prompt");
   person.world.lock().unwrap().fail("GET", ".obj", 503);
@@ -125,6 +127,7 @@ fn things_in_the_pod_are_found_by_name_and_kind() {
     person.world.lock().unwrap().add(name, name);
   }
   person.world.lock().unwrap().add_file("harbour-crane", "dimensional", "obj", b"o Crane\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("4 items saved. Up to date.");
   let pictures = |person: &Person| person.app.query_all_by_label(PICTURE).count();
@@ -161,6 +164,7 @@ fn things_in_the_pod_are_found_by_name_and_kind() {
 fn a_pod_that_was_down_catches_up_when_asked() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
 
@@ -182,6 +186,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
   for n in 0..3 {
     person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
   }
+  person.app.state().backend.pod().nudge();
   person.sees("Your pod: 3 items saved. Up to date.");
   person.world.lock().unwrap().fail("", "/alice/", 503);
   person.click("My pod");
@@ -201,6 +206,7 @@ fn a_page_opened_while_the_pod_is_down_shows_everything_later() {
 fn a_pod_that_comes_back_shared_is_still_shown() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.sees("Your pod: 1 item saved. Up to date.");
   person.world.lock().unwrap().fail("", "/alice/", 503);
   person.click("My pod");
@@ -221,6 +227,7 @@ fn a_pod_that_comes_back_shared_is_still_shown() {
 fn an_arrival_does_not_start_a_page_with_pictures_over() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
   person.sees(PICTURE);
@@ -237,6 +244,7 @@ fn an_arrival_does_not_start_a_page_with_pictures_over() {
 fn copying_can_be_paused_and_the_pod_let_go() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("1 item saved. Up to date.");
   person.click("Pod settings");
@@ -272,6 +280,7 @@ fn the_keyboard_is_enough_to_look_through_a_pod() {
   for n in 0..24 {
     person.world.lock().unwrap().add(&format!("i{n}"), &format!("{n}"));
   }
+  person.app.state().backend.pod().nudge();
   person.click("My pod");
   person.sees("24 items saved. Up to date.");
   let reach = |person: &mut Person, wanted: usize| {
@@ -307,6 +316,8 @@ struct Person {
 }
 
 impl Person {
+  /// The app may have looked for creations already, and looks again only after a minute: `nudge`
+  /// once some are made, as the app does when one is finished.
   fn with_pod() -> Self {
     Self::start(Some("alice"))
   }
