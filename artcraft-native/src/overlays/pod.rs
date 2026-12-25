@@ -83,7 +83,7 @@ fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
     // Keep the settings button's id when a retry appears or goes away.
     ui.scope(|ui| {
       if let Some((icon, text, wanted)) = way_out(pod) {
-        if small_button(ui, icon, text, widgets::Kind::Primary) {
+        if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
           action = Some(wanted);
         }
       } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
@@ -200,6 +200,44 @@ fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
 
 fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
   let mut action = None;
+  // New lines of progress must not change which action has the keyboard.
+  ui.scope(|ui| status_details(ui, pod));
+  ui.add_space(8.0);
+  ui.horizontal_wrapped(|ui| {
+    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    // Give each optional button one ID even when absent. Distinguish "Copy anyway"
+    // from the other remedies so it can never inherit focus from "Try again".
+    if let Some((icon, text, wanted)) = way_out(pod) {
+      if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
+        action = Some(wanted);
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    let can_copy = !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused));
+    if can_copy && !pod.whole_library {
+      if small_button(ui, Some(Icon::Library), "Copy older items too", widgets::Kind::Secondary) {
+        action = Some(PodAction::CopyWholeLibrary);
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    if can_copy {
+      let (icon, label) = if pod.paused { (Icon::Play, "Resume") } else { (Icon::Pause, "Pause") };
+      if small_button(ui, Some(icon), label, widgets::Kind::Secondary) {
+        action = Some(PodAction::SetPaused(!pod.paused));
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    if small_button(ui, Some(Icon::LogOut), "Disconnect", widgets::Kind::Secondary) {
+      action = Some(PodAction::Disconnect);
+    }
+  });
+  action
+}
+
+fn status_details(ui: &mut Ui, pod: &Connected) {
   ui.label(egui::RichText::new(format!("Connected to {}", pod.label)).size(14.0));
   let color = if pod.trouble.is_some() { theme::BADGE_BETA } else { theme::MUTED };
   ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color));
@@ -219,30 +257,6 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
   if !pod.lasting && pod.trouble != Some(Trouble::SignedOut) {
     note(ui, "This sign-in ends when you close ArtCraft, so you'll need to connect again next time.");
   }
-  ui.add_space(8.0);
-  ui.horizontal_wrapped(|ui| {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-    let mut offer = |ui: &mut Ui, icon, text, kind, wanted: PodAction| {
-      if small_button(ui, icon, text, kind) {
-        action = Some(wanted);
-      }
-    };
-    use widgets::Kind::{Primary, Secondary};
-    if let Some((icon, text, wanted)) = way_out(pod) {
-      offer(ui, icon, text, Primary, wanted);
-    }
-    if !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused)) {
-      if !pod.whole_library {
-        offer(ui, Some(Icon::Library), "Copy older items too", Secondary, PodAction::CopyWholeLibrary);
-      }
-      match pod.paused {
-        true => offer(ui, Some(Icon::Play), "Resume", Secondary, PodAction::SetPaused(false)),
-        false => offer(ui, Some(Icon::Pause), "Pause", Secondary, PodAction::SetPaused(true)),
-      }
-    }
-    offer(ui, Some(Icon::LogOut), "Disconnect", Secondary, PodAction::Disconnect);
-  });
-  action
 }
 
 fn items(count: usize) -> String {
@@ -401,6 +415,36 @@ mod tests {
     let whole = PodView { connected: Some(Connected { whole_library: true, paused: true, ..connected() }), ..Default::default() };
     assert!(show(whole.clone(), "").query_by_label("Copy older items too").is_none());
     assert_eq!(click(whole, "", "Resume"), Some(PodAction::SetPaused(false)));
+  }
+
+  #[test]
+  fn a_retry_appearing_or_clearing_keeps_focus_on_the_chosen_setting() {
+    let mut harness = show(PodView { connected: Some(connected()), ..Default::default() }, "");
+    harness.get_by_label("Pause").focus();
+    harness.run();
+    for change in [Connected { waiting: 1, ..connected() }, Connected { activity: Activity::Copying { done: 0, total: 1 }, ..connected() }, Connected { trouble: Some(Trouble::Month), whole_library: true, ..connected() }, connected()] {
+      harness.state_mut().view.connected = Some(change);
+      harness.run();
+      assert!(harness.get_by_label("Pause").is_focused());
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().action, Some(PodAction::SetPaused(true)));
+  }
+
+  #[test]
+  fn retry_focus_is_never_consent_to_copy_to_an_unverified_folder() {
+    let view = PodView { connected: Some(Connected { waiting: 1, ..connected() }), ..Default::default() };
+    let mut harness = show(view, "");
+    harness.get_by_label("Try again").focus();
+    harness.run();
+    assert!(harness.get_by_label("Try again").is_focused());
+    harness.state_mut().view.connected.as_mut().unwrap().trouble = Some(Trouble::MaybeShared);
+    harness.run();
+    assert!(!harness.get_by_label("Copy anyway").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().action, None);
   }
 
   #[test]
