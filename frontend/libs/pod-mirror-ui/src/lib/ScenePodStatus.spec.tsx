@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SCENE_VERSIONS_TEXT, sceneSavedNotice } from './scene-text.js';
 import { ScenePodStatus } from './ScenePodStatus.js';
@@ -72,6 +72,29 @@ it('keeps keyboard focus on the result when Keep both removes its button', () =>
   summary = { ...SUMMARY, version: 3, saved: 1 };
   panel.rerender(<ScenePodStatus scenes={scenes} />);
   expect(document.activeElement?.textContent).toMatch(/saved to your pod/);
+});
+
+it('withdraws an old replacement question when a newer conflict has the same scene name', async () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const };
+  let summary = { ...SUMMARY, problems: [problem] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  fireEvent.click(screen.getByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Harbour` }));
+  summary = { ...summary, version: 2, saved: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  summary = { ...summary, version: 3, problems: [{ ...problem }] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(scenes.retry).not.toHaveBeenCalled();
+});
+
+it('names the exact copy that a replacement would remove', () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const, podName: 'Harbour (from ArtCraft)' };
+  show({ problems: [problem] });
+  expect(screen.getByRole('listitem').textContent).toContain(problem.podName);
+  fireEvent.click(screen.getByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Harbour` }));
+  expect(screen.getByRole('dialog').textContent).toContain(problem.podName);
 });
 
 it('offers to check again only for a pause of its own', () => {

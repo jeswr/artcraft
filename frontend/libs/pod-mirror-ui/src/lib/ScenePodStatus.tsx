@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import type { SceneCopyFailure } from '@storyteller/pod-mirror';
+import type { SceneCopyFailure, SceneProblem } from '@storyteller/pod-mirror';
 import { Button } from '@storyteller/ui-button';
 import { ActionReminderModal } from '@storyteller/ui-action-reminder-modal';
 import { CloudIcon, CloudUploadIcon } from 'lucide-react';
@@ -32,12 +32,14 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
     keepingBoth.current = false;
     if (document.activeElement === document.body) status.current?.focus();
   }, [summary]);
-  const [asking, setAsking] = useState<{ token: string; name: string; action: 'replace' | 'leave' } | null>(null);
+  const [question, setAsking] = useState<{ problem: SceneProblem; action: 'replace' | 'leave' } | null>(null);
+  // A newer save can have the same name and token. Only the original question is valid.
+  const asking = question && summary.problems.includes(question.problem) ? question : null;
   // The words stay while the dialog fades out.
   const said = useRef(asking);
   if (asking) said.current = asking;
   const leaving = said.current?.action === 'leave';
-  const name = said.current?.name ?? '';
+  const { name = '', podName } = said.current?.problem ?? {};
   if (line === null && summary.problems.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="pod-scene-status">
@@ -49,46 +51,49 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
       )}
       {summary.problems.length > 0 && (
         <ul className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
-          {summary.problems.map(({ token, name, reason, cannotReplace }) => (
-            <li key={token} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
-              <p className="min-w-0 text-status-warning [overflow-wrap:anywhere]">
-                {reason === 'conflict'
-                  ? (cannotReplace ? VERSIONS.occupied(name) : VERSIONS.question(name))
-                  : `“${name}” is not saved to your pod. ${sceneProblemText(reason)}.`}
-              </p>
-              {reason === 'conflict' ? (
-                <div className="flex flex-wrap gap-2">
-                  <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => {
-                    keepingBoth.current = true;
-                    scenes.retry(token, 'both');
-                  }}>
-                    {VERSIONS.both}
-                  </Button>
-                  {!cannotReplace && (['replace', 'leave'] as const).map((action) => (
-                    <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={() => setAsking({ token, name, action })}>
-                      {VERSIONS[action]}
+          {summary.problems.map((problem) => {
+            const { token, name, reason, cannotReplace, podName } = problem;
+            return (
+              <li key={token} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
+                <p className="min-w-0 text-status-warning [overflow-wrap:anywhere]">
+                  {reason === 'conflict'
+                    ? (cannotReplace ? VERSIONS.occupied(name) : VERSIONS.question(name, podName))
+                    : `“${name}” is not saved to your pod. ${sceneProblemText(reason)}.`}
+                </p>
+                {reason === 'conflict' ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => {
+                      keepingBoth.current = true;
+                      scenes.retry(token, 'both');
+                    }}>
+                      {VERSIONS.both}
                     </Button>
-                  ))}
-                </div>
-              ) : !FINAL.has(reason) && (
-                <Button variant="secondary" className="shrink-0" aria-label={`Retry: ${name}`} onClick={() => scenes.retry(token, 'retry')}>
-                  Retry
-                </Button>
-              )}
-            </li>
-          ))}
+                    {!cannotReplace && (['replace', 'leave'] as const).map((action) => (
+                      <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={() => setAsking({ problem, action })}>
+                        {VERSIONS[action]}
+                      </Button>
+                    ))}
+                  </div>
+                ) : !FINAL.has(reason) && (
+                  <Button variant="secondary" className="shrink-0" aria-label={`Retry: ${name}`} onClick={() => scenes.retry(token, 'retry')}>
+                    Retry
+                  </Button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       <ActionReminderModal
         isOpen={asking !== null}
         onClose={() => setAsking(null)}
         title={leaving ? VERSIONS.leaveTitle : VERSIONS.title}
-        message={<p className="text-sm text-base-fg/70">{leaving ? VERSIONS.leaveConsequence(name) : VERSIONS.consequence(name)}</p>}
+        message={<p className="text-sm text-base-fg/70">{leaving ? VERSIONS.leaveConsequence(name, podName) : VERSIONS.consequence(podName ?? name)}</p>}
         primaryActionText={leaving ? VERSIONS.leave : VERSIONS.replace}
         primaryActionIcon={leaving ? CloudIcon : CloudUploadIcon}
         primaryActionBtnClassName={leaving ? undefined : 'bg-red text-white hover:bg-red/90'}
         onPrimaryAction={() => {
-          if (asking) scenes.retry(asking.token, asking.action);
+          if (asking && scenes.summary().problems.includes(asking.problem)) scenes.retry(asking.problem.token, asking.action);
           setAsking(null);
         }}
         secondaryActionText={VERSIONS.cancel}

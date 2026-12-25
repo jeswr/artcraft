@@ -56,6 +56,8 @@ export interface SceneProblem {
   token: string;
   name: string;
   reason: SceneCopyFailure;
+  /** A separate copy or a scene renamed on the pod may have a different title. */
+  podName?: string;
   /** The document at the scene's address is not itself a scene. */
   cannotReplace?: true;
 }
@@ -70,6 +72,7 @@ export interface SceneMirrorSummary {
   waiting: number;
   /** Scenes older than the connection, which only "Copy my library" copies. */
   older: number;
+  /** The same problem object until a new version needs a new decision. */
   problems: SceneProblem[];
 }
 
@@ -135,14 +138,14 @@ type Outcome =
   | { kind: 'kept' }
   | { kind: 'stopped' }
   | { kind: 'later'; dueAt?: number }
-  | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion; hash?: string; cannotReplace?: true };
+  | { kind: 'problem'; reason: SceneCopyFailure; version?: ProjectVersion; hash?: string; podName?: string; cannotReplace?: true };
 
 export type SceneRetryAction = 'retry' | 'replace' | 'leave' | 'both';
 
 export class SceneMirror {
   private readonly o: typeof DEFAULTS & { now: () => number; random: () => number } & SceneMirrorOptions;
   private readonly jobs = new Map<string, Job>();
-  private readonly problems = new Map<string, { job: Job; reason: SceneCopyFailure; version?: ProjectVersion; cannotReplace?: true }>();
+  private readonly problems = new Map<string, { job: Job; detail: SceneProblem; version?: ProjectVersion }>();
   private records = new Map<string, SceneRecord>();
   private listed = false;
   /** What the last complete listing named; null before there was one. */
@@ -214,11 +217,11 @@ export class SceneMirror {
    */
   retry(token: string, action: SceneRetryAction = 'retry'): void {
     const problem = this.problems.get(token);
-    if (action !== 'retry' && (problem?.reason !== 'conflict' || !problem.version || !problem.job.hash)) return;
-    if (action === 'replace' && problem?.cannotReplace) return;
+    if (action !== 'retry' && (problem?.detail.reason !== 'conflict' || !problem.version || !problem.job.hash)) return;
+    if (action === 'replace' && problem?.detail.cannotReplace) return;
     if (action === 'leave') {
-      const { job, reason, version } = problem ?? {};
-      if (reason !== 'conflict' || !version || !job?.hash) return;
+      const { job, version } = problem ?? {};
+      if (!version || !job?.hash) return;
       this.problems.delete(token);
       const { revision, hash } = job;
       void this.remember(token, { ...this.records.get(token), state: 'left', copyNumber: job.copyNumber, problem: undefined, revision, kept: { hash, version } }).catch(() => undefined);
@@ -262,7 +265,7 @@ export class SceneMirror {
       saved,
       waiting: [...this.jobs.values()].filter((job) => !this.held(job)).length,
       older,
-      problems: [...this.problems.values()].map(({ job, reason, cannotReplace }) => ({ token: job.token, name: sceneName(job.title), reason, ...(cannotReplace && { cannotReplace }) })),
+      problems: [...this.problems.values()].map(({ detail }) => detail),
     };
     return this.cached;
   }
@@ -314,13 +317,16 @@ export class SceneMirror {
       const unchanged = record?.revision === scene.revision;
       const found = { token: scene.token, title: scene.title, url: scene.url, revision: scene.revision, createdAt: scene.createdAt, live: false, attempts: 0, dueAt: 0 };
       if (record?.problem && unchanged) {
-        if (!this.problems.has(scene.token)) this.problems.set(scene.token, { job: { ...found, older: false }, reason: record.problem });
+        if (!this.problems.has(scene.token)) {
+          const detail = { token: scene.token, name: sceneName(scene.title), reason: record.problem };
+          this.problems.set(scene.token, { job: { ...found, older: false }, detail });
+        }
         continue;
       }
       if ((record?.state === 'copied' || record?.kept) && unchanged) continue;
       const problem = this.problems.get(scene.token);
       const again = problem?.job.revision === scene.revision;
-      if (again && problem?.reason !== 'file-unreachable' && problem?.reason !== 'missing-file') continue;
+      if (again && problem?.detail.reason !== 'file-unreachable' && problem?.detail.reason !== 'missing-file') continue;
       // An older one the person asked for by name (`retry`) does not wait for the library copy.
       const older = record?.state === 'left' && unchanged && !(again && problem?.job.older === false);
       if (older && !this.importing()) continue;
@@ -423,9 +429,13 @@ export class SceneMirror {
           // A failure writing the new copy can be retried. A new conflict
           // needs a fresh decision, as does any destructive replacement.
           const choice = reason !== 'conflict' && reason !== 'copy-changed' && job.choice?.action === 'both' ? job.choice : undefined;
+          const name = sceneName(job.title);
+          const detail: SceneProblem = { token: job.token, name, reason };
+          if (outcome.cannotReplace) detail.cannotReplace = true;
+          if (outcome.podName && outcome.podName !== name) detail.podName = outcome.podName;
           this.problems.set(job.token, {
             job: { ...job, choice, hash: outcome.hash, ...(job.url ? { json: undefined } : {}) },
-            reason, version: outcome.version, cannotReplace: outcome.cannotReplace,
+            detail, version: outcome.version,
           });
           this.tell(job, outcome.reason);
         }
@@ -500,7 +510,7 @@ export class SceneMirror {
     const conflict = (doc: ProjectDocument): Outcome => {
       job.copyNumber = copyNumber;
       const isScene = doc.description.schemaVersion === SCENE_POD_FORMAT && doc.content['schemaVersion'] === SCENE_POD_FORMAT && doc.content['copyId'] === copyId;
-      return { kind: 'problem', reason: 'conflict', version: doc.version, hash, ...(!isScene && { cannotReplace: true }) };
+      return { kind: 'problem', reason: 'conflict', version: doc.version, hash, ...(isScene ? { podName: sceneName(doc.description.name) } : { cannotReplace: true }) };
     };
     if (!existing && choice) return { kind: 'problem', reason: 'copy-changed' };
     if (existing && choice && (choice.hash !== hash || !sameProjectVersion(choice.version, existing.version))) return conflict(existing);

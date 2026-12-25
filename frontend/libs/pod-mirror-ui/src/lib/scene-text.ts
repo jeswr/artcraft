@@ -62,7 +62,10 @@ export function sceneLosses({ missing, leftOut }: { missing: number | null; left
 
 /** The choice between two versions of a scene. The one in ArtCraft is never changed by it. */
 export const SCENE_VERSIONS_TEXT = {
-  question: (name: string) => `“${name}” is different in ArtCraft and in your pod. “Keep both” saves the ArtCraft version as a separate scene in your pod.`,
+  question: (name: string, podName?: string) => {
+    const versions = podName ? `“${name}” in ArtCraft differs from “${podName}” in your pod.` : `“${name}” is different in ArtCraft and in your pod.`;
+    return `${versions} “Keep both” saves the ArtCraft version as a separate scene in your pod.`;
+  },
   occupied: (name: string) => `Another file is in the way of “${name}”. “Keep both” saves the scene separately and leaves that file alone.`,
   both: 'Keep both',
   replace: 'Keep the one from ArtCraft',
@@ -70,8 +73,8 @@ export const SCENE_VERSIONS_TEXT = {
   title: 'Keep the one from ArtCraft?',
   consequence: (name: string) => `The version of “${name}” in your pod will be replaced. You cannot undo this.`,
   leaveTitle: 'Keep the one in your pod?',
-  leaveConsequence: (name: string) =>
-    `ArtCraft keeps its version of “${name}” and your pod keeps its own. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
+  leaveConsequence: (name: string, podName?: string) =>
+    `ArtCraft keeps its version of “${name}” and your pod keeps ${podName ? `“${podName}”` : 'its own'}. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
   cancel: 'Cancel',
 } as const;
 

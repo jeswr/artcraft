@@ -210,6 +210,7 @@ describe('a pod copy that something else changed', () => {
     await a.settle();
     expect(await scenesOn(pod)).toEqual(before);
     expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    expect(a.mirror.summary().problems[0]).toMatchObject({ podName: before[1]!.name });
     a.mirror.retry('m_1', 'both');
     await a.settle();
     expect(a.mirror.summary().problems).toEqual([]);
