@@ -140,6 +140,34 @@ describe('saving a pod item to the computer', () => {
     expect(finished.save).not.toHaveBeenCalled();
   });
 
+  it('does not start reading when the session ended during the folder choice, or write after a late sign-out', async () => {
+    const gone = setup(PNG, 'saved', true);
+    expect(await savePodOriginal(gone.library, asset(1), gone.saver)).toEqual({ ok: false, error: 'sign-in' });
+    expect(gone.loader.acquire).not.toHaveBeenCalled();
+
+    const late = setup(PNG);
+    let ended = false;
+    vi.stubGlobal('fetch', async () => ({
+      blob: async () => ({
+        size: PNG.length,
+        arrayBuffer: async () => {
+          ended = true;
+          return PNG.buffer;
+        },
+      }),
+    }));
+    const library = { ...late.library, sessionEnded: () => ended };
+    expect(await savePodOriginal(library, asset(1), late.saver)).toEqual({ ok: false, error: 'sign-in' });
+    expect(late.save).not.toHaveBeenCalled();
+  });
+
+  it('reports an unexpected read failure so the next file can still be saved', async () => {
+    const t = setup(PNG);
+    t.loader.acquire.mockRejectedValueOnce(new Error('read failed'));
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'failed' });
+    expect(t.save).not.toHaveBeenCalled();
+  });
+
   it('reports a failed write as such, and offers nothing for a library without a save loader', async () => {
     const t = setup(PNG);
     t.save.mockResolvedValueOnce('failed');

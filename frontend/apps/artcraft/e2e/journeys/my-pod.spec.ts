@@ -80,6 +80,8 @@ test("several things of the pod are saved to the computer, then deleted, in one 
   await artcraft.tick("Earlier picture 1", "Earlier picture 3");
   await artcraft.saveTicked();
   await expect(artcraft.said(/saved 2 items/i)).toBeAttached();
+  expect(artcraft.shell.folderChoices).toBe(1);
+  expect(artcraft.shell.singleFileChoices).toBe(0);
   expect(artcraft.shell.savedFiles.map((file) => file.name).sort()).toEqual(["Earlier picture 1.png", "Earlier picture 3.png"]);
   expect(artcraft.shell.savedFiles.every((file) => file.bytes.subarray(1, 4).toString() === "PNG")).toBe(true);
 
@@ -94,6 +96,27 @@ test("several things of the pod are saved to the computer, then deleted, in one 
   await expect(artcraft.said(/deleted 2 items/i)).toBeAttached();
   await expect(artcraft.podItems).toHaveCount(2);
   expect(hosted.tokens()).toHaveLength(4);
+});
+
+test("cancelling a folder saves nothing, and a failed file stays selected while the others finish", async ({ artcraft, hosted }) => {
+  hosted.seedLibrary(3);
+  await artcraft.connect();
+  await artcraft.copyLibrary();
+  await artcraft.expectLibraryCopied();
+  await artcraft.openMyPod();
+  await artcraft.tick("Earlier picture 1", "Earlier picture 2", "Earlier picture 3");
+  await artcraft.saveTicked(false);
+  await expect(artcraft.ticked.getByText("3 items selected")).toBeVisible();
+  expect(artcraft.shell.savedFiles).toHaveLength(0);
+
+  artcraft.shell.failWrites.add("Earlier picture 2.png");
+  await artcraft.saveTicked();
+  await expect(artcraft.said(/saved 2 of 3 items.*1 could not be saved.*still selected/i)).toBeAttached();
+  await expect(artcraft.ticked.getByText("1 item selected")).toBeVisible();
+  await expect(artcraft.page.getByRole("checkbox", { name: "Select Earlier picture 2" })).toBeChecked();
+  expect(artcraft.shell.folderChoices).toBe(2);
+  expect(artcraft.shell.singleFileChoices).toBe(0);
+  expect(artcraft.shell.savedFiles.map((file) => file.name).sort()).toEqual(["Earlier picture 1.png", "Earlier picture 3.png"]);
 });
 
 test("My pod opened while the pod is down says so, and fills by itself when it is back", async ({ artcraft, provider }) => {

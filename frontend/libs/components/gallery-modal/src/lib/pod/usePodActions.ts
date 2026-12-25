@@ -3,18 +3,20 @@ import { POD_SAVE_MAX_BYTES, podAssetKey, type PodAsset, type PodDeleteOutcome, 
 import { type PodSaveErrorKind, savePodOriginal } from "@storyteller/pod-gallery/media";
 import { ADD_LABEL, ALREADY_TEXT, describeAway, describeFailures, describeProgress, type HostedItem, SUCCESS_TEXT, usePodUploads } from "@storyteller/pod-relay";
 import { isActionReminderOpen, showActionReminder } from "@storyteller/ui-action-reminder-modal";
+import { toast } from "@storyteller/ui-toaster";
 import { ArrowDownToLineIcon, BoxIcon, GlobeIcon, ImagePlusIcon, type LucideIcon, PencilIcon, PlusIcon, Trash2Icon, VideoIcon, WandSparklesIcon } from "lucide-react";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { speakOutside } from "./podAnnounce";
 import { USABLE_KINDS } from "./podHosted";
 import { assetLabel } from "./podKinds";
-import { boardsUnknown, DELETE_LABEL, deleteDetail, deleteTitle, DELETING_TEXT, describeBoardsLosing, describeDelete, describeDeleteMany, describeDeletingMany, describeSaveError, describeSaveMany, describeSavingMany, OTHER_COMPUTER_TITLE, otherComputerDetail, SAVE_LABEL, SAVE_STOPPED, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
+import { boardsUnknown, CHOOSING_FOLDER, FOLDER_FAILED, DELETE_LABEL, deleteDetail, deleteTitle, DELETING_TEXT, describeBoardsLosing, describeDelete, describeDeleteMany, describeDeletingMany, describeSaveError, describeSaveMany, describeSavingMany, OTHER_COMPUTER_TITLE, otherComputerDetail, SAVE_LABEL, SAVE_STOPPED, SAVED_TEXT, SAVING_TEXT } from "./podMessages";
 
 /** The job of several items at once: it belongs to none of them. */
 const SEVERAL = "several";
 
 /** Why a save was stopped when nobody cancelled it: the gallery shows another account's pod now. */
 const ANOTHER_LIBRARY = "another library";
+const CLOSED = "gallery closed";
 
 type HostedHandler = (url: string, mediaId?: string) => Promise<void> | void;
 
@@ -86,7 +88,7 @@ export function usePodActions({
     if (library && savingFrom.current && savingFrom.current !== library) saving.current?.abort(ANOTHER_LIBRARY);
   }, [library]);
   const deleting = useRef<AbortController | null>(null);
-  useEffect(() => () => saving.current?.abort(), []);
+  useEffect(() => () => saving.current?.abort(CLOSED), []);
   const uploads = usePodUploads((outcome) => {
     busy.current = false;
     setJob(null);
@@ -127,7 +129,7 @@ export function usePodActions({
     await then(item.url, item.mediaToken);
   };
 
-  const save = async (asset: PodAsset) => {
+  const save = async (asset: PodAsset, selected = false) => {
     if (!library || !saver) return;
     const key = begin(asset, SAVING_TEXT);
     if (key === null) return;
@@ -135,7 +137,11 @@ export function usePodActions({
     saving.current = abort;
     savingFrom.current = library;
     const result = await savePodOriginal(library, asset, saver, { signal: abort.signal });
-    if (saving.current === abort) saving.current = null;
+    if (saving.current === abort) {
+      saving.current = null;
+      savingFrom.current = null;
+    }
+    if (selected && result.ok && result.outcome === "saved") onSaved?.(asset);
     // Closing the save dialog, or cancelling here, is not a failure.
     if (result.ok) return end(key, "done", result.outcome === "saved" ? SAVED_TEXT : "");
     end(key, "error", result.error === "aborted" ? (abort.signal.reason === ANOTHER_LIBRARY ? SAVE_STOPPED : "") : describeSaveError(result.error, POD_SAVE_MAX_BYTES));
@@ -151,34 +157,54 @@ export function usePodActions({
     end(key, gone ? "done" : "error", describeDelete(outcome, assetLabel(asset)));
   };
 
-  /**
-   * One file after another, each with the app's own save dialog. Closing one of those dialogs stops the
-   * rest: somebody who wants no more of them has a way out.
-   */
+  /** Ask before reading any originals. Each file is read and released before the next one. */
   const saveMany = async (assets: readonly PodAsset[]) => {
-    if (assets.length === 1) return save(assets[0]!);
-    if (!library || !saver || assets.length === 0 || busy.current) return;
+    if (assets.length === 1) return save(assets[0]!, true);
+    if (!library || !saver?.chooseFolder || assets.length === 0 || busy.current) return;
     busy.current = true;
     const abort = new AbortController();
     saving.current = abort;
     savingFrom.current = library;
+    const { signal } = abort;
     const errors: PodSaveErrorKind[] = [];
     let saved = 0;
     let stopped = false;
-    for (const [index, asset] of assets.entries()) {
-      setJob({ key: SEVERAL, status: "working", text: describeSavingMany(index + 1, assets.length), cancellable: true });
-      const result = await savePodOriginal(library, asset, saver, { signal: abort.signal });
-      if (result.ok && result.outcome === "saved") {
-        saved++;
-        onSaved?.(asset);
-      } else if (!result.ok && result.error !== "aborted") errors.push(result.error);
-      stopped = abort.signal.aborted || (result.ok && result.outcome === "cancelled");
-      // Without a session or a pod every other one fails the same way.
-      if (stopped || (!result.ok && (result.error === "sign-in" || result.error === "offline"))) break;
+    setJob({ key: SEVERAL, status: "working", text: CHOOSING_FOLDER, cancellable: false });
+    try {
+      const folder = await saver.chooseFolder(assets.length).catch(() => "failed" as const);
+      if (folder === "cancelled") return end(SEVERAL, "done", "");
+      if (folder === "failed") return end(SEVERAL, "error", FOLDER_FAILED);
+      try {
+        for (const [index, asset] of assets.entries()) {
+          if (signal.aborted) break;
+          setJob({ key: SEVERAL, status: "working", text: describeSavingMany(index + 1, assets.length), cancellable: true });
+          const result = await savePodOriginal(library, asset, folder, { signal });
+          if (result.ok && result.outcome === "saved") {
+            saved++;
+            onSaved?.(asset);
+          } else if (!result.ok && result.error !== "aborted") errors.push(result.error);
+          stopped = signal.aborted || (result.ok ? result.outcome === "cancelled" : result.error === "aborted");
+          // A lost session, unreachable pod or expired folder affects every remaining file.
+          if (stopped || (!result.ok && ["sign-in", "offline", "unavailable"].includes(result.error))) break;
+        }
+      } finally {
+        await folder.close().catch(() => undefined);
+      }
+    } finally {
+      saving.current = null;
+      savingFrom.current = null;
     }
-    if (saving.current === abort) saving.current = null;
-    if (abort.signal.reason === ANOTHER_LIBRARY) return end(SEVERAL, "error", SAVE_STOPPED);
-    end(SEVERAL, errors.length > 0 ? "error" : "done", stopped && saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors }));
+    const away = signal.reason === CLOSED || signal.reason === ANOTHER_LIBRARY;
+    const text = saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors, away });
+    if (signal.reason === CLOSED) {
+      if (text) {
+        const notify = saved === assets.length ? toast.success : toast.error;
+        notify(text, { duration: 12_000, position: "bottom-left" });
+      }
+      return;
+    }
+    if (signal.reason === ANOTHER_LIBRARY) return end(SEVERAL, "error", [SAVE_STOPPED, text].filter(Boolean).join(" "));
+    end(SEVERAL, errors.length > 0 ? "error" : "done", text);
   };
 
   /** One after another; Cancel lets the one under way finish and leaves the rest. */
@@ -270,7 +296,7 @@ export function usePodActions({
   return {
     actionsFor,
     /** For several items; absent when this window cannot do it. */
-    saveMany: saver && library?.saveLoader ? (assets: readonly PodAsset[]) => void saveMany(assets) : undefined,
+    saveMany: saver?.chooseFolder && library?.saveLoader ? (assets: readonly PodAsset[]) => void saveMany(assets) : undefined,
     deleteMany: deleter ? (assets: readonly PodAsset[]) => void askToDelete(assets) : undefined,
     job: shown,
     cancel,

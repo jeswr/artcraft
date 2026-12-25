@@ -3,7 +3,7 @@ import { podAssetKey, type PodAsset } from "@storyteller/pod-gallery";
 import { isActionReminderOpen } from "@storyteller/ui-action-reminder-modal";
 import { Button } from "@storyteller/ui-button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ASKS_EACH_TEXT, countOf, DELETE_LABEL, SAVE_LABEL } from "./podMessages";
+import { SAVE_FOLDER_HINT, countOf, DELETE_LABEL, SAVE_LABEL } from "./podMessages";
 import type { PodActions } from "./usePodActions";
 
 /**
@@ -75,7 +75,7 @@ export function PodSelectionBar({ ticked, actions, onClear, escape }: { ticked: 
         <button type="button" onClick={onClear} className="text-base-fg/70 underline hover:text-base-fg">
           Deselect all
         </button>
-        {actions.saveMany && ticked.length > 1 && <span className="text-xs text-base-fg/60">{ASKS_EACH_TEXT}</span>}
+        {actions.saveMany && ticked.length > 1 && <span className="text-xs text-base-fg/60">{SAVE_FOLDER_HINT}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {actions.saveMany && (

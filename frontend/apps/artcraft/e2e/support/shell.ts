@@ -1,4 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { installBridge } from "./bridge.js";
 import type { Front } from "./front.js";
@@ -30,8 +31,12 @@ export class Shell {
   readonly unanswered = new Set<string>();
   /** Addresses the page asked to open in the artist's own browser. */
   readonly opened: string[] = [];
-  /** The files the artist was asked for a place for, in order; the shell saves each. */
+  /** Native file and folder choices, with a way to simulate a disk error partway through. */
   readonly savedFiles: { name: string; bytes: Buffer }[] = [];
+  readonly failWrites = new Set<string>();
+  folderChoices = 0;
+  singleFileChoices = 0;
+  private folder: string | null = null;
   /** What the page asked to have generated. */
   readonly asked: Record<string, unknown>[] = [];
 
@@ -181,9 +186,24 @@ export class Shell {
         throw "ArtCraft could not be reached";
       case "generate_image_command":
         return this.generate(args.request);
+      case "pod_choose_save_folder_command": {
+        this.folderChoices++;
+        const choice = await this.show({ title: `Choose a folder for ${args.count} files`, message: "", accept: "Choose folder" });
+        if (!choice.accepted) return null;
+        this.folder = randomUUID();
+        return this.folder;
+      }
+      case "pod_close_save_folder_command":
+        if (this.folder === args.id) this.folder = null;
+        return null;
       case "pod_save_file_command": {
         const { bytes, headers } = args as unknown as { bytes: string; headers: Record<string, string> };
-        this.savedFiles.push({ name: decodeURIComponent(headers["x-pod-name"] ?? ""), bytes: Buffer.from(bytes, "base64") });
+        const folder = headers["x-pod-folder"];
+        if (folder === undefined) this.singleFileChoices++;
+        else if (this.folder !== folder) throw "not_allowed";
+        const name = decodeURIComponent(headers["x-pod-name"] ?? "");
+        if (this.failWrites.has(name)) throw "write_failed";
+        this.savedFiles.push({ name, bytes: Buffer.from(bytes, "base64") });
         return "saved";
       }
       case "media_file_delete_command": {

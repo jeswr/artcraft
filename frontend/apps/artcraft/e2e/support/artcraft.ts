@@ -401,8 +401,12 @@ export class ArtCraft {
   get ticked(): Locator {
     return this.page.getByRole("group", { name: WORDS.selectedItems });
   }
-  async saveTicked(): Promise<void> {
+  async saveTicked(acceptFolder = true): Promise<void> {
+    await expect(this.ticked.getByText(/one folder.*same name/i)).toBeVisible();
     await this.ticked.getByRole("button", { name: WORDS.saveToComputer }).click();
+    const folder = await this.shell.dialog();
+    expect(folder.title).toMatch(/choose a folder/i);
+    await folder.answer(acceptFolder);
   }
   async deleteTicked(): Promise<void> {
     await this.ticked.getByRole("button", { name: WORDS.deleteFromPod }).click();

@@ -32,7 +32,7 @@ export type PodSaveResult = { ok: true; outcome: 'saved' | 'cancelled' } | { ok:
 /**
  * Saves one pod item's original to the person's computer. The page reads the bytes itself, through
  * the library's save loader (the pod session's own fetch, inside the library only, capped at
- * `POD_SAVE_MAX_BYTES`), and hands the BYTES to the app's saver, which shows the native save dialog.
+ * `POD_SAVE_MAX_BYTES`), and hands the BYTES to the app's saver or the folder already chosen.
  * No URL reaches the app, so nothing without the pod session's credentials is asked to fetch it, and
  * nothing hosted is involved.
  *
@@ -45,7 +45,10 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
   const loader = library.saveLoader;
   if (!loader) return { ok: false, error: 'unavailable' };
   const sessionEnded = () => library.sessionEnded?.() === true;
-  const read = await readPodOriginal(loader, asset.content, { ...(signal ? { signal } : {}), sessionEnded });
+  if (signal?.aborted) return { ok: false, error: 'aborted' };
+  if (sessionEnded()) return { ok: false, error: 'sign-in' };
+  const read = await readPodOriginal(loader, asset.content, { ...(signal ? { signal } : {}), sessionEnded })
+    .catch(() => ({ ok: false, error: 'failed' } as const));
   if (!read.ok) return { ok: false, error: read.error };
   // A read that finished while the session was ending is not trusted to be the whole file.
   if (sessionEnded()) return { ok: false, error: 'sign-in' };
@@ -57,6 +60,7 @@ export async function savePodOriginal(library: PodLibrary, asset: PodAsset, save
     return { ok: false, error: 'failed' };
   }
   if (signal?.aborted) return { ok: false, error: 'aborted' };
+  if (sessionEnded()) return { ok: false, error: 'sign-in' };
   const sniffed = sniffForSave(bytes.subarray(0, SNIFF_WINDOW), bytes.byteLength, extensionOf(unwrapPodMediaAddress(asset.content)));
   const suggestedName = podSaveFileName(asset.name, sniffed?.extension);
   let answer: Awaited<ReturnType<PodDiskSaver['save']>>;

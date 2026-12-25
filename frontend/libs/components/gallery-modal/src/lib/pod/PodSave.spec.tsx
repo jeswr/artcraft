@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import { POD_SAVE_MAX_BYTES, type PodDiskSaver } from "@storyteller/pod-gallery";
+import { toast } from "@storyteller/ui-toaster";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeSaveError } from "./podMessages";
@@ -9,6 +10,8 @@ import { asset, contentUrl, page, png, pngFiles, testPod } from "./podTestKit";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  toast.remove();
 });
 
 const SAVE = "Save to computer";
@@ -142,35 +145,97 @@ it("goes on saving while the list is read again", async () => {
 
 describe("saving several pod items", () => {
   const items = [asset(3), asset(2), asset(1)];
-  const start = async (answers: Awaited<ReturnType<PodDiskSaver["save"]>>[]) => {
+  const start = async (answers: Awaited<ReturnType<PodDiskSaver["save"]>>[], folder: "open" | "cancelled" | "failed" = "open") => {
     const save = vi.fn(async (_file: Parameters<PodDiskSaver["save"]>[0]) => answers.shift()!);
-    mount(setup({ files: pngFiles(3) }, items), { diskSaver: { save } });
+    const single = vi.fn(async () => "saved" as const);
+    const close = vi.fn(async () => undefined);
+    const chooseFolder = vi.fn(async () => folder === "open" ? { save, close } : folder);
+    const pod = setup({ files: pngFiles(3) }, items);
+    const read = vi.fn(pod.fetchSavedBlob);
+    vi.stubGlobal("fetch", read);
+    mount(pod, { diskSaver: { save: single, chooseFolder } });
     await screen.findByRole("button", { name: "Item 1" });
     for (const name of ["Item 3", "Item 2", "Item 1"]) fireEvent.click(screen.getByRole("checkbox", { name: `Select ${name}` }));
     const bar = screen.getByRole("group", { name: "Selected items" });
-    expect(within(bar).getByText(/asks where to save each file/)).toBeTruthy();
-    fireEvent.click(within(bar).getByRole("button", { name: SAVE }));
-    return save;
+    expect(within(bar).getByText(/one folder.*same name/i)).toBeTruthy();
+    const button = within(bar).getByRole("button", { name: SAVE });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(chooseFolder).toHaveBeenCalledTimes(1);
+    expect(chooseFolder).toHaveBeenCalledWith(3);
+    expect(single).not.toHaveBeenCalled();
+    return { save, close, read, single };
   };
   const result = () => screen.getByTestId("pod-job").textContent;
 
   it("hands them over one after another and says that all are saved", async () => {
-    const save = await start(["saved", "saved", "saved"]);
+    const { save, close, single } = await start(["saved", "saved", "saved"]);
     await waitFor(() => expect(result()).toMatch(/^Saved 3 items to your computer\./));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(single).not.toHaveBeenCalled();
     expect(save.mock.calls.map(([file]) => file.suggestedName)).toEqual(["Item 3.png", "Item 2.png", "Item 1.png"]);
     expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
   });
 
   it("stops when the person closes a save dialog, and keeps what is not saved ticked", async () => {
-    const save = await start(["saved", "cancelled", "saved"]);
+    const { save, close } = await start(["saved", "cancelled", "saved"]);
     await waitFor(() => expect(result()).toMatch(/^Stopped\. Saved 1 of 3 items to your computer\. What was not saved is still selected\./));
+    expect(close).toHaveBeenCalledOnce();
     expect(save).toHaveBeenCalledTimes(2);
     expect(screen.getByText("2 items selected")).toBeTruthy();
   });
 
   it("goes on after one that could not be written, and does not count it as saved", async () => {
-    const save = await start(["saved", "failed", "unknown"]);
+    const { save, close } = await start(["saved", "failed", "unknown"]);
     await waitFor(() => expect(result()).toMatch(/^Saved 1 of 3 items.*1 could not be saved.*couldn't tell whether 1 of them was saved/));
     expect(save).toHaveBeenCalledTimes(3);
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.getByText("2 items selected")).toBeTruthy();
+  });
+
+  it("does not read an original when the folder chooser closes or fails", async () => {
+    for (const outcome of ["cancelled", "failed"] as const) {
+      const { save, read } = await start([], outcome);
+      if (outcome === "cancelled") await waitFor(() => expect(screen.queryByTestId("pod-job")).toBeNull());
+      else await waitFor(() => expect(result()).toMatch(/folder.*Nothing was saved/));
+      expect(read).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(within(screen.getByRole("group", { name: "Selected items" })).getByText("3 items selected")).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("releases the folder and says how many were saved if the gallery closes midway", async () => {
+    const notice = vi.spyOn(toast, "error").mockReturnValue("notice");
+    let finish!: (answer: "failed") => void;
+    const save = vi.fn()
+      .mockResolvedValueOnce("saved")
+      .mockImplementationOnce(() => new Promise<"failed">((resolve) => { finish = resolve; }));
+    const close = vi.fn(async () => undefined);
+    const panel = mount(setup({ files: pngFiles(3) }, items), {
+      diskSaver: { save: vi.fn(), chooseFolder: async () => ({ save, close }) },
+    });
+    for (const name of ["Item 3", "Item 2", "Item 1"]) fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}` }));
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    panel.unmount();
+    await act(async () => finish("failed"));
+    expect(close).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(notice).toHaveBeenCalledWith(expect.stringMatching(/Saved 1 of 3 items.*1 could not be saved/), expect.objectContaining({ position: "bottom-left" }));
+    expect(notice.mock.calls[0]![0]).not.toMatch(/selected/);
+  });
+
+  it("continues after a write failure, leaves just that item selected and unticks it when retried", async () => {
+    const { save, single, close } = await start(["saved", "failed", "saved"]);
+    await waitFor(() => expect(result()).toMatch(/Saved 2 of 3 items.*1 could not be saved.*still selected/));
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.getByRole("checkbox", { name: "Select Item 2" }).getAttribute("aria-checked")).toBe("true");
+    const bar = screen.getByRole("group", { name: "Selected items" });
+    expect(within(bar).getByText("1 item selected")).toBeTruthy();
+    fireEvent.click(within(bar).getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull());
+    expect(single).toHaveBeenCalledOnce();
   });
 });
