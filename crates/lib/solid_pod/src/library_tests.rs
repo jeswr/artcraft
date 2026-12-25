@@ -448,6 +448,56 @@ async fn a_legacy_record_without_a_description_fingerprint_cannot_delete_a_descr
 }
 
 #[tokio::test]
+async fn a_missing_description_is_not_a_matching_description() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  let saved = save(&library, &mut made).await.unwrap();
+  pod.files.lock().unwrap().remove(saved.description.path());
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::Kept);
+  assert!(pod.has(saved.file.path()) && pod.has(saved.thumbnail.unwrap().path()));
+  assert!(!pod.requests.lock().unwrap().iter().any(|line| line.starts_with("DELETE ")));
+}
+
+#[tokio::test]
+async fn a_lost_write_is_no_reason_to_delete_another_file_at_the_same_address() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_file, false, LOST);
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let file = made.0.keys().next().unwrap();
+  pod.put(file.path(), "somebody else's file");
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::Kept);
+  assert!(pod.has(file.path()));
+}
+
+#[tokio::test]
+async fn a_delete_that_removed_the_description_can_finish_after_an_outage() {
+  for replaced in [false, true] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    let thumbnail = saved.thumbnail.unwrap();
+    *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (method == "DELETE" && path.ends_with(".png")).then_some((false, "HTTP/1.1 503 Busy"))));
+    assert_eq!(library.delete_remaining(&mut made).await, Err(PodError::Offline));
+    assert!(!made.contains(&saved.description));
+    assert!(made.contains(&thumbnail) && made.contains(&saved.file));
+    *pod.fault.lock().unwrap() = None;
+    if replaced {
+      pod.put(thumbnail.path(), "someone else's picture");
+      assert_eq!(library.delete_remaining(&mut made).await, Ok(Removed::Kept));
+      assert!(pod.has(thumbnail.path()) && pod.has(saved.file.path()));
+    } else {
+      assert_eq!(library.delete_remaining(&mut made).await, Ok(Removed::All));
+      assert!(made.is_empty());
+      assert!(!pod.has(thumbnail.path()) && !pod.has(saved.file.path()));
+    }
+  }
+}
+
+#[tokio::test]
 async fn a_write_with_a_lost_answer_is_still_this_apps() {
   for matches in [is_file as fn(&str) -> bool, is_description, |path| path.contains("-thumb")] {
     for status in [LOST, "HTTP/1.1 502 Bad Gateway"] {

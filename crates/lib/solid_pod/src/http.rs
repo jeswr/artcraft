@@ -158,13 +158,10 @@ impl Session {
     Ok(self.ask(Ask { method: Method::PUT, url, headers, body: Some(body), limit: MAX_DOCUMENT }).await?.status)
   }
 
-  /// Deletes; already gone is success.
+  /// A missing description must be distinguishable from one we just deleted.
   pub(crate) async fn remove(&self, url: &Url, etag: Option<HeaderValue>) -> Result<()> {
     let headers = etag.into_iter().map(|tag| (IF_MATCH, tag)).collect();
-    match self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?.ok() {
-      Ok(_) | Err(PodError::NotFound) => Ok(()),
-      Err(error) => Err(error),
-    }
+    self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?.ok().map(|_| ())
   }
 
   /// Adds statements to a document and leaves everything else in it alone.
