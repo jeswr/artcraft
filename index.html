@@ -38,12 +38,17 @@
   <p class="small"><a href="https://github.com/jeswr/artcraft/releases/tag/solid-preview">All files</a> and <a href="https://github.com/jeswr/artcraft/releases/download/solid-preview/SHA256SUMS.txt">SHA-256 checksums</a>. It installs next to the official ArtCraft app and does not replace it, but both use the same settings and task folder.</p>
 
   <div class="card">
+    <h2>What is a pod?</h2>
+    <p>A pod is online storage that belongs to you, not to ArtCraft. You choose who runs it, and other apps can use what is in it if you let them. If you stop using ArtCraft, your copies are still there.</p>
+    <p>You can get one for free, for example at <a href="https://solidcommunity.net/.account/login/password/register/">solidcommunity.net</a>, which is run by the Solid community. The app shows you where to sign up too.</p>
+  </div>
+  <div class="card">
     <h2>What it adds</h2>
     <ul>
-      <li>Connect a pod in Settings, or from the pod icon in the top bar. You sign in with your provider in your own browser.</li>
+      <li>Connect a pod from "Keep your own copy…" in My Library, or in Settings under Accounts. You sign in to it in your own browser.</li>
       <li>New images, videos, sounds and 3D files are copied to your pod with their prompt and settings. You can copy your existing library too.</li>
       <li>"My pod" sits beside the ArtCraft library, also when you pick a picture for a prompt, an edit or a mood board.</li>
-      <li>Mood boards are saved to your pod and open on another computer with their pictures.</li>
+      <li>Mood boards are saved to your pod and open on another computer with their pictures. If a newer version comes from there, you can keep the one you had too.</li>
       <li>Scenes you save in the 3D Stage are copied to your pod too. Open one with File, "Open from my pod…".</li>
       <li>Nothing changes for people who do not connect a pod.</li>
     </ul>
@@ -55,11 +60,11 @@
     <ul>
       <li><strong>Mac:</strong> drag the app to Applications and open it. When macOS refuses, go to System Settings, Privacy &amp; Security, and choose Open Anyway.</li>
       <li><strong>Windows:</strong> if SmartScreen appears, choose More info, then Run anyway.</li>
-      <li><strong>Linux:</strong> run <code>chmod +x ArtCraft-Solid-*.AppImage</code>, then open it.</li>
+      <li><strong>Linux:</strong> run <code>chmod +x ArtCraft-Solid-*.AppImage</code>, then open it. When you connect a pod it adds a small file, ending in <code>-handler.desktop</code>, to <code>~/.local/share/applications</code>, so that your browser can bring you back to the app. Delete that file to undo it.</li>
     </ul>
     <ol>
       <li>Sign in to your ArtCraft account. It is still needed: ArtCraft's own library stays the main one.</li>
-      <li>Open Settings and, under Solid pod, choose your provider or enter your pod's address.</li>
+      <li>Open My Library and press "Keep your own copy…". Choose "I need a pod" to sign up for one, or "I have a pod" to say where yours is.</li>
       <li>Confirm the address, then sign in on the page that opens in your browser.</li>
     </ol>
   </div>
@@ -68,6 +73,8 @@
     <h2>What to know</h2>
     <ul>
       <li>ArtCraft's servers still receive your work, as they do without a pod.</li>
+      <li>If you delete something in ArtCraft while a pod is connected, its copy in your pod is deleted too. Copies of 3D scenes are the exception: they stay until you delete them on your pod's website.</li>
+      <li>ArtCraft never changes who can see your pod. If a folder there would be open to other people, it copies nothing and says so.</li>
       <li>Files over 100 MB, 3D scenes over 2 MB and glTF files in the .gltf format are not copied to the pod.</li>
       <li>The full flow has been tried on Linux against local test pods. The Mac and Windows builds are only checked to build; the Apple silicon, Windows and Linux ones also to start.</li>
       <li>The preview does not update itself. Come back here for a newer one.</li>
