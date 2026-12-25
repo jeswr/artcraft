@@ -80,13 +80,16 @@ fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
       }
     });
     ui.add_space(8.0);
-    if let Some((icon, text, wanted)) = way_out(pod) {
-      if small_button(ui, icon, text, widgets::Kind::Primary) {
-        action = Some(wanted);
+    // Keep the settings button's id when a retry appears or goes away.
+    ui.scope(|ui| {
+      if let Some((icon, text, wanted)) = way_out(pod) {
+        if small_button(ui, icon, text, widgets::Kind::Primary) {
+          action = Some(wanted);
+        }
+      } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
+        action = Some(PodAction::SetPaused(false));
       }
-    } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
-      action = Some(PodAction::SetPaused(false));
-    }
+    });
     if widgets::ghost(ui, Icon::Settings, None, "Pod settings", false).clicked() {
       action = Some(PodAction::OpenSettings);
     }
@@ -104,7 +107,7 @@ fn way_out(pod: &Connected) -> Option<(Option<Icon>, &'static str, PodAction)> {
   Some(match pod.trouble {
     Some(Trouble::SignedOut | Trouble::Refused) => (Some(Icon::LogIn), "Sign in again", PodAction::Reconnect(pod.address.clone())),
     Some(Trouble::MaybeShared) => (None, "Copy anyway", PodAction::AcceptUnknown),
-    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::Month | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None if pod.failed + pod.undeleted > 0 => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None => return None,
   })
@@ -272,8 +275,9 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::SignedOut), ..) => "Sign in to your pod again to carry on copying.",
     (Some(Trouble::Full), ..) => "Your pod is full. Make some room and copying carries on.",
     (Some(Trouble::Refused), ..) => "Your pod won't let ArtCraft save there.",
-    (Some(Trouble::Shared), ..) => "Other people can see the creative-assets folder in your pod, so copying is on hold. Make the folder private to carry on.",
-    (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see the creative-assets folder in your pod. Copy only if you know it's private.",
+    (Some(Trouble::Shared), ..) => "Other people can see a folder in your pod. Make it private to copy there.",
+    (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see a folder in your pod. Copy only if you know it's private.",
+    (Some(Trouble::Month), ..) => "A month folder isn't accepting files. Copying continues for other months.",
     (Some(Trouble::Failing), ..) => "Your pod answers but isn't storing anything right now. Copying carries on when it does.",
     (Some(Trouble::ArtCraft), ..) => "ArtCraft can't be reached right now. Copying carries on when it's back.",
     (None, true, _) => "Copying is paused.",

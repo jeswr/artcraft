@@ -287,6 +287,46 @@ fn a_pod_that_stores_nothing_stops_the_queue_and_costs_no_item_its_tries() {
 }
 
 #[test]
+fn a_failed_month_holds_only_its_own_items() {
+  for (method, status) in [("HEAD", 503), ("HEAD", 403), ("PUT", 500), ("PUT", 403)] {
+    let rig = Rig::start();
+    for token in ["old1", "old2", "old3"] {
+      rig.world.lock().unwrap().add_earlier(token);
+    }
+    rig.add("next", "in December");
+    rig.fail(method, "/2026/11/", status);
+    rig.sign_in("alice");
+    rig.until("carried on", |rig| rig.state("next") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+    let downloads = rig.hits("/cdn/old");
+    assert!(downloads <= if method == "HEAD" { 0 } else { 2 });
+    assert_eq!((rig.view().waiting, rig.pictures()), (3, 1));
+    assert!(!rig.trouble().is_some_and(Trouble::hides_the_pod));
+    rig.add("later", "also December");
+    rig.pod.nudge();
+    rig.until("new item saved", |rig| rig.state("later") == Some(CopyState::Saved));
+    assert_eq!(rig.hits("/cdn/old"), downloads, "a new creation doesn't restart a broken month");
+    rig.recover();
+    rig.pod.try_again();
+    rig.until("caught up", |rig| rig.view().saved == 5 && rig.view().waiting == 0 && rig.trouble().is_none());
+  }
+}
+
+#[test]
+fn a_month_that_failed_before_a_new_creation_does_not_hold_it_up() {
+  let rig = Rig::start();
+  rig.world.lock().unwrap().add_earlier("old");
+  rig.fail("HEAD", "/2026/11/", 503);
+  rig.sign_in("alice");
+  rig.until("failed", |rig| rig.trouble().is_some());
+  let checks = rig.hits("HEAD /creative-assets/2026/11/");
+  rig.add("new", "later");
+  rig.pod.nudge();
+  rig.until("carried on", |rig| rig.state("new") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("HEAD /creative-assets/2026/11/"), checks);
+  assert_eq!(rig.hits("/cdn/old"), 0);
+}
+
+#[test]
 fn items_the_pod_will_not_take_hold_up_no_others() {
   for status in [500, 403] {
     let rig = Rig::start();
@@ -697,6 +737,11 @@ impl World {
   /// Adds a picture to ArtCraft's library. Items with the same `content` are the same file.
   pub(crate) fn add(&mut self, token: &str, content: &str) {
     self.add_file(token, "image", "png", &[b"\x89PNG\r\n\x1a\n", content.as_bytes()].concat());
+  }
+
+  pub(crate) fn add_earlier(&mut self, token: &str) {
+    self.add(token, token);
+    self.items.last_mut().unwrap()["created_at"] = json!("2026-11-10T00:00:00Z");
   }
 
   pub(crate) fn add_file(&mut self, token: &str, class: &str, kind: &str, bytes: &[u8]) {

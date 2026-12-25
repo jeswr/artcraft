@@ -189,6 +189,32 @@ fn things_in_the_pod_are_found_by_name_and_kind() {
 }
 
 #[test]
+fn an_unavailable_month_keeps_its_place_while_other_creations_arrive() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add_earlier("older");
+    world.fail("HEAD", "/2026/11/", 503);
+    world.add("current", "current");
+  }
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved, 1 waiting.");
+  person.sees(PICTURE);
+  person.app.get_by_label("Search my pod").focus();
+  person.settle();
+  person.world.lock().unwrap().add("later", "later");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved, 1 waiting.");
+  assert!(person.app.get_by_label("Search my pod").is_focused());
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("3 items saved. Up to date.");
+  person.sees_pictures(3);
+}
+
+#[test]
 fn a_pod_that_was_down_catches_up_when_asked() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");

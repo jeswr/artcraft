@@ -4,11 +4,11 @@
 //! A pod that is down, full or shared puts the whole queue on hold; ArtCraft's servers are not
 //! asked for files that have nowhere to go. A problem with one item only delays that item.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use log::{info, warn};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
@@ -58,6 +58,10 @@ enum Miss {
   Failed,
   /// Its server has trouble, which says nothing about the item: it keeps all its tries.
   Later,
+  /// The folder itself can't be used. Nothing in it should cost a try.
+  Folder(Trouble),
+  /// A single file was turned away while the pod answered.
+  Refused(Trouble),
   Halt(Halt),
 }
 
@@ -138,17 +142,26 @@ pub(super) struct Worker {
   resting: HashMap<String, Rest>,
   /// The presses of "Try again" that `resting` takes into account.
   asked: u64,
-  /// A pod that doesn't store anything, and until when it is left alone. Uploading a file to find
-  /// out again is costly, so neither new items nor the clock shorten this.
-  blocked: Option<(Trouble, Instant)>,
+  /// Until when a full pod is left alone.
+  full_until: Option<Instant>,
   /// How long the next such wait is.
   block_for: Duration,
-  /// Whether the item before this one couldn't be stored either.
-  unlucky: bool,
+  /// Trouble in one month must not prevent a later or earlier month from being copied.
+  folders: BTreeMap<YearMonth, Hold>,
+  /// Months where the last item couldn't be stored.
+  unlucky: HashSet<YearMonth>,
   /// Items the pod didn't take. They go last, so that they can't hold up the others.
   turned_away: HashSet<String>,
   /// How many items in a row ArtCraft's servers had trouble with.
   troubles: u8,
+}
+
+type YearMonth = (i32, u32);
+
+struct Hold {
+  trouble: Trouble,
+  until: Instant,
+  delay: Duration,
 }
 
 struct Rest {
@@ -180,7 +193,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, blocked: None, block_for: RECHECK, unlucky: false, turned_away: HashSet::new(), troubles: 0 }
+    Self { inner, epoch, held: None, resting: HashMap::new(), asked: 0, full_until: None, block_for: RECHECK, folders: BTreeMap::new(), unlucky: HashSet::new(), turned_away: HashSet::new(), troubles: 0 }
   }
 
   /// Runs until the connection ends or the session does.
@@ -207,7 +220,7 @@ impl Worker {
       }
       self.inner.ctx.request_repaint();
       let wait = match trouble {
-        None => {
+        None | Some(Trouble::Month) => {
           retry = RETRY_FIRST;
           CHECK_EVERY
         },
@@ -231,12 +244,14 @@ impl Worker {
     let asked = self.state()?.asked;
     if std::mem::replace(&mut self.asked, asked) != asked {
       self.resting.clear();
-      self.blocked = None;
+      self.folders.clear();
+      self.unlucky.clear();
+      self.full_until = None;
     }
     let connection = self.connection()?;
     if self.finish_deletes(&library).await? {
       // That made room.
-      self.blocked = None;
+      self.full_until = None;
     }
     if connection.paused {
       return Ok(());
@@ -247,10 +262,8 @@ impl Worker {
       _ => {},
     }
 
-    if let Some((trouble, until)) = self.blocked {
-      if until > Instant::now() {
-        return Err(Halt::Pod(trouble));
-      }
+    if self.full_until.is_some_and(|until| until > Instant::now()) {
+      return Err(Halt::Pod(Trouble::Full));
     }
     let api = self.inner.api();
     let found = self.look(&api, &connection).await?;
@@ -269,9 +282,10 @@ impl Worker {
       }
     }
     if total > 0 {
-      info!("Copied new items to the pod ({total} looked at)");
+      info!("Checked {total} items for copying to the pod");
     }
     self.held = None;
+    self.folders.retain(|_, hold| hold.until > Instant::now());
     let mut state = self.state()?;
     if found.complete {
       // Everything listed has an entry of its own now, even if it failed.
@@ -286,8 +300,27 @@ impl Worker {
     let again = state.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts < MAX_ATTEMPTS && copy.belongs_to(state.username.as_deref())).count();
     if let Some(connected) = &mut state.view.connected {
       connected.waiting = again;
+      if again > 0
+        && let Some(trouble) = self.folder_trouble(connected.saved)
+      {
+        return Err(Halt::Pod(trouble));
+      }
     }
     Ok(())
+  }
+
+  /// A privacy warning takes precedence over a retry. A working library should stay readable
+  /// even when a particular month turns writes away.
+  fn folder_trouble(&self, saved: usize) -> Option<Trouble> {
+    let hold = self.folders.values().min_by_key(|hold| match hold.trouble {
+      Trouble::Shared => 0,
+      Trouble::MaybeShared => 1,
+      _ => 2,
+    })?;
+    Some(match hold.trouble {
+      Trouble::Refused | Trouble::Failing if saved > 0 => Trouble::Month,
+      other => other,
+    })
   }
 
   fn state(&self) -> Result<std::sync::MutexGuard<'_, State>, Halt> {
@@ -393,9 +426,36 @@ impl Worker {
       None => Copy::new(storage, token, CopyState::Failed),
     };
     copy.owner = Some(self.inner.at(self.epoch).ok_or(Halt::Over)?.username.clone().unwrap_or_default());
-    let result = self.try_copy(api, library, connection, file, &mut copy, batch).await;
-    if let Err(Miss::Halt(Halt::Pod(trouble @ (Trouble::Full | Trouble::Refused | Trouble::Failing)))) = result {
-      self.blocked = Some((trouble, Instant::now() + self.block_for));
+    let created = mapping::created_at(file).unwrap_or_else(Utc::now);
+    let month = (created.year(), created.month());
+    if let Some(hold) = self.folders.get(&month).filter(|hold| hold.until > Instant::now()) {
+      // Even items we didn't download need a record before the listing's cutoff moves on.
+      self.resting.insert(token.to_owned(), Rest { until: hold.until, count: 0 });
+      let mut state = self.state()?;
+      if state.copies.get(storage, token).is_none() {
+        state.copies.put(copy);
+      }
+      return Ok(());
+    }
+    let result = if !mapping::is_media(file) {
+      Err(Miss::Skip)
+    } else if let Err(err) = library.check_private(created, connection.accept_unknown).await {
+      // Nothing should be downloaded for a folder we cannot use. Check whether the problem
+      // reaches the library root before putting other months on hold too.
+      Err(match err {
+        PodError::SignedOut | PodError::Full => Miss::Halt(err.into()),
+        PodError::Shared => Miss::Folder(Trouble::Shared),
+        PodError::MaybeShared => Miss::Folder(Trouble::MaybeShared),
+        _ => {
+          library.ping().await?;
+          Miss::Folder(Trouble::Month)
+        },
+      })
+    } else {
+      self.try_copy(api, library, connection, file, &mut copy, batch).await
+    };
+    if let Err(Miss::Halt(Halt::Pod(Trouble::Full))) = result {
+      self.full_until = Some(Instant::now() + self.block_for);
       self.block_for = (self.block_for * 2).min(RECHECK_MOST);
     }
     if !matches!(result, Err(Miss::Later)) {
@@ -403,7 +463,9 @@ impl Worker {
     }
     let halt = match result {
       Ok(saved) => {
-        (self.block_for, self.unlucky) = (RECHECK, false);
+        self.block_for = RECHECK;
+        self.unlucky.remove(&month);
+        self.folders.remove(&month);
         self.turned_away.remove(token);
         self.resting.remove(token);
         (copy.state, copy.saved) = (CopyState::Saved, Some(saved));
@@ -424,14 +486,21 @@ impl Worker {
         self.troubles += 1;
         (self.troubles >= MANY_TROUBLES).then_some(Halt::ArtCraft)
       },
-      Err(Miss::Halt(halt)) => {
-        // Only a pod that turns it away can mean the item; other trouble doesn't count as a try.
-        if matches!(halt, Halt::Pod(Trouble::Refused | Trouble::Failing)) {
-          copy.attempts += 1;
-          self.rest(token);
-        }
-        Some(halt)
+      Err(Miss::Folder(trouble)) => {
+        self.hold(month, trouble, token);
+        None
       },
+      Err(Miss::Refused(trouble)) => {
+        self.turned_away.insert(token.to_owned());
+        copy.attempts += 1;
+        self.rest(token);
+        // One refusal can be about the file. Two in the same month can be about the folder.
+        if !self.unlucky.insert(month) {
+          self.hold(month, trouble, token);
+        }
+        None
+      },
+      Err(Miss::Halt(halt)) => Some(halt),
     };
     let arrived = copy.saved.as_ref().filter(|_| copy.state == CopyState::Saved).map(|saved| saved.description.clone());
     let arrived = {
@@ -452,6 +521,13 @@ impl Worker {
     halt.map_or(Ok(()), Err)
   }
 
+  fn hold(&mut self, month: YearMonth, trouble: Trouble, token: &str) {
+    let delay = self.folders.get(&month).map_or(RECHECK, |hold| (hold.delay * 2).min(RECHECK_MOST));
+    let until = Instant::now() + delay;
+    self.folders.insert(month, Hold { trouble, until, delay });
+    self.resting.insert(token.to_owned(), Rest { until, count: 0 });
+  }
+
   /// Hands a copied item to whoever is looking at the pod.
   async fn show(&self, library: &Library, description: &Url) {
     let item = library.read(description).await.ok().map(|description| shelf_item(&description));
@@ -463,14 +539,6 @@ impl Worker {
   }
 
   async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy, batch: &mut SaveBatch) -> Result<Saved, Miss> {
-    if !mapping::is_media(file) {
-      return Err(Miss::Skip);
-    }
-    // Asked first, so that nothing is downloaded that has nowhere to go.
-    library.check_private(mapping::created_at(file).unwrap_or_else(Utc::now), connection.accept_unknown).await.map_err(|err| match err {
-      PodError::Forbidden => self.turned_away(&file.token, Trouble::Refused),
-      err => Miss::Halt(err.into()),
-    })?;
     let new = match self.held.take().filter(|(token, _)| *token == file.token) {
       Some((_, new)) => new,
       None => self.download_item(api, connection, file, copy).await?,
@@ -481,13 +549,15 @@ impl Worker {
     match result {
       Ok(saved) => Ok(saved),
       Err(PodError::Unsupported | PodError::TooLarge) => Err(Miss::Skip),
-      Err(err @ (PodError::SignedOut | PodError::Full | PodError::Shared | PodError::MaybeShared)) => {
+      Err(err @ (PodError::SignedOut | PodError::Full)) => {
         self.held = Some((file.token.clone(), new));
         Err(Miss::Halt(err.into()))
       },
-      Err(PodError::Forbidden) => Err(self.turned_away(&file.token, Trouble::Refused)),
+      Err(PodError::Shared) => Err(Miss::Folder(Trouble::Shared)),
+      Err(PodError::MaybeShared) => Err(Miss::Folder(Trouble::MaybeShared)),
+      Err(PodError::Forbidden) => Err(Miss::Refused(Trouble::Refused)),
       Err(PodError::Offline) => match library.ping().await {
-        Ok(()) => Err(self.turned_away(&file.token, Trouble::Failing)),
+        Ok(()) => Err(Miss::Refused(Trouble::Failing)),
         Err(err) => {
           self.held = Some((file.token.clone(), new));
           Err(Miss::Halt(err.into()))
@@ -498,16 +568,6 @@ impl Worker {
         Err(Miss::Failed)
       },
     }
-  }
-
-  /// One upload that fails while the pod answers can be about the item; a second in a row is about
-  /// the pod. Either way the next try is with an item that hasn't been turned away, if there is one.
-  fn turned_away(&mut self, token: &str, trouble: Trouble) -> Miss {
-    self.turned_away.insert(token.to_owned());
-    if !std::mem::replace(&mut self.unlucky, true) {
-      return Miss::Failed;
-    }
-    Miss::Halt(Halt::Pod(trouble))
   }
 
   async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &Copy) -> Result<NewFile, Miss> {

@@ -96,6 +96,8 @@ pub enum Trouble {
   MaybeShared,
   /// The pod answers, but nothing can be stored in it.
   Failing,
+  /// A month folder can't be used. Other folders can still be read and written.
+  Month,
   /// ArtCraft's own servers can't be reached.
   ArtCraft,
 }
@@ -313,7 +315,10 @@ impl Pod {
 
   /// Goes on although the pod's access rules can't be read.
   pub fn accept_unknown(&self) {
-    self.inner.lock().update_connection(|connection| connection.accept_unknown = true);
+    let mut state = self.inner.lock();
+    state.update_connection(|connection| connection.accept_unknown = true);
+    state.asked += 1;
+    drop(state);
     self.inner.wake.notify_one();
   }
 
