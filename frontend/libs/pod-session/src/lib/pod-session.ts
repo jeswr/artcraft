@@ -18,10 +18,12 @@ import {
 import { checkConfig, type ConfigCheck, type PodSessionConfig } from './config.js';
 import { parseSignInInput, type SignInInput } from './issuer.js';
 import {
+  type FlagStore,
   type HintStore,
   localStorageLastService,
   localStorageNext,
   localStoragePending,
+  localStorageProviderNotTold,
   localStorageSignedIn,
   type OriginStore,
   originOfHint,
@@ -171,6 +173,8 @@ export interface PodSessionDeps {
   next?: HintStore;
   /** The service of the last sign-in that succeeded, kept after a disconnect until it is forgotten. */
   lastService?: OriginStore;
+  /** That a sign-out did not reach the provider, kept across windows until a disconnect has said so. */
+  providerNotTold?: FlagStore;
   /** Told of each sign-in attempt; the promise settles once it has ended and cleaned up (tests). */
   onSignIn?(attempt: Promise<void>): void;
 }
@@ -283,6 +287,14 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   const next = deps.next ?? localStorageNext(undefined, deps.config.allowLoopbackHttp);
   const lastService = deps.lastService ?? localStorageLastService(undefined, deps.config.allowLoopbackHttp);
 
+  const providerNotTold = deps.providerNotTold ?? localStorageProviderNotTold();
+  // Also held here, for a window whose page storage does not work.
+  let notTold = providerNotTold.get();
+  const setNotTold = (value: boolean): void => {
+    notTold = value;
+    providerNotTold.set(value);
+  };
+
   let state: PodSessionState = { kind: 'disconnected' };
   const listeners = new Set<(state: PodSessionState) => void>();
   let auth: PodAuthPort | null = null;
@@ -298,9 +310,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    * system browser was released, so it was really asked to open (webview round 11, R11-3).
    * `signInAt`: where the app's own dialogs said the browser opens, from its grant.
    * `openedAt`: where the browser was opened.
-   * `unrevoked`: its clean-up could not tell the provider. `ended`: settles after the clean-up.
+   * `ended`: settles after the clean-up.
    */
-  type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; openedAt?: string; cancelled?: boolean; unrevoked?: boolean; ended?: Promise<void> };
+  type Attempt = { signInAt: readonly string[]; controller: AbortController; authorized: boolean; browserOpened: boolean; openedAt?: string; cancelled?: boolean; ended?: Promise<void> };
   let attempt: Attempt | null = null;
   /** What the person typed for the latest question or attempt of this window. */
   let tried: string | null = null;
@@ -455,7 +467,8 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
   /**
    * Revoke at the provider and purge pod-auth's stored sessions. True when that worked. A logout
    * that has not answered in time counts as failed: pod-auth is disposed and the wipe goes ahead,
-   * so removing the stored sign-in never waits on a provider.
+   * so removing the stored sign-in never waits on a provider. A failure is remembered: the stored
+   * sign-in is purged all the same, so a later call finds nothing to revoke and would succeed.
    */
   async function revoke(): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -474,6 +487,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
       await Promise.race([logout, late]);
       return true;
     } catch {
+      setNotTold(true);
       return false;
     } finally {
       clearTimeout(timer);
@@ -488,7 +502,6 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
    */
   async function scrub(owner: Attempt): Promise<void> {
     const revoked = await revoke();
-    owner.unrevoked = !revoked;
     let wiped = false;
     try {
       wiped = (await deps.wipeStores()) === 'wiped';
@@ -756,8 +769,16 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     if (state.kind === 'signing-in' || state.kind === 'confirm-provider') set({ kind: 'disconnected', outcome: 'cancelled', ...(owner.browserOpened ? { browserOpened: true as const } : {}) });
   }
 
+  /** The answer that the provider could not be told; once shown, there is nothing left to remember. */
+  function saySignedOutLocally(): void {
+    setNotTold(false);
+    set({ kind: 'signed-out-locally' });
+  }
+
   /** The final step of a disconnect, after the stored data is gone. */
-  async function finishLeave(revoked: boolean): Promise<void> {
+  async function finishLeave(signedOut: boolean): Promise<void> {
+    if (!signedOut) setNotTold(true);
+    const revoked = !notTold;
     marker.set(revoked ? 'done' : 'done-revocation-failed');
     tried = null;
     try {
@@ -770,7 +791,10 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     // Normally the window is rebuilt here and the marker shows the answer; without a rebuild
     // (a plain browser) this shows it directly.
     marker.set(null);
-    set(revoked ? { kind: 'disconnected', outcome: 'disconnected' } : { kind: 'signed-out-locally' });
+    if (revoked) set({ kind: 'disconnected', outcome: 'disconnected' });
+    else if (next.get() === null) saySignedOutLocally();
+    // On the way to another address the next window asks about that instead of saying this.
+    else set({ kind: 'signed-out-locally' });
   }
 
   /** Delete first, in a window where nothing holds the stored data open. True when it is gone. */
@@ -810,7 +834,7 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
     const owed = marker.get();
     const queued = owed === 'wipe' || owed === 'leave' || owed === 'leave-revocation-failed';
     const signedOut = queued && auth === null ? true : await revoke();
-    const revoked = signedOut && owed !== 'leave-revocation-failed' && !running?.unrevoked;
+    const revoked = signedOut && owed !== 'leave-revocation-failed' && !notTold;
     set({ kind: 'leaving', step: 'clearing' });
     let outcome: WipeOutcome;
     try {
@@ -968,7 +992,9 @@ export function createPodSession(deps: PodSessionDeps): PodSession {
           set({ kind: 'disconnected', outcome: 'disconnected' });
         } else if (markerPending === 'done-revocation-failed') {
           marker.set(null);
-          set({ kind: 'signed-out-locally' });
+          // A pod window goes on to restore a session, so this answer would not stay on screen there.
+          if (inPod) set({ kind: 'signed-out-locally' });
+          else saySignedOutLocally();
         }
         if (!inPod) return state;
         // Accepting the app's dialog is what lets a sign-in start here, so it takes three things:

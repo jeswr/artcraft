@@ -5,7 +5,7 @@ import { StorageOriginRefused } from './storage-origins.js';
 import { STORAGE_UNKNOWN_TEXT } from './messages.js';
 import type { PodSessionState } from './state.js';
 import type { PendingSignIn, SignInHint } from './pending.js';
-import { fakeAuth, fakePodMode, memoryHint, memoryMarker, memoryOrigin, memoryPending, trackSignIn } from './testing.js';
+import { fakeAuth, fakePodMode, memoryFlag, memoryHint, memoryMarker, memoryOrigin, memoryPending, trackSignIn } from './testing.js';
 import type { WipeOutcome } from './wipe.js';
 
 const ISSUER = 'https://login.example';
@@ -44,6 +44,7 @@ function setup(options: {
   /** The service kept from the last sign-in, and another address on its way through a disconnect. */
   lastService?: string | null;
   next?: SignInHint | null;
+  providerNotTold?: ReturnType<typeof memoryFlag>;
   againAnswer?: NonNullable<Parameters<typeof fakePodMode>[0]>['againAnswer'];
   againAvailable?: boolean;
 } = {}) {
@@ -66,6 +67,7 @@ function setup(options: {
   const signedIn = memoryHint(options.signedIn ?? null);
   const lastService = memoryOrigin(options.lastService ?? null);
   const next = memoryHint(options.next ?? null);
+  const providerNotTold = options.providerNotTold ?? memoryFlag();
   const auth = options.auth ?? fakeAuth();
   const order: string[] = [];
   const createAuth = vi.fn((_options?: AuthOptions) => {
@@ -88,12 +90,13 @@ function setup(options: {
     signedIn,
     lastService,
     next,
+    providerNotTold,
     onSignIn: signIns.onSignIn,
     selfTest: options.selfTest ?? (async () => ({ ok: true })),
   });
   const states: PodSessionState[] = [];
   session.subscribe((s) => states.push(s));
-  return { session, podMode, marker, pending, signedIn, lastService, next, auth, createAuth, wipeStores, order, states, signIn: signIns.done };
+  return { session, podMode, marker, pending, signedIn, lastService, next, providerNotTold, auth, createAuth, wipeStores, order, states, signIn: signIns.done };
 }
 
 describe('connect', () => {
@@ -1173,6 +1176,58 @@ describe('leave', () => {
     expect(t.podMode.log).toContain('reload');
     expect(t.podMode.log).not.toContain('left');
     expect(t.marker.value).toBe(handedOver);
+  });
+
+  // The failed sign-in removed the stored sign-in, so the disconnect found nothing to revoke, called
+  // that a success and said "Disconnected" with no word about the provider.
+  it('still says that the provider could not be told when that failed after a failed sign-in, and says it once', async () => {
+    const t = await failed({ auth: fakeAuth({ logoutError: new Error('network') }) });
+    await t.signIn();
+    t.auth.logout = async () => undefined;
+    expect(t.marker.value).toBeNull();
+    await t.session.leave();
+    expect(t.session.getState()).toEqual({ kind: 'signed-out-locally' });
+    await t.session.leave();
+    expect(t.session.getState()).toEqual({ kind: 'disconnected', outcome: 'disconnected' });
+  });
+
+  it.each([
+    ['a restart', null],
+    ['a wipe that was owed', 'wipe'],
+    ['the rebuild of a disconnect', 'leave'],
+  ] as const)('remembers in the next window that the provider was not told: after %s', async (_, marker) => {
+    const t = setup({ podWindow: true, issuer: ISSUER, marker, providerNotTold: memoryFlag(true) });
+    await t.session.start();
+    if (marker !== 'leave') await t.session.leave();
+    expect(t.podMode.log).toContain('left');
+    expect(t.session.getState()).toEqual({ kind: 'signed-out-locally' });
+    expect(t.providerNotTold.value).toBe(false);
+  });
+
+  it('forgets it once the window after a disconnect has said so', async () => {
+    const t = setup({ marker: 'done-revocation-failed', providerNotTold: memoryFlag(true) });
+    await t.session.start();
+    expect(t.session.getState()).toEqual({ kind: 'signed-out-locally' });
+    expect(t.providerNotTold.value).toBe(false);
+  });
+
+  it('keeps it while a disconnect only leads to another address, where nobody is told', async () => {
+    const providerNotTold = memoryFlag(true);
+    const t = setup({ podWindow: true, issuer: ISSUER, providerNotTold });
+    await t.session.start();
+    await t.session.connect('https://other.example');
+    expect(t.podMode.log).toContain('left');
+    const after = setup({ marker: 'done-revocation-failed', next: { kind: 'issuer', issuer: 'https://other.example' }, providerNotTold });
+    await after.session.start();
+    expect(after.podMode.entered).toEqual(['https://other.example']);
+    expect(providerNotTold.value).toBe(true);
+  });
+
+  it('keeps it when the app will not leave, so the next disconnect says it', async () => {
+    const t = await connected({ auth: fakeAuth({ restored: WEBID, logoutError: new Error('network') }), leaveFails: true });
+    await t.session.leave();
+    expect(t.session.getState()).toEqual({ kind: 'error', error: 'request-failed' });
+    expect(t.providerNotTold.value).toBe(true);
   });
 
   it('keeps the wipe owed when the window cannot be rebuilt after a failed sign-in', async () => {

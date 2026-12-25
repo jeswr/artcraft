@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localStorageLastService, localStorageNext, localStoragePending, localStorageSignedIn, originOfHint } from './pending.js';
+import { localStorageLastService, localStorageNext, localStorageProviderNotTold, localStoragePending, localStorageSignedIn, originOfHint } from './pending.js';
 
 function storage(initial?: string) {
   const data = new Map<string, string>(initial === undefined ? [] : [['artcraft.podSession.pending', initial]]);
@@ -157,5 +157,20 @@ describe('localStorageLastService', () => {
     }
     store.set(null);
     expect(localStorage.getItem('artcraft.podSession.lastService')).toBeNull();
+  });
+});
+
+describe('localStorageProviderNotTold', () => {
+  it('is remembered by the next window as a bare yes, and gone once it was said', () => {
+    localStorageProviderNotTold().set(true);
+    expect(localStorageProviderNotTold().get()).toBe(true);
+    expect(localStorage.getItem('artcraft.podSession.providerNotTold')).toBe('true');
+    localStorageProviderNotTold().set(false);
+    expect(localStorage.length).toBe(0);
+    for (const raw of ['false', '1', 'x']) {
+      localStorage.setItem('artcraft.podSession.providerNotTold', raw);
+      expect(localStorageProviderNotTold().get()).toBe(false);
+    }
+    localStorage.clear();
   });
 });

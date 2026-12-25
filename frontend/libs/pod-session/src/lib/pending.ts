@@ -21,6 +21,7 @@ export interface PendingStore {
 const PENDING_KEY = 'artcraft.podSession.pending';
 const SIGNED_IN_KEY = 'artcraft.podSession.signedIn';
 const NEXT_KEY = 'artcraft.podSession.next';
+const PROVIDER_NOT_TOLD_KEY = 'artcraft.podSession.providerNotTold';
 const LAST_SERVICE_KEY = 'artcraft.podSession.lastService';
 /** How long a typed address waits for the window to leave the one before it. */
 const NEXT_FOR_MS = 2 * 60_000;
@@ -39,6 +40,15 @@ export interface HintStore {
 export interface OriginStore {
   get(): string | null;
   set(origin: string | null): void;
+}
+
+/**
+ * That a sign-out did not reach the provider, until a disconnect has said so. Yes or no only: not
+ * who was signed in, nor where.
+ */
+export interface FlagStore {
+  get(): boolean;
+  set(value: boolean): void;
 }
 
 type PageStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -86,6 +96,11 @@ export function localStorageNext(storage?: PageStorage, allowLoopbackHttp = fals
 
 export function localStorageLastService(storage?: PageStorage, allowLoopbackHttp = false): OriginStore {
   return stored<string>(LAST_SERVICE_KEY, storage, (value) => parseOrigin(value, allowLoopbackHttp));
+}
+
+export function localStorageProviderNotTold(storage?: PageStorage): FlagStore {
+  const flag = stored<true>(PROVIDER_NOT_TOLD_KEY, storage, (value) => (value === true ? true : null));
+  return { get: () => flag.get() !== null, set: (value) => flag.set(value ? true : null) };
 }
 
 /** The origin the app is asked to confirm for this hint. */

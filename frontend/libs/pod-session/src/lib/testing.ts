@@ -1,5 +1,5 @@
 import type { PodGate } from '@storyteller/pod-mode';
-import type { HintStore, OriginStore, PendingSignIn, PendingStore, SignInHint } from './pending.js';
+import type { FlagStore, HintStore, OriginStore, PendingSignIn, PendingStore, SignInHint } from './pending.js';
 import type { Marker, MarkerValue, PodAuthPort, PodModePort, SignedInIdentity } from './pod-session.js';
 import type { AddOriginResult, FreshGrant } from '@storyteller/pod-mode';
 
@@ -209,6 +209,17 @@ export function memoryOrigin(initial: string | null = null): OriginStore & { val
     value: initial,
     get: () => store.value,
     set: (v: string | null) => {
+      store.value = v;
+    },
+  };
+  return store;
+}
+
+export function memoryFlag(initial = false): FlagStore & { value: boolean } {
+  const store = {
+    value: initial,
+    get: () => store.value,
+    set: (v: boolean) => {
       store.value = v;
     },
   };

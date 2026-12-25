@@ -67,6 +67,9 @@ await session.leave();           // from any state: revoke, wipe locally, ask th
 - A small `localStorage` marker with a closed set of words (`wipe`, `leave`,
   `leave-revocation-failed`, `done`, `done-revocation-failed`) carries the flow across window
   rebuilds. It never holds an origin, token or URL, and a value outside the set is ignored.
+- `artcraft.podSession.providerNotTold` in `localStorage` says, as a bare `true`, that a sign-out did
+  not reach the provider (also one that cleaned up after a failed sign-in). It stays until a
+  disconnect has ended in `signed-out-locally`, and never says who was signed in or where.
 - A start-up self-test checks a secure context, that Web Locks exclude and release, IndexedDB,
   and that a non-extractable key persists, reopens on a fresh connection and still signs. A
   failure yields `unsupported(reason)`; leaving still works.
