@@ -99,7 +99,7 @@ test("several things of the pod are saved to the computer, then deleted, in one 
 });
 
 test("cancelling a folder saves nothing, and a failed file stays selected while the others finish", async ({ artcraft, hosted }) => {
-  hosted.seedLibrary(3);
+  hosted.seedLibrary(4);
   await artcraft.connect();
   await artcraft.copyLibrary();
   await artcraft.expectLibraryCopied();
@@ -122,6 +122,17 @@ test("cancelling a folder saves nothing, and a failed file stays selected while 
   expect(artcraft.shell.folderChoices).toBe(2);
   expect(artcraft.shell.singleFileChoices).toBe(0);
   expect(artcraft.shell.savedFiles.map((file) => file.name).sort()).toEqual(["Earlier picture 1.png", "Earlier picture 3.png"]);
+
+  // The remaining picture can be outside the rows mounted in a narrow window.
+  await artcraft.page.setViewportSize({ width: 320, height: 700 });
+  artcraft.shell.failWrites.clear();
+  await artcraft.ticked.getByRole("button", { name: /save to computer/i }).focus();
+  await artcraft.page.keyboard.press("Enter");
+  await expect(artcraft.ticked).toBeHidden();
+  await expect(artcraft.podItem("Earlier picture 2")).toBeFocused();
+  await expect(artcraft.podItem("Earlier picture 2")).toBeInViewport();
+  expect(artcraft.shell.singleFileChoices).toBe(1);
+  expect(artcraft.shell.savedFiles).toHaveLength(3);
 });
 
 test("My pod opened while the pod is down says so, and fills by itself when it is back", async ({ artcraft, provider }) => {

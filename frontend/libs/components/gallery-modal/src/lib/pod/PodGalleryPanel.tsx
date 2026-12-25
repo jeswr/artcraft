@@ -257,12 +257,24 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     if (!refocus.current) return;
     const { to } = refocus.current;
     refocus.current = null;
-    // The viewer is on top and has moved on by itself.
-    if (open) return;
-    if (!document.activeElement || document.activeElement === document.body) focusTile(to);
-    // `open` is the one of this same update.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordered, ticked, focusTile]);
+    if (open || (document.activeElement && document.activeElement !== document.body)) return;
+    // A resize or scroll during the save may have unmounted the picture. Bring its row back
+    // before looking for the button, or focus would jump to an unrelated picture.
+    const root = scrollRef.current;
+    if (to && root) {
+      const key = podAssetKey(to.ref);
+      const row = layout.rows.find((entry) => entry.kind === "tiles" && entry.assets.some((asset) => podAssetKey(asset.ref) === key));
+      if (row && !rows.includes(row)) {
+        root.scrollTop = row.top;
+        if (root.scrollTop !== view.scrollTop) {
+          refocus.current = { to };
+          measure();
+          return;
+        }
+      }
+    }
+    focusTile(to);
+  }, [open, ticked, layout, rows, view.scrollTop, measure, focusTile]);
   const deleted = useCallback(
     (asset: PodAsset) => {
       const key = podAssetKey(asset.ref);
