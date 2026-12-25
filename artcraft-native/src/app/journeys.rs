@@ -48,6 +48,34 @@ fn my_pod_fills_while_it_is_open() {
   person.sees("Download");
 }
 
+/// The same card stays reachable while the picture is drawn, then uses it in both layouts.
+#[test]
+fn a_model_gets_a_picture_on_its_card() {
+  let mut person = Person::with_pod();
+  let turn = person.app.state().cache.files().reading.try_acquire_owned().unwrap();
+  person.world.lock().unwrap().add_file("wedge", "dimensional", "obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  let name = "3D model: a prompt";
+  person.sees(name);
+  person.app.get_by_label(name).focus();
+  person.settle();
+  assert!(person.card_picture(name).is_none(), "the reader is busy");
+  drop(turn);
+  let start = Instant::now();
+  let picture = loop {
+    person.app.step();
+    if let Some(picture) = person.card_picture(name) {
+      break picture;
+    }
+    assert!(start.elapsed() < Duration::from_secs(20), "no preview on the card");
+    std::thread::sleep(Duration::from_millis(5));
+  };
+  assert!(person.app.get_by_label(name).is_focused());
+  person.click("List view");
+  assert_eq!(person.card_picture(name), Some(picture), "the row uses the same picture");
+}
+
 /// Models could only be downloaded.
 #[test]
 fn a_3d_model_opens_and_turns() {
@@ -355,6 +383,18 @@ impl Person {
   /// What the 3D viewer shows.
   fn model_view(&self) -> Option<Vec<egui::Color32>> {
     self.app.state().lightbox.as_ref().and_then(|lightbox| lightbox.model_picture())
+  }
+
+  /// A picture large enough to fill the card or the row's thumbnail, rather than its small icon.
+  fn card_picture(&self, name: &str) -> Option<egui::TextureId> {
+    let card = self.app.get_by_label(name).rect();
+    let output = self.app.output();
+    let shapes = self.app.ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+    shapes.into_iter().find_map(|shape| {
+      let egui::epaint::Primitive::Mesh(mesh) = shape.primitive else { return None };
+      let bounds = mesh.calc_bounds();
+      (mesh.texture_id != egui::TextureId::default() && card.contains(bounds.center()) && bounds.height() > card.height() * 0.7).then_some(mesh.texture_id)
+    })
   }
 
   /// Until the last, smooth picture of the model is there.

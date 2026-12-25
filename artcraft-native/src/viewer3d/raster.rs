@@ -90,12 +90,21 @@ struct Screen {
 /// Draws the model on nothing (a see-through background). `smooth` draws four times as many
 /// pixels and averages them. Gives up soon after `stop` is set.
 pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: bool, stop: &AtomicBool) -> Result<ColorImage, Halt> {
+  if stop.load(Ordering::Relaxed) {
+    return Err(Halt::Stopped);
+  }
   let (width, height) = (width.max(1), height.max(1));
   let fold = if smooth { 2 } else { 1 };
   let screen = Screen { width: width * fold, height: height * fold, scale: (width.min(height) * fold) as f32 / 2.0 / HALF_VIEW, rows: BAND * fold };
   let axes = camera.axes();
-  let seen: Vec<Seen> = model.vertices.iter().map(|vertex| see(vertex, &axes, &camera)).collect();
-  let bands = sort_into_bands(model, &seen, &screen);
+  let mut seen = Vec::with_capacity(model.vertices.len());
+  for vertices in model.vertices.chunks(4096) {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
+    seen.extend(vertices.iter().map(|vertex| see(vertex, &axes, &camera)));
+  }
+  let bands = sort_into_bands(model, &seen, &screen, stop)?;
   let next = AtomicUsize::new(0);
   let work = AtomicU64::new(0);
   let most = if smooth { MAX_SMOOTH_WORK } else { MAX_WORK };
@@ -147,7 +156,7 @@ fn see(vertex: &Vertex, axes: &[[f32; 3]; 3], camera: &Camera) -> Seen {
 
 /// Which triangles each band of rows has to draw: solid ones first, then see-through ones from
 /// back to front.
-fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32>> {
+fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicBool) -> Result<Vec<Vec<u32>>, Halt> {
   let mut bands = vec![Vec::new(); screen.height.div_ceil(screen.rows)];
   let mut put = |index: usize, triangle: &Triangle| {
     let corners = triangle.corners.map(|corner| seen.get(corner as usize).copied().unwrap_or_default());
@@ -173,6 +182,9 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32
   };
   let mut glass = Vec::new();
   for (index, triangle) in model.triangles.iter().enumerate() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
     if model.looks.get(triangle.look as usize).is_some_and(|look| look.alpha == AlphaMode::Blend) {
       let depth: f32 = triangle.corners.iter().filter_map(|corner| seen.get(*corner as usize)).map(|corner| corner[2]).sum();
       glass.push((depth, index, triangle));
@@ -181,8 +193,13 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32
     }
   }
   glass.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-  glass.into_iter().for_each(|(_, index, triangle)| put(index, triangle));
-  bands
+  for (_, index, triangle) in glass {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
+    put(index, triangle);
+  }
+  Ok(bands)
 }
 
 /// Some rows of the picture. Colours are linear and count as much as the pixel is covered.

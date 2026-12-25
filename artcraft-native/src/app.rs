@@ -1041,6 +1041,7 @@ impl eframe::App for ArtcraftApp {
       self.handle_request(&ctx, request);
     }
     self.overlays(&ctx, frame);
+    self.cache.finish_previews(&ctx, self.lightbox.is_none());
     self.toasts.show(&ctx);
     widgets::focus_ring(&ctx);
     window::window_edges(&ctx);

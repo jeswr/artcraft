@@ -208,13 +208,13 @@ fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model, stop
       // A vertex can't name more of them than this.
       &*skeletons.entry(index).or_insert_with(|| skin.joints.iter().take(usize::from(u16::MAX) + 1).enumerate().map(bone).collect())
     });
-    add_mesh(scene, placed, bones.map(Vec::as_slice), model, &mut positions);
+    add_mesh(scene, placed, bones.map(Vec::as_slice), model, &mut positions, stop)?;
   }
   Ok(positions)
 }
 
-fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut Model, positions: &mut Vec<[f64; 3]>) {
-  let Some(mesh) = scene.meshes.get(placed.mesh) else { return };
+fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut Model, positions: &mut Vec<[f64; 3]>, stop: &AtomicBool) -> Result<(), &'static str> {
+  let Some(mesh) = scene.meshes.get(placed.mesh) else { return Ok(()) };
   let plain = scene.materials.len() + usize::from(mesh.colors.is_empty());
   for part in &mesh.parts {
     let look = part.material.filter(|material| *material < scene.materials.len()).unwrap_or(plain);
@@ -222,6 +222,9 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
     let uvs = texture.and_then(|texture| mesh.uv_sets.get(texture.uv_set as usize));
     let mut known: HashMap<Corner, u32> = HashMap::new();
     for corners in part.triangles_in(&mesh.positions) {
+      if stop.load(Ordering::Relaxed) {
+        return Err(BROKEN);
+      }
       let mut triangle = Triangle { corners: [0; 3], look: look as u32 };
       let mut whole = true;
       for (slot, corner) in triangle.corners.iter_mut().zip(corners) {
@@ -250,6 +253,7 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
       }
     }
   }
+  Ok(())
 }
 
 fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], &[f32; 4])>, bones: Option<&[Mat4]>, world: &Mat4) -> ([f64; 3], [f32; 3]) {

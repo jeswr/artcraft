@@ -4,9 +4,11 @@
 //! moves the pictures are drawn quickly; the last one is drawn smoothly.
 
 mod mesh;
+mod previews;
 mod raster;
 
 pub use mesh::OTHER_KIND;
+pub(crate) use previews::Previews;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,6 +92,27 @@ struct Shot {
   smooth: bool,
 }
 
+/// Both the viewer and its small pictures use the same reader. Keep its permit in the
+/// blocking job until even a cancelled read has finished. Only the result leaves that job.
+async fn load<T: Send + 'static>(files: MediaFiles, address: String, stop: Arc<AtomicBool>, finish: impl FnOnce(Model, &AtomicBool) -> Result<T, &'static str> + Send + 'static) -> Result<T, ReadError> {
+  let failed = |message| ReadError { message, retry: false };
+  let turn = files.reading.clone().acquire_owned().await.map_err(|_| failed(mesh::BROKEN))?;
+  let (bytes, extension) = files.model(&address).await?;
+  let read = move || {
+    let _turn = turn;
+    if stop.load(Ordering::Relaxed) {
+      return Err(mesh::BROKEN);
+    }
+    let model = mesh::read(&bytes, extension, &stop)?;
+    drop(bytes);
+    if stop.load(Ordering::Relaxed) {
+      return Err(mesh::BROKEN);
+    }
+    finish(model, &stop)
+  };
+  tokio::task::spawn_blocking(read).await.unwrap_or(Err(mesh::BROKEN)).map_err(failed)
+}
+
 impl ModelView {
   pub fn new(ctx: &egui::Context, files: MediaFiles, url: &str) -> Self {
     let (tx, rx) = channel();
@@ -98,18 +121,7 @@ impl ModelView {
     let closed = Arc::new(AtomicBool::new(false));
     let stop = closed.clone();
     let fetching = rt.spawn(async move {
-      let model = match files.model(&address).await {
-        Ok((bytes, extension)) => {
-          let turn = files.reading.acquire_owned().await;
-          let read = move || {
-            // Kept until this ends, also when nobody waits for it any more.
-            let _turn = turn;
-            mesh::read(&bytes, extension, &stop)
-          };
-          tokio::task::spawn_blocking(read).await.unwrap_or(Err(mesh::BROKEN)).map_err(|message| ReadError { message, retry: false })
-        },
-        Err(err) => Err(err),
-      };
+      let model = load(files, address, stop, |model, _| Ok(model)).await;
       let _ = tx.send(model);
       ctx.request_repaint();
     });

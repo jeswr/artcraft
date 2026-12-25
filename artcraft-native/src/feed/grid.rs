@@ -320,14 +320,23 @@ fn item_card(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cach
   }
 }
 
-/// An image or video card's face: the thumbnail (or animated preview) and a video's play badge.
+/// Keep the supplied picture if there is one. Draw a model only when its card is in sight.
+fn thumbnail(ui: &Ui, rect: Rect, item: &FeedItem, cache: &mut MediaCache) -> Option<Lookup> {
+  let supplied = item.thumbnail.as_deref().map(|url| cache.get(ui.ctx(), url));
+  if item.kind == MediaKind::Model && matches!(supplied, None | Some(Lookup::Failed)) && ui.is_rect_visible(rect) {
+    return cache.model_preview(&item.full_url).map(Lookup::Ready);
+  }
+  supplied
+}
+
+/// An image, video or model card's face, including a video's play badge.
 fn visual_face(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache: &mut MediaCache, ratios: &mut RatioCache) {
   ui.painter().rect_filled(rect, theme::RADIUS, theme::fade(theme::CONTROLS, 0.4));
   // Videos play their animated preview when previews are on (the still shows while it loads).
   let animated = item.animated.as_deref().filter(|_| view.autoplay && item.kind == MediaKind::Video).map(|u| cache.get_animated(ui.ctx(), u));
   let lookup = match animated {
     Some(Lookup::Ready(t)) => Some(Lookup::Ready(t)),
-    _ => item.thumbnail.as_deref().map(|u| cache.get(ui.ctx(), u)),
+    _ => thumbnail(ui, rect, item, cache),
   };
   match lookup {
     Some(Lookup::Ready(t)) => {
@@ -472,7 +481,7 @@ fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache
   let is_audio = item.kind == MediaKind::Audio;
   if is_audio {
     waveform::music_tile(ui, thumb, false);
-  } else if let Some(Lookup::Ready(t)) = item.thumbnail.as_deref().map(|u| cache.get(ui.ctx(), u)) {
+  } else if let Some(Lookup::Ready(t)) = thumbnail(ui, thumb, item, cache) {
     egui::Image::new(&t).uv(crate::prompt_box::deck::cover_uv(t.size_vec2())).corner_radius(theme::RADIUS).paint_at(ui, thumb);
   } else if item.kind == MediaKind::Model {
     icons::paint(ui.painter(), Rect::from_center_size(thumb.center(), vec2(28.0, 28.0)), kind_icon(item.kind), theme::FAINT);

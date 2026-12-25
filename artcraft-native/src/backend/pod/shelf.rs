@@ -94,6 +94,11 @@ impl LocalFiles {
 }
 
 impl PodFiles {
+  /// Identifies this connection, including a disconnect and sign-in at the same address.
+  pub(crate) fn epoch(&self) -> u64 {
+    self.0.lock().epoch
+  }
+
   /// The bytes at a `pod:` address.
   pub async fn read(&self, address: &str) -> Result<Vec<u8>, ReadError> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or(ReadError::new("not a pod file", false))?;
@@ -121,8 +126,7 @@ impl PodFiles {
 
   /// The pod's library, as long as the same pod is connected.
   async fn library(&self) -> Result<Library, Halt> {
-    let epoch = self.0.lock().epoch;
-    self.0.library(epoch).await
+    self.0.library(self.epoch()).await
   }
 
   /// The video at a `pod:` address as a file on this computer, fetching it the first time.

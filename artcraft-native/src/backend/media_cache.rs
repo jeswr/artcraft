@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
 use super::pod::shelf::{PodFiles, RETRY_AFTER, ReadError, is_pod};
+use crate::viewer3d::Previews;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,7 @@ pub struct MediaCache {
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
   entries: HashMap<String, Entry>,
+  previews: Previews,
   frame: u64,
 }
 
@@ -104,7 +106,7 @@ enum Decoded {
 impl MediaCache {
   pub fn new(rt: Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), reading: Arc::new(Semaphore::new(1)), tx, rx, entries: HashMap::new(), frame: 0 }
+    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), reading: Arc::new(Semaphore::new(1)), tx, rx, entries: HashMap::new(), previews: Previews::default(), frame: 0 }
   }
 
   pub fn with_pod(self, pod: PodFiles) -> Self {
@@ -118,6 +120,19 @@ impl MediaCache {
   /// The texture for `url`, starting its download the first time it's asked for.
   pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Lookup {
     self.lookup(ctx, url, url, false)
+  }
+
+  /// Only a visible pod card can ask to have its model downloaded automatically.
+  pub fn model_preview(&mut self, url: &str) -> Option<TextureHandle> {
+    if self.pod.is_some() && is_pod(url) {
+      self.previews.get(url)
+    } else {
+      None
+    }
+  }
+
+  pub fn finish_previews(&mut self, ctx: &egui::Context, visible: bool) {
+    self.previews.finish_frame(ctx, visible.then(|| self.files()));
   }
 
   /// The current frame of an animated image (a video's animated preview); still images come
@@ -143,6 +158,7 @@ impl MediaCache {
   /// Uploads finished downloads and evicts stale textures. Call once per frame.
   pub fn poll(&mut self, ctx: &egui::Context) {
     self.frame += 1;
+    self.previews.poll(ctx, self.pod.as_ref().map_or(0, PodFiles::epoch), self.frame);
     while let Ok(Loaded { key, decoded, retry }) = self.rx.try_recv() {
       // Dropped while loading (evicted): don't resurrect it.
       let Some(entry) = self.entries.get_mut(&key) else {
