@@ -297,9 +297,7 @@ impl Worker {
     let again = state.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Failed && copy.attempts < MAX_ATTEMPTS && copy.belongs_to(state.username.as_deref())).count();
     if let Some(connected) = &mut state.view.connected {
       connected.waiting = again;
-      if again > 0
-        && let Some(trouble) = self.folder_trouble(connected.saved)
-      {
+      if let Some(trouble) = self.folder_trouble(connected.saved, again) {
         return Err(Halt::Pod(trouble));
       }
     }
@@ -308,7 +306,10 @@ impl Worker {
 
   /// A privacy warning takes precedence over a retry. A working library should stay readable
   /// even when a particular month turns writes away.
-  fn folder_trouble(&self, saved: usize) -> Option<Trouble> {
+  fn folder_trouble(&self, saved: usize, waiting: usize) -> Option<Trouble> {
+    if waiting == 0 {
+      return None;
+    }
     let hold = self.folders.values().min_by_key(|hold| match hold.trouble {
       Trouble::Shared => 0,
       Trouble::MaybeShared => 1,
