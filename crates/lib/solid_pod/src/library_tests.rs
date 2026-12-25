@@ -377,6 +377,43 @@ async fn a_lost_reply_does_not_move_the_next_try_into_a_new_month() {
 }
 
 #[tokio::test]
+async fn an_interrupted_write_that_never_landed_cannot_hide_a_completed_copy() {
+  let pod = Pod::start().await;
+  let first = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_file, false, LOST);
+  assert_eq!(save(&first, &mut made).await, Err(PodError::Offline));
+  assert!(!made.is_empty(), "the writer doesn't know whether the file arrived");
+
+  let mut upload = picture();
+  upload.details.created = Some("2027-01-01T12:00:00Z".parse().unwrap());
+  let completed = pod.library().await.save(&upload, false, &mut Made::default(), &|_| {}).await.unwrap();
+  let before = pod.puts();
+  assert_eq!(save(&first, &mut made).await.unwrap(), completed);
+  assert_eq!(pod.puts(), before);
+  first.delete(&made).await.unwrap();
+  assert!(pod.has(completed.description.path()) && pod.has(completed.file.path()));
+}
+
+#[tokio::test]
+async fn a_complete_copy_wins_over_an_orphan_that_arrives_late() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let complete = save(&library, &mut Made::default()).await.unwrap();
+  let folder = library.folder().join("2026/01/").unwrap();
+  let orphan = folder.join(complete.file.path_segments().unwrap().next_back().unwrap()).unwrap();
+  pod.put(folder.path(), "");
+  pod.put(orphan.path(), picture().bytes.to_vec());
+  let mut partial = Made::default();
+  partial.0.insert(orphan, None);
+  let mut upload = picture();
+  upload.details.created = Some("2027-01-01T12:00:00Z".parse().unwrap());
+  let before = pod.puts();
+  assert_eq!(library.save(&upload, false, &mut partial, &|_| {}).await.unwrap(), complete);
+  assert_eq!(pod.puts(), before);
+}
+
+#[tokio::test]
 async fn an_existing_description_cannot_vouch_for_the_wrong_bytes() {
   let pod = Pod::start().await;
   let original = save(&pod.library().await, &mut Made::default()).await.unwrap();

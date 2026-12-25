@@ -460,8 +460,11 @@ impl SaveBatch {
       return Ok((month, Some(existing)));
     }
     self.search(library).await?;
-    let previous = made.folder_of(&library.folder, hash).or_else(|| self.folders.get(hash).map(|folder| folder.as_ref().clone()));
-    if let Some(previous) = previous.filter(|previous| previous != &month) {
+    // A write noted locally may never have landed. Prefer the pod's listing, but still
+    // check the local note if the listing was incomplete or has gone stale.
+    let listed = self.folders.get(hash).map(|folder| folder.as_ref().clone());
+    let noted = made.folder_of(&library.folder, hash).filter(|folder| Some(folder) != listed.as_ref());
+    for previous in [listed, noted].into_iter().flatten().filter(|folder| folder != &month) {
       library.require_private(&previous, accept_unknown, Check::Preflight).await?;
       let description = library.existing(&place(&previous, hash)?).await?;
       if description.is_some() || library.session.exists(&place(&previous, filename)?).await? {
@@ -489,7 +492,12 @@ impl SaveBatch {
           if !name.contains("-thumb")
             && let Some(digest) = recorded_digest(library.folder(), &url)
           {
-            self.folders.entry(digest.to_owned()).or_insert_with(|| folder.clone());
+            // A complete item takes precedence over an orphan, in either listing order.
+            if name == digest {
+              self.folders.insert(digest.to_owned(), folder.clone());
+            } else {
+              self.folders.entry(digest.to_owned()).or_insert_with(|| folder.clone());
+            }
           }
         }
       }
