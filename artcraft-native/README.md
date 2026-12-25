@@ -96,7 +96,8 @@ before; without a pod nothing changes.
   normal maps, reflections or animation. Colours and pictures kept in other files, such as an OBJ's
   `.mtl`, are left out, and the viewer says so. PMX 2.0 and 2.1 show the static triangle mesh and
   diffuse material colours, up to one million vertices. Texture paths, scripts, rigging and physics
-  are ignored. PMD, SPZ, point clouds and compressed GLB can only be downloaded.
+  are ignored. GLB files using `EXT_meshopt_compression` can be opened with embedded data and up
+  to 64 MiB of expanded buffer views. Draco-only GLB, PMD, SPZ and point clouds can be downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. Retrying an upload sends the same request ID for that account

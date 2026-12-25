@@ -1,6 +1,8 @@
 //! Reads a 3D file into triangles that are ready to be drawn: placed, turned upright, centred on
 //! the origin and scaled to fit a ball of radius 1.
 
+mod expand;
+mod meshopt;
 mod pmx;
 
 use std::collections::HashMap;
@@ -89,11 +91,11 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
     incomplete = true;
     None
   };
-  if extension == "glb" {
-    check_tree(bytes)?;
-  }
   let scene = match extension {
-    "glb" => craft_mesh::gltf::read(bytes, &limits, &mut elsewhere),
+    "glb" => {
+      let expanded = check_tree(bytes)?.map(|json| expand::meshopt(bytes, json, stop)).transpose()?;
+      craft_mesh::gltf::read(expanded.as_deref().unwrap_or(bytes), &limits, &mut elsewhere)
+    },
     "obj" => craft_mesh::obj::read(bytes, &limits, &mut elsewhere),
     "ply" => craft_mesh::ply::read(bytes, &limits),
     "fbx" => craft_mesh::fbx::read_document(bytes, &limits).and_then(|document| {
@@ -165,11 +167,20 @@ fn pmx_model(bytes: &[u8], stop: &AtomicBool) -> Result<Model, &'static str> {
 
 /// Refuses a GLB whose nodes don't form a tree. `craft_mesh` lists all children again each time it
 /// meets a node, which takes all memory when one names itself a million times.
-fn check_tree(glb: &[u8]) -> Result<(), &'static str> {
+fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
   #[derive(Deserialize)]
   struct Document {
     #[serde(default)]
     nodes: Vec<Children>,
+    #[serde(default, rename = "extensionsRequired")]
+    required: Vec<Extension>,
+  }
+  #[derive(Deserialize)]
+  enum Extension {
+    #[serde(rename = "EXT_meshopt_compression")]
+    Meshopt,
+    #[serde(other)]
+    Other,
   }
   #[derive(Deserialize)]
   struct Children {
@@ -191,7 +202,7 @@ fn check_tree(glb: &[u8]) -> Result<(), &'static str> {
       return Err(BROKEN);
     }
   }
-  Ok(())
+  Ok(document.required.iter().any(|extension| matches!(extension, Extension::Meshopt)).then_some(json))
 }
 
 /// One for each material, then those of faces without one: with colours of their own, and plain.
