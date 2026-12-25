@@ -215,6 +215,7 @@ export function describeDeleteMany({ total, outcomes, stopped }: { total: number
   const parts = [`${stopped ? "Stopped. " : ""}Deleted ${deleted} of ${countOf(total, "item")} from your pod.`];
   if (of("finishing") > 0) parts.push(`Your pod didn't confirm ${of("finishing")} more. ArtCraft will finish that when it can reach your pod.`);
   if (of("shared") > 0) parts.push(`${of("shared")} not deleted, because another ArtCraft account on this computer uses the file.`);
+  if (of("unverified") > 0) parts.push(`${of("unverified")} kept because ArtCraft has no record of copying ${of("unverified") === 1 ? "it" : "them"} from this computer.`);
   if (of("busy") > 0) parts.push(`${of("busy")} not deleted, because ArtCraft is still copying; try again in a moment.`);
   if (of("failed") > 0) parts.push(`${of("failed")} could not be deleted.`);
   if (deleted + of("finishing") < total) parts.push("What was not deleted is still selected.");
@@ -231,6 +232,8 @@ export function describeDelete(outcome: PodDeleteOutcome, name: string): string 
       return `Your pod didn't confirm that "${name}" was deleted. ArtCraft will finish it when it can reach your pod.`;
     case "shared":
       return "Another ArtCraft account on this computer uses this file, so it was not deleted.";
+    case "unverified":
+      return "This file stayed in your pod. ArtCraft has no record of copying it from this computer.";
     case "busy":
       return "ArtCraft is still copying this item. Nothing was deleted; try again in a moment.";
     default:

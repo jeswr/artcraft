@@ -36,6 +36,26 @@ test("a picture on the pod can be the reference of the next one", async ({ artcr
   expect(artcraft.shell.asked.at(-1)?.image_media_tokens).toHaveLength(1);
 });
 
+test("a computer with no record of copying a file leaves it in the pod", async ({ artcraft, hosted, provider, account, newComputer }) => {
+  hosted.seedLibrary(1);
+  await artcraft.connect();
+  await artcraft.copyLibrary();
+  await artcraft.expectLibraryCopied();
+
+  const other = await newComputer();
+  await other.connect();
+  await other.openMyPod();
+  await other.podItem("Earlier picture 1").click();
+  const viewer = other.viewer("Earlier picture 1");
+  const pictures = () => provider.contents(account).filter((url) => url.endsWith(".png")).length;
+  const before = pictures();
+  expect(before).toBeGreaterThan(0);
+  await other.deleteFromPod(viewer);
+  await expect(viewer).toContainText(/no record of copying/i);
+  expect(pictures()).toBe(before);
+  expect(hosted.tokens()).toHaveLength(1);
+});
+
 test("deleting in ArtCraft says that the copies in the pod go too, and they go", async ({ artcraft, hosted, provider, account }) => {
   hosted.seedLibrary(3);
   await artcraft.connect();

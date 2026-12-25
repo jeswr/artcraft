@@ -126,9 +126,9 @@ export type SkipReason =
 /**
  * What came of `PodMirror.deleteFromPod`. `finishing`: the deletion is recorded and is completed when the pod
  * can be reached. `shared`: a record of another account on this device uses the copy. `busy`: the copy is
- * being written. `failed`: nothing was deleted.
+ * being written. `unverified`: no record of having created the copy. `failed`: nothing was deleted.
  */
-export type PodDeleteResult = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
+export type PodDeleteResult = 'deleted' | 'finishing' | 'shared' | 'busy' | 'unverified' | 'failed';
 
 /**
  * Where one item stands. Every journalled item is in exactly one of these; the gallery shows

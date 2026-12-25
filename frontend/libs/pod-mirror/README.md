@@ -111,8 +111,10 @@ A copy deleted elsewhere is found at the next pass, not at once.
 
 ### Deleting a pod item from "My pod"
 
-`deleteFromPod(descriptionUrl)` is the person's own delete, made only after they confirmed it. The
-ArtCraft item stays. In order, under the copy's lock:
+`deleteFromPod(descriptionUrl, { onlyCopies: true })` is the desktop gallery's delete, made only
+after the person confirmed it. Under the copy's lock, the gallery requires a record that this
+account created the copy at this address. Without it, the item stays and the answer is
+`unverified`. The ArtCraft item stays. In order, still under the lock:
 
 1. This account's records of the copy (saved, a twin, or queued to be copied again) become `skipped` /
    `removed-by-person` with no pod address. From then on no walk, event, import run or pod check copies

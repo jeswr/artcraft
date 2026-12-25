@@ -2327,15 +2327,19 @@ export class PodMirror {
    * The same rules as `removeCopy`: under the copy's lock, never on a journal that cannot be trusted,
    * and never while a record of another account still uses the copy.
    */
-  async deleteFromPod(descriptionUrl: string): Promise<PodDeleteResult> {
+  async deleteFromPod(descriptionUrl: string, { onlyCopies = false }: { onlyCopies?: boolean } = {}): Promise<PodDeleteResult> {
     const url = canonicalUrl(descriptionUrl);
     return withCopyLock(url, async () => {
       const store = this.store;
       const { journal, account } = this.o;
       if (!store || !this.canTalk() || this.journalFailing || this.journalClosed) return 'failed';
-      const mine = (await journal.list(account).catch(() => undefined))?.filter((record) => record.descriptionUrl === url || record.lastDescriptionUrl === url);
+      const mine = (await journal.list(account).catch(() => undefined))?.filter((record) => (record.descriptionUrl ?? record.lastDescriptionUrl) === url);
       if (!mine) return 'failed';
       if (this.unrecorded.has(url) || mine.some((record) => this.inflight.has(record.token))) return 'busy';
+      // The desktop gallery only removes files this account's own put created.
+      // Check under the lock, before changing even the local records. A twin,
+      // equal bytes found on the pod, or a missing journal is not evidence.
+      if (onlyCopies && !mine.some((record) => wroteCopy(record) && copyToRemove(record) === url)) return 'unverified';
       // A row on its way out finds the file gone and finishes by itself.
       const marked = mine.filter((record) => record.state !== 'removing' && record.state !== 'remove-failed');
       const write = async (record: JournalRecord, patch: RecordPatch) => {
