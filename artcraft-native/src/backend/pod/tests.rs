@@ -271,6 +271,36 @@ fn a_persistent_server_failure_rests_across_restarts_until_asked() {
 }
 
 #[test]
+fn a_server_error_looking_up_an_older_file_does_not_stop_new_files() {
+  for code in [500, 503] {
+    let rig = Rig::start();
+    rig.add("old", "old");
+    rig.fail("GET", "/cdn/old.png", 502);
+    rig.sign_in("alice");
+    rig.until("deferred", |rig| rig.state("old") == Some(CopyState::Failed) && rig.view().activity == Activity::Idle);
+    rig.recover();
+    // The old file is no longer on a page the worker sees.
+    let previous = rig.world.lock().unwrap().items.pop().unwrap();
+    rig.fail("GET", "/v1/media_files/file/old", code);
+    rig.add("new", "new");
+    rig.pod.try_again();
+    rig.until("moved on", |rig| rig.state("new") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+    let old = rig.copy("old").unwrap();
+    assert!(old.retry_after.is_some());
+    assert_eq!((old.attempts, rig.view().waiting), (0, 1));
+    let asked = rig.hits("/v1/media_files/file/old");
+    rig.add("another", "another");
+    rig.pod.nudge();
+    rig.until("saved another", |rig| rig.state("another") == Some(CopyState::Saved));
+    assert_eq!(rig.hits("/v1/media_files/file/old"), asked);
+    rig.recover();
+    rig.world.lock().unwrap().items.push(previous);
+    rig.pod.try_again();
+    rig.until("caught up", |rig| rig.view().saved == 3 && rig.view().waiting == 0);
+  }
+}
+
+#[test]
 fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
   let rig = Rig::start();
   rig.add("a", "one");

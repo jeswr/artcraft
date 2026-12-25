@@ -177,6 +177,11 @@ enum Lost {
   Failed,
 }
 
+enum Record<'a> {
+  File(&'a str),
+  Prompt(&'a str),
+}
+
 /// What a look at ArtCraft's library found.
 struct Found {
   /// The items to copy now, oldest first.
@@ -401,10 +406,18 @@ impl Worker {
     };
     let complete = pages == 1 || found.is_empty();
     for token in retries {
-      match fetch::<MediaFileResponse>(api, &format!("/v1/media_files/file/{token}")).await {
+      match fetch::<MediaFileResponse>(api, Record::File(&token)).await {
         Ok(Some(response)) if response.media_file.token == token => found.push(response.media_file),
         // Deleted somewhere else before it was copied.
         Ok(None) => self.inner.lock().copies.deleted(&connection.storage, &token),
+        Err(Miss::Later) => {
+          // A previous upload or deletion may have settled this file during the request.
+          let mut state = self.state()?;
+          if let Some(mut copy) = state.copies.get(&connection.storage, &token).filter(|copy| copy.state == CopyState::Failed && copy.belongs_to(Some(&username))).cloned() {
+            defer_media(&mut copy);
+            state.copies.put(copy);
+          }
+        },
         Err(Miss::Halt(halt)) => return Err(halt),
         _ => warn!("An item to copy couldn't be looked up"),
       }
@@ -480,8 +493,7 @@ impl Worker {
         None
       },
       Err(Miss::Later) => {
-        copy.waits = copy.waits.saturating_add(1);
-        copy.retry_after = chrono::Duration::from_std(retry::media(copy.waits)).ok().and_then(|wait| Utc::now().checked_add_signed(wait));
+        defer_media(&mut copy);
         self.resting.remove(token);
         self.troubles += 1;
         (self.troubles >= MANY_TROUBLES).then_some(Halt::ArtCraft)
@@ -573,7 +585,7 @@ impl Worker {
   async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &Copy) -> Result<NewFile, Miss> {
     let patient = copy.attempts < PATIENT_ATTEMPTS;
     let prompt = match &file.maybe_prompt_token {
-      Some(token) => match fetch::<PromptResponse>(api, &format!("/v1/prompts/{token}")).await {
+      Some(token) => match fetch::<PromptResponse>(api, Record::Prompt(token)).await {
         Ok(Some(response)) if response.success => Some(response.prompt),
         Ok(None) => None,
         Err(Miss::Halt(halt)) => return Err(Miss::Halt(halt)),
@@ -654,17 +666,27 @@ impl Worker {
   }
 }
 
+fn defer_media(copy: &mut Copy) {
+  copy.waits = copy.waits.saturating_add(1);
+  copy.retry_after = chrono::Duration::from_std(retry::media(copy.waits)).ok().and_then(|wait| Utc::now().checked_add_signed(wait));
+}
+
 pub(super) async fn list_page(api: &Api, username: &str, page: u32) -> Result<UserMediaList, Halt> {
   let list = api.get_json::<UserMediaList>(&format!("/v1/media_files/list/user/{username}?include_user_uploads=true&page_size={PAGE_SIZE}&page_index={page}")).await;
   list.map_err(|_| Halt::ArtCraft)
 }
 
-/// Something from ArtCraft, or `None` when it isn't there. An answer that says nothing about the
-/// item itself holds up the whole queue.
-async fn fetch<T: DeserializeOwned>(api: &Api, path: &str) -> Result<Option<T>, Miss> {
-  let (status, body) = api.request_text(Method::GET, path, None).await.map_err(|_| Miss::Halt(Halt::ArtCraft))?;
+/// Something from ArtCraft, or `None` when it isn't there. The library listing just worked,
+/// so a server error looking up one old file can wait while new items are copied.
+async fn fetch<T: DeserializeOwned>(api: &Api, record: Record<'_>) -> Result<Option<T>, Miss> {
+  let path = match record {
+    Record::File(token) => format!("/v1/media_files/file/{token}"),
+    Record::Prompt(token) => format!("/v1/prompts/{token}"),
+  };
+  let (status, body) = api.request_text(Method::GET, &path, None).await.map_err(|_| Miss::Halt(Halt::ArtCraft))?;
   match status {
     StatusCode::NOT_FOUND | StatusCode::GONE => Ok(None),
+    status if matches!(record, Record::File(_)) && status.is_server_error() => Err(Miss::Later),
     StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => Err(Miss::Halt(Halt::ArtCraft)),
     status if status.is_success() => serde_json::from_str(&body).map(Some).map_err(|_| Miss::Failed),
     _ => Err(Miss::Failed),
