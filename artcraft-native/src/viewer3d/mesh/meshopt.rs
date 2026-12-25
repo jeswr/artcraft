@@ -1,6 +1,6 @@
-//! The three EXT_meshopt_compression streams. All storage comes from the checked destination
+//! The three EXT and KHR meshopt streams. All storage comes from the checked destination
 //! view. See the bitstream and filter appendices in the Khronos glTF extension specification.
-//! https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Vendor/EXT_meshopt_compression
+//! https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_meshopt_compression
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,8 +10,8 @@ pub(super) fn decode(src: &[u8], dst: &mut [u8], stride: usize, mode: &str, filt
   }
   let (&header, data) = src.split_first()?;
   match (mode, header) {
-    ("ATTRIBUTES", 0xa0) if stride <= 256 && stride.is_multiple_of(4) => {
-      attributes(data, dst, stride, stop)?;
+    ("ATTRIBUTES", 0xa0 | 0xa1) if stride <= 256 && stride.is_multiple_of(4) => {
+      attributes(data, dst, stride, header == 0xa1, stop)?;
       unfilter(dst, stride, filter, stop)
     },
     ("TRIANGLES", 0xe1) if matches!(stride, 2 | 4) && filter == "NONE" && (dst.len() / stride).is_multiple_of(3) => triangles(data, dst, stride, stop),
@@ -20,26 +20,75 @@ pub(super) fn decode(src: &[u8], dst: &mut [u8], stride: usize, mode: &str, filt
   }
 }
 
-/// Each byte column in a block has its own sequence of deltas from the previous element.
-fn attributes(data: &[u8], dst: &mut [u8], stride: usize, stop: &AtomicBool) -> Option<()> {
-  let mut stream = data.get(..data.len().checked_sub(32.max(stride))?)?;
+/// A block contains up to 8 KiB of deltas, stored one byte column at a time. Version one
+/// adds a control per column and chooses how to combine deltas for each four-byte channel.
+fn attributes(data: &[u8], dst: &mut [u8], stride: usize, v1: bool, stop: &AtomicBool) -> Option<()> {
+  let controls = if v1 { stride / 4 } else { 0 };
+  let tail = stride + controls;
+  let padded = tail.max(if v1 { 24 } else { 32 });
+  let mut stream = data.get(..data.len().checked_sub(padded)?)?;
+  let (baseline, channels) = data.get(data.len().checked_sub(tail)?..)?.split_at_checked(stride)?;
+  if channels.iter().any(|&mode| mode > 1 && mode & 15 != 2) {
+    return None;
+  }
   let mut last = [0; 256];
-  last[..stride].copy_from_slice(data.get(data.len().checked_sub(stride)?..)?);
+  last[..stride].copy_from_slice(baseline);
   let elements = (8192 / stride).min(256) & !15;
   for block in dst.chunks_mut(elements * stride) {
     if stop.load(Ordering::Relaxed) {
       return None;
     }
-    let groups = (block.len() / stride).div_ceil(16);
-    for (column, previous) in last[..stride].iter_mut().enumerate() {
+    let control = stream.split_off(..controls)?;
+    for column in 0..stride {
+      let mode = control.get(column / 4).map(|value| (value >> (2 * (column % 4))) & 3);
+      let widths = match mode {
+        Some(0) => [0, 1, 2, 4],
+        Some(1) => [1, 2, 4, 8],
+        Some(2) => {
+          for row in block.chunks_exact_mut(stride) {
+            row[column] = 0;
+          }
+          continue;
+        },
+        Some(_) => {
+          let literal = stream.split_off(..block.len() / stride)?;
+          for (row, &byte) in block.chunks_exact_mut(stride).zip(literal) {
+            row[column] = byte;
+          }
+          continue;
+        },
+        None => [0, 2, 4, 8],
+      };
+      let groups = (block.len() / stride).div_ceil(16);
       let header = stream.split_off(..groups.div_ceil(4))?;
       for (group, rows) in block.chunks_mut(16 * stride).enumerate() {
-        let mode = (header[group / 4] >> (2 * (group % 4))) & 3;
-        let deltas = unpack(&mut stream, mode)?;
+        let encoding = (header[group / 4] >> (2 * (group % 4))) & 3;
+        let deltas = unpack(&mut stream, widths[usize::from(encoding)])?;
         for (row, delta) in rows.chunks_exact_mut(stride).zip(deltas) {
-          *previous = previous.wrapping_add(unzig(u32::from(delta)) as u8);
-          row[column] = *previous;
+          row[column] = delta;
         }
+      }
+    }
+    for row in block.chunks_exact_mut(stride) {
+      for (i, (delta, prior)) in row.as_chunks_mut::<4>().0.iter_mut().zip(last.as_chunks_mut::<4>().0).enumerate() {
+        match channels.get(i).copied().unwrap_or(0) {
+          0 => {
+            for (byte, &previous) in delta.iter_mut().zip(prior.iter()) {
+              *byte = previous.wrapping_add(unzig(u32::from(*byte)) as u8);
+            }
+          },
+          1 => {
+            for (pair, &previous) in delta.as_chunks_mut::<2>().0.iter_mut().zip(prior.as_chunks::<2>().0) {
+              let diff = unzig(u32::from(u16::from_le_bytes(*pair))) as u16;
+              *pair = u16::from_le_bytes(previous).wrapping_add(diff).to_le_bytes();
+            }
+          },
+          rotation => {
+            let diff = u32::from_le_bytes(*delta).rotate_right(u32::from(rotation >> 4));
+            *delta = (u32::from_le_bytes(*prior) ^ diff).to_le_bytes();
+          },
+        }
+        *prior = *delta;
       }
     }
   }
@@ -47,19 +96,20 @@ fn attributes(data: &[u8], dst: &mut [u8], stride: usize, stop: &AtomicBool) -> 
 }
 
 /// A group holds 16 deltas, including padding. All-ones in a packed group escapes a full byte.
-fn unpack(stream: &mut &[u8], mode: u8) -> Option<[u8; 16]> {
-  let bits = match mode {
+fn unpack(stream: &mut &[u8], bits: usize) -> Option<[u8; 16]> {
+  match bits {
     0 => return Some([0; 16]),
-    1 => 2,
-    2 => 4,
-    _ => return stream.split_off(..16)?.try_into().ok(),
-  };
+    1 | 2 | 4 => {},
+    8 => return stream.split_off(..16)?.try_into().ok(),
+    _ => return None,
+  }
   let packed = stream.split_off(..2 * bits)?;
   let mask = (1 << bits) - 1;
   let mut deltas = [0; 16];
   for (at, delta) in deltas.iter_mut().enumerate() {
     let bit = at * bits;
-    let value = (packed[bit / 8] >> (8 - bits - bit % 8)) & mask;
+    let shift = if bits == 1 { bit % 8 } else { 8 - bits - bit % 8 };
+    let value = (packed[bit / 8] >> shift) & mask;
     *delta = if value == mask { *stream.split_off_first()? } else { value };
   }
   Some(deltas)
@@ -195,13 +245,17 @@ fn unfilter(dst: &mut [u8], stride: usize, filter: &str, stop: &AtomicBool) -> O
   let width = match filter {
     "NONE" => return Some(()),
     "EXPONENTIAL" => 4,
-    "OCTAHEDRAL" if matches!(stride, 4 | 8) => stride,
+    "OCTAHEDRAL" | "COLOR" if matches!(stride, 4 | 8) => stride,
     "QUATERNION" if stride == 8 => stride,
     _ => return None,
   };
   for row in dst.chunks_exact_mut(width) {
     if stop.load(Ordering::Relaxed) {
       return None;
+    }
+    if filter == "COLOR" {
+      color(row)?;
+      continue;
     }
     if filter == "EXPONENTIAL" {
       let packed = i32::from_le_bytes((&*row).try_into().ok()?);
@@ -251,6 +305,38 @@ fn unfilter(dst: &mut [u8], stride: usize, filter: &str, stop: &AtomicBool) -> O
   Some(())
 }
 
+/// Decode YCoCg. The top bit of alpha specifies the precision of all four components.
+fn color(row: &mut [u8]) -> Option<()> {
+  let mut values = [0i64; 4];
+  let width = row.len() / 4;
+  for (i, part) in row.chunks_exact(width).enumerate() {
+    let unsigned = i == 0 || i == 3;
+    values[i] = match (width, unsigned) {
+      (1, true) => i64::from(part[0]),
+      (1, false) => i64::from(part[0] as i8),
+      (2, true) => i64::from(u16::from_le_bytes(part.try_into().ok()?)),
+      (2, false) => i64::from(i16::from_le_bytes(part.try_into().ok()?)),
+      _ => return None,
+    };
+  }
+  let [y, co, cg, a] = values;
+  let flag = 1i64 << a.checked_ilog2()?;
+  let range = 2 * flag - 1;
+  if flag < 2 || y > range || co.abs().max(cg.abs()) >= flag {
+    return None;
+  }
+  let alpha = 2 * (a - flag) + (a & 1);
+  let scale = (1 << (width * 8)) - 1;
+  for (part, value) in row.chunks_exact_mut(width).zip([y + co - cg, y + cg, y - co - cg, alpha]) {
+    if !(0..=range).contains(&value) {
+      return None;
+    }
+    let scaled = (value * scale + range / 2) / range;
+    part.copy_from_slice(&scaled.to_le_bytes()[..width]);
+  }
+  Some(())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -284,6 +370,48 @@ mod tests {
       let mut dst = vec![0; (2 * block + 1) * stride];
       decode(&data, &mut dst, stride, "ATTRIBUTES", "NONE", &GO).unwrap();
       assert!(dst.iter().all(|&value| value == 37));
+      let mut constant = vec![0xa1];
+      constant.extend(vec![0xaa; 3 * stride / 4]);
+      constant.extend(vec![0; 24usize.saturating_sub(stride + stride / 4)]);
+      constant.extend(vec![58; stride]);
+      constant.extend(vec![1; stride / 4]);
+      decode(&constant, &mut dst, stride, "ATTRIBUTES", "NONE", &GO).unwrap();
+      assert!(dst.iter().all(|&value| value == 58));
+    }
+  }
+
+  #[test]
+  fn version_one_reads_mixed_byte_columns_and_channels() {
+    // Two rows, with 1-bit escapes in the first two columns, a zero column,
+    // a literal column and separate 16-bit and rotated 32-bit channels.
+    let mut data = vec![0xa1, 0b11_10_01_00, 0xff, 0xff];
+    data.extend([1, 2, 0, 2, 0, 1, 0, 1, 2, 1]);
+    data.extend([2, 1, 0, 0, 1, 2, 0, 0]);
+    data.extend([4, 8, 0, 0, 0, 0, 0, 0]);
+    data.extend([0; 9]);
+    data.extend([9, 10, 11, 12, 255, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0x22]);
+    let mut dst = [0xff; 24];
+    decode(&data, &mut dst, 12, "ATTRIBUTES", "NONE", &GO).unwrap();
+    assert_eq!(dst, [9, 9, 11, 13, 0, 1, 255, 0, 1, 0, 0, 0, 10, 9, 11, 12, 255, 0, 0, 1, 3, 0, 0, 0]);
+    for end in 0..data.len() {
+      assert!(decode(&data[..end], &mut dst, 12, "ATTRIBUTES", "NONE", &GO).is_none());
+    }
+    for bad in [3, 0x10, 0x11, 0xff] {
+      *data.last_mut().unwrap() = bad;
+      assert!(decode(&data, &mut dst, 12, "ATTRIBUTES", "NONE", &GO).is_none());
+    }
+  }
+
+  #[test]
+  fn variable_precision_colours_and_alpha_are_scaled_together() {
+    let mut compact = [4, 1, 255, 7, 0, 0, 0, 4];
+    unfilter(&mut compact, 4, "COLOR", &GO).unwrap();
+    assert_eq!(compact, [219, 109, 146, 255, 0, 0, 0, 0]);
+    let mut wide = [0x00, 0x80, 0xff, 0xff, 0x01, 0x00, 0x01, 0x80];
+    unfilter(&mut wide, 8, "COLOR", &GO).unwrap();
+    assert_eq!(wide, [0xfe, 0x7f, 0x01, 0x80, 0x00, 0x80, 3, 0]);
+    for mut invalid in [[0, 0, 0, 0], [0, 0, 0, 1], [4, 0, 0, 2], [0, 255, 0, 4], [3, 0, 4, 7]] {
+      assert!(unfilter(&mut invalid, 4, "COLOR", &GO).is_none());
     }
   }
 

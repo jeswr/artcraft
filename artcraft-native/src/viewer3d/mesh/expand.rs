@@ -1,4 +1,4 @@
-//! Materialize required EXT_meshopt_compression views in an ordinary in-memory GLB. The scene,
+//! Materialize required meshopt views in an ordinary in-memory GLB. The scene,
 //! accessors, materials and textures still go through the same reader and limits.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{BROKEN, MAX_TRIANGLES, OTHER_KIND, TOO_DETAILED, meshopt};
 
 const EXT: &str = "EXT_meshopt_compression";
+const KHR: &str = "KHR_meshopt_compression";
 pub(super) const MAX_JSON: usize = 4 << 20;
 const MAX_DATA: usize = 64 << 20;
 const MAX_VIEWS: usize = 16_384;
@@ -50,7 +51,7 @@ pub(super) fn required<'de, D: Deserializer<'de>>(input: D) -> std::result::Resu
     fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> std::result::Result<bool, A::Error> {
       let mut found = false;
       while let Some(name) = names.next_element::<String>()? {
-        found |= name == EXT;
+        found |= name == EXT || name == KHR;
       }
       Ok(found)
     }
@@ -91,14 +92,26 @@ pub(super) fn meshopt(glb: &[u8], json: &[u8], stop: &AtomicBool) -> Result<Vec<
     if length == 0 || offset.checked_add(length).ok_or(BROKEN)? > *lengths.get(buffer).ok_or(BROKEN)? {
       return Err(BROKEN);
     }
-    let packing = view.get_mut("extensions").and_then(Value::as_object_mut).and_then(|extensions| extensions.remove(EXT)).map(Packing::deserialize).transpose().map_err(|_| BROKEN)?;
+    let (packing, khr) = match view.get_mut("extensions").and_then(Value::as_object_mut) {
+      Some(extensions) => match (extensions.remove(EXT), extensions.remove(KHR)) {
+        (Some(_), Some(_)) => return Err(BROKEN),
+        (None, Some(value)) => (Some(value), true),
+        (value, None) => (value, false),
+      },
+      None => (None, false),
+    };
+    let packing = packing.map(Packing::deserialize).transpose().map_err(|_| BROKEN)?;
     let (start, bytes) = match &packing {
       Some(packed) => {
         if packed.buffer != 0 || packed.count.checked_mul(packed.byte_stride) != Some(length) || view.get("byteStride").map(size).transpose()?.is_some_and(|stride| stride != packed.byte_stride) {
           return Err(BROKEN);
         }
-        // Even an all-zero attribute stream has at least one header byte per 64 output bytes.
-        if packed.count > MAX_TRIANGLES * 3 || length > packed.byte_length.saturating_mul(64) {
+        // A version one control byte can cover four columns of 256 zero deltas.
+        let v1 = packed.mode == "ATTRIBUTES" && data.get(packed.byte_offset) == Some(&0xa1);
+        if !khr && (v1 || packed.filter.as_deref() == Some("COLOR")) {
+          return Err(BROKEN);
+        }
+        if packed.count > MAX_TRIANGLES * 3 || length > packed.byte_length.saturating_mul(if v1 { 1024 } else { 64 }) {
           return Err(TOO_DETAILED);
         }
         (packed.byte_offset, packed.byte_length)
@@ -120,7 +133,7 @@ pub(super) fn meshopt(glb: &[u8], json: &[u8], stop: &AtomicBool) -> Result<Vec<
   doc["buffers"] = json!([{ "byteLength": total }]);
   for key in ["extensionsRequired", "extensionsUsed"] {
     if let Some(list) = doc.get_mut(key).and_then(Value::as_array_mut) {
-      list.retain(|name| name != EXT);
+      list.retain(|name| name != EXT && name != KHR);
     }
   }
   let json = serde_json::to_vec(&doc).map_err(|_| BROKEN)?;
@@ -198,6 +211,29 @@ mod tests {
     assert!(super::super::check_tree(&glb).unwrap().is_some());
     doc["extensionsRequired"] = json!([42, EXT]);
     assert!(super::super::check_tree(&file(&doc, &data)).is_err());
+  }
+
+  #[test]
+  fn only_khr_views_can_use_version_one() {
+    let (mut doc, mut data) = triangle(false);
+    // Store just the three deltas per column without padding in literal mode.
+    let mut packed = vec![0xa1, 0xff, 0xff, 0xff];
+    for column in data[1..].chunks_exact(17).take(12) {
+      packed.extend_from_slice(&column[1..4]);
+    }
+    packed.extend([0; 24]);
+    data[..packed.len()].copy_from_slice(&packed);
+    let view = &mut doc["bufferViews"][0]["extensions"];
+    view[EXT]["byteLength"] = json!(packed.len());
+    assert!(read(&file(&doc, &data), "glb", &GO).is_err());
+    doc["extensionsRequired"] = json!([KHR]);
+    doc["extensionsUsed"] = json!([KHR]);
+    let view = &mut doc["bufferViews"][0]["extensions"];
+    view[KHR] = view[EXT].clone();
+    assert!(read(&file(&doc, &data), "glb", &GO).is_err());
+    doc["bufferViews"][0]["extensions"].as_object_mut().unwrap().remove(EXT);
+    let model = read(&file(&doc, &data), "glb", &GO).unwrap();
+    assert_eq!(model.triangles.len(), 1);
   }
 
   #[test]
