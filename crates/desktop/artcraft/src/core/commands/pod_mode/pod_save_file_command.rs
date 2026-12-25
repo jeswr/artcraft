@@ -1,8 +1,9 @@
 // AUTHORED-BY Claude Opus 5.5
 //! Saves a pod item to the person's computer. The page reads the file from the pod itself (Rust has
 //! no pod credentials and is never asked to fetch anything) and sends the BYTES in the request body,
-//! with a suggested file name. The place to save is chosen in the native save dialog this command
-//! shows; the page never names a path. Only the main window may ask.
+//! with a suggested file name. For a single file the person chooses a name in the native dialog.
+//! A batch supplies the id of a folder the person already chose. Only the main window may ask.
+//! The page never supplies a path.
 //!
 //! The request body is the file itself, unframed. The suggested name travels in the `x-pod-name`
 //! request header, percent-encoded (`encodeURIComponent`). The file is written from the borrowed
@@ -24,17 +25,20 @@ use serde_derive::Serialize;
 use tauri::ipc::InvokeBody;
 use tauri::ipc::Request;
 use tauri::Manager;
+use tauri::State;
 use tauri::WebviewWindow;
 use tauri_plugin_dialog::DialogExt;
 use tokio::runtime::Handle;
 use tokio::runtime::RuntimeFlavor;
 
 use crate::core::windows::main_window::constants::MAIN_WINDOW_NAME;
+use super::save_folder::{write_unique, SaveFolder};
 
 /// The largest file saved, matching the page's `POD_SAVE_MAX_BYTES`.
 pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
 /// The request header carrying the suggested name, percent-encoded.
 pub const NAME_HEADER: &str = "x-pod-name";
+const FOLDER_HEADER: &str = "x-pod-folder";
 /// The longest suggested name accepted, in bytes once decoded.
 const MAX_NAME_BYTES: usize = 1024;
 /// The longest name offered in the dialog, in UTF-8 bytes, matching the page's `MAX_SAVE_NAME_BYTES`.
@@ -69,7 +73,11 @@ impl SaveError {
 }
 
 #[tauri::command]
-pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) -> Result<SaveOutcome, String> {
+pub async fn pod_save_file_command(
+  window: WebviewWindow,
+  folders: State<'_, SaveFolder>,
+  request: Request<'_>,
+) -> Result<SaveOutcome, String> {
   if !allowed(window.label()) {
     return Err(SaveError::NotAllowed.as_str().to_string());
   }
@@ -78,6 +86,11 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
   };
   check_size(bytes).map_err(|e| e.as_str().to_string())?;
   let name = suggested_name(request.headers().get(NAME_HEADER).map(|value| value.as_bytes())).map_err(|e| e.as_str().to_string())?;
+  if let Some(header) = request.headers().get(FOLDER_HEADER) {
+    let id = header.to_str().map_err(|_| SaveError::Malformed.as_str().to_string())?;
+    let directory = folders.destination(id).ok_or_else(|| SaveError::NotAllowed.as_str().to_string())?;
+    return saved(write_blocking(bytes, move |data| write_unique(&directory, &name, data)).await);
+  }
   let app = window.app_handle().clone();
 
   let shown = tauri::async_runtime::spawn_blocking(move || {
@@ -98,7 +111,11 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
     return Err(SaveError::WriteFailed.as_str().to_string());
   };
 
-  match write_saved_file(path, bytes).await {
+  saved(write_saved_file(path, bytes).await)
+}
+
+fn saved(result: io::Result<()>) -> Result<SaveOutcome, String> {
+  match result {
     Ok(()) => Ok(SaveOutcome::Saved),
     Err(error) => {
       // The kind only: the path is the person's and stays out of the log.
@@ -109,13 +126,17 @@ pub async fn pod_save_file_command(window: WebviewWindow, request: Request<'_>) 
 }
 
 async fn write_saved_file(path: PathBuf, bytes: &[u8]) -> io::Result<()> {
+  write_blocking(bytes, move |data| write_replacing(&path, data)).await
+}
+
+async fn write_blocking(bytes: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()> + Send + 'static) -> io::Result<()> {
   if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
-    return tokio::task::block_in_place(|| write_replacing(&path, bytes));
+    return tokio::task::block_in_place(|| write(bytes));
   }
 
   // A current-thread runtime cannot block in place. Its blocking worker needs owned bytes.
   let bytes = bytes.to_vec();
-  tokio::task::spawn_blocking(move || write_replacing(&path, &bytes))
+  tokio::task::spawn_blocking(move || write(&bytes))
     .await
     .map_err(io::Error::other)?
 }
