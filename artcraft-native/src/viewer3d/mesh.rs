@@ -97,6 +97,9 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
   let scene = match extension {
     "glb" => {
       let expanded = check_tree(bytes)?.map(|json| expand::meshopt(bytes, json, stop)).transpose()?;
+      if stop.load(Ordering::Relaxed) {
+        return Err(BROKEN);
+      }
       craft_mesh::gltf::read(expanded.as_deref().unwrap_or(bytes), &limits, &mut elsewhere)
     },
     "obj" => craft_mesh::obj::read(bytes, &limits, &mut elsewhere),
@@ -183,14 +186,7 @@ fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     #[serde(default)]
     children: Vec<usize>,
   }
-  let word = |at: usize| glb.get(at..at + 4).and_then(|word| word.try_into().ok()).map(u32::from_le_bytes).ok_or(BROKEN);
-  if word(4)? != 2 {
-    return Err(OTHER_KIND);
-  }
-  if word(16)? != u32::from_le_bytes(*b"JSON") {
-    return Err(BROKEN);
-  }
-  let json = glb.get(20..).and_then(|rest| rest.get(..word(12).ok()? as usize)).ok_or(BROKEN)?;
+  let json = glb_metadata(glb)?;
   let document: Document = serde_json::from_slice(json).map_err(|_| BROKEN)?;
   let mut taken = vec![false; document.nodes.len()];
   for child in document.nodes.iter().flat_map(|node| &node.children) {
@@ -199,6 +195,22 @@ fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     }
   }
   Ok(document.compressed.then_some(json))
+}
+
+/// Bound the JSON chunk before either reader builds a document from it.
+fn glb_metadata(glb: &[u8]) -> Result<&[u8], &'static str> {
+  let word = |at: usize| glb.get(at..at + 4).and_then(|word| word.try_into().ok()).map(u32::from_le_bytes).ok_or(BROKEN);
+  if word(4)? != 2 {
+    return Err(OTHER_KIND);
+  }
+  let length = word(12)? as usize;
+  if !glb.starts_with(b"glTF") || word(8)? as usize != glb.len() || !length.is_multiple_of(4) || word(16)? != u32::from_le_bytes(*b"JSON") {
+    return Err(BROKEN);
+  }
+  if length > expand::MAX_JSON {
+    return Err(TOO_DETAILED);
+  }
+  glb.get(20..20 + length).ok_or(BROKEN)
 }
 
 /// One for each material, then those of faces without one: with colours of their own, and plain.
@@ -225,6 +237,9 @@ fn place(scene: &Scene, upright: &Mat4, limits: &Limits, model: &mut Model, stop
   let mut placed = Vec::new();
   let mut open: Vec<(usize, Mat4, usize)> = scene.roots.iter().rev().map(|root| (*root, *upright, 0)).collect();
   while let Some((index, parent, depth)) = open.pop() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
     let node = scene.nodes.get(index).ok_or(BROKEN)?;
     if depth > limits.max_depth {
       return Err(TOO_DETAILED);

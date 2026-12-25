@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{BROKEN, MAX_TRIANGLES, OTHER_KIND, TOO_DETAILED, meshopt};
 
 const EXT: &str = "EXT_meshopt_compression";
-const MAX_JSON: usize = 4 << 20;
+pub(super) const MAX_JSON: usize = 4 << 20;
 const MAX_DATA: usize = 64 << 20;
 const MAX_VIEWS: usize = 16_384;
 
@@ -62,9 +62,6 @@ pub(super) fn meshopt(glb: &[u8], json: &[u8], stop: &AtomicBool) -> Result<Vec<
   if stop.load(Ordering::Relaxed) {
     return Err(BROKEN);
   }
-  if json.len() > MAX_JSON {
-    return Err(TOO_DETAILED);
-  }
   let mut doc: Value = serde_json::from_slice(json).map_err(|_| BROKEN)?;
   let buffers = doc.get("buffers").and_then(Value::as_array).ok_or(BROKEN)?;
   // Embedded data plus at most one URI-less placeholder for expanded data.
@@ -74,7 +71,7 @@ pub(super) fn meshopt(glb: &[u8], json: &[u8], stop: &AtomicBool) -> Result<Vec<
   let lengths = buffers.iter().map(|buffer| size(&buffer["byteLength"])).collect::<Result<Vec<_>>>()?;
   let bin = glb.get(20 + json.len()..).ok_or(BROKEN)?;
   let stored = lengths[0].checked_next_multiple_of(4).ok_or(BROKEN)?;
-  if !glb.starts_with(b"glTF") || word(glb, 8)? != glb.len() || !json.len().is_multiple_of(4) || bin.get(4..8) != Some(b"BIN\0") || word(bin, 0)? != stored {
+  if bin.get(4..8) != Some(b"BIN\0") || word(bin, 0)? != stored {
     return Err(BROKEN);
   }
   let data = bin.get(8..).filter(|bytes| bytes.len() == stored).and_then(|bytes| bytes.get(..lengths[0])).ok_or(BROKEN)?;
@@ -217,6 +214,19 @@ mod tests {
     too_many["bufferViews"][0]["extensions"][EXT]["count"] = json!(6_000_000);
     assert_eq!(read(&file(&too_many, &data), "glb", &GO).unwrap_err(), TOO_DETAILED);
     assert!(read(&file(&doc, &data), "glb", &AtomicBool::new(true)).is_err());
+  }
+
+  #[test]
+  fn glb_metadata_is_bounded_before_reading_the_document() {
+    let large = container(&vec![b' '; MAX_JSON + 1], 0).unwrap();
+    assert_eq!(read(&large, "glb", &GO).unwrap_err(), TOO_DETAILED);
+    let (doc, data) = triangle(true);
+    let mut glb = file(&doc, &data);
+    for index in [0, 8, 12, 16] {
+      glb[index] ^= 1;
+      assert!(super::super::check_tree(&glb).is_err());
+      glb[index] ^= 1;
+    }
   }
 
   /// Our own unit triangle, encoded as literal byte deltas from a zero baseline.
