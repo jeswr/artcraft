@@ -208,9 +208,9 @@ mod tests {
     doc["extensionsRequired"] = json!(["KHR_mesh_quantization", EXT]);
     doc["extensionsUsed"] = doc["extensionsRequired"].clone();
     let glb = file(&doc, &data);
-    assert!(super::super::check_tree(&glb).unwrap().is_some());
+    assert!(super::super::check_tree(&glb, &GO).unwrap().is_some());
     doc["extensionsRequired"] = json!([42, EXT]);
-    assert!(super::super::check_tree(&file(&doc, &data)).is_err());
+    assert!(super::super::check_tree(&file(&doc, &data), &GO).is_err());
   }
 
   #[test]
@@ -260,9 +260,24 @@ mod tests {
     let mut glb = file(&doc, &data);
     for index in [0, 8, 12, 16] {
       glb[index] ^= 1;
-      assert!(super::super::check_tree(&glb).is_err());
+      assert!(super::super::check_tree(&glb, &GO).is_err());
       glb[index] ^= 1;
     }
+  }
+
+  #[test]
+  fn only_well_formed_scene_trees_reach_the_reader() {
+    let (mut doc, data) = triangle(true);
+    doc["nodes"] = json!([{"mesh":0,"children":[1]},{}]);
+    doc["scenes"] = json!([{"nodes":[0]}, {"nodes":[0]}]);
+    assert!(super::super::check_tree(&file(&doc, &data), &GO).is_ok(), "separate scenes can share a root");
+    for roots in [json!([1]), json!([0, 0]), json!([2])] {
+      doc["scenes"][0]["nodes"] = roots;
+      assert!(super::super::check_tree(&file(&doc, &data), &GO).is_err());
+    }
+    doc["scenes"][0]["nodes"] = json!([0]);
+    doc["nodes"] = json!([{"mesh":0},{"children":[2]},{"children":[1]}]);
+    assert!(super::super::check_tree(&file(&doc, &data), &GO).is_err());
   }
 
   /// Our own unit triangle, encoded as literal byte deltas from a zero baseline.

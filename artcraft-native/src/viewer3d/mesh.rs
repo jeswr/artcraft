@@ -96,7 +96,7 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
   };
   let scene = match extension {
     "glb" => {
-      let expanded = check_tree(bytes)?.map(|json| expand::meshopt(bytes, json, stop)).transpose()?;
+      let expanded = check_tree(bytes, stop)?.map(|json| expand::meshopt(bytes, json, stop)).transpose()?;
       if stop.load(Ordering::Relaxed) {
         return Err(BROKEN);
       }
@@ -173,11 +173,13 @@ fn pmx_model(bytes: &[u8], stop: &AtomicBool) -> Result<Model, &'static str> {
 
 /// Refuses a GLB whose nodes don't form a tree. `craft_mesh` lists all children again each time it
 /// meets a node, which takes all memory when one names itself a million times.
-fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
+fn check_tree<'a>(glb: &'a [u8], stop: &AtomicBool) -> Result<Option<&'a [u8]>, &'static str> {
   #[derive(Deserialize)]
   struct Document {
     #[serde(default)]
     nodes: Vec<Children>,
+    #[serde(default)]
+    scenes: Vec<SceneRoots>,
     #[serde(default, rename = "extensionsRequired", deserialize_with = "expand::required")]
     compressed: bool,
   }
@@ -186,13 +188,46 @@ fn check_tree(glb: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     #[serde(default)]
     children: Vec<usize>,
   }
+  #[derive(Deserialize)]
+  struct SceneRoots {
+    #[serde(default)]
+    nodes: Vec<usize>,
+  }
   let json = glb_metadata(glb)?;
   let document: Document = serde_json::from_slice(json).map_err(|_| BROKEN)?;
   let mut taken = vec![false; document.nodes.len()];
   for child in document.nodes.iter().flat_map(|node| &node.children) {
-    if std::mem::replace(taken.get_mut(*child).ok_or(BROKEN)?, true) {
+    if stop.load(Ordering::Relaxed) || std::mem::replace(taken.get_mut(*child).ok_or(BROKEN)?, true) {
       return Err(BROKEN);
     }
+  }
+  // A root can be used once per scene and cannot have a parent.
+  for scene in &document.scenes {
+    for root in &scene.nodes {
+      if stop.load(Ordering::Relaxed) || std::mem::replace(taken.get_mut(*root).ok_or(BROKEN)?, true) {
+        return Err(BROKEN);
+      }
+    }
+    for root in &scene.nodes {
+      taken[*root] = false;
+    }
+  }
+  // Visit each tree iteratively. All nodes must belong to a tree, including unused nodes.
+  let mut open: Vec<_> = taken.iter().enumerate().filter_map(|(i, child)| (!child).then_some((i, 0))).collect();
+  let mut visited = 0;
+  let max_depth = Limits::default().max_depth;
+  while let Some((i, depth)) = open.pop() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
+    if depth > max_depth {
+      return Err(TOO_DETAILED);
+    }
+    visited += 1;
+    open.extend(document.nodes[i].children.iter().map(|child| (*child, depth + 1)));
+  }
+  if visited != document.nodes.len() {
+    return Err(BROKEN);
   }
   Ok(document.compressed.then_some(json))
 }
