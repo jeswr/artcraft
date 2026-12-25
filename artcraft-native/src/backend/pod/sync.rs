@@ -654,7 +654,7 @@ impl Worker {
   }
 }
 
-async fn list_page(api: &Api, username: &str, page: u32) -> Result<UserMediaList, Halt> {
+pub(super) async fn list_page(api: &Api, username: &str, page: u32) -> Result<UserMediaList, Halt> {
   let list = api.get_json::<UserMediaList>(&format!("/v1/media_files/list/user/{username}?include_user_uploads=true&page_size={PAGE_SIZE}&page_index={page}")).await;
   list.map_err(|_| Halt::ArtCraft)
 }

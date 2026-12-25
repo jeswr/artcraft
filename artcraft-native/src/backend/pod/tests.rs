@@ -524,6 +524,45 @@ fn a_copied_item_is_used_without_uploading_it() {
 }
 
 #[test]
+fn a_second_computer_can_use_an_original_before_it_starts_copying() {
+  let first = Rig::start();
+  first.add("original", "sky");
+  first.sign_in("alice");
+  first.until("copied", |rig| rig.state("original") == Some(CopyState::Saved));
+  let path = format!("creative-assets/2026/12/{}", first.digest("original"));
+  first.pod.set_user(None);
+
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  second.sign_in_paused();
+  assert_eq!(second.bring(&path, RefKind::Image), Ok("original".to_owned()));
+  assert_eq!(second.hits("/v1/media_files/upload"), 0);
+  assert_eq!(second.pod.copy_of("original"), Some(false));
+}
+
+#[test]
+fn a_visible_reference_can_be_reused_even_when_the_server_ignores_request_ids() {
+  let first = Rig::start();
+  let path = first.put_picture("uploaded");
+  first.sign_in_paused();
+  first.interrupt_upload(&path);
+  first.pod.set_user(None);
+  {
+    let mut world = first.world.lock().unwrap();
+    world.upload_keys.clear();
+    world.late.clear();
+  }
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  second.sign_in_paused();
+  assert_eq!(second.bring(&path, RefKind::Image), Ok("upload0".to_owned()));
+  assert_eq!(second.hits("/v1/media_files/upload"), 1);
+  // A filename alone proves nothing. The bytes in the hosted library must still match.
+  let third = Rig::with_world(first.world.clone(), Duration::ZERO);
+  third.world.lock().unwrap().cdn.insert("/cdn/upload0.png".into(), b"something else".to_vec());
+  third.sign_in_paused();
+  assert_ne!(third.bring(&path, RefKind::Image).unwrap(), "upload0");
+}
+
+#[test]
 fn two_prompts_asking_for_the_same_reference_send_it_only_once() {
   let rig = Rig::start();
   let item = rig.put_picture("sunset");
@@ -543,8 +582,7 @@ fn two_prompts_asking_for_the_same_reference_send_it_only_once() {
 fn a_lost_upload_reply_can_be_retried_from_another_computer() {
   let first = Rig::start();
   let item = first.put_picture("sunset");
-  first.sign_in("alice");
-  first.pod.set_paused(true);
+  first.sign_in_paused();
   first.interrupt_upload(&item);
   assert_eq!(first.state("upload0"), None);
   first.pod.set_user(None);
@@ -552,13 +590,8 @@ fn a_lost_upload_reply_can_be_retried_from_another_computer() {
   let second = Rig::with_world(first.world.clone(), Duration::ZERO);
   // An intermediate reference doesn't appear in the library listing.
   second.world.lock().unwrap().late.clear();
-  {
-    let mut state = second.pod.inner.lock();
-    let mut connection = state.connections.get("alice").unwrap().clone();
-    connection.paused = true;
-    state.connections.set("alice", Some(connection));
-  }
-  second.sign_in("alice");
+  second.world.lock().unwrap().hide_uploads = true;
+  second.sign_in_paused();
   assert_eq!(second.bring(&item, RefKind::Image), Ok("upload0".to_owned()));
   assert_eq!(second.world.lock().unwrap().uploads.len(), 1);
   assert_eq!(second.pod.copy_of("upload0"), Some(false));
@@ -709,6 +742,7 @@ pub(crate) struct World {
   items: Vec<Value>,
   uploads: Vec<Vec<u8>>,
   upload_keys: BTreeMap<String, String>,
+  hide_uploads: bool,
   requests: Vec<String>,
   /// Method (or nothing for all), part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
@@ -797,7 +831,8 @@ impl World {
       return json(json!({ "access_token": "a", "expires_in": 3600 }));
     }
     if path.starts_with("/v1/media_files/list") {
-      return json(json!({ "success": true, "results": self.items, "pagination": { "current": 0, "total_page_count": 1 } }));
+      let listed: Vec<_> = self.items.iter().filter(|item| !self.hide_uploads || item["origin_category"] != "upload").collect();
+      return json(json!({ "success": true, "results": listed, "pagination": { "current": 0, "total_page_count": 1 } }));
     }
     if path.starts_with("/v1/media_files/upload/") {
       let token = format!("upload{}", self.items.len());
@@ -809,9 +844,10 @@ impl World {
       }
       let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
       bytes.extend(b"uploaded");
+      let filename = String::from_utf8_lossy(&body).split_once("filename=\"").and_then(|(_, rest)| rest.split_once('"')).map(|(name, _)| name.to_owned());
       self.cdn.insert(format!("/cdn/{token}.png"), bytes);
       self.uploads.push(body);
-      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
+      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "origin_category": "upload", "maybe_original_filename": filename, "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
       return json(json!({ "success": true, "media_file_token": token }));
     }
     if path.starts_with("/v1/prompts/") {
@@ -957,6 +993,16 @@ impl Rig {
 
   fn sign_in(&self, username: &str) {
     self.pod.set_user(Some(username));
+  }
+
+  fn sign_in_paused(&self) {
+    {
+      let mut state = self.pod.inner.lock();
+      let mut connection = state.connections.get("alice").unwrap().clone();
+      connection.paused = true;
+      state.connections.set("alice", Some(connection));
+    }
+    self.sign_in("alice");
   }
 
   /// Adds an item to ArtCraft's library. Items with the same `content` are the same file.

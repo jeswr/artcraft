@@ -100,9 +100,10 @@ before; without a pod nothing changes.
   to 64 MiB of expanded buffer views. Draco-only GLB, PMD, SPZ and point clouds can be downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
-  used as it is, any other is uploaded. Retrying an upload sends the same request ID for that account
-  and file, even from a second computer. If the upload turns up in ArtCraft's library before the app
-  gets the reply, the copier can still match it to the original in the pod.
+  used as it is, any other is uploaded. Before the first sync, the app checks likely matches in
+  ArtCraft's library and compares the bytes. Retrying an upload sends the same request ID for that
+  account and file, even from a second computer. For hidden uploads, reuse after a lost reply
+  depends on the server recognizing that ID.
 
 Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.

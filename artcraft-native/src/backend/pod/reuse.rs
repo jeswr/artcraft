@@ -12,11 +12,13 @@ use url::Url;
 
 use super::shelf::{PodFiles, SCHEME, trouble_text};
 use super::state::{Copy, CopyState};
+use super::{mapping, sync};
 use crate::backend::{Api, UploadedMedia};
 use crate::prompt_box::refs::RefKind;
 
 /// Copying waits for an upload, so one that never ends must not hold it up for good.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const UNAVAILABLE: &str = "ArtCraft didn't answer. Try again in a moment";
 
 impl PodFiles {
   /// Makes the pod item at `address` (its token in the feed) something ArtCraft can use. The error
@@ -36,7 +38,7 @@ impl PodFiles {
     };
     for token in tokens {
       // It can have been deleted on another computer.
-      if let Some(media) = api.find_upload(&token).await.map_err(|_| "ArtCraft didn't answer. Try again in a moment")? {
+      if let Some(media) = api.find_upload(&token).await.map_err(|_| UNAVAILABLE)? {
         return Ok(media);
       }
     }
@@ -51,21 +53,28 @@ impl PodFiles {
     if kind == RefKind::Video && found.extension != ".mp4" {
       return Err("ArtCraft only takes MP4 videos".to_owned());
     }
-    let (owner, form) = tokio::task::spawn_blocking(move || {
-      let form = reference(&owner, kind, bytes, found.extension);
-      (owner, form)
+    let (owner, bytes, id, name) = tokio::task::spawn_blocking(move || {
+      let (id, name) = identity(&owner, &bytes, found.extension);
+      (owner, bytes, id, name)
     })
     .await
     .map_err(|_| "the file couldn't be prepared")?;
-    if self.epoch() != epoch {
-      return Err("your pod changed".to_owned());
-    }
-    let route = match kind {
-      RefKind::Image => "image",
-      RefKind::Video => "new_video",
-      RefKind::Audio => "audio",
+    let send = async {
+      let earlier = listed(api, &owner, &description, kind, &name, &bytes).await?;
+      if self.epoch() != epoch {
+        return Err("your pod changed".to_owned());
+      }
+      if let Some(token) = earlier {
+        return Ok(token);
+      }
+      let route = match kind {
+        RefKind::Image => "image",
+        RefKind::Video => "new_video",
+        RefKind::Audio => "audio",
+      };
+      api.post_upload(route, reference(kind, bytes, id, name)).await.map_err(|_| "ArtCraft couldn't accept the file. Try again in a moment".to_owned())
     };
-    let token = tokio::time::timeout(UPLOAD_TIMEOUT, api.post_upload(route, form)).await.map_err(|_| "it took too long")??;
+    let token = tokio::time::timeout(UPLOAD_TIMEOUT, send).await.map_err(|_| "it took too long")??;
     self.note_upload(&storage, Some(owner), &description, &token);
     drop(using);
     self.inner().wake.notify_one();
@@ -78,23 +87,78 @@ impl PodFiles {
   fn note_upload(&self, storage: &Url, owner: Option<String>, description: &Description, token: &str) {
     let saved = Saved { description: description.url.clone(), file: description.file.url.clone(), thumbnail: description.thumbnail.as_ref().map(|thumbnail| thumbnail.url.clone()) };
     let mut state = self.inner().lock();
+    // The copier might just have reached this item. Keep its record of what it wrote.
+    if state.copies.get(storage, token).is_some_and(|copy| copy.state == CopyState::Saved) {
+      return;
+    }
     state.copies.finish(Copy { owner, saved: Some(saved), made: Made::default(), ..Copy::new(storage, token, CopyState::Saved) });
     state.refresh_view();
   }
 }
 
-/// An interrupted POST may already have stored the file. Retry with the same idempotency key
-/// even on another computer. Neither the filename nor the key contains a pod address.
-fn reference(owner: &str, kind: RefKind, bytes: Vec<u8>, extension: &str) -> Form {
+/// Before a first sync (or while paused) this computer doesn't know the token. Look for an
+/// original created at the same time or an upload made by this app. Neither hint is proof.
+async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, name: &str, bytes: &[u8]) -> Result<Option<String>, &'static str> {
+  let created = description.details.created;
+  let mut page = 0;
+  loop {
+    let list = sync::list_page(api, owner, page).await.map_err(|_| UNAVAILABLE)?;
+    let last = list.results.is_empty() || page.saturating_add(1) >= list.pagination.map_or(0, |p| p.total_page_count);
+    for file in list.results {
+      if file.token.is_empty() || file.media_class.as_deref() != Some(kind.noun()) {
+        continue;
+      }
+      let original = created.is_some() && mapping::created_at(&file) == created;
+      let upload = file.origin_category == "upload" && file.maybe_original_filename.as_deref() == Some(name);
+      if (original || upload) && same_bytes(api, &file.media_links.cdn_url, bytes).await? {
+        return Ok(Some(file.token));
+      }
+    }
+    if last {
+      return Ok(None);
+    }
+    page += 1;
+  }
+}
+
+/// Compare one chunk at a time, without buffering a second full-size file or sending cookies.
+async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, &'static str> {
+  let mut response = api.http.get(url).send().await.map_err(|_| UNAVAILABLE)?;
+  if matches!(response.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+    return Ok(false);
+  }
+  if !response.status().is_success() {
+    return Err(UNAVAILABLE);
+  }
+  if response.content_length().is_some_and(|size| size != expected.len() as u64) {
+    return Ok(false);
+  }
+  while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+    let Some(rest) = expected.strip_prefix(chunk.as_ref()) else { return Ok(false) };
+    expected = rest;
+  }
+  Ok(expected.is_empty())
+}
+
+/// An interrupted POST may already have stored the file. Use a stable key even on another
+/// computer. A separate part of the digest identifies visible uploads in a listing.
+fn identity(owner: &str, bytes: &[u8], extension: &str) -> (uuid::Uuid, String) {
   let mut hash = Sha256::new();
   hash.update(b"ArtCraft reference\0");
   hash.update((owner.len() as u64).to_be_bytes());
   hash.update(owner.as_bytes());
-  hash.update(&bytes);
+  hash.update(bytes);
+  let digest = hash.finalize();
   let mut key = [0; 16];
-  key.copy_from_slice(&hash.finalize()[..16]);
+  key.copy_from_slice(&digest[..16]);
   let id = uuid::Builder::from_custom_bytes(key).into_uuid();
-  let form = Form::new().text("uuid_idempotency_token", id.to_string()).part("file", Part::bytes(bytes).file_name(format!("reference{extension}")));
+  let mut hint = [0; 8];
+  hint.copy_from_slice(&digest[16..24]);
+  (id, format!("reference-{:016x}{extension}", u64::from_be_bytes(hint)))
+}
+
+fn reference(kind: RefKind, bytes: Vec<u8>, id: uuid::Uuid, name: String) -> Form {
+  let form = Form::new().text("uuid_idempotency_token", id.to_string()).part("file", Part::bytes(bytes).file_name(name));
   match kind {
     RefKind::Image => form.text("is_intermediate_system_file", "true"),
     RefKind::Video => form,
