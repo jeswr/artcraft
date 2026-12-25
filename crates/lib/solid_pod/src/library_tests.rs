@@ -144,6 +144,11 @@ impl Pod {
         self.files.lock().unwrap().remove(path);
         (OK, Vec::new())
       },
+      ("GET", _) if there && path.ends_with('/') && self.files.lock().unwrap()[path].is_empty() => {
+        let files = self.files.lock().unwrap();
+        let children = files.keys().filter_map(|file| file.strip_prefix(path)).filter(|name| !name.is_empty() && !name.trim_end_matches('/').contains('/'));
+        (OK, children.map(|name| format!("<{path}> <http://www.w3.org/ns/ldp#contains> <{path}{name}>.\n")).collect::<String>().into_bytes())
+      },
       ("GET" | "HEAD", _) if there => (OK, self.files.lock().unwrap()[path].clone()),
       _ => ("HTTP/1.1 404 Not Found", Vec::new()),
     };
@@ -306,6 +311,73 @@ async fn what_was_there_is_never_replaced_nor_claimed() {
 }
 
 #[tokio::test]
+async fn a_second_computer_finds_the_original_in_an_earlier_month() {
+  let pod = Pod::start().await;
+  let original = save(&pod.library().await, &mut Made::default()).await.unwrap();
+  let next = pod.library().await;
+  let mut upload = picture();
+  upload.details.created = Some("2027-01-01T12:00:00Z".parse().unwrap());
+  upload.details.name = Some("A later upload".to_owned());
+  upload.thumbnail = None;
+  let before = pod.puts();
+  let mut made = Made::default();
+  let saved = next.save(&upload, false, &mut made, &|_| {}).await.unwrap();
+  assert_eq!(saved, original);
+  assert_eq!(pod.puts(), before);
+  assert!(made.is_empty());
+  next.delete(&made).await.unwrap();
+  assert!(pod.has(original.description.path()) && pod.has(original.file.path()));
+}
+
+#[tokio::test]
+async fn a_lost_reply_does_not_move_the_next_try_into_a_new_month() {
+  let pod = Pod::start().await;
+  pod.fail_once(is_file, true, LOST);
+  let mut made = Made::default();
+  assert_eq!(save(&pod.library().await, &mut made).await, Err(PodError::Offline));
+  let mut upload = picture();
+  upload.details.created = Some("2027-01-01T12:00:00Z".parse().unwrap());
+  let saved = pod.library().await.save(&upload, false, &mut made, &|_| {}).await.unwrap();
+  assert!(saved.file.path().contains("/2026/12/"));
+  assert_eq!(pod.files.lock().unwrap().keys().filter(|path| is_file(path)).count(), 1);
+  assert!(made.contains(&saved.file) && made.contains(&saved.description));
+}
+
+#[tokio::test]
+async fn an_existing_description_cannot_vouch_for_the_wrong_bytes() {
+  let pod = Pod::start().await;
+  let original = save(&pod.library().await, &mut Made::default()).await.unwrap();
+  pod.put(original.file.path(), "some other content");
+  let mut made = Made::default();
+  assert_eq!(save(&pod.library().await, &mut made).await, Err(PodError::Conflict));
+  assert!(made.is_empty());
+}
+
+#[tokio::test]
+async fn an_earlier_copy_in_a_shared_month_is_never_repaired_there() {
+  let pod = Pod::start().await;
+  let original = save(&pod.library().await, &mut Made::default()).await.unwrap();
+  pod.share("/creative-assets/2026/12/");
+  pod.files.lock().unwrap().remove(original.file.path());
+  let mut new = picture();
+  new.details.created = Some("2027-01-15T00:00:00Z".parse().unwrap());
+  let puts = pod.puts();
+  assert_eq!(pod.library().await.save(&new, true, &mut Made::default(), &|_| {}).await, Err(PodError::Shared));
+  assert_eq!(pod.puts(), puts);
+}
+
+#[tokio::test]
+async fn a_legacy_record_without_a_description_fingerprint_cannot_delete_a_description() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  let saved = save(&library, &mut made).await.unwrap();
+  made.0.insert(saved.description.clone(), None);
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::Kept);
+  assert!(pod.has(saved.description.path()) && pod.has(saved.file.path()));
+}
+
+#[tokio::test]
 async fn a_write_with_a_lost_answer_is_still_this_apps() {
   for matches in [is_file as fn(&str) -> bool, is_description, |path| path.contains("-thumb")] {
     for status in [LOST, "HTTP/1.1 502 Bad Gateway"] {
@@ -462,7 +534,7 @@ async fn nothing_outside_the_pod_is_opened_and_nothing_else_deleted() {
   other.put(&format!("/creative-assets/2026/12/{}.png", "a".repeat(64)), "theirs");
   let library = pod.library().await;
   let name = "a".repeat(64);
-  for url in [format!("{}/creative-assets/2026/12/{name}.png", other.base), format!("{}/card", pod.base)] {
+  for url in [format!("{}/creative-assets/2026/12/{name}.png", other.base), format!("{}/card", pod.base), format!("{}/settings/{name}.png", pod.base)] {
     let url = Url::parse(&url).unwrap();
     let before = (pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len());
     assert!(library.delete(&Made(BTreeMap::from([(url.clone(), None)]))).await.is_err());
@@ -471,5 +543,17 @@ async fn nothing_outside_the_pod_is_opened_and_nothing_else_deleted() {
       assert!(library.open_file(&url).await.is_err());
     }
     assert_eq!((pod.requests.lock().unwrap().len(), other.requests.lock().unwrap().len()), before);
+  }
+}
+
+#[tokio::test]
+async fn a_damaged_record_cannot_turn_a_delete_into_an_access_change() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  for ext in ["acl", "acr", "png.acl"] {
+    let url = library.folder().join(&format!("2026/12/{}.{ext}", "a".repeat(64))).unwrap();
+    let before = pod.requests.lock().unwrap().len();
+    assert!(library.delete(&Made(BTreeMap::from([(url, None)]))).await.is_err());
+    assert_eq!(pod.requests.lock().unwrap().len(), before);
   }
 }

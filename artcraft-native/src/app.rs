@@ -624,8 +624,9 @@ impl ArtcraftApp {
     if arrived.is_empty() {
       return;
     }
-    if let Some((_, count)) = &mut self.pod_page.shows {
-      *count += arrived.len();
+    if let (Some((_, count)), Some(pod)) = (&mut self.pod_page.shows, connected) {
+      // Two ArtCraft items can share one pod description.
+      *count = pod.saved;
     }
     self.add_pod_items(arrived);
   }

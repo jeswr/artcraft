@@ -54,6 +54,14 @@ pub struct NewFile {
   pub details: Details,
 }
 
+/// The folders already searched during one pass over a collection of files. Only names are
+/// indexed. The contents and access rules of a match are checked again before using it.
+#[derive(Default)]
+pub struct SaveBatch {
+  library: Option<Url>,
+  folders: HashMap<String, Arc<Url>>,
+}
+
 /// The addresses of the files this app made for one item, as opposed to finding them already there.
 ///
 /// An address is added before its file is sent, because an answer can get lost on the way back, and
@@ -81,6 +89,15 @@ impl Made {
       let mine = self.0.entry(url).or_default();
       *mine = mine.take().or(print);
     }
+  }
+
+  /// A local record can survive a lost reply even when the pod's listing hasn't caught up.
+  fn folder_of(&self, library: &Url, hash: &str) -> Option<Url> {
+    self.0.keys().find_map(|url| {
+      let digest = recorded_digest(library, url)?;
+      (digest == hash).then_some(())?;
+      url.join(".").ok()
+    })
   }
 }
 
@@ -195,6 +212,12 @@ impl Library {
   /// Nothing is sent to a folder that others can see, nor to one whose rules can't be read unless
   /// `accept_unknown` says the person has agreed to that.
   pub async fn save(&self, new: &NewFile, accept_unknown: bool, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Saved> {
+    self.save_next(&mut SaveBatch::default(), new, accept_unknown, made, record).await
+  }
+
+  /// As in [`Library::save`], sharing a search for earlier copies across a batch. Start a new
+  /// batch each time the source is listed, to see what other computers have added.
+  pub async fn save_next(&self, batch: &mut SaveBatch, new: &NewFile, accept_unknown: bool, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Saved> {
     if new.bytes.len() > MAX_FILE {
       return Err(PodError::TooLarge);
     }
@@ -204,13 +227,14 @@ impl Library {
     let month = self.month_folder(created)?;
     self.require_private(&month, accept_unknown).await?;
 
-    let place = |name: String| month.join(&name).map_err(|_| PodError::unexpected("a name that can't be stored"));
-    let (description_url, file_url) = (place(hash.clone())?, place(format!("{hash}{}", file_type.extension))?);
+    let filename = format!("{hash}{}", file_type.extension);
+    let (month, existing) = batch.destination(self, month, &hash, &filename, made, accept_unknown).await?;
+    let (description_url, file_url) = (place(&month, &hash)?, place(&month, &filename)?);
     let mut maker = Maker { session: &self.session, made, record };
 
     let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
     let small = match small {
-      Some((bytes, found)) => Some((bytes, FileLink { url: place(format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
+      Some((bytes, found)) => Some((bytes, FileLink { url: place(&month, &format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
       None => None,
     };
     let mut details = new.details.clone();
@@ -221,7 +245,7 @@ impl Library {
     let turtle = description.to_turtle()?;
     let print = fingerprint(&rdf::parse(&turtle, &description_url)?);
 
-    if let Some((existing, found)) = self.existing(&description_url).await? {
+    if let Some((existing, found)) = existing {
       // Somebody, perhaps this app on another computer, already described this file. It is only this
       // app's doing when it was about to write exactly this.
       if found != print {
@@ -229,22 +253,19 @@ impl Library {
       } else {
         maker.confirm(&description_url, print);
       }
-      if existing.file.url == file_url {
-        if !self.session.exists(&file_url).await? {
-          maker.make(&file_url, file_type.mime, new.bytes.clone(), None).await?;
-        }
-      } else if !existing.file.url.as_str().starts_with(&format!("{description_url}.")) || !self.session.exists(&existing.file.url).await? {
+      if existing.kind != file_type.kind || !existing.file.url.as_str().starts_with(&format!("{description_url}.")) {
         // It describes some other file, so this one would not be saved.
+        return Err(PodError::Conflict);
+      }
+      if existing.file.url == file_url {
+        maker.original(&file_url, file_type.mime, &new.bytes).await?;
+      } else if self.open_file(&existing.file.url).await?.as_slice() != new.bytes.as_ref() {
         return Err(PodError::Conflict);
       }
       return Ok(Saved { description: description_url, file: existing.file.url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
     }
 
-    // The name promises the content, so make sure it is true before relying on it.
-    if maker.make(&file_url, file_type.mime, new.bytes.clone(), None).await? == Making::Found && sha256(&self.session.read_bytes(&file_url, MAX_FILE).await?) != hash {
-      maker.disown(&file_url);
-      return Err(PodError::Conflict);
-    }
+    maker.original(&file_url, file_type.mime, &new.bytes).await?;
     if let Some((bytes, link, mime)) = small
       && maker.make(&link.url, mime, bytes.clone(), None).await? == Making::Found
       && maker.made.contains(&link.url)
@@ -252,8 +273,15 @@ impl Library {
     {
       maker.disown(&link.url);
     }
-    if maker.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found && self.existing(&description_url).await?.is_none_or(|(_, found)| found != print) {
-      maker.disown(&description_url);
+    if maker.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found {
+      let (existing, found) = self.existing(&description_url).await?.ok_or(PodError::Conflict)?;
+      if found != print {
+        maker.disown(&description_url);
+      }
+      if existing.file.url != file_url || existing.kind != file_type.kind {
+        return Err(PodError::Conflict);
+      }
+      return Ok(Saved { description: description_url, file: file_url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
     }
     Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
   }
@@ -297,12 +325,9 @@ impl Library {
   pub async fn delete(&self, made: &Made) -> Result<Removed> {
     let mut parts = Vec::new();
     for url in made.0.keys() {
-      let (folder, name) = url.as_str().rsplit_once('/').ok_or_else(|| PodError::unexpected("an address without a folder"))?;
-      let hash = name.get(..64).filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && url.as_str().starts_with(self.root.as_str())).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
-      let description = Url::parse(&format!("{folder}/{hash}")).map_err(|_| PodError::unexpected("an address outside the library"))?;
+      let hash = recorded_digest(&self.folder, url).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
+      let description = place(url, hash)?;
       let theirs = match made.0.get(&description) {
-        // Noted by a version that kept no fingerprint of a description it knew was its own.
-        Some(None) => false,
         Some(Some(print)) => match self.session.read_graph(&description).await {
           Ok((found, _)) => fingerprint(&found) != *print,
           Err(PodError::NotFound) => false,
@@ -311,7 +336,8 @@ impl Library {
           Err(PodError::Unexpected(_)) => self.session.read_bytes(&description, http::MAX_DOCUMENT).await.map(|found| rdf::parse(&found, &description).ok().is_none_or(|found| fingerprint(&found) != *print))?,
           Err(error) => return Err(error),
         },
-        None => self.session.exists(&description).await?,
+        // Also keep a description noted by an older version without its fingerprint.
+        Some(None) | None => self.session.exists(&description).await?,
       };
       if theirs {
         return Ok(Removed::Kept);
@@ -354,7 +380,7 @@ impl Library {
 
   /// The descriptions in a month, to [`Library::read`] one by one.
   pub async fn items(&self, month: &Month) -> Result<Vec<Url>> {
-    let mut items: Vec<Url> = self.children(&month.folder).await?.into_iter().filter(|(_, name)| name.len() == 64 && name.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))).map(|(url, _)| url).collect();
+    let mut items: Vec<Url> = self.children(&month.folder).await?.into_iter().filter(|(_, name)| is_digest(name)).map(|(url, _)| url).collect();
     items.sort();
     Ok(items)
   }
@@ -385,6 +411,91 @@ impl Library {
   }
 }
 
+impl SaveBatch {
+  /// An upload of a pod file gets a new creation date. An undated file can also be retried in
+  /// a different month. Keep the first file and its description, including a partial write.
+  async fn destination(&mut self, library: &Library, month: Url, hash: &str, filename: &str, made: &Made, accept_unknown: bool) -> Result<(Url, Option<(Description, String)>)> {
+    if let Some(existing) = library.existing(&place(&month, hash)?).await? {
+      return Ok((month, Some(existing)));
+    }
+    self.search(library).await?;
+    let previous = made.folder_of(&library.folder, hash).or_else(|| self.folders.get(hash).map(|folder| folder.as_ref().clone()));
+    if let Some(previous) = previous.filter(|previous| previous != &month) {
+      library.require_private(&previous, accept_unknown).await?;
+      let description = library.existing(&place(&previous, hash)?).await?;
+      if description.is_some() || library.session.exists(&place(&previous, filename)?).await? {
+        return Ok((previous, description));
+      }
+    }
+    self.folders.insert(hash.to_owned(), Arc::new(month.clone()));
+    Ok((month, None))
+  }
+
+  /// One listing per folder for the whole batch. A month can contain a file on its own when
+  /// the previous writer stopped before making the description.
+  async fn search(&mut self, library: &Library) -> Result<()> {
+    if self.library.as_ref() == Some(library.folder()) {
+      return Ok(());
+    }
+    self.folders.clear();
+    for (year, _) in library.numbered(library.folder(), 4).await? {
+      for (folder, month) in listing(library.numbered(&year, 2).await)? {
+        if !(1..=12).contains(&month) {
+          continue;
+        }
+        let folder = Arc::new(folder);
+        for (url, name) in listing(library.children(&folder).await)? {
+          if !name.contains("-thumb")
+            && let Some(digest) = recorded_digest(library.folder(), &url)
+          {
+            self.folders.entry(digest.to_owned()).or_insert_with(|| folder.clone());
+          }
+        }
+      }
+    }
+    self.library = Some(library.folder().clone());
+    Ok(())
+  }
+}
+
+/// A broken listing elsewhere is no reason to stop copying to a working month. A match
+/// and the actual destination still have to pass every check.
+fn listing<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
+  match result {
+    Ok(items) => Ok(items),
+    Err(err @ (PodError::SignedOut | PodError::Full)) => Err(err),
+    Err(_) => Ok(Vec::new()),
+  }
+}
+
+fn place(folder: &Url, name: &str) -> Result<Url> {
+  folder.join(name).map_err(|_| PodError::unexpected("a name that can't be stored"))
+}
+
+fn is_digest(name: &str) -> bool {
+  name.len() == 64 && name.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// Only the three forms of name written by this library can be acted on after a restart.
+fn recorded_digest<'a>(library: &Url, url: &'a Url) -> Option<&'a str> {
+  let mut parts = url.as_str().strip_prefix(library.as_str())?.split('/');
+  let (year, month, name) = (parts.next()?, parts.next()?, parts.next()?);
+  if parts.next().is_some() || year.len() != 4 || month.len() != 2 || !year.bytes().chain(month.bytes()).all(|byte| byte.is_ascii_digit()) || !(1..=12).contains(&month.parse::<u8>().ok()?) {
+    return None;
+  }
+  let (hash, suffix) = name.split_at_checked(64)?;
+  if !is_digest(hash) {
+    return None;
+  }
+  if !suffix.is_empty() {
+    let extension = suffix.strip_prefix("-thumb").unwrap_or(suffix).strip_prefix('.')?;
+    if matches!(extension, "" | "acl" | "acr") || !extension.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()) {
+      return None;
+    }
+  }
+  Some(hash)
+}
+
 #[derive(PartialEq, Eq)]
 enum Making {
   New,
@@ -399,6 +510,16 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
+  /// A digest in the name is a hint, not proof. A competing write or interrupted transfer
+  /// must not turn the wrong content into a successful save.
+  async fn original(&mut self, url: &Url, mime: &'static str, bytes: &Bytes) -> Result<()> {
+    if self.make(url, mime, bytes.clone(), None).await? == Making::Found && self.session.read_bytes(url, MAX_FILE).await?.as_slice() != bytes.as_ref() {
+      self.disown(url);
+      return Err(PodError::Conflict);
+    }
+    Ok(())
+  }
+
   async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes, print: Option<String>) -> Result<Making> {
     // Asked first because some servers ignore the condition that keeps `create` from replacing.
     if self.session.exists(url).await? {

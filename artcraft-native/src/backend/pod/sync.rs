@@ -13,7 +13,7 @@ use log::{info, warn};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use solid_pod::PodError;
-use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, Saved, Visibility};
+use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, SaveBatch, Saved, Visibility};
 use url::Url;
 
 use super::shelf::shelf_item;
@@ -255,10 +255,11 @@ impl Worker {
     let api = self.inner.api();
     let found = self.look(&api, &connection).await?;
     let total = found.waiting.len();
+    let mut batch = SaveBatch::default();
     self.troubles = 0;
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
-      self.copy(&api, &library, &connection, file).await?;
+      self.copy(&api, &library, &connection, file, &mut batch).await?;
       // A sign-in that failed earlier no longer says what is going on.
       self.state()?.view.error = None;
       // The person can change their mind halfway through.
@@ -384,7 +385,7 @@ impl Worker {
   }
 
   /// Copies one item and records what became of it.
-  async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile) -> Result<(), Halt> {
+  async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, batch: &mut SaveBatch) -> Result<(), Halt> {
     let (storage, token) = (&connection.storage, &file.token);
     let mut copy = match self.state()?.copies.get(storage, token) {
       Some(known) if known.state != CopyState::Failed => return Ok(()),
@@ -392,7 +393,7 @@ impl Worker {
       None => Copy::new(storage, token, CopyState::Failed),
     };
     copy.owner = Some(self.inner.at(self.epoch).ok_or(Halt::Over)?.username.clone().unwrap_or_default());
-    let result = self.try_copy(api, library, connection, file, &mut copy).await;
+    let result = self.try_copy(api, library, connection, file, &mut copy, batch).await;
     if let Err(Miss::Halt(Halt::Pod(trouble @ (Trouble::Full | Trouble::Refused | Trouble::Failing)))) = result {
       self.blocked = Some((trouble, Instant::now() + self.block_for));
       self.block_for = (self.block_for * 2).min(RECHECK_MOST);
@@ -461,7 +462,7 @@ impl Worker {
     }
   }
 
-  async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy) -> Result<Saved, Miss> {
+  async fn try_copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, copy: &mut Copy, batch: &mut SaveBatch) -> Result<Saved, Miss> {
     if !mapping::is_media(file) {
       return Err(Miss::Skip);
     }
@@ -476,7 +477,7 @@ impl Worker {
     };
     let item = copy.clone();
     let record = |made: &Made| self.inner.lock().copies.note_made(&item, made);
-    let result = library.save(&new, connection.accept_unknown, &mut copy.made, &record).await;
+    let result = library.save_next(batch, &new, connection.accept_unknown, &mut copy.made, &record).await;
     match result {
       Ok(saved) => Ok(saved),
       Err(PodError::Unsupported | PodError::TooLarge) => Err(Miss::Skip),

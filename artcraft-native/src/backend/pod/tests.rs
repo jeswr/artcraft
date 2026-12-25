@@ -163,6 +163,28 @@ fn deleting_an_item_keeps_the_file_an_identical_one_uses() {
 }
 
 #[test]
+fn another_month_and_another_computer_still_share_one_copy() {
+  let first = Rig::start();
+  first.add("original", "same");
+  first.sign_in("alice");
+  first.until("copied", |rig| rig.state("original") == Some(CopyState::Saved));
+  first.pod.set_user(None);
+
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  second.add("upload", "same");
+  second.world.lock().unwrap().items[1]["created_at"] = json!("2027-01-01T00:00:00Z");
+  second.sign_in("alice");
+  second.until("found both", |rig| rig.state("original") == Some(CopyState::Saved) && rig.state("upload") == Some(CopyState::Saved));
+  assert_eq!(second.copy("original").unwrap().saved, second.copy("upload").unwrap().saved);
+  assert_eq!((second.view().saved, second.pictures()), (1, 1));
+  assert_eq!(second.pod.copy_of("upload"), Some(false));
+  second.delete("upload");
+  second.delete("original");
+  second.until("settled", |rig| rig.state("upload") == Some(CopyState::Deleted) && rig.state("original") == Some(CopyState::Deleted));
+  assert_eq!(second.pictures(), 1, "neither was written by this computer");
+}
+
+#[test]
 fn an_artcraft_outage_costs_nothing() {
   let rig = Rig::start();
   for token in ["a", "b", "c"] {
@@ -766,7 +788,10 @@ impl Rig {
 
   /// The app with Alice's pod connected, before she signs in to ArtCraft.
   fn with_keychain_delay(delay: Duration) -> Self {
-    let world = World::start();
+    Self::with_world(World::start(), delay)
+  }
+
+  fn with_world(world: Arc<Mutex<World>>, delay: Duration) -> Self {
     let port = world.lock().unwrap().port;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
