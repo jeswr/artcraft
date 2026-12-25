@@ -565,6 +565,25 @@ async fn a_description_with_a_lost_answer_is_recognised_whatever_order_it_lists_
 }
 
 #[tokio::test]
+async fn retrying_with_new_details_cannot_claim_somebody_elses_edit() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_description, true, LOST);
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let url = made.0.keys().find(|url| is_description(url.path())).unwrap();
+  let mut edited = library.read(url).await.unwrap();
+  let mut retry = picture();
+  retry.details.name = Some("An edit from another app".into());
+  edited.details.name = retry.details.name.clone();
+  pod.put(url.path(), edited.to_turtle().unwrap());
+  let saved = library.save(&retry, false, &mut made, &|_| {}).await.unwrap();
+  assert!(!made.contains(&saved.description));
+  assert_eq!(library.delete(&made).await.unwrap(), Removed::Kept);
+  assert!(pod.has(saved.description.path()) && pod.has(saved.file.path()));
+}
+
+#[tokio::test]
 async fn a_description_edited_during_the_delete_keeps_the_whole_item() {
   let pod = Pod::start().await;
   let library = pod.library().await;

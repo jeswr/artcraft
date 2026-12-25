@@ -606,11 +606,18 @@ impl Maker<'_> {
     }
   }
 
-  /// Notes what a claimed description says, which an earlier version of the app didn't.
+  /// The retry may have newer details. Matching those cannot replace an earlier fingerprint.
   fn confirm(&mut self, url: &Url, print: String) {
-    if let Some(noted) = self.made.0.get_mut(url).filter(|noted| noted.as_ref() != Some(&print)) {
-      *noted = Some(print);
-      (self.record)(self.made);
+    match self.made.0.get_mut(url) {
+      None => {},
+      Some(Some(noted)) if *noted == print => {},
+      // Older receipts used another representation. Upgrade one only after the entire
+      // description matched the document this app prepared.
+      Some(Some(noted)) if !is_digest(noted) => {
+        *noted = print;
+        (self.record)(self.made);
+      },
+      Some(_) => self.disown(url),
     }
   }
 
