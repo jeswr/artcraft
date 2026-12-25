@@ -108,7 +108,7 @@ fn way_out(pod: &Connected) -> Option<(Option<Icon>, &'static str, PodAction)> {
     Some(Trouble::SignedOut | Trouble::Refused) => (Some(Icon::LogIn), "Sign in again", PodAction::Reconnect(pod.address.clone())),
     Some(Trouble::MaybeShared) => (None, "Copy anyway", PodAction::AcceptUnknown),
     Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::Month | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
-    None if pod.failed + pod.undeleted > 0 => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    None if pod.failed + pod.undeleted > 0 || (pod.waiting > 0 && pod.activity == Activity::Idle && !pod.paused) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None => return None,
   })
 }
@@ -388,6 +388,8 @@ mod tests {
     assert_eq!(click(trouble(Trouble::MaybeShared), "", "Copy anyway"), Some(PodAction::AcceptUnknown));
     assert_eq!(click(trouble(Trouble::Shared), "", "Try again"), Some(PodAction::TryAgain));
     assert!(show(trouble(Trouble::Shared), "").query_by_label("Copy anyway").is_none(), "a shared folder can't be waved through");
+    let waiting = PodView { connected: Some(Connected { waiting: 1, ..connected() }), ..Default::default() };
+    assert_eq!(click(waiting, "", "Try again"), Some(PodAction::TryAgain));
   }
 
   #[test]

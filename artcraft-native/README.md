@@ -70,9 +70,10 @@ before; without a pod nothing changes.
 - **Signing in** happens in the browser. The session is kept in the system keychain only. Where there
   is no keychain, the pod has to be connected again after a restart.
 - **Copying** runs in the background, one item at a time: new items as they finish, and older ones if
-  asked. A pod that is down, full or signed out puts copying on hold; nothing is lost. An item that
-  fails is tried again after a minute, then less and less often; trouble at ArtCraft's media servers
-  costs it no tries. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
+  asked. A pod that is down, full or signed out puts copying on hold. When one month folder
+  refuses files, other months still copy. Trouble at ArtCraft's media servers costs an item no tries.
+  Automatic retries start after a minute and can spread out to a week, even across restarts.
+  "Try again" checks now. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
   The copier checks earlier months for the same bytes, including files left without a description

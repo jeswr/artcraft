@@ -246,6 +246,31 @@ fn trouble_at_the_media_servers_costs_no_item_its_tries() {
 }
 
 #[test]
+fn a_persistent_server_failure_rests_across_restarts_until_asked() {
+  let rig = Rig::start();
+  rig.add("stuck", "not available yet");
+  rig.fail("GET", "/cdn/stuck.png", 503);
+  rig.sign_in("alice");
+  for failures in 1..=6 {
+    if failures > 1 {
+      rig.pod.try_again();
+    }
+    rig.until("waiting", |rig| rig.copy("stuck").is_some_and(|copy| copy.waits == failures) && rig.view().activity == Activity::Idle);
+  }
+  let attempts = rig.hits("/cdn/stuck.png");
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.recover();
+  rig.add("fresh", "ready");
+  rig.sign_in("alice");
+  rig.until("another item copied", |rig| rig.state("fresh") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.hits("/cdn/stuck.png"), attempts);
+  assert_eq!((rig.view().waiting, rig.copy("stuck").unwrap().attempts), (1, 0));
+  rig.pod.try_again();
+  rig.until("recovered", |rig| rig.view().saved == 2 && rig.view().waiting == 0);
+}
+
+#[test]
 fn a_thumbnail_is_never_worth_a_second_download_of_the_item() {
   let rig = Rig::start();
   rig.add("a", "one");

@@ -18,7 +18,7 @@ use url::Url;
 
 use super::shelf::shelf_item;
 use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
-use super::{Activity, Inner, State, Trouble, mapping};
+use super::{Activity, Inner, State, Trouble, mapping, retry};
 use crate::backend::Api;
 use crate::backend::wire::{MediaFile, MediaFileResponse, Prompt, PromptResponse, UserMediaList};
 
@@ -34,9 +34,6 @@ const OVERLAP: chrono::Duration = chrono::Duration::hours(24);
 const THUMBNAIL_WIDTH: u32 = 512;
 const MAX_THUMBNAIL: usize = 5 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// How long an item that failed rests before the next try; four times longer each time.
-const REST_FIRST: Duration = Duration::from_secs(60);
-const REST_MOST: Duration = Duration::from_secs(60 * 60);
 /// After this many tries an item is copied without a prompt or thumbnail that can't be fetched.
 const PATIENT_ATTEMPTS: u8 = 4;
 /// After this many items in a row that ArtCraft's servers had trouble with, the rest wait as well.
@@ -138,7 +135,7 @@ pub(super) struct Worker {
   epoch: u64,
   /// The item a pod turned away, so that it isn't downloaded again for the next try.
   held: Option<(String, NewFile)>,
-  /// When items that failed are tried again. A restart or "Try again" tries them at once.
+  /// Short rests. A media server's longer waits are recorded on the copy itself.
   resting: HashMap<String, Rest>,
   /// The presses of "Try again" that `resting` takes into account.
   asked: u64,
@@ -332,12 +329,12 @@ impl Worker {
   }
 
   fn is_resting(&self, copy: &Copy) -> bool {
-    self.resting.get(&copy.token).is_some_and(|rest| rest.until > Instant::now())
+    copy.retry_after.is_some_and(|until| until > Utc::now()) || self.resting.get(&copy.token).is_some_and(|rest| rest.until > Instant::now())
   }
 
   fn rest(&mut self, token: &str) {
     let count = self.resting.get(token).map_or(0, |rest| rest.count).saturating_add(1);
-    let rest = REST_FIRST.saturating_mul(4u32.saturating_pow(u32::from(count - 1))).min(REST_MOST);
+    let rest = retry::ordinary(count);
     self.resting.insert(token.to_owned(), Rest { until: Instant::now() + rest, count });
   }
 
@@ -426,6 +423,7 @@ impl Worker {
       None => Copy::new(storage, token, CopyState::Failed),
     };
     copy.owner = Some(self.inner.at(self.epoch).ok_or(Halt::Over)?.username.clone().unwrap_or_default());
+    copy.retry_after = None;
     let created = mapping::created_at(file).unwrap_or_else(Utc::now);
     let month = (created.year(), created.month());
     if let Some(hold) = self.folders.get(&month).filter(|hold| hold.until > Instant::now()) {
@@ -482,7 +480,8 @@ impl Worker {
       },
       Err(Miss::Later) => {
         copy.waits = copy.waits.saturating_add(1);
-        self.rest(token);
+        copy.retry_after = chrono::Duration::from_std(retry::media(copy.waits)).ok().and_then(|wait| Utc::now().checked_add_signed(wait));
+        self.resting.remove(token);
         self.troubles += 1;
         (self.troubles >= MANY_TROUBLES).then_some(Halt::ArtCraft)
       },

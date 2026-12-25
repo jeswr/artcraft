@@ -6,6 +6,7 @@
 
 mod keychain;
 mod mapping;
+mod retry;
 mod reuse;
 pub mod shelf;
 mod state;
@@ -327,9 +328,9 @@ impl Pod {
     let mut state = self.inner.lock();
     state.asked += 1;
     if let Some(storage) = state.connection().map(|connection| connection.storage.clone()) {
-      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
+      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| copy.belongs_to(state.username.as_deref()) && matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
       for copy in failed {
-        state.copies.put(state::Copy { attempts: 0, ..copy });
+        state.copies.put(state::Copy { attempts: 0, retry_after: None, ..copy });
       }
       state.refresh_view();
       state.view.error = None;
