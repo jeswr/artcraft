@@ -1,3 +1,4 @@
+import { backoffDelay } from './backoff.js';
 import {
   type AttachThumbnailInput,
   type Current,
@@ -30,9 +31,11 @@ import type {
   MirrorAccount,
   MirrorCounts,
   MirrorEventSource,
+  MirrorNotice,
   MirrorSourceEvent,
   MirrorSummary,
   NetworkPort,
+  NotCopiedItem,
   PauseReason,
   ReconcileResult,
   SessionPort,
@@ -41,6 +44,8 @@ import type {
   VerifyResult,
 } from './types.js';
 import { UPDATE_LEFT_ALONE } from './types.js';
+
+export { backoffDelay };
 
 /** The part of `@jeswr/pod-media-store`'s store the mirror uses. */
 export interface PodStorePort {
@@ -125,6 +130,8 @@ export interface PodMirrorOptions {
   session: SessionPort;
   network?: NetworkPort;
   events?: MirrorEventSource;
+  /** Told the few things worth interrupting the person for, each once (see `MirrorNotice`). */
+  onNotice?: (notice: MirrorNotice) => void;
   sniff?: Sniffer;
   /** Hosted records that are intermediate system files (none are known from the model today). */
   isIntermediate?: (file: HostedMediaFile) => boolean;
@@ -215,6 +222,10 @@ const LONG_WAIT_MS = 24 * 60 * 60_000;
 
 /** This many different items in a row that the pod could not take mean the pod is down, not the items. */
 const POD_DOWN_ITEMS = 3;
+/** Items the pod does not have and nobody misses there: gone from ArtCraft too, or its own working files. */
+const NOT_MISSED: ReadonlySet<SkipReason> = new Set(['hosted-deleted', 'intermediate']);
+/** The most items `notCopied` names. */
+const NOT_COPIED_LIMIT = 100;
 const LEAVING_POD: ReadonlySet<string> = new Set(['removing', 'remove-failed']);
 /** Failures of the pod rather than of the item: no longer a reason to wait once the pod works. */
 const POD_FAILURES: ReadonlySet<string> = new Set(['store', 'offline']);
@@ -329,11 +340,6 @@ interface PodCheck {
 
 type Policy = 'transient' | 'terminal' | number;
 
-export function backoffDelay(attempts: number, baseMs: number, maxMs: number, random: () => number): number {
-  const exponential = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
-  return Math.round(exponential * (0.8 + 0.4 * random()));
-}
-
 /** The journal's account for a hosted user on one API origin. */
 export function journalAccount(account: MirrorAccount, host: string): MirrorAccount {
   return { webId: account.webId, username: host ? `${account.username}|${host}` : account.username };
@@ -345,8 +351,8 @@ export class PodMirror {
   private readonly hostedUser: string;
   private readonly hostedHost: string;
   private readonly budget: ByteBudget;
-  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'sniff' | 'editDescription' | 'makeThumbnail'>> &
-    Pick<PodMirrorOptions, 'network' | 'events' | 'isIntermediate' | 'editDescription' | 'makeThumbnail'> & { sniff: Sniffer };
+  private readonly o: Required<Omit<PodMirrorOptions, 'network' | 'events' | 'onNotice' | 'isIntermediate' | 'sniff' | 'editDescription' | 'makeThumbnail'>> &
+    Pick<PodMirrorOptions, 'network' | 'events' | 'onNotice' | 'isIntermediate' | 'editDescription' | 'makeThumbnail'> & { sniff: Sniffer };
   private readonly records = new Map<string, JournalRecord>();
   private readonly states = new Map<string, ItemState>();
   /** Tokens per pod description: several hosted items can share one copy. */
@@ -360,6 +366,7 @@ export class PodMirror {
   private readonly legacyNames = new Map<string, string>();
   private readonly deleted = new Set<string>();
   private readonly listeners = new Set<() => void>();
+  private readonly savedListeners = new Set<(descriptionUrl: string) => void>();
   private readonly unsubscribers: (() => void)[] = [];
   private readonly confirmed = new Set<string>();
 
@@ -387,6 +394,11 @@ export class PodMirror {
   private podDownRound = 0;
   private podDownWaits = 0;
   private podDownTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Requests the pod has left unanswered (or failed on) since it last worked, and which of the two the latest was. */
+  private podMisses = 0;
+  private podMissKind: 'silent' | 'failing' = 'silent';
+  /** The person has been told about their first saved item, or had one before they could be. */
+  private firstSavedTold = false;
   private resumed = false;
   /** Pod copies a put has returned for and that are not recorded yet: a pending delete of one is not carried out. */
   private readonly unrecorded = new Map<string, number>();
@@ -440,6 +452,7 @@ export class PodMirror {
     this.baseline = state?.baseline;
     this.bytesEverOk = state?.bytesEverOk === true;
     this.byteFailures = 0;
+    this.firstSavedTold = state?.firstSavedTold === true;
     this.importRun = state?.import ? { ...state.import } : { state: 'idle', walked: 0 };
     // Stored by this build or an older one (which kept no list): only a list of tokens is kept.
     if (this.importRun.live !== undefined) {
@@ -458,6 +471,7 @@ export class PodMirror {
       this.records.set(record.token, record);
       this.states.set(record.token, stateFromRecord(record));
       this.index(record);
+      if (record.state === 'saved' && !record.twin) this.firstSavedTold = true;
       // An update that ended for want of an editor, or because a copy was shared, is tried again.
       if ((record.edit?.failed === 'unsupported' || record.edit?.failed === 'shared-copy') && this.o.editDescription) {
         const fresh = { ...record, edit: { ...(record.edit.gen !== undefined ? { gen: record.edit.gen } : {}), attempts: 0 } };
@@ -566,7 +580,7 @@ export class PodMirror {
     return count;
   }
 
-  /** Lifts an exposure pause and asks the pod again. */
+  /** Asks the pod again now: lifts an exposure pause, and does not wait out a pod that was not answering. */
   recheckExposure(): void {
     this.recheck();
   }
@@ -634,6 +648,36 @@ export class PodMirror {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * The items that are not (or not up to date) in the pod and stay that way unless the person does something,
+   * with why. 3D scenes have a list of their own, and items that are gone from ArtCraft or are its working
+   * files are not missed. Names are asked from ArtCraft; one it does not give is null.
+   */
+  async notCopied(limit = NOT_COPIED_LIMIT): Promise<NotCopiedItem[]> {
+    const found: NotCopiedItem[] = [];
+    for (const [token, state] of this.states) {
+      if (found.length >= limit) break;
+      if (state.kind === 'skipped' ? !(state.reason === 'scene' || NOT_MISSED.has(state.reason)) : state.kind === 'failed' || state.kind === 'remove-failed' || (state.kind === 'saved' && state.updateFailed !== undefined)) found.push({ token, name: null, createdAt: null, state });
+    }
+    const files = new Map<string, HostedMediaFile>();
+    for (let i = 0; i < found.length; i += this.o.verifyChunk) {
+      if (!this.sameIdentity()) break;
+      const tokens = found.slice(i, i + this.o.verifyChunk).map((item) => item.token);
+      const got = await this.o.hosted.getMediaFiles(tokens, this.lifecycle?.signal).catch(() => undefined);
+      if (got?.ok) for (const file of got.value) files.set(file.token, file);
+    }
+    return found.map((item) => {
+      const file = files.get(item.token);
+      return file ? { ...item, name: nameOf(file) ?? null, createdAt: parseDate(file.created_at)?.toISOString() ?? null } : item;
+    });
+  }
+
+  /** Called with the description's address each time an item has just been saved to the pod. */
+  onSaved(listener: (descriptionUrl: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => void this.savedListeners.delete(listener);
+  }
+
   /** A snapshot that is the same object until something visible changes. */
   summary(): MirrorSummary {
     if (this.cachedSummary?.version === this.version) return this.cachedSummary;
@@ -655,10 +699,14 @@ export class PodMirror {
       else if (state.kind === 'skipped') {
         counts.skipped++;
         if (state.reason === 'scene') counts.projects = (counts.projects ?? 0) + 1;
+        else if (NOT_MISSED.has(state.reason)) counts.notMissed = (counts.notMissed ?? 0) + 1;
       }
       else counts.removing++;
     }
     const paused = this.pauseReason();
+    const waiting = counts.pending + counts.removing + counts.updating > 0;
+    // Only while something waits for the pod: with nothing to do nobody asks it, and an old answer says nothing.
+    const trouble = this.podMisses > 0 && (paused === 'store-unavailable' || (paused === null && waiting));
     this.cachedSummary = {
       version: this.version,
       running: this.running,
@@ -669,6 +717,7 @@ export class PodMirror {
       goneFromArtcraft: gone,
       ...(goneKept > 0 ? { goneButKept: goneKept } : {}),
       ...(this.podDown && this.stopReason() === null ? { waitsForPod: true as const } : {}),
+      ...(trouble ? { podTrouble: this.podMisses > 1 ? this.podMissKind : ('waiting' as const) } : {}),
       journalUnavailable: this.journalFailing,
       libraryMissing: this.libraryMissing ? { missing: this.libraryMissing.tokens.length, checked: this.libraryMissing.checked } : null,
       mediaHostBlocked: this.mediaHostBlocked(),
@@ -1048,7 +1097,27 @@ export class PodMirror {
     if (this.importRun.state !== 'running' || !this.importRun.walkDone || this.importPending() > 0) return;
     this.importRun = { ...this.importRun, state: 'done', finishedAt: this.o.now() };
     delete this.importRun.cursor;
+    // "Your library is in your pod" says all that "your first picture is" would.
+    this.tellFirstSaved();
     await this.saveImport();
+    const { counts } = this.summary();
+    this.notice({ kind: 'library-copied', saved: counts.saved, left: counts.failed + counts.skipped - (counts.projects ?? 0) - (counts.notMissed ?? 0) });
+  }
+
+  private notice(notice: MirrorNotice): void {
+    try {
+      this.o.onNotice?.(notice);
+    } catch {
+      // a notice that cannot be shown must not stop the copy
+    }
+  }
+
+  /** Remembers, for good, that the first saved item is no longer news. False when it already was not. */
+  private tellFirstSaved(): boolean {
+    if (this.firstSavedTold) return false;
+    this.firstSavedTold = true;
+    void this.o.journal.updateAccountState(this.o.account, { firstSavedTold: true }).catch(() => undefined);
+    return true;
   }
 
   private async importLoop(): Promise<void> {
@@ -1177,6 +1246,38 @@ export class PodMirror {
     await this.beginRemoval(record);
   }
 
+  /**
+   * How many of these hosted items take a pod copy with them when the person deletes them in ArtCraft, by
+   * the rules of `beginRemoval` and `removeCopy`: not a file the mirror did not write (the person's own
+   * original), and not a copy that another item of this account still uses. For the question asked first.
+   */
+  copiesDeletedWith(tokens: readonly string[]): number {
+    return this.copiesGoing(tokens).length;
+  }
+
+  /**
+   * How many of `copiesDeletedWith` stay after all, because another account on this computer uses the
+   * same copy: the question `removeCopy` asks the journal before it deletes.
+   */
+  async copiesKeptForOthers(tokens: readonly string[]): Promise<number> {
+    const kept = await Promise.all(this.copiesGoing(tokens).map((url) => this.o.journal.isPairedElsewhere(url, this.o.account)));
+    return kept.filter(Boolean).length;
+  }
+
+  /** The address of each item's copy that goes with it, as far as this account's records tell. */
+  private copiesGoing(tokens: readonly string[]): string[] {
+    const going = new Set(tokens);
+    const urls: string[] = [];
+    for (const token of going) {
+      const record = this.records.get(token);
+      const url = record && wroteCopy(record) ? copyToRemove(record) : undefined;
+      if (!url) continue;
+      const kept = [...(this.pairings.get(canonicalUrl(url)) ?? [])].some((other) => !going.has(other) && !LEAVING_POD.has(this.records.get(other)?.state ?? 'removing'));
+      if (!kept) urls.push(url);
+    }
+    return urls;
+  }
+
   private async beginRemoval(record: JournalRecord): Promise<void> {
     // An import twin points at the person's own pod item, which was never this mirror's to delete.
     if (record.twin) return this.dropTwin(record);
@@ -1184,9 +1285,8 @@ export class PodMirror {
     // imported on another computer (whose journal alone says so) or saved by another app. Only a copy
     // the mirror wrote itself is deleted; a leftover copy is better than a deleted original.
     if (!wroteCopy(record)) return this.dropRecord(record.token);
-    // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
-    const url = record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
-    if (url && (record.state === 'saved' || record.state === 'removing' || record.state === 'remove-failed' || record.state === 'pending')) {
+    const url = copyToRemove(record);
+    if (url) {
       await this.patch(record.token, { state: 'removing', edit: undefined, descriptionUrl: url, lastDescriptionUrl: undefined, attempts: 0, repeats: undefined, nextAttemptAt: undefined, lastError: undefined });
       this.pump();
       return;
@@ -1848,6 +1948,7 @@ export class PodMirror {
     }
     // The item is saved: from here on only its thumbnail is at stake.
     const record = this.records.get(token);
+    if (saved && record?.source !== 'import' && this.tellFirstSaved()) this.notice({ kind: 'first-saved', what: kind });
     if (saved && record?.thumbnail === 'waiting' && !record.thumbnailTemplate) {
       await this.settleThumbnail(token, await this.thumbnailFrom(bytes, kind, signal), signal);
     }
@@ -2269,7 +2370,7 @@ export class PodMirror {
         return 'failed';
       }
       this.resumed = false;
-      this.retryPrepareLater('failed');
+      this.retryPrepareLater();
       return 'finishing';
     });
   }
@@ -2345,9 +2446,23 @@ export class PodMirror {
     if (this.blocked === 'storage-refused') this.store = null;
     this.blocked = null;
     this.exposureOk = false;
+    // One more try without an answer is enough to say again that the pod does not answer.
+    const missed = this.podMisses > 0;
     this.endPodDown();
+    if (missed) this.podMisses = 1;
+    // The person asked for it now: what only waits because the pod failed does not wait any longer.
+    const now = this.o.now();
+    for (const [token, work] of this.work) {
+      const record = this.records.get(token);
+      if (work.due > now && POD_FAILURES.has((work.kind === 'edit' ? record?.edit?.last : record?.lastError) ?? '')) work.due = now;
+    }
     this.changed();
     void this.prepare();
+  }
+
+  private notePodMiss(kind: 'silent' | 'failing'): void {
+    this.podMisses++;
+    this.podMissKind = kind;
   }
 
   /**
@@ -2382,6 +2497,7 @@ export class PodMirror {
     if (round !== this.podDownRound || !this.running || !this.podDown || this.podDownTimer) return;
     if (answer === 'unknown') {
       this.podWasGone = true;
+      this.podMisses++;
       // One folder that never lists is not a pod that takes nothing: at the slowest pace an item goes too.
       if (this.o.baseDelayMs * 2 ** (this.podDownWaits - 1) < this.o.maxDelayMs) return this.waitForPod();
       this.podDown = false;
@@ -2390,6 +2506,8 @@ export class PodMirror {
       return this.pump();
     }
     this.podDown = false;
+    // It answers again; whether it also takes files shows with the next item.
+    if (this.podMissKind === 'silent') this.podMisses = 0;
     // It really was away: what waited for it alone is due. (When it answers reads and refuses only
     // these items, they keep their own pace.) `now`, not 0, so items never tried yet go first.
     if (this.podWasGone) this.wakePodWaiters();
@@ -2423,6 +2541,7 @@ export class PodMirror {
     this.podFailed.clear();
     this.podDown = this.podTrial = this.podWasGone = false;
     this.podDownWaits = 0;
+    this.podMisses = 0;
     if (this.podDownTimer) clearTimeout(this.podDownTimer);
     this.podDownTimer = null;
   }
@@ -2434,7 +2553,12 @@ export class PodMirror {
 
   private async storeFailure(token: string, kind: WorkKind, error: MediaStoreError, signal: AbortSignal): Promise<void> {
     const down = error.reason === 'storage' && (error.kind === 'offline' || error.kind === 'failed');
-    if (down && !signal.aborted && this.canTalk()) this.notePodDown(token);
+    if (down && !signal.aborted && this.canTalk()) {
+      this.notePodDown(token);
+      // One server error can be the item's; no answer at all is the pod's.
+      if (error.kind === 'offline') this.notePodMiss('silent');
+      else if (this.podDown) this.notePodMiss('failing');
+    } else if (error.kind === 'forbidden' || error.kind === 'too-large') this.podMisses = 0;
     if (error.kind === 'exposed') {
       this.blocked = error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown';
       this.target = this.store?.exposureTarget() ?? this.target;
@@ -2569,7 +2693,7 @@ export class PodMirror {
       // A session change while this was opening: the store it built used the previous fetch.
       if (generation !== this.generation || !this.running) return;
       if (!opened.ok) {
-        if (opened.reason !== 'refused') return this.retryPrepareLater(opened.reason);
+        if (opened.reason !== 'refused') return this.podNotReady(opened.reason);
         // Retrying cannot help until the profile or the pod changes: pause until the person checks again.
         this.blocked = 'storage-refused';
         return;
@@ -2581,7 +2705,8 @@ export class PodMirror {
       const ensured = await this.store.ensureLibrary(signal).catch(() => undefined);
       if (generation !== this.generation || !this.store) return;
       this.target = this.store.exposureTarget();
-      if (!ensured || !ensured.ok) return this.retryPrepareLater(ensured && !ensured.ok && ensured.error.kind === 'offline' ? 'offline' : 'failed');
+      if (!ensured || !ensured.ok) return this.podNotReady(ensured && !ensured.ok && ensured.error.kind === 'offline' ? 'offline' : 'failed');
+      this.podMisses = 0;
       const report = ensured.value;
       this.libraryUrl = report.url;
       this.target = report.url ?? report.probed;
@@ -2644,7 +2769,7 @@ export class PodMirror {
     // entries are still journalled, so a later prepare asks again.
     if (incomplete && !signal.aborted) {
       this.resumed = false;
-      this.retryPrepareLater('failed');
+      this.retryPrepareLater();
     }
   }
 
@@ -2658,7 +2783,13 @@ export class PodMirror {
     return false;
   }
 
-  private retryPrepareLater(_reason: 'offline' | 'failed'): void {
+  /** The pod was asked for its library and did not answer, or not with something useful. */
+  private podNotReady(reason: 'offline' | 'failed'): void {
+    if (this.canTalk()) this.notePodMiss(reason === 'offline' ? 'silent' : 'failing');
+    this.retryPrepareLater();
+  }
+
+  private retryPrepareLater(): void {
     this.storeAttempts++;
     if (!this.running) return;
     const delay = backoffDelay(this.storeAttempts, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random);
@@ -2731,6 +2862,15 @@ export class PodMirror {
     this.work.delete(token);
     this.schedule(next);
     this.changed();
+    if (next.state === 'saved' && current.state !== 'saved' && next.descriptionUrl) {
+      for (const listener of [...this.savedListeners]) {
+        try {
+          listener(next.descriptionUrl);
+        } catch {
+          // a faulty subscriber must not stop the mirror
+        }
+      }
+    }
     try {
       await this.o.journal.update(this.o.account, token, patch, now);
       if (this.journalFailing) {
@@ -2859,6 +2999,13 @@ function agrees(expects: Expected, kind: AssetKind): boolean {
 
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** The pod copy a record is removed with, or undefined when nothing of it reached the pod. */
+function copyToRemove(record: JournalRecord): string | undefined {
+  if (record.state !== 'saved' && record.state !== 'removing' && record.state !== 'remove-failed' && record.state !== 'pending') return undefined;
+  // A record the pod check queued to be copied again has no address of its own yet; the one it had is used.
+  return record.descriptionUrl ?? (record.state === 'pending' ? record.lastDescriptionUrl : undefined);
 }
 
 /** Whether the mirror itself wrote the file this record points at (or no file is known): only then is it the mirror's to delete. */

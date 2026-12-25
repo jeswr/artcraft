@@ -1,8 +1,10 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneCopyFailure } from '@storyteller/pod-mirror';
 import { Button } from '@storyteller/ui-button';
-import { useSyncExternalStore } from 'react';
-import { describeScenes, sceneProblemText } from './scene-text.js';
+import { ActionReminderModal } from '@storyteller/ui-action-reminder-modal';
+import { CloudIcon, CloudUploadIcon } from 'lucide-react';
+import { useRef, useState, useSyncExternalStore } from 'react';
+import { describeScenes, SCENE_VERSIONS_TEXT as VERSIONS, sceneProblemText } from './scene-text.js';
 import type { SceneCopyView } from './view.js';
 
 /** A retry cannot help these: only another save of the scene can. */
@@ -12,7 +14,7 @@ const FINAL: ReadonlySet<SceneCopyFailure> = new Set(['too-large', 'unreadable-s
 export function ScenePodStatus({ scenes }: { scenes: SceneCopyView | 'failed' }) {
   if (scenes === 'failed') {
     return (
-      <p role="status" className="text-sm text-amber-300" data-testid="pod-scene-status">
+      <p role="status" className="text-sm text-status-warning" data-testid="pod-scene-status">
         3D scenes are not being saved to your pod: that part could not start. Reopen ArtCraft to try again.
       </p>
     );
@@ -23,6 +25,12 @@ export function ScenePodStatus({ scenes }: { scenes: SceneCopyView | 'failed' })
 function Running({ scenes }: { scenes: SceneCopyView }) {
   const summary = useSyncExternalStore((listener) => scenes.subscribe(listener), () => scenes.summary());
   const line = describeScenes(summary);
+  const [asking, setAsking] = useState<{ token: string; name: string; action: 'replace' | 'leave' } | null>(null);
+  // The words stay while the dialog fades out.
+  const said = useRef(asking);
+  if (asking) said.current = asking;
+  const leaving = said.current?.action === 'leave';
+  const name = said.current?.name ?? '';
   if (line === null && summary.problems.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="pod-scene-status">
@@ -35,24 +43,42 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
       {summary.problems.length > 0 && (
         <ul className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
           {summary.problems.map(({ token, name, reason }) => (
-            <li key={token} className="flex items-center justify-between gap-3">
-              <p className="min-w-0 text-amber-300">
-                “{name}” is not saved to your pod: {sceneProblemText(reason)}.
+            <li key={token} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
+              <p className="min-w-0 text-status-warning">
+                {reason === 'conflict' ? VERSIONS.question(name) : `“${name}” is not saved to your pod: ${sceneProblemText(reason)}.`}
               </p>
-              {!FINAL.has(reason) && (
-                <Button
-                  variant="secondary"
-                  className="shrink-0"
-                  aria-label={`${reason === 'conflict' ? 'Replace pod copy' : 'Retry'}: ${name}`}
-                  onClick={() => scenes.retry(token, reason === 'conflict' ? 'replace' : 'retry')}
-                >
-                  {reason === 'conflict' ? 'Replace pod copy' : 'Retry'}
+              {reason === 'conflict' ? (
+                <div className="flex flex-wrap gap-2">
+                  {(['replace', 'leave'] as const).map((action) => (
+                    <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={() => setAsking({ token, name, action })}>
+                      {VERSIONS[action]}
+                    </Button>
+                  ))}
+                </div>
+              ) : !FINAL.has(reason) && (
+                <Button variant="secondary" className="shrink-0" aria-label={`Retry: ${name}`} onClick={() => scenes.retry(token, 'retry')}>
+                  Retry
                 </Button>
               )}
             </li>
           ))}
         </ul>
       )}
+      <ActionReminderModal
+        isOpen={asking !== null}
+        onClose={() => setAsking(null)}
+        title={leaving ? VERSIONS.leaveTitle : VERSIONS.title}
+        message={<p className="text-sm text-base-fg/70">{leaving ? VERSIONS.leaveConsequence(name) : VERSIONS.consequence(name)}</p>}
+        primaryActionText={leaving ? VERSIONS.leave : VERSIONS.replace}
+        primaryActionIcon={leaving ? CloudIcon : CloudUploadIcon}
+        primaryActionBtnClassName={leaving ? undefined : 'bg-red text-white hover:bg-red/90'}
+        onPrimaryAction={() => {
+          if (asking) scenes.retry(asking.token, asking.action);
+          setAsking(null);
+        }}
+        secondaryActionText={VERSIONS.cancel}
+        onSecondaryAction={() => setAsking(null)}
+      />
     </div>
   );
 }

@@ -545,6 +545,7 @@ export const PromptBoxEdit = ({
               <button
                 type="button"
                 onClick={toggleExpand}
+                aria-label={isExpanded ? "Collapse" : "Expand"}
                 className="text-white/30 hover:text-white/90 transition-colors px-3 py-0.5"
               >
                 <DynamicIcon

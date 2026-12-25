@@ -178,6 +178,8 @@ export interface AccountState {
   mark?: ItemMark;
   /** True once any download from the hosted media host has worked on this install. */
   bytesEverOk?: boolean;
+  /** The notice about the first saved item was given (or no longer is one). */
+  firstSavedTold?: boolean;
   /** When the hosted deletions were last checked (ms, local clock, scheduling only). */
   verifiedAt?: number;
   /** When the pod copies were last checked (ms, local clock, scheduling only); apart from `verifiedAt`. */
@@ -220,10 +222,10 @@ export interface MirrorJournal {
    * True when any record on this device, of ANY WebID and hosted account, other than `except`,
    * still pairs with this pod description and is not itself on its way out (`removing` or
    * `remove-failed`). Content-hash naming makes several hosted tokens share one pod copy; this is
-   * the check a delete needs before it may take the copy with it. Without `except` it asks whether
-   * anything at all pairs with the copy. It cannot see other devices.
+   * the check a delete needs before it may take the copy with it. An `except` without a
+   * token leaves out the whole account. Without `except` it asks whether anything at all pairs with the copy. It cannot see other devices.
    */
-  isPairedElsewhere(descriptionUrl: string, except?: MirrorAccount & { token: string }): Promise<boolean>;
+  isPairedElsewhere(descriptionUrl: string, except?: MirrorAccount & { token?: string }): Promise<boolean>;
   /** Whether another live record, of any account, says the mirror itself wrote the copy at this address (`createdCopyAt`). */
   isMirrorsOwn(descriptionUrl: string, except: MirrorAccount & { token: string }): Promise<boolean>;
   getImport(account: MirrorAccount, sha256: string): Promise<ImportTwin | undefined>;
@@ -533,9 +535,9 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
   };
 }
 
-function pairsWith(row: JournalRecord, descriptionUrl: string, except: (MirrorAccount & { token: string }) | undefined): boolean {
+function pairsWith(row: JournalRecord, descriptionUrl: string, except: (MirrorAccount & { token?: string }) | undefined): boolean {
   if (row.descriptionUrl === undefined || canonicalUrl(row.descriptionUrl) !== canonicalUrl(descriptionUrl) || LEAVING.has(row.state)) return false;
-  return !except || !(row.webId === except.webId && row.username === except.username && row.token === except.token);
+  return !except || !(row.webId === except.webId && row.username === except.username && (except.token === undefined || row.token === except.token));
 }
 
 /** An in-memory journal with the same behaviour, for the engine's tests. Keeps nothing. */

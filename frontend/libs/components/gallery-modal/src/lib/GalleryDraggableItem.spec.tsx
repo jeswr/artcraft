@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ItemState } from '@storyteller/pod-mirror';
 import { PodMirrorViewProvider, type PodMirrorView } from '@storyteller/pod-mirror-ui';
+import { ActionReminderModal, actionReminderProps, isActionReminderOpen } from '@storyteller/ui-action-reminder-modal';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GalleryDraggableItem } from './GalleryDraggableItem';
 import type { GalleryItem } from './gallery-modal';
@@ -67,5 +68,19 @@ describe('the pod state on a gallery tile', () => {
   it('says why audio is not saved', () => {
     renderTile({ kind: 'skipped', reason: 'audio-unsupported' }, { ...item, mediaClass: 'audio' });
     expect(screen.getByRole('img', { name: 'Not saved to pod: audio is not supported yet' })).toBeTruthy();
+  });
+});
+
+describe('deleting from the ArtCraft library', () => {
+  it('says that the copy in the pod is deleted too', async () => {
+    const view = { stateOf: () => undefined, summary: () => SUMMARY, subscribe: () => () => undefined, copiesDeletedWith: (tokens: readonly string[]) => tokens.length } as unknown as PodMirrorView;
+    const tile = <GalleryDraggableItem item={item} mode="view" activeFilter="all" selected={false} onClick={() => undefined} onImageError={() => undefined} onDelete={async () => undefined} />;
+    render(<PodMirrorViewProvider view={view}>{tile}</PodMirrorViewProvider>);
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Fox' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^delete/i }));
+    // The app's root draws the question, inside the same provider.
+    render(<PodMirrorViewProvider view={view}><ActionReminderModal isOpen {...actionReminderProps.value!} /></PodMirrorViewProvider>);
+    expect(screen.getByRole('dialog').textContent).toMatch(/copy in your pod is deleted too/);
+    isActionReminderOpen.value = false;
   });
 });

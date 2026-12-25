@@ -1,9 +1,11 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { OpenedPodScene, OpenSceneFailure, PodSceneHandle, PodSceneList, PodSceneRow } from '@storyteller/pod-mirror';
+import { openPodSettings } from '@storyteller/pod-session';
 import { Button } from '@storyteller/ui-button';
 import { Modal } from '@storyteller/ui-modal';
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { count, type PodScenesUnavailable, sceneLosses, SCENES_ON_POD_TEXT as TEXT } from './scene-text.js';
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type PodNotConnected, pressStep, stepOf } from './not-connected.js';
+import { count, type PodScenesUnavailable, sceneFailureText, sceneLosses, SCENES_ON_POD_TEXT as TEXT } from './scene-text.js';
 
 /**
  * "Open from my pod" in the 3D Stage: lists the scenes on the person's pod and opens one as a new,
@@ -23,7 +25,9 @@ export interface ScenesOnPodView {
   /** Replaces the stage; false when it was not. */
   apply(scene: { title: string; json: string }): Promise<boolean>;
   /** Set when there is no pod session and the person can sign in (their click only). */
-  signedOut: { signInAgain(): void; problem?: string | null } | null;
+  signedOut: { signInAgain(): void; problem?: string | null; /** Leads to typing another address, where the one that was tried may be wrong. */ anotherAddress?: (() => void) | null } | null;
+  /** Set when no pod is connected: how to connect one, that it is on its way, or where its sign-in stands. */
+  notConnected?: PodNotConnected | null;
   /** The sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The sentence for an account whose storage is not known. */
@@ -41,14 +45,23 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
   const [applying, setApplying] = useState(false);
   const life = useRef<AbortController | null>(null);
   const question = useRef<HTMLDivElement>(null);
-  const reads = !view.signedOut && !view.storageUnknown;
+  const { notConnected = null } = view;
+  const step = stepOf(notConnected, TEXT.connect.waiting);
+  const stepText = useRef<HTMLParagraphElement>(null);
+  const anotherAddress = view.signedOut?.anotherAddress;
+  // Closed first: one Escape would close this dialog together with what opens on top of it.
+  const leaveFor = (next: () => void) => {
+    onClose();
+    next();
+  };
+  const reads = !view.signedOut && !view.storageUnknown && !notConnected;
 
   const load = useCallback(async () => {
     const signal = life.current?.signal;
     if (!signal) return;
     setState({ kind: 'loading' });
     const list = await view.load(signal).catch((): PodScenesUnavailable => ({ ok: false, reason: 'code' }));
-    if (!signal.aborted) setState(list.ok ? { kind: 'listed', list } : { kind: 'failed', message: TEXT.failures[list.reason] });
+    if (!signal.aborted) setState(list.ok ? { kind: 'listed', list } : { kind: 'failed', message: sceneFailureText(list.reason) });
   }, [view]);
 
   const latestLoad = useRef(load);
@@ -81,7 +94,7 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
     const scene = await view.open(row.handle, signal).catch((): PodScenesUnavailable => ({ ok: false, reason: 'code' }));
     // Closing the dialog stops here: the stage was not touched.
     if (signal.aborted) return;
-    if (!scene.ok) setState({ ...state, opening: undefined, problem: TEXT.failures[scene.reason] });
+    if (!scene.ok) setState({ ...state, opening: undefined, problem: sceneFailureText(scene.reason) });
     else if (sceneLosses(scene).length > 0) setState({ ...state, opening: undefined, problem: undefined, ask: scene });
     else await apply(scene);
   };
@@ -100,19 +113,32 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             <div role="status" className="text-base-fg/70 empty:hidden">{applying ? TEXT.opening : null}</div>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={applying} onClick={() => setState((now) => (now.kind === 'listed' ? { ...now, ask: undefined } : now))}>{TEXT.back}</Button>
-              <Button variant="primary" aria-disabled={applying} className="aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
+              <Button variant="primary" aria-disabled={applying} className="border border-ui-divider aria-disabled:opacity-50" onClick={() => !applying && void apply(asking)}>{TEXT.openAnyway}</Button>
             </div>
           </div>
         ) : (
           <>
             {view.signedOut && (
-              <div className="flex items-center justify-between gap-3">
+              <Step
+                label={TEXT.signIn}
+                onPress={() => view.signedOut?.signInAgain()}
+                other={anotherAddress && { label: TEXT.anotherAddress, press: () => leaveFor(anotherAddress) }}
+              >
                 <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{TEXT.notConnected}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => view.signedOut?.signInAgain()}>{TEXT.signIn}</Button>
-              </div>
+              </Step>
             )}
-            {view.storageUnknown && <p>{view.storageUnknown}</p>}
-            {view.blocked && <p role="alert">{view.blocked}</p>}
+            {step && (
+              <Step label={step.action?.label ?? ''} onPress={step.action && (() => pressStep(step.action, leaveFor, stepText.current))}>
+                <p ref={stepText} role="status" tabIndex={-1} className="min-w-0 break-words focus:outline-none">{step.status}</p>
+              </Step>
+            )}
+            {notConnected && notConnected !== 'connecting' && 'connect' in notConnected && (
+              <Step label={TEXT.connect.action} onPress={() => leaveFor(notConnected.connect)}>
+                <p>{TEXT.connect.text}</p>
+              </Step>
+            )}
+            {view.storageUnknown && <Step label={TEXT.openSettings} onPress={() => leaveFor(openPodSettings)}><p>{view.storageUnknown}</p></Step>}
+            {view.blocked && <Step label={TEXT.openSettings} onPress={() => leaveFor(openPodSettings)}><p role="alert">{view.blocked}</p></Step>}
             {/* Mounted empty, so screen readers announce what is put in it. */}
             <div role="status" className="text-base-fg/70 empty:hidden">
               {state.kind === 'loading' ? TEXT.loading : state.kind === 'listed' && state.opening ? TEXT.opening : null}
@@ -120,14 +146,14 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
             {state.kind === 'failed' && reads && (
               <div className="flex items-center justify-between gap-3">
                 <p role="alert">{state.message}</p>
-                <Button variant="primary" className="shrink-0" onClick={() => void load()}>{TEXT.tryAgain}</Button>
+                <Button variant="primary" className="shrink-0 border border-ui-divider" onClick={() => void load()}>{TEXT.tryAgain}</Button>
               </div>
             )}
             {state.kind === 'listed' && <Listed state={state} onOpen={(row) => void open(row)} />}
-            <details className="text-xs text-base-fg/70">
+            {!notConnected && <details className="text-xs text-base-fg/70">
               <summary className="w-fit cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">{TEXT.how}</summary>
               <p className="mt-1">{TEXT.howDetail}</p>
-            </details>
+            </details>}
             <div className="flex justify-end gap-2">
               {reads && (
                 <Button variant="ghost" disabled={state.kind === 'loading' || (state.kind === 'listed' && state.opening !== undefined)} onClick={() => void load()}>
@@ -140,6 +166,19 @@ export function ScenesOnPod({ view, onClose }: { view: ScenesOnPodView; onClose(
         )}
       </div>
     </Modal>
+  );
+}
+
+/** A sentence and what to do about it. */
+function Step({ children, label, onPress, other }: { children: ReactNode; label: string; onPress?: (() => void) | null; other?: { label: string; press(): void } | null }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      {children}
+      <div className="flex shrink-0 flex-col items-end gap-2">
+        {onPress && <Button variant="primary" className="border border-ui-divider" onClick={onPress}>{label}</Button>}
+        {other && <Button variant="secondary" onClick={other.press}>{other.label}</Button>}
+      </div>
+    </div>
   );
 }
 

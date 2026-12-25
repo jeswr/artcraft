@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sdk = vi.hoisted(() => ({
@@ -9,14 +10,19 @@ const sdk = vi.hoisted(() => ({
   checkPresetAccess: vi.fn(),
   accessModel: vi.fn(),
 }));
-vi.mock("@jeswr/storage-client", () => ({ createPodClient: sdk.createPodClient }));
+vi.mock("@jeswr/storage-client", async (importActual) => ({ ...(await importActual<typeof import("@jeswr/storage-client")>()), createPodClient: sdk.createPodClient }));
 vi.mock("@jeswr/pod-type-index", () => ({ createTypeIndex: sdk.createTypeIndex }));
 vi.mock("@jeswr/pod-access", () => ({ checkOwnerOnly: sdk.checkOwnerOnly, checkOwnerOnlyAuto: sdk.checkOwnerOnlyAuto, checkPresetAccess: sdk.checkPresetAccess }));
 vi.mock("@jeswr/pod-access/requests-solid", () => ({ accessModel: sdk.accessModel }));
 vi.mock("@storyteller/pod-mirror", async (importActual) => ({ ...(await importActual<typeof import("@storyteller/pod-mirror")>()), openCreativeAssetStore: sdk.openCreativeAssetStore }));
 
 import { createMemoryMirrorJournal } from "@storyteller/pod-mirror";
-import { createDocumentsOpener, createStoreOpener, profileDocumentOf } from "./mirror-store";
+import { createPodStores, type PodStoresDeps, profileDocumentOf, withQueuedRegistrations } from "./mirror-store";
+
+/** The stores of one copier alone. */
+const signedInAbove = vi.fn<PodStoresDeps["signedInAbove"]>(async () => "closed");
+const createStoreOpener = (deps: Omit<PodStoresDeps, "allowUnknownExposureFor" | "signedInAbove">) => createPodStores({ signedInAbove, ...deps, allowUnknownExposureFor: () => false }).openStore;
+const createDocumentsOpener = (deps: Omit<PodStoresDeps, "journal" | "signedInAbove">) => createPodStores({ signedInAbove, ...deps, journal: createMemoryMirrorJournal() }).documentsOpener();
 
 const WEB_ID = "https://alice.example/profile/card#me";
 const ROOT = "https://alice.example/";
@@ -131,6 +137,34 @@ describe("opening the pod store", () => {
     sdk.createPodClient.mockRejectedValue(new Error("secret detail"));
     expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "offline" });
   });
+
+  it("tells a pod that answers with errors from one that does not answer", async () => {
+    const answers = { throws: false };
+    const fetched = async () => {
+      if (answers.throws) throw new TypeError("network");
+      return new Response("", { status: 502 });
+    };
+    const open = createStoreOpener({ podFetch: () => fetched as unknown as typeof fetch, webId: WEB_ID, journal: createMemoryMirrorJournal() });
+    sdk.createPodClient.mockImplementation(async ({ fetch }: { fetch: typeof globalThis.fetch }) => {
+      await fetch("https://pod.example/");
+      throw new Error("no storage");
+    });
+    expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "failed" });
+    answers.throws = true;
+    expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "offline" });
+  });
+});
+
+// The request still under way when set-up failed used to make a pod that had answered look like one that does not.
+it("does not take a request still under way for a pod that does not answer", async () => {
+  const fetched = (url: string) => (url.endsWith("slow") ? new Promise(() => undefined) : Promise.resolve(new Response("", { status: 502 })));
+  sdk.createPodClient.mockImplementation(async ({ fetch }: { fetch: typeof globalThis.fetch }) => {
+    await fetch(`${ROOT}first`);
+    void fetch(`${ROOT}slow`);
+    throw new Error("no storage");
+  });
+  const open = createStoreOpener({ podFetch: () => fetched as unknown as typeof fetch, webId: WEB_ID, journal: createMemoryMirrorJournal() });
+  expect(await open(signal, { allowUnknownExposureFor: () => false })).toEqual({ ok: false, reason: "failed" });
 });
 
 describe("the access model of the pod", () => {
@@ -148,6 +182,28 @@ describe("the access model of the pod", () => {
     const seen = storageSeenByCheck();
     expect(seen.features.accessControl).toMatchObject({ state: "available", detail: { model: "wac" } });
     expect(seen.root).toBe(ROOT);
+  });
+
+  it("asks what is above an ACP pod until it is closed, keeps no other answer, and asks again after a while", async () => {
+    sdk.accessModel.mockResolvedValue("acp");
+    const answers: string[] = [];
+    sdk.checkOwnerOnlyAuto.mockImplementation(async (options: { signedInAbove(root: string, signal?: AbortSignal): Promise<string> }) => {
+      const above = await options.signedInAbove(ROOT, signal);
+      answers.push(above);
+      return { private: above === "closed", reasons: above === "closed" ? [] : [{ reason: "unknown-policy" }] };
+    });
+    signedInAbove.mockResolvedValueOnce("open");
+    const exposure = await probe();
+    expect(await exposure(`${ROOT}a/`)).toBe("unknown");
+    expect(await exposure(`${ROOT}a/`)).toBe("private");
+    expect(await exposure(`${ROOT}b/`)).toBe("private");
+    expect(answers).toEqual(["open", "closed", "closed"]);
+    expect(signedInAbove).toHaveBeenCalledTimes(2);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    signedInAbove.mockResolvedValueOnce("open");
+    expect(await exposure(`${ROOT}b/`)).toBe("unknown");
+    vi.mocked(Date.now).mockRestore();
+    expect(signedInAbove).toHaveBeenCalledWith(ROOT, signal);
   });
 
   it("detects once, and not at all when the server already advertises a model", async () => {
@@ -263,5 +319,167 @@ describe("the access model of the pod", () => {
     expect(sdk.checkOwnerOnly).not.toHaveBeenCalled();
     expect(await exposure(`${ROOT}a/`)).toBe("private");
     expect(sdk.accessModel).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * The picture copier and the board copier each used to set the pod up: twice the requests, and both made
+ * the same folder and documents, one of them refused.
+ */
+describe("copiers that run side by side", () => {
+  const LIBRARY = `${ROOT}creative-assets/`;
+  const session = vi.fn(async () => new Response(null)) as unknown as typeof fetch;
+  const options = { allowUnknownExposureFor: () => false };
+  const pod = () => {
+    let podFetch = session;
+    const stores = createPodStores({ podFetch: () => podFetch, signedInAbove, webId: WEB_ID, journal: createMemoryMirrorJournal(), ...options });
+    return { stores, renewSession: () => void (podFetch = vi.fn() as unknown as typeof fetch) };
+  };
+  /** A media store that makes its library when `made` is called. */
+  const mediaStore = () => {
+    const made: (() => void)[] = [];
+    const value = {
+      library: null as string | null,
+      ensureLibrary: vi.fn(() => new Promise((resolve) => made.push(() => resolve({ ok: true, value: { url: (value.library = LIBRARY), created: true, exposure: "private", probed: LIBRARY } })))),
+    };
+    return { value, made: () => made.splice(0).forEach((done) => done()) };
+  };
+  const setUps = () => sdk.createPodClient.mock.calls.length;
+  beforeEach(() => {
+    const storage = { root: ROOT, protocol: "solid", features: UNADVERTISED, isWithinStorage: (url: string) => url.startsWith(ROOT) };
+    sdk.createPodClient.mockResolvedValue({ storage, features: { protocol: "solid" } });
+  });
+
+  it("set the pod up once, and make its library once, when they start together", async () => {
+    const media = mediaStore();
+    sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: media.value });
+    const { stores } = pod();
+    const mirror = stores.openStore(signal, options).then((opened) => (opened.ok ? opened.store.ensureLibrary(signal) : null));
+    const copiers = [stores.documentsOpener()(signal), stores.documentsOpener()(signal)];
+    await vi.waitFor(() => expect(media.value.ensureLibrary).toHaveBeenCalled());
+    media.made();
+    expect(await mirror).toMatchObject({ ok: true, value: { url: LIBRARY } });
+    for (const copier of copiers) expect(await copier).toMatchObject({ ok: true, storageRoot: ROOT });
+    expect(await stores.documentsOpener()(signal)).toMatchObject({ ok: true }); // one that starts later
+    expect(setUps()).toBe(1);
+    expect(media.value.ensureLibrary).toHaveBeenCalledTimes(1);
+  });
+
+  it("ask anew who can read the library each time the mirror does", async () => {
+    const media = mediaStore();
+    sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: media.value });
+    const opened = await pod().stores.openStore(signal, options);
+    if (!opened.ok) throw new Error("expected a store");
+    for (const times of [1, 2]) {
+      const report = opened.store.ensureLibrary(signal);
+      expect(media.value.ensureLibrary).toHaveBeenCalledTimes(times);
+      media.made();
+      await report;
+    }
+  });
+
+  it("set it up anew for whoever comes back, after a failure, and after the session changed", async () => {
+    sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: { library: LIBRARY, ensureLibrary: vi.fn() } });
+    const { stores, renewSession } = pod();
+    const boards = stores.documentsOpener();
+    await stores.openStore(signal, options);
+    await boards(signal);
+    expect(setUps()).toBe(1);
+    await stores.openStore(signal, options); // the mirror asks again when something changed
+    expect(setUps()).toBe(2);
+    await boards(signal);
+    await boards(signal);
+    expect(setUps()).toBe(3);
+    renewSession();
+    await stores.documentsOpener()(signal);
+    expect(setUps()).toBe(4);
+    sdk.createPodClient.mockRejectedValueOnce(new Error("no answer"));
+    expect(await stores.openStore(signal, options)).toEqual({ ok: false, reason: "offline" });
+    expect(await stores.documentsOpener()(signal)).toMatchObject({ ok: true });
+    expect(setUps()).toBe(6);
+  });
+
+  it("do not stop each other's set-up, which ends when all of them have stopped", async () => {
+    const media = mediaStore();
+    sdk.openCreativeAssetStore.mockResolvedValue({ ok: true, value: media.value });
+    const { stores } = pod();
+    const [first, second] = [new AbortController(), new AbortController()];
+    const stopped = stores.documentsOpener()(first.signal);
+    const other = stores.documentsOpener()(second.signal);
+    await vi.waitFor(() => expect(media.value.ensureLibrary).toHaveBeenCalled());
+    const [{ signal: running }] = media.value.ensureLibrary.mock.calls[0] as unknown as [{ signal: AbortSignal }];
+    first.abort();
+    expect(await stopped).toEqual({ ok: false, reason: "failed" });
+    expect(running.aborted).toBe(false);
+    media.made();
+    expect(await other).toMatchObject({ ok: true });
+    second.abort();
+    expect(running.aborted).toBe(true);
+    await stores.documentsOpener()(signal);
+    expect(setUps()).toBe(2);
+  });
+});
+
+describe("registering a library for every kind of thing in it", () => {
+  const library = { container: `${ROOT}creative-assets/` };
+  /** A Type Index whose registrations finish when told to. */
+  const typeIndex = () => {
+    const asked: { kind: string; finish(): void; fail(): void }[] = [];
+    const index = {
+      register: (kind: string) => new Promise<undefined>((resolve, reject) => asked.push({ kind, finish: () => resolve(undefined), fail: () => reject(new Error("412")) })),
+    };
+    return { asked, index: index as unknown as Parameters<typeof withQueuedRegistrations>[0] };
+  };
+
+  it("waits for the first kind, and does the others behind it, one at a time", async () => {
+    const { asked, index } = typeIndex();
+    const queued = withQueuedRegistrations(index, signal);
+    let done = false;
+    const first = queued.register("image", library).then(() => (done = true));
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    expect(done).toBe(false);
+    asked[0].finish();
+    await first;
+    await queued.register("video", library);
+    await queued.register("audio", library);
+    const boards = queued.register("board", { container: `${library.container}projects/` });
+    await vi.waitFor(() => expect(asked.map(({ kind }) => kind)).toEqual(["image", "video"]));
+    asked[1].fail(); // does not stop the rest
+    await vi.waitFor(() => expect(asked).toHaveLength(3));
+    asked[2].finish();
+    await vi.waitFor(() => expect(asked).toHaveLength(4));
+    asked[3].finish();
+    await boards;
+  });
+
+  it("reports a first kind that fails, and waits again the next time", async () => {
+    const { asked, index } = typeIndex();
+    const queued = withQueuedRegistrations(index, signal);
+    for (const attempt of [0, 1]) {
+      const result = queued.register("image", library);
+      await vi.waitFor(() => expect(asked).toHaveLength(attempt + 1));
+      asked[attempt].fail();
+      await expect(result).rejects.toThrow("412");
+    }
+  });
+
+  it("hands on what a server that registers by itself has to be told, for every kind", async () => {
+    const hint = { links: [] };
+    const queued = withQueuedRegistrations({ register: async () => hint } as unknown as Parameters<typeof withQueuedRegistrations>[0], signal);
+    for (const kind of ["image", "video"]) expect(await queued.register(kind, library)).toBe(hint);
+  });
+
+  it("starts nothing more once the copiers have stopped", async () => {
+    const { asked, index } = typeIndex();
+    const stop = new AbortController();
+    const queued = withQueuedRegistrations(index, stop.signal);
+    const first = queued.register("image", library);
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    asked[0].finish();
+    await first;
+    stop.abort();
+    await queued.register("video", library);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(asked).toHaveLength(1);
   });
 });

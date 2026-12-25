@@ -63,6 +63,9 @@ describe.each([
     // The same account, another token: same bytes held twice.
     await journal.create(record(ACCOUNT, 'm_2', { state: 'saved', descriptionUrl: url }));
     expect(await journal.isPairedElsewhere(url, { ...ACCOUNT, token: 'm_1' })).toBe(true);
+    // Without a token the whole account is left out.
+    expect(await journal.isPairedElsewhere(url, ACCOUNT)).toBe(false);
+    expect(await journal.isPairedElsewhere(url, OTHER_USER)).toBe(true);
     await journal.remove(ACCOUNT, 'm_2');
     // Another hosted account on the same pod, and another WebID.
     await journal.create(record(OTHER_USER, 'm_1', { state: 'saved', descriptionUrl: url }));

@@ -12,6 +12,7 @@ export const ConfirmAction = ({
   title,
   primary = false,
   danger = false,
+  startOpen = false,
   onOpen,
   run,
   children,
@@ -23,16 +24,24 @@ export const ConfirmAction = ({
   title: string;
   primary?: boolean;
   danger?: boolean;
+  /** The first button was already pressed, elsewhere: begin at the question. */
+  startOpen?: boolean;
   onOpen?: () => void;
   run: () => Promise<unknown>;
   children: ReactNode;
 }) => {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const [busy, setBusy] = useState(false);
   const question = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const detail = useId();
+
+  useEffect(() => {
+    if (startOpen) onOpen?.();
+    // Once: what it starts with, not what it becomes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (open) question.current?.focus();

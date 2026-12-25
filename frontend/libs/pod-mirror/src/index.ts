@@ -11,6 +11,7 @@ export * from './lib/board-mirror.js';
 export * from './lib/board-pod-ref.js';
 export * from './lib/board-restore-content.js';
 export * from './lib/board-restore.js';
+export * from './lib/board-check.js';
 export * from './lib/scene-content.js';
 export * from './lib/scene-records.js';
 export * from './lib/scene-mirror.js';

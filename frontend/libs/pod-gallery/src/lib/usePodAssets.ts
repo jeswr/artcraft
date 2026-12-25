@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PodGalleryAccess } from './context.js';
-import type { PodFolder } from './folder.js';
+import { type PodFolder, podFolderRecord } from './folder.js';
 import { PodLibraryOpenError, type PodLibrary } from './library.js';
-import { podAssetDescriptionUrl } from './ref.js';
+import { mintPodAssetRef, podAssetDescriptionUrl } from './ref.js';
 import type { PodAsset, PodSourceErrorKind } from './types.js';
 
 export type PodAssetsErrorKind = PodSourceErrorKind | 'not-connected' | 'code-unavailable';
@@ -34,6 +34,10 @@ const LOADING: PodAssetsState = Object.freeze({ status: 'loading' });
 export const RETRY_BACKOFF_MS = 2000;
 export const RETRY_BACKOFF_CAP_MS = 30_000;
 
+/** A list that could not be read is asked for again by itself after this long, doubling up to the cap. */
+export const LIST_RETRY_MS = 5000;
+export const LIST_RETRY_CAP_MS = 60_000;
+
 export interface PodAssets {
   state: PodAssetsState;
   /**
@@ -43,6 +47,13 @@ export interface PodAssets {
   loadMore(options?: { force?: boolean }): void;
   /** Starts again from the newest item, listing the pod afresh. */
   refresh(): void;
+  /**
+   * Whether an item that was just saved at this address belongs in what is shown and is not there yet.
+   * In a year it is about the months: true when none of those listed holds it.
+   */
+  lacks(descriptionUrl: string): boolean;
+  /** Reads just-saved items, one request each, and puts them into the list. False when one could not be read. */
+  add(descriptionUrls: readonly string[]): Promise<boolean>;
   /** Takes an item that was deleted from the pod out of the list; the pod is listed afresh at the next refresh. */
   remove(asset: PodAsset): void;
 }
@@ -50,8 +61,9 @@ export interface PodAssets {
 /**
  * Lists the pod library page by page for the gallery. It reads only: the source it uses has no
  * other operation. A new mount and a refresh list the pod afresh; later pages and folder changes
- * reuse the container listings the source cached. It starts again when the pod's account changes and when
- * the network comes back after an offline failure. Items are kept in the order the store lists
+ * reuse the container listings the source cached. It starts again when the pod's account changes. While
+ * the pod does not answer it tries again by itself, more and more slowly, and at once when the network
+ * comes back; the failure stays on screen until an attempt succeeds. Items are kept in the order the store lists
  * them (newest month first, newest first within a month).
  *
  * `folder` shows one folder instead of the whole library: a year folder lists its month folders
@@ -80,6 +92,9 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
   const loadedFolderRef = useRef<PodFolder | null>(null);
   const failuresRef = useRef(0);
   const notBeforeRef = useRef(0);
+  /** Attempts the list made by itself since it was last asked for, and whether the next run is one of them. */
+  const retriesRef = useRef(0);
+  const quietRef = useRef(false);
   /** The mount, refresh or account the container listings were last dropped for. */
   const listedForRef = useRef<{ access: PodGalleryAccess; generation: number; library: PodLibrary } | null>(null);
 
@@ -93,7 +108,12 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     failuresRef.current = 0;
     notBeforeRef.current = 0;
     busyRef.current = true;
-    setState(LOADING);
+    // An attempt nobody asked for leaves what is on screen, and the focus in it, alone until it succeeds.
+    if (quietRef.current) quietRef.current = false;
+    else {
+      retriesRef.current = 0;
+      setState(LOADING);
+    }
     void (async () => {
       try {
         const library = await access.open();
@@ -197,17 +217,64 @@ export function usePodAssets(access: PodGalleryAccess, folder: PodFolder | null 
     [updateReady],
   );
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
-  const state = tagged.folder === folder ? tagged.value : LOADING;
+  const listed = tagged.folder === folder && tagged.value.status === 'ready' ? tagged.value.folders : null;
+  const lacks = useCallback(
+    (descriptionUrl: string) => {
+      if (listed === null) return false;
+      if (folder?.kind !== 'year' && seenRef.current.has(descriptionUrl)) return false;
+      if (folder !== null && !isUnder(folder, descriptionUrl)) return false;
+      return folder?.kind !== 'year' || !listed.some((inner) => isUnder(inner, descriptionUrl));
+    },
+    [listed, folder],
+  );
+  const add = useCallback(
+    async (descriptionUrls: readonly string[]) => {
+      const library = libraryRef.current;
+      const abort = abortRef.current;
+      const shown = loadedFolderRef.current;
+      if (!library || !abort || abort.signal.aborted) return false;
+      const wanted = [...new Set(descriptionUrls)].filter(lacks);
+      if (wanted.length === 0) return true;
+      try {
+        library.invalidateListing?.();
+        const read = shown?.kind === 'year' ? [] : await Promise.all(wanted.map((url) => library.source.get(mintPodAssetRef(url), abort.signal)));
+        // The first item of a year or a month brings its folder.
+        const unfiled = shown?.kind !== 'month' && wanted.some((url) => !listed?.some((inner) => isUnder(inner, url)));
+        const folders = unfiled ? await listFolders(library, shown, abort.signal) : null;
+        if (abort.signal.aborted) return false;
+        const added = newItems(read.flatMap((one) => (one.ok ? [one.value] : [])), seenRef.current);
+        updateReady((current) => ({ ...current, items: [...added, ...current.items], ...(folders?.ok ? { folders: folders.value } : {}) }));
+        return read.every((one) => one.ok) && folders?.ok !== false;
+      } catch {
+        return false;
+      }
+    },
+    [lacks, listed, updateReady],
+  );
+  const loaded = tagged.folder === folder ? tagged.value : LOADING;
+  const state = useMemo(() => (folder === null ? withoutEmptyFolders(loaded) : loaded), [loaded, folder]);
 
-  // Back online after an offline failure: try again once, without a click.
-  const offline = state.status === 'error' && state.error === 'offline';
+  // No answer from the pod: ask again without a click. Each failed attempt sets a new state, so this runs again.
   useEffect(() => {
-    if (!offline) return;
-    window.addEventListener('online', refresh);
-    return () => window.removeEventListener('online', refresh);
-  }, [offline, refresh]);
+    if (state.status !== 'error' || (state.error !== 'offline' && state.error !== 'failed')) return;
+    const again = () => {
+      quietRef.current = true;
+      setGeneration((value) => value + 1);
+    };
+    const timer = setTimeout(() => {
+      // Without a network the attempt cannot help; the event below makes it.
+      if (navigator.onLine === false) return;
+      retriesRef.current += 1;
+      again();
+    }, Math.min(LIST_RETRY_CAP_MS, LIST_RETRY_MS * 2 ** retriesRef.current));
+    window.addEventListener('online', again);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', again);
+    };
+  }, [state]);
 
-  return { state, loadMore, refresh, remove };
+  return { state, loadMore, refresh, lacks, add, remove };
 }
 
 type PageResult = Awaited<ReturnType<PodLibrary['source']['list']>>;
@@ -227,6 +294,12 @@ async function listFolders(library: PodLibrary, folder: PodFolder | null, signal
   return library.source.folders(folder?.ref ?? null, signal);
 }
 
+/** Whether the address lies in the folder. Only an address the folder listing recorded says so. */
+function isUnder(folder: PodFolder, descriptionUrl: string): boolean {
+  const url = podFolderRecord(folder.ref)?.url;
+  return url !== undefined && descriptionUrl.startsWith(url);
+}
+
 /** A description that appears on two pages (the listing moved while paging) is shown once. */
 function newItems(items: readonly PodAsset[], seen: Set<string>): readonly PodAsset[] {
   return items.filter((item) => {
@@ -235,4 +308,22 @@ function newItems(items: readonly PodAsset[], seen: Set<string>): readonly PodAs
     seen.add(id);
     return true;
   });
+}
+
+/**
+ * Once every item is listed, a year with none of them has nothing to open (its last picture was deleted,
+ * for example) and is left out. Kept when something in the library could not be read, and whenever the
+ * addresses do not match up: a folder that holds something is never hidden.
+ */
+function withoutEmptyFolders(state: PodAssetsState): PodAssetsState {
+  if (state.status !== 'ready' || state.hasMore || state.pagingStopped || state.unreadable > 0 || state.folders.length === 0) return state;
+  const folders = state.folders.map((folder) => ({ folder, url: podFolderRecord(folder.ref)?.url }));
+  const used = new Set<string>();
+  for (const item of state.items) {
+    const holder = folders.find(({ url }) => url !== undefined && podAssetDescriptionUrl(item.ref).startsWith(url));
+    if (!holder?.url) return state;
+    used.add(holder.url);
+  }
+  const left = folders.filter(({ url }) => url === undefined || used.has(url));
+  return left.length === folders.length ? state : { ...state, folders: left.map(({ folder }) => folder) };
 }

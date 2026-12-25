@@ -209,6 +209,7 @@ describe('an item imported from the pod', () => {
     t.appear(2);
     await t.mirror.enqueue(hostedFile(2).token);
     await settle(t.mirror);
+    expect(t.mirror.copiesDeletedWith([hostedFile(2).token])).toBe(0);
     t.hosted.files.delete(hostedFile(2).token);
     t.events.emit({ type: 'deleted', token: hostedFile(2).token });
     await settle(t.mirror);

@@ -87,6 +87,13 @@ export default {
       rose: colors.rose,
       indigo: colors.indigo,
       lime: colors.lime,
+      // Status colours that follow the theme (styles/base.css).
+      status: {
+        warning: "var(--st-status-warning)",
+        error: "var(--st-status-error)",
+        link: "var(--st-status-link)",
+        progress: "var(--st-status-progress)",
+      },
       primary: {
         DEFAULT: "#2d81ff",
         "50": "#eef6ff",

@@ -1,11 +1,11 @@
 import type { PodAsset, PodDeleter } from "@storyteller/pod-gallery";
 import { podAssetDescriptionUrl } from "@storyteller/pod-gallery/relay";
-import { type BoardSource, boardsShowing, createPublicBytesFetcher, makeThumbnail, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
+import { type BoardSource, boardsShowing, createPublicBytesFetcher, makeThumbnail, type MirrorNotice, openMirrorJournal, PodMirror } from "@storyteller/pod-mirror";
 import type { PodSession } from "@storyteller/pod-session";
 import { createHostedClient } from "./mirror-hosted";
 import { createTauriMirrorEvents } from "./mirror-events";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
-import { createStoreOpener } from "./mirror-store";
+import { createPodStores, type PodStores } from "./mirror-store";
 import { editAssetDescription } from "./mirror-description-edit";
 
 /** Wait between two pod lookups when the pod copies are checked, so a large library is asked gently. */
@@ -25,6 +25,8 @@ export interface MirrorDeps {
   currentHost?: () => string;
   /** The mood boards on this computer, looked through before the person deletes a pod item. */
   boards?: () => Promise<BoardSource>;
+  /** Shows the person the few things worth a notice (see `MirrorNotice`). */
+  onNotice?: (notice: MirrorNotice) => void;
 }
 
 export interface RunningMirror {
@@ -34,6 +36,8 @@ export interface RunningMirror {
    * and has to know the person deleted it, or it would copy the item again.
    */
   deleteItem: PodDeleter;
+  /** For the board and scene copiers beside this mirror: they share its set-up of the pod. */
+  documentsOpener: PodStores["documentsOpener"];
   /** Stops the mirror, waits for what is in flight, then closes the journal. */
   dispose(): Promise<void>;
 }
@@ -43,17 +47,25 @@ export interface RunningMirror {
  * the app's start-up path, so a window that never connects a pod never loads any of it. Throws
  * when the durable journal cannot be opened: a copy that cannot be remembered is not started.
  */
-export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards }: MirrorDeps): Promise<RunningMirror> {
+export async function startPodMirror({ session, webId, username, currentUsername, currentHost, boards, onNotice }: MirrorDeps): Promise<RunningMirror> {
   const journal = await openMirrorJournal();
-  const mirror = new PodMirror({
+  const stores = createPodStores({
+    podFetch: () => session.getBackgroundFetch("mirror"),
+    signedInAbove: (storage, signal) => session.accessAboveStorage(storage, { signal }),
+    webId,
+    journal,
+    allowUnknownExposureFor: (url) => mirror.isExposureConfirmed(url),
+  });
+  const mirror: PodMirror = new PodMirror({
     account: { webId, username },
     journal,
     hosted: createHostedClient(username, currentUsername, currentHost),
-    openStore: createStoreOpener({ podFetch: () => session.getBackgroundFetch("mirror"), webId, journal }),
+    openStore: stores.openStore,
     fetchPublicBytes: createPublicBytesFetcher(),
     session: sessionPortFor(session, webId),
     network: browserNetworkPort(),
     events: createTauriMirrorEvents(),
+    onNotice,
     editDescription: editAssetDescription,
     makeThumbnail,
     reconcileIntervalMs: RECONCILE_INTERVAL_MS,
@@ -67,6 +79,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
   }
   return {
     mirror,
+    documentsOpener: stores.documentsOpener,
     deleteItem: Object.assign((asset: PodAsset) => mirror.deleteFromPod(podAssetDescriptionUrl(asset.ref)), {
       boardsShowing: async (asset: PodAsset) => (boards ? boardsShowing(await boards(), (token) => mirror.stateOf(token), podAssetDescriptionUrl(asset.ref)) : []),
     }),

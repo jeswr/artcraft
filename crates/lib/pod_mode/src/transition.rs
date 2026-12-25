@@ -1,5 +1,5 @@
 use crate::origin::{Loopback, parse_origin};
-use crate::record::{MAX_ENTER_PROMPTS, MAX_STORAGE_ORIGINS, MAX_STORAGE_PROMPTS, PodModeRecord};
+use crate::record::{MAX_ENTER_PROMPTS, MAX_ISSUER_DECLINES, MAX_STORAGE_ORIGINS, MAX_STORAGE_PROMPTS, PodModeRecord, times_declined};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransitionError {
@@ -7,7 +7,8 @@ pub enum TransitionError {
   NotInPodMode,
   InPodMode,
   TooManyStorageOrigins,
-  /// The person already declined this origin in this pod-mode session.
+  /// The person already declined this storage origin in this pod-mode session, or this issuer
+  /// `MAX_ISSUER_DECLINES` times in this run.
   RefusedOrigin,
   /// This pod-mode session has shown its lifetime allowance of storage-origin dialogs.
   TooManyPrompts,
@@ -32,10 +33,10 @@ pub fn enter_from(before: &PodModeRecord, issuer: &str, loopback: Loopback) -> R
   })
 }
 
-/// Whether an "enter pod mode" dialog may be shown for `issuer` now: not one the person declined,
-/// and the allowance of such dialogs is not used up.
+/// Whether an "enter pod mode" dialog may be shown for `issuer` now: not one the person declined
+/// `MAX_ISSUER_DECLINES` times, and the allowance of such dialogs is not used up.
 pub fn may_enter(record: &PodModeRecord, issuer: &str) -> Result<(), TransitionError> {
-  if record.declined_issuers.iter().any(|o| o == issuer) {
+  if times_declined(record, issuer) >= MAX_ISSUER_DECLINES {
     return Err(TransitionError::RefusedOrigin);
   }
   if record.enter_prompts >= MAX_ENTER_PROMPTS {
@@ -49,10 +50,10 @@ pub fn enter_prompt_shown(record: &PodModeRecord) -> PodModeRecord {
   PodModeRecord { enter_prompts: record.enter_prompts.saturating_add(1), ..record.clone() }
 }
 
-/// Remembers that the person declined to enter pod mode for `issuer`.
+/// Remembers one more refusal to enter pod mode for `issuer`.
 pub fn issuer_declined(record: &PodModeRecord, issuer: &str) -> PodModeRecord {
   let mut next = record.clone();
-  if !next.declined_issuers.iter().any(|o| o == issuer) && next.declined_issuers.len() < MAX_ENTER_PROMPTS as usize {
+  if times_declined(record, issuer) < MAX_ISSUER_DECLINES && next.declined_issuers.len() < MAX_ENTER_PROMPTS as usize {
     next.declined_issuers.push(issuer.to_string());
   }
   next
@@ -243,10 +244,14 @@ mod tests {
   }
 
   #[test]
-  fn a_declined_issuer_and_a_used_up_allowance_stop_the_next_enter_dialog() {
+  fn an_issuer_declined_too_often_and_a_used_up_allowance_stop_the_next_enter_dialog() {
     let mut record = PodModeRecord::default();
     assert_eq!(may_enter(&record, "https://a.example"), Ok(()));
-    record = issuer_declined(&record, "https://a.example");
+    for refusals in 0..MAX_ISSUER_DECLINES {
+      assert_eq!((may_enter(&record, "https://a.example"), declines(&record)), (Ok(()), refusals));
+      record = issuer_declined(&record, "https://a.example");
+      assert!(crate::record::is_valid(&record, HttpRefused), "the refusals must survive a restart");
+    }
     assert_eq!(may_enter(&record, "https://a.example"), Err(TransitionError::RefusedOrigin));
     assert_eq!(may_enter(&record, "https://b.example"), Ok(()));
     for _ in 0..MAX_ENTER_PROMPTS {

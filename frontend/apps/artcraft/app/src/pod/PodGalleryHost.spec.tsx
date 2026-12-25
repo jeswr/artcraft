@@ -20,7 +20,7 @@ vi.mock("./gallery-runtime", () => {
   };
 });
 
-import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, type OriginApproval, type PodSession, type PodSessionState } from "@storyteller/pod-session";
+import { ERROR_TEXT, originBlockedText, setPodSettingsOpener, STORAGE_UNKNOWN_TEXT, type OriginApproval, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { PodGalleryHost } from "./PodGalleryHost";
 
 const ALICE = "https://alice.example/profile/card#me";
@@ -30,7 +30,7 @@ const FETCH = vi.fn() as unknown as typeof fetch;
 const READERS: unknown[] = [];
 const INTERACTIVE_FETCH = vi.fn() as unknown as typeof fetch;
 
-function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (state: PodSessionState) => boolean; podWindow?: boolean } = {}) {
+function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (state: PodSessionState) => boolean; canTryAnotherAddress?: (state: PodSessionState) => boolean; podWindow?: boolean } = {}) {
   let state = initial;
   const listeners = new Set<() => void>();
   const signInAgain = vi.fn(async () => undefined);
@@ -47,6 +47,7 @@ function fakePodSession(initial: PodSessionState, options: { canSignInAgain?: (s
       return state.kind === "connected" ? FETCH : null;
     },
     canSignInAgain: () => options.canSignInAgain?.(state) ?? false,
+    canTryAnotherAddress: () => options.canTryAnotherAddress?.(state) ?? false,
     signInAgain,
   } as unknown as PodSession;
   return {
@@ -93,6 +94,24 @@ describe("the host that offers the pod library to the gallery", () => {
     expect(pod.signInAgain).not.toHaveBeenCalled();
     signedOut!.signInAgain();
     expect(pod.signInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it("leads to typing another address only where the one that was tried may be wrong", () => {
+    let signedOut = null as ReturnType<typeof usePodGallerySignedOut>;
+    function SignedOutProbe() {
+      signedOut = usePodGallerySignedOut();
+      return null;
+    }
+    const opened = vi.fn();
+    const stop = setPodSettingsOpener(opened);
+    const pod = fakePodSession({ kind: "error", error: "sign-in-failed" }, { podWindow: true, canSignInAgain: () => true, canTryAnotherAddress: (state) => state.kind === "error" && state.error === "sign-in-failed" });
+    render(<PodGalleryHost session={pod.session}><SignedOutProbe /></PodGalleryHost>);
+    signedOut!.anotherAddress!();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(pod.signInAgain).not.toHaveBeenCalled();
+    pod.set({ kind: "error", error: "session-ended" });
+    expect(signedOut!.anotherAddress).toBeNull();
+    stop();
   });
 
   // Webview round 11, R11-2: at launch with the provider unreachable the session reports only
@@ -157,7 +176,11 @@ describe("the host that offers the pod library to the gallery", () => {
     // Allowing a new address is left to Settings, which explains it.
     pod.set({ kind: "needs-approval", origin: "https://other.example", phase: "sign-in", purpose: "sign-in" });
     expect(signedOut?.step?.status).toMatch(/Settings/);
-    expect(signedOut?.step?.action).toBeFalsy();
+    const onSettings = vi.fn();
+    const off = setPodSettingsOpener(onSettings);
+    signedOut?.step?.action?.press();
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    off();
     pod.set(connected(ALICE));
     expect(signedOut).toBeNull();
     expect(screen.getByTestId("probe").textContent).toBe(ALICE);
@@ -238,9 +261,14 @@ describe("the host that offers the pod library to the gallery", () => {
     const pod = fakePodSession({ kind: "connected", webId: ALICE, storageUnknown: "no-storage-declared" } as PodSessionState, { canSignInAgain: () => true });
     render(<PodGalleryHost session={pod.session}><Probe /><SignedOutProbe /></PodGalleryHost>);
     expect(access!.storageUnknown).toBe(STORAGE_UNKNOWN_TEXT["no-storage-declared"]);
+    // Something to send to the people who run the pod, without the person's own address in it.
+    expect(access!.supportMessage).toMatch(/storage address/);
+    expect(access!.supportMessage).not.toContain("alice");
     expect(signedOut).toBeNull();
     pod.set({ kind: "connected", webId: ALICE, storageUnknown: "discovery-failed" } as PodSessionState);
     expect(access!.storageUnknown).toBe(STORAGE_UNKNOWN_TEXT["discovery-failed"]);
+    // The server only did not answer: nothing for support to do.
+    expect(access!.supportMessage).toBeUndefined();
     pod.set(connected(ALICE));
     expect(access!.storageUnknown).toBeUndefined();
     expect(world.built).toEqual([]);

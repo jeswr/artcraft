@@ -14,8 +14,8 @@ is the one a file was last re-packed from: a package that did not change keeps i
 | `jeswr-guarded-fetch-0.1.0-d38b4b4.tgz` | pod-auth dependency (redirect refusal helper) | `d38b4b4` | `3398799a418f7acdd4c283868a6420953c3e91cd17a3999c78e49e9d94bf5e73` |
 | `jeswr-ldp-container-0.1.0-f4696bc.tgz` | shared LDP container listing helper | `f4696bc` | `100b10b040dc26a04651bdf4465bf3a431e9fb699e4c9873bf801e7a476de105` |
 | `jeswr-model-runtime-0.2.0-f4696bc.tgz` | runtime under the generated model | `f4696bc` | `f5d16b031bf2dc6dac511780bf49e7f7311363bd7ba9b79414b742848e580098` |
-| `jeswr-pod-access-0.1.0-b78eb7a.tgz` | read-only owner-only check for the exposure probe | `b78eb7a` | `7bd78e6d826694cf935f2a6978b7ec4d1e0769dffbe0d6833e780dff9e19e393` |
-| `jeswr-pod-auth-0.1.0-f4696bc.tgz` | session, DPoP-bound `fetch`, restore, logout | `f4696bc` | `1ae1796d2951e2feefc783cb434c1f6a3562fe66e19522a10bb4fd389ca106f6` |
+| `jeswr-pod-access-0.1.0-bda3907.tgz` | read-only owner-only check for the exposure probe | `bda3907` | `051309fd93faadb8341c7dc767835579597d854b8b77800e19770e84b362ff5d` |
+| `jeswr-pod-auth-0.1.0-bda3907.tgz` | session, DPoP-bound `fetch`, restore, logout | `bda3907` | `e01b3c501ca14a6e08d5d8459930d62a8ad53bdeb24060e4aa81e3048d6d5bb8` |
 | `jeswr-pod-media-loader-0.1.0-b78eb7a.tgz` | session-bound loading of pod media as `blob:` URLs | `b78eb7a` | `2103fb78745ac9348dd45563ee497109dcb36dc4cb26f1cbe70fff5fa47d04d9` |
 | `jeswr-pod-media-store-0.1.0-b78eb7a.tgz` | content-addressed binary plus description store | `b78eb7a` | `23ab143e9cd4816bdf5accea9fb4d171ef5806ff6888dd087319e20d14ceddc9` |
 | `jeswr-pod-type-index-0.1.0-c7ccfb2.tgz` | Type Index discovery and registration | `c7ccfb2` | `71dd27ea655909e48eb6235168d180f1f56b8a6bda5b1f25e4a80fc1a62bcedd` |

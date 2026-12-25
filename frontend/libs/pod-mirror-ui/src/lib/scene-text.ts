@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { LeftOut, OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary } from '@storyteller/pod-mirror';
-import { describePause } from './messages.js';
+import { describePause, noAnswerText } from './messages.js';
 
 /** Why opening could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
 export type PodScenesUnavailable = { ok: false; reason: 'sign-in' | 'code' };
@@ -16,7 +16,14 @@ export const SCENES_ON_POD_TEXT = {
   openAnyway: 'Open anyway',
   back: 'Back',
   notConnected: 'Sign in to your pod to see your scenes.',
+  connect: {
+    text: 'Scenes you save to your pod open here, on any computer. A pod is online storage that belongs to you. Connect yours to see them.',
+    action: 'Connect a pod',
+    waiting: 'Connecting to your pod…',
+  },
+  openSettings: 'Open Settings',
   signIn: 'Sign in',
+  anotherAddress: 'Use another address',
   tryAgain: 'Try again',
   refresh: 'Refresh',
   close: 'Close',
@@ -26,7 +33,6 @@ export const SCENES_ON_POD_TEXT = {
   keeps: 'The copy on your pod keeps everything.',
   notApplied: 'ArtCraft could not build this scene, and what was on the stage is gone. The copy on your pod was not changed.',
   failures: {
-    offline: 'ArtCraft could not reach your pod. Check your connection.',
     forbidden: 'Your pod did not let ArtCraft read your scenes.',
     failed: 'ArtCraft could not read this from your pod.',
     gone: 'This scene is no longer on your pod.',
@@ -34,8 +40,11 @@ export const SCENES_ON_POD_TEXT = {
     invalid: "This scene's pod copy did not pass ArtCraft's checks, so it was not opened.",
     'sign-in': 'Sign in to your pod to see your scenes.',
     code: 'Part of ArtCraft did not load. Restart ArtCraft and try again.',
-  } satisfies Record<OpenSceneFailure | PodScenesUnavailable['reason'], string>,
+  } satisfies Record<Exclude<OpenSceneFailure | PodScenesUnavailable['reason'], 'offline'>, string>,
 } as const;
+
+/** Why the scenes, or one of them, could not be read. */
+export const sceneFailureText = (reason: OpenSceneFailure | PodScenesUnavailable['reason']): string => (reason === 'offline' ? noAnswerText() : SCENES_ON_POD_TEXT.failures[reason]);
 
 /** `n` and the noun, singular for one. */
 export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -51,8 +60,21 @@ export function sceneLosses({ missing, leftOut }: { missing: number | null; left
   return lines;
 }
 
+/** The choice between two versions of a scene. The one in ArtCraft is never changed by it. */
+export const SCENE_VERSIONS_TEXT = {
+  question: (name: string) => `There are two versions of “${name}”: the one in ArtCraft and the one in your pod. Which should your pod keep?`,
+  replace: 'Keep the one from ArtCraft',
+  leave: 'Keep the one in my pod',
+  title: 'Keep the one from ArtCraft?',
+  consequence: (name: string) => `The version of “${name}” in your pod will be replaced. You cannot undo this.`,
+  leaveTitle: 'Keep the one in your pod?',
+  leaveConsequence: (name: string) =>
+    `Nothing is lost: ArtCraft keeps its version of “${name}”, and your pod keeps its own. The one in ArtCraft is not copied to your pod. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
+  cancel: 'Cancel',
+} as const;
+
 const PROBLEMS: Record<SceneCopyFailure, string> = {
-  conflict: 'the copy on your pod was changed by something else, so ArtCraft left it alone',
+  conflict: 'your pod holds a different version of it. Settings lets you choose which one it keeps',
   'too-large': 'it is larger than 2 MB, the most ArtCraft copies for a scene',
   'unreadable-scene': 'ArtCraft could not read the scene file',
   'missing-file': 'ArtCraft lists it, but its file could not be found yet. ArtCraft keeps checking',

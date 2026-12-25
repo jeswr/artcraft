@@ -9,7 +9,7 @@ import type { BoardSnapshot, CanvasSnapshot } from './board-content.js';
 import { type BoardJournal, createMemoryBoardJournal } from './board-journal.js';
 import { BoardMirror, type BoardSource } from './board-mirror.js';
 import type { LocalBoardParts } from './board-restore-content.js';
-import { type BoardRestoreDeps, listPodBoards, lookupHostedTwins, type PodBoardHandle, type PodBoardRow, restorePodBoard, takePodVersion, type TakePodVersionDeps } from './board-restore.js';
+import { type BoardRestoreDeps, checkPodVersion, keepBothVersions, type KeepBothDeps, listPodBoards, lookupHostedTwins, type PodBoardHandle, type PodBoardRow, restorePodBoard, takePodVersion, type TakePodVersionDeps } from './board-restore.js';
 import type { JournalRecord } from './journal.js';
 import { createMemoryMirrorJournal } from './journal.js';
 import { fakeNetwork, fakeSession } from './testing.js';
@@ -408,6 +408,328 @@ describe('the pod’s version over the board here (takePodVersion)', () => {
     expect(await takePodVersion(a.takeDeps(), { boardId: 'b1' })).toMatchObject({ outcome: 'replaced' });
     // i2 was never saved to the pod, so the copy has only an empty place for it.
     expect(a.boards.get('b1')!.items['i2']).toMatchObject({ mediaId: 'm_2', src: 'https://cdn-2.fakeyou.com/x.png' });
+  });
+});
+
+describe('a board that comes on screen is checked against its pod copy (checkPodVersion)', () => {
+  it('takes the newer version from the pod when nothing was edited here, and writes nothing back', async () => {
+    const { pod, a } = await changedElsewhere();
+    const puts = pod.puts();
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
+    const { board, canvas } = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({
+      ok: true,
+      outcome: 'updated',
+      name: 'From the other computer',
+      // What was here, so that the person can still keep it.
+      replaced: { board, canvas, copyName: `${board!.name} (from this computer)` },
+    });
+    expect(a.boards.get('b1')!.name).toBe('From the other computer');
+    await a.settle(DEBOUNCE);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(pod.puts()).toBe(puts);
+  });
+
+  it('costs one read of the pod when nothing changed there, and none when there is something to save or ask first', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    const gets = pod.gets().length;
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'same' });
+    expect(pod.gets()).toHaveLength(gets + 1);
+    // Edited: the copier's own write finds out, conditionally.
+    a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Edited here' });
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(pod.gets()).toHaveLength(gets + 1);
+    expect(a.here('b1').row).toEqual(before.row);
+  });
+
+  it('never drops an edit made while the pod is being read: the board stays, and the question comes', async () => {
+    const { pod, a } = await changedElsewhere();
+    const deps = a.takeDeps();
+    const podBefore = await onlyDocument(pod.docs);
+    let reads = 0;
+    deps.store = {
+      ...pod.store,
+      async get(id, signal) {
+        const got = await pod.store.get(id, signal);
+        if (++reads === 2) a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Typed meanwhile' });
+        return got;
+      },
+    };
+    expect(await checkPodVersion(deps, 'b1')).toMatchObject({ ok: true });
+    expect(a.boards.get('b1')!.name).toBe('Typed meanwhile');
+    await a.mirror!.noteConflict('b1');
+    await a.settle(DEBOUNCE);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect((await onlyDocument(pod.docs)).version).toEqual(podBefore.version);
+  });
+
+  it('never drops an edit made in the last moment, while the swap is being recorded', async () => {
+    const { pod, a } = await changedElsewhere();
+    const { row } = a.here('b1');
+    const podBefore = await onlyDocument(pod.docs);
+    const patch = a.journal.patch.bind(a.journal);
+    vi.spyOn(a.journal, 'patch').mockImplementationOnce(async (...args) => {
+      const patched = await patch(...args);
+      a.boards.set('b1', { ...a.boards.get('b1')!, name: 'One stroke more' });
+      return patched;
+    });
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(a.boards.get('b1')!.name).toBe('One stroke more');
+    expect(withoutTimes(a.here('b1').row)).toEqual(withoutTimes(row));
+    await a.settle(DEBOUNCE);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    expect((await onlyDocument(pod.docs)).version).toEqual(podBefore.version);
+  });
+
+  it('waits while the person is in the middle of something the library does not hold yet', async () => {
+    const { a } = await changedElsewhere();
+    const before = a.here('b1');
+    expect(await checkPodVersion({ ...a.takeDeps(), busy: () => true }, 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(a.here('b1')).toEqual(before);
+    // It starts in the last moment.
+    let asked = 0;
+    expect(await checkPodVersion({ ...a.takeDeps(), busy: () => ++asked > 1 }, 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(withoutTimes(a.here('b1').row)).toEqual(withoutTimes(before.row));
+    expect(a.here('b1').board).toEqual(before.board);
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+  });
+
+  // Both used to take the place of a good board without a word that it could be got back.
+  it('asks, and changes nothing here, when the pod version is empty and the board here is not', async () => {
+    const { a } = await changedElsewhere((b) => ({ ...b, items: {}, itemOrder: [] }), {
+      emptyCanvas: true,
+      // Everything on it is safely in the pod, so it is the emptiness alone that makes it ask.
+      states: { m_1: saved('a'), m_2: saved('b'), m_3: saved('c'), m_4: saved('d') },
+    });
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    expect(a.here('b1').board).toEqual(before.board);
+    expect(a.here('b1').canvas).toEqual(before.canvas);
+  });
+
+  it('asks when most of the board here is missing from the pod version, and not for one thing less', async () => {
+    const states = { m_1: saved('a'), m_2: saved('b'), m_3: saved('c'), m_4: saved('d') };
+    const without = (...gone: string[]) => (b: BoardSnapshot) => ({ ...b, items: Object.fromEntries(Object.entries(b.items).filter(([id]) => !gone.includes(id))), itemOrder: b.itemOrder.filter((id) => !gone.includes(id)) });
+    const cut = await changedElsewhere(without('i1', 'i2', 'i3', 't'), { states });
+    expect(await checkPodVersion(cut.a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    const less = await changedElsewhere(without('i1'), { states });
+    expect(await checkPodVersion(less.a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+  });
+
+  describe('asks when the pod version is older than the one known here', () => {
+    /** The pod answers with a copy that says it is years old: a backup put back. */
+    const withBackup = <T extends { store: ProjectDocumentStore | Pick<ProjectDocumentStore, 'list' | 'get'> }>(deps: T, pod: { store: ProjectDocumentStore }): T => ({
+      ...deps,
+      store: {
+        ...pod.store,
+        async get(id: Parameters<ProjectDocumentStore['get']>[0], signal?: AbortSignal) {
+          const got = await pod.store.get(id, signal);
+          return got.ok ? { ...got, value: { ...got.value, description: { ...got.value.description, dateModified: new Date('2021-01-01') } } } : got;
+        },
+      },
+    });
+
+    it('because this computer saved it', async () => {
+      const { pod, a } = await changedElsewhere();
+      const before = a.here('b1');
+      expect(await checkPodVersion(withBackup(a.takeDeps(), pod), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+      expect(a.here('b1').board).toEqual(before.board);
+    });
+
+    it('because it was opened from the pod here', async () => {
+      const pod = await memoryPod();
+      const a = computer(pod, { m_1: saved('a') });
+      a.boards.set('b1', boardWith());
+      await a.run();
+      const b = computer(pod, {});
+      expect(await restorePodBoard(b.deps(), (await listed(b))[0]!.handle)).toMatchObject({ outcome: 'restored' });
+      await b.run();
+      const id = b.journal.rows()[0]!.boardId;
+      a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Put back' });
+      await a.settle(DEBOUNCE);
+      expect(await checkPodVersion(withBackup(b.takeDeps(), pod), id)).toEqual({ ok: true, outcome: 'differs' });
+      expect(b.boards.get(id)!.name).toBe('Colour studies');
+    });
+
+    it('because it took this board’s place before', async () => {
+      const { pod, a, b } = await changedElsewhere();
+      expect(await checkPodVersion(a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+      await a.settle(DEBOUNCE);
+      const id = b.journal.rows()[0]!.boardId;
+      b.boards.set(id, { ...b.boards.get(id)!, name: 'Put back' });
+      await b.settle(DEBOUNCE);
+      expect(await checkPodVersion(withBackup(a.takeDeps(), pod), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+      expect(a.boards.get('b1')!.name).toBe('From the other computer');
+    });
+  });
+
+  it('asks, and changes nothing here, when a picture that never reached the pod would go', async () => {
+    const { a } = await changedElsewhere((b) => {
+      const { i2: _emptyThere, ...items } = b.items;
+      return { ...b, items, itemOrder: b.itemOrder.filter((id) => id !== 'i2') };
+    });
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    expect(a.here('b1').board).toEqual(before.board);
+    await a.mirror!.noteConflict('b1');
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
+    // Both answers work from here.
+    expect(await takePodVersion(a.takeDeps(), { boardId: 'b1' })).toMatchObject({ outcome: 'confirm' });
+    await a.mirror!.retry('b1', 'replace');
+    await a.settle(0);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
+  });
+
+  it('asks when the pod holds something that does not pass the checks', async () => {
+    const { pod, a } = await changedElsewhere();
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, (json) => ({ ...json, items: 'nonsense' }));
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'differs' });
+    expect(a.here('b1').board).toEqual(before.board);
+  });
+
+  it('takes note, without a swap, of a pod copy that says the same with other validators', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, (json) => ({ ...json }));
+    const doc = await onlyDocument(pod.docs);
+    const deps = a.takeDeps();
+    deps.replace = () => {
+      throw new Error('swapped');
+    };
+    expect(await checkPodVersion(deps, 'b1')).toEqual({ ok: true, outcome: 'same' });
+    expect(a.journal.rows()[0]).toMatchObject({ version: doc.version });
+    expect(a.journal.rows()[0]!.conflictVersion).toBeUndefined();
+  });
+
+  it('leaves alone a "Keep this one" that is still on its way, and a write that was cut short', async () => {
+    const { pod, a } = await inConflict();
+    a.network.set(false);
+    await a.mirror!.retry('b1', 'replace');
+    const before = a.here('b1');
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(a.here('b1')).toEqual(before);
+    a.network.set(true);
+    await a.settle(DEBOUNCE);
+    expect((await onlyDocument(pod.docs)).description.name).toBe('Edited here');
+
+    const other = await changedElsewhere();
+    await other.a.journal.patch(WEB_ID, ROOT, 'b1', { writing: Date.now() });
+    expect(await checkPodVersion(other.a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(other.a.boards.get('b1')!.name).toBe('Colour studies');
+  });
+
+  it('changes nothing when the pod is down, or the copy is gone from it', async () => {
+    const { pod, a } = await changedElsewhere();
+    const before = a.here('b1');
+    const deps = a.takeDeps();
+    deps.store = { ...pod.store, get: async () => ({ ok: false, error: { kind: 'offline', reason: 'network', retryable: true } }) as never };
+    expect(await checkPodVersion(deps, 'b1')).toEqual({ ok: false, reason: 'offline' });
+    await pod.docs.delete(a.journal.rows()[0]!.copyId, {});
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'gone' });
+    expect(a.here('b1')).toEqual(before);
+    // Only the person's word puts it there again.
+    await a.settle(DEBOUNCE);
+    expect((await pod.docs.list())).toMatchObject({ value: [] });
+    await a.mirror!.saveAgain('b1');
+    await a.settle(0);
+    expect((await onlyDocument(pod.docs)).description.name).toBe('Colour studies');
+  });
+
+  it('does not mistake a save of this computer that lands meanwhile for a change made elsewhere', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod, { m_1: saved('a') });
+    a.boards.set('b1', boardWith());
+    await a.run();
+    const deps = a.takeDeps();
+    let first = true;
+    deps.store = {
+      ...pod.store,
+      async get(id, signal) {
+        if (first) {
+          first = false;
+          a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Saved meanwhile' });
+          await a.settle(DEBOUNCE);
+        }
+        return pod.store.get(id, signal);
+      },
+    };
+    expect(await checkPodVersion(deps, 'b1')).toEqual({ ok: true, outcome: 'same' });
+    expect(a.boards.get('b1')!.name).toBe('Saved meanwhile');
+  });
+
+  it('two computers that take turns never ask each other anything', async () => {
+    const { pod, a, b } = await changedElsewhere();
+    const id = b.journal.rows()[0]!.boardId;
+    for (const name of ['one', 'two', 'three']) {
+      expect(await checkPodVersion(a.takeDeps(), 'b1')).toMatchObject({ outcome: 'updated' });
+      a.boards.set('b1', { ...a.boards.get('b1')!, name: `A ${name}` });
+      await a.settle(DEBOUNCE);
+      expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
+      expect(await checkPodVersion(b.takeDeps(), id)).toMatchObject({ ok: true, outcome: 'updated', name: `A ${name}` });
+      b.boards.set(id, { ...b.boards.get(id)!, name: `B ${name}` });
+      await b.settle(DEBOUNCE);
+      expect(b.mirror!.stateOf(id)).toEqual({ kind: 'saved' });
+    }
+    expect((await onlyDocument(pod.docs)).description.name).toBe('B three');
+  });
+});
+
+describe('keeping both versions (keepBothVersions)', () => {
+  it('puts the version here in a board of its own and the pod’s version in this one, and both end up on the pod', async () => {
+    const { pod, a } = await inConflict();
+    const mine = a.here('b1');
+    expect(await keepBothVersions(a.keepDeps(), 'b1')).toMatchObject({ ok: true, outcome: 'replaced', name: 'From the other computer', copyName: 'Edited here (from this computer)' });
+    expect(a.boards.size).toBe(2);
+    const copy = [...a.boards.values()].find((b) => b.id !== 'b1')!;
+    expect(copy).toMatchObject({ name: 'Edited here (from this computer)', ownerId: OWNER, items: mine.board!.items, itemOrder: mine.board!.itemOrder });
+    expect(copy.podCopyId).toBeUndefined();
+    expect(a.canvases.get(copy.id)).toEqual(mine.canvas);
+    await a.settle(DEBOUNCE);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
+    expect(a.mirror!.stateOf(copy.id)).toEqual({ kind: 'saved' });
+    const docs = await pod.docs.list();
+    expect(docs.ok && docs.value.map((d) => (d.state === 'ok' ? d.description.name : d.state)).sort()).toEqual(['Edited here (from this computer)', 'From the other computer']);
+  });
+
+  it('keeps the latest edit too, made while the pod was being read', async () => {
+    const { a } = await inConflict();
+    const deps = a.keepDeps();
+    const { store } = deps;
+    deps.store = {
+      ...store,
+      async get(id, signal) {
+        const got = await store.get(id, signal);
+        a.boards.set('b1', { ...a.boards.get('b1')!, name: 'Last stroke' });
+        return got;
+      },
+    };
+    expect(await keepBothVersions(deps, 'b1')).toMatchObject({ ok: true, copyName: 'Last stroke (from this computer)' });
+  });
+
+  it.each(['the copy', 'the pod’s version'])('changes nothing and leaves no stray board when this computer cannot store %s', async (what) => {
+    const { a } = await inConflict();
+    const before = a.here('b1');
+    if (what === 'the copy') a.failInsert = true;
+    else a.failReplace = 'refuse';
+    expect(await keepBothVersions(a.keepDeps(), 'b1')).toEqual({ ok: false, reason: 'local' });
+    expect(a.boards.size).toBe(1);
+    expect([a.here('b1').board, withoutTimes(a.here('b1').row)]).toEqual([before.board, withoutTimes(before.row)]);
+  });
+
+  it('makes no copy when the pod cannot be read, and leaves the question open', async () => {
+    const { pod, a } = await inConflict();
+    await rewriteJson(pod.docs, a.journal.rows()[0]!.copyId, (json) => ({ ...json, items: 'nonsense' }));
+    expect(await keepBothVersions(a.keepDeps(), 'b1')).toMatchObject({ ok: false });
+    expect(a.boards.size).toBe(1);
+    await a.settle(DEBOUNCE);
+    expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'failed', reason: 'conflict' });
   });
 });
 
@@ -846,9 +1168,9 @@ async function listed(c: ReturnType<typeof computer>): Promise<PodBoardRow[]> {
 }
 
 /** A board saved on computer A, then changed on the pod by computer B. A has not looked since. */
-async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b) => ({ ...b, name: 'From the other computer' })) {
+async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b) => ({ ...b, name: 'From the other computer' }), { emptyCanvas = false, states = { m_1: saved('a') } as Record<string, ItemState> } = {}) {
   const pod = await memoryPod();
-  const a = computer(pod, { m_1: saved('a') });
+  const a = computer(pod, states);
   a.boards.set('b1', boardWith());
   a.canvases.set('b1', canvasWith());
   await a.run();
@@ -858,6 +1180,7 @@ async function changedElsewhere(change: (b: BoardSnapshot) => BoardSnapshot = (b
   await b.run();
   const id = b.journal.rows()[0]!.boardId;
   b.boards.set(id, change(b.boards.get(id)!));
+  if (emptyCanvas) b.canvases.set(id, { ...canvasWith(), nodes: {}, rootOrder: [] });
   await b.settle(DEBOUNCE);
   expect(b.mirror!.stateOf(id)).toEqual({ kind: 'saved' });
   return { pod, a, b };
@@ -1006,6 +1329,24 @@ function computer(pod: Pod, assetStates: Record<string, ItemState>, ownerId = OW
           else canvases.delete(parts.board.id);
           library.set(parts.board.id, parts.board as unknown as BoardSnapshot);
           return true;
+        },
+      };
+    },
+    keepDeps(): KeepBothDeps {
+      return {
+        ...c.takeDeps(),
+        copy(id, as) {
+          const board = boards.get(id);
+          if (c.failInsert || !board || boards.has(as.id)) return false;
+          const { podCopyId: _own, ...rest } = board;
+          const canvas = canvases.get(id);
+          if (canvas) canvases.set(as.id, structuredClone(canvas));
+          library.set(as.id, { ...structuredClone(rest), ...as });
+          return true;
+        },
+        discard(id) {
+          canvases.delete(id);
+          library.delete(id);
         },
       };
     },

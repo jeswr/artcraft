@@ -46,6 +46,10 @@ export function createDefaultAuth(
     clientId: config.clientId,
     redirectUri: config.redirectUri,
     nativeRedirect: true,
+    // The person's own storage gets their credentials with the first request, not after a refusal: half
+    // the requests, and no read of a public folder answered as a stranger's. It widens nothing: other
+    // addresses still have to ask, no sign-in starts, and the session's origin gate is in front of it.
+    preemptive: true,
     ui: {
       getWebId: () => Promise.reject(new Error('Signing in with a WebID is not offered')),
       getCode,

@@ -1,10 +1,14 @@
 export * from './lib/messages.js';
 export * from './lib/view.js';
 export * from './lib/PodItemBadge.js';
+export * from './lib/PodCopyGoesToo.js';
 export * from './lib/PodLibraryMissingBlock.js';
+export * from './lib/PodNotCopiedList.js';
 export * from './lib/BoardPodState.js';
 export * from './lib/BoardsOnPod.js';
+export type { PodNotConnected, PodSignInStep } from './lib/not-connected.js';
 export * from './lib/UsePodVersion.js';
 export * from './lib/scene-text.js';
 export * from './lib/ScenePodStatus.js';
 export * from './lib/ScenesOnPod.js';
+export { boardUpdatedNotice } from './lib/board-text.js';

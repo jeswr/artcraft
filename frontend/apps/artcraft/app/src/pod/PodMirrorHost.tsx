@@ -1,5 +1,5 @@
 import { useSignals } from "@preact/signals-react/runtime";
-import type { BoardMirror, PodMirror, SceneMirror } from "@storyteller/pod-mirror";
+import type { BoardMirror, MirrorNotice, PodMirror, SceneMirror } from "@storyteller/pod-mirror";
 import { PodDeleterProvider, type PodDeleter } from "@storyteller/pod-gallery";
 import { type MirrorUnavailableReason, PodMirrorViewProvider, type PodMirrorView } from "@storyteller/pod-mirror-ui";
 import { usePodSessionState, type PodSession } from "@storyteller/pod-session";
@@ -63,7 +63,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       }
       let started: Awaited<ReturnType<typeof startPodMirror>>;
       try {
-        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, boards: moodBoards });
+        started = await startPodMirror({ session, webId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, boards: moodBoards, onNotice: showNotice });
       } catch (error) {
         // The journal's own error type, by name: importing the class would load the mirror's code here.
         throw new MirrorStartError(error instanceof Error && error.name === "JournalError" ? "journal" : "start", error);
@@ -82,7 +82,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       let scenes: Awaited<ReturnType<typeof import("./pod-runtimes").startSceneMirror>> | null = null;
       try {
         const { startSceneMirror } = await import("./pod-runtimes");
-        scenes = await startSceneMirror({ session, webId, ownerId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, mirror: started.mirror });
+        scenes = await startSceneMirror({ session, webId, ownerId, username, currentUsername: () => authentication.userInfo.peek()?.username ?? null, mirror: started.mirror, documentsOpener: started.documentsOpener });
       } catch {
         if (!cancelled) setSceneCopier("failed");
       }
@@ -113,7 +113,7 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
       let boards: Awaited<ReturnType<typeof import("./pod-runtimes").startBoardMirror>> | null = null;
       try {
         const { startBoardMirror } = await import("./pod-runtimes");
-        boards = await startBoardMirror({ session, webId, ownerId, mirror: started.mirror });
+        boards = await startBoardMirror({ session, webId, ownerId, mirror: started.mirror, documentsOpener: started.documentsOpener });
       } catch {
         return;
       }
@@ -168,8 +168,12 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
         retry: (token) => mirror.retry(token),
         retryAllFailed: () => mirror.retryAllFailed(),
         recheckExposure: () => mirror.recheckExposure(),
+        notCopied: () => mirror.notCopied(),
         removeGoneFromPod: () => mirror.removeGoneFromPod(),
         copyAgain: () => mirror.copyAgain(),
+        onSaved: (listener) => mirror.onSaved(listener),
+        copiesDeletedWith: (tokens) => mirror.copiesDeletedWith(tokens),
+        copiesKeptForOthers: (tokens) => mirror.copiesKeptForOthers(tokens),
         confirmPrivate: () => mirror.confirmPrivate(),
         import: {
           estimate: () => mirror.estimateImport(),
@@ -189,6 +193,8 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
                 retry: (boardId: string, action: "retry" | "replace") => boardCopier.boards.retry(boardId, action),
                 confirmDelete: (boardId, copyId) => boardCopier.boards.confirmDelete(boardId, copyId),
                 keepPodCopy: (boardId, copyId) => boardCopier.boards.keepPodCopy(boardId, copyId),
+                noteConflict: (boardId: string) => boardCopier.boards.noteConflict(boardId),
+                saveAgain: (boardId: string) => boardCopier.boards.saveAgain(boardId),
                 assign: (boardId: string) => boardCopier.assign(boardId),
               },
             }
@@ -204,6 +210,9 @@ export function PodMirrorHost({ session, children }: { session: PodSession; chil
     </PodMirrorViewProvider>
   );
 }
+
+/** Loaded when there is something to show, so a window without a pod loads none of it. */
+const showNotice = (notice: MirrorNotice) => void import("./mirror-notice").then((module) => module.showMirrorNotice(notice)).catch(() => undefined);
 
 /** The boards of this computer, also when the mood board page has not been opened yet. */
 const moodBoards = async () => moodboardSeamNow()?.source ?? (await import("../pages/PageMoodboard/moodboardBoardSource")).moodboardSource();

@@ -8,6 +8,7 @@ import { MiscSettingsPane } from "./panes/MiscSettingsPane";
 import { DownloadsSettingsPane } from "./panes/DownloadsSettingsPane";
 import { AudioSettingsPane } from "./panes/AudioSettingsPane";
 import { AccountSettingsPane } from "./panes/AccountSettings/AccountSettingsPane";
+import { POD_HEADING_ID } from "./panes/AccountSettings/PodAccountBlock";
 import { AboutSettingsPane } from "./panes/AboutSettingsPane";
 import { ProviderPrioritySettingsPane } from "./panes/ProviderPrioritySettingsPane";
 import { ExperimentalSettingsPane } from "./panes/ExperimentalSettingsPane";
@@ -57,6 +58,24 @@ export const SettingsModal = ({
     if (isOpen) {
       setSelectedSection(initialSection);
     }
+  }, [isOpen, initialSection]);
+
+  // Only the pod's own ways in open Settings at Accounts: put the focus where the person was going,
+  // not on the first section: a question that is already open there, or the pod's heading. The dialog
+  // takes the focus first, so this waits until it has.
+  useEffect(() => {
+    if (!isOpen || initialSection !== "accounts") return;
+    let frames = 30;
+    let next = requestAnimationFrame(function look() {
+      const heading = document.getElementById(POD_HEADING_ID);
+      const inside = heading?.closest('[role="dialog"]')?.contains(document.activeElement);
+      if (heading && (inside || frames === 0)) {
+        const question = heading.closest("section")?.querySelector<HTMLElement>('[role="alertdialog"]');
+        return (question ?? heading).focus();
+      }
+      if (frames-- > 0) next = requestAnimationFrame(look);
+    });
+    return () => cancelAnimationFrame(next);
   }, [isOpen, initialSection]);
 
   // If experimental gets disabled while user is on that pane, fall back to General
@@ -135,6 +154,7 @@ export const SettingsModal = ({
         onClose={onClose}
         className="max-w-4xl"
         childPadding={false}
+        accessibleTitle="Settings"
       >
         <div className="h-[600px]">
           <div className="grid h-full grid-cols-12 gap-3">

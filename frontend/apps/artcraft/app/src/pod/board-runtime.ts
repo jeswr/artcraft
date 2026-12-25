@@ -3,7 +3,7 @@ import { type BoardCopyRecordStatus, BoardMirror, openBoardJournal, type PodMirr
 import type { PodSession } from "@storyteller/pod-session";
 import { assignBoardToAccount, lateBoardSource } from "./board-seams";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
-import { createDocumentsOpener } from "./mirror-store";
+import type { PodStores } from "./mirror-store";
 
 export interface BoardMirrorDeps {
   session: PodSession;
@@ -12,6 +12,8 @@ export interface BoardMirrorDeps {
   ownerId: string;
   /** The running asset mirror: item states, pause and exposure confirmations come from it. */
   mirror: PodMirror;
+  /** The running asset mirror's own (`RunningMirror`), so that the pod is set up once for both. */
+  documentsOpener: PodStores["documentsOpener"];
 }
 
 export interface RunningBoardMirror {
@@ -25,16 +27,12 @@ export interface RunningBoardMirror {
  * Builds and starts the board copier next to a running asset mirror. Throws when its journal cannot
  * be opened: a copier that cannot remember its copies is not started.
  */
-export async function startBoardMirror({ session, webId, ownerId, mirror }: BoardMirrorDeps): Promise<RunningBoardMirror> {
+export async function startBoardMirror({ session, webId, ownerId, mirror, documentsOpener }: BoardMirrorDeps): Promise<RunningBoardMirror> {
   const journal = await openBoardJournal();
   const boards = new BoardMirror({
     account: { webId, ownerId },
     journal,
-    openDocuments: createDocumentsOpener({
-      podFetch: () => session.getBackgroundFetch("mirror"),
-      webId,
-      allowUnknownExposureFor: (url) => mirror.isExposureConfirmed(url),
-    }),
+    openDocuments: documentsOpener(),
     boards: lateBoardSource,
     assets: { stateOf: (token) => mirror.stateOf(token), subscribe: (listener) => mirror.subscribe(listener) },
     // The assets' wait for a failing pod is theirs: boards back off by themselves.

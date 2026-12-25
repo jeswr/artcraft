@@ -1,5 +1,5 @@
 import { PodGalleryProvider, PodLibraryOpenError, createPodLibraryController, type PodGalleryAccess, type PodGallerySignedOut, type PodGallerySignInStep } from "@storyteller/pod-gallery";
-import { ERROR_TEXT, originBlockedText, STORAGE_UNKNOWN_TEXT, usePodSessionState, type PodSession, type PodSessionState } from "@storyteller/pod-session";
+import { ERROR_TEXT, openPodSettings, originBlockedText, STORAGE_UNKNOWN_TEXT, storageSupportMessage, usePodSessionState, type PodSession, type PodSessionState } from "@storyteller/pod-session";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { createTauriPodDiskSaver } from "./tauri-save";
 
@@ -59,9 +59,10 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
 
   // No storage found: the same sentence Settings shows, so "My pod" explains it instead of failing a read.
   const storageUnknown = state.kind === "connected" && state.storageUnknown ? STORAGE_UNKNOWN_TEXT[state.storageUnknown] : undefined;
+  const supportMessage = state.kind === "connected" && state.storageUnknown ? (storageSupportMessage(state.storageUnknown) ?? undefined) : undefined;
   const access = useMemo<PodGalleryAccess | null>(
-    () => (webId ? { sessionKey: webId, open: () => controller.open(), ...(storageUnknown ? { storageUnknown } : {}) } : null),
-    [controller, webId, storageUnknown],
+    () => (webId ? { sessionKey: webId, open: () => controller.open(), ...(storageUnknown ? { storageUnknown } : {}), ...(supportMessage ? { supportMessage } : {}) } : null),
+    [controller, webId, storageUnknown, supportMessage],
   );
 
   // A read of "My pod" was refused for an address this window may not contact yet: the gallery says so
@@ -77,6 +78,7 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
   }, [webId]);
   // Re-read on every state change: whether the window can sign in again follows the session's state.
   const canSignInAgain = webId === null && session.canSignInAgain();
+  const canTryAnother = webId === null && session.canTryAnotherAddress();
   const followUp = pressed && webId === null ? afterPress(state) : null;
   const step = useMemo(() => (webId === null ? signInStep(state, session) : null), [state, session, webId]);
   const offered = canSignInAgain || followUp !== null || step !== null;
@@ -97,11 +99,12 @@ export function PodGalleryHost({ session, children }: { session: PodSession; chi
             asking,
             problem,
             canPress: canSignInAgain,
+            anotherAddress: canTryAnother ? openPodSettings : null,
             step,
             ended,
           }
         : null,
-    [session, offered, asking, problem, canSignInAgain, step, ended],
+    [session, offered, asking, problem, canSignInAgain, canTryAnother, step, ended],
   );
 
   return (
@@ -149,8 +152,8 @@ function signInStep(state: PodSessionState, session: PodSession): PodGallerySign
     case "needs-approval":
       // Whether to allow an address needs the full explanation, which only Settings gives.
       return {
-        status: `Connecting needs your permission to contact ${state.origin}. You can allow it in Settings, under Accounts.`,
-        action: null,
+        status: `Connecting needs your permission to contact ${state.origin}. You can allow it in Settings.`,
+        action: { label: "Open Settings", press: openPodSettings },
       };
     case "confirm-provider":
       return {

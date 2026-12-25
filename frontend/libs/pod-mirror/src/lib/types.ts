@@ -181,6 +181,8 @@ export interface MirrorCounts {
   skipped: number;
   /** Of `skipped`: ArtCraft project files (3D scenes and the like), which are not media. Absent when there are none. */
   projects?: number;
+  /** Of `skipped`: items that are gone from ArtCraft too, or are its working files. Absent when there are none. */
+  notMissed?: number;
   removing: number;
   /** Saved items whose pod description is being brought up to date (also counted in `saved`). */
   updating: number;
@@ -230,14 +232,38 @@ export interface MirrorSummary extends MirrorStatus {
   /** `paused` is only the asset queue waiting for a pod that failed on it (boards have their own back-off). */
   waitsForPod?: true;
   /**
+   * This computer is online and something waits for the pod, which did not do its part when last asked.
+   * `waiting`: it left one request unanswered. `silent`: it goes on not answering. `failing`: it answers
+   * with errors. Cleared as soon as it works again.
+   */
+  podTrouble?: 'waiting' | 'silent' | 'failing';
+  /** The local record could not be written: nothing is deleted from the pod until it can, and an item is not called saved. */
+  journalUnavailable?: boolean;
+  /**
    * The pod check found more of the library missing than it believes on its own (more than
    * max(5, 10%) of the items asked): nothing was requeued. `copyAgain()` is the person's go-ahead.
    */
-  /** The local record could not be written: nothing is deleted from the pod until it can, and an item is not called saved. */
-  journalUnavailable?: boolean;
   libraryMissing?: { missing: number; checked: number } | null;
   /** Every download from ArtCraft's media host has failed since this install began, while the pod works. */
   mediaHostBlocked: boolean;
+}
+
+/**
+ * Something worth a notice wherever the person is. `first-saved`: the first new item was saved, once per pod
+ * and ArtCraft account on this computer. `library-copied`: "copy my existing library" ended; `saved` is all
+ * that is in the pod, `left` what is not and will not be without the person.
+ */
+export type MirrorNotice =
+  | { kind: 'first-saved'; what: 'image' | 'video' | 'audio' | 'model3d' }
+  | { kind: 'library-copied'; saved: number; left: number };
+
+/** One item that is not in the pod, or not up to date there. `name` is null when ArtCraft gave none. */
+export interface NotCopiedItem {
+  token: string;
+  name: string | null;
+  /** When it was made, as ArtCraft says it; null when it did not. Most pictures have no name. */
+  createdAt: string | null;
+  state: ItemState;
 }
 
 export interface ReconcileResult {

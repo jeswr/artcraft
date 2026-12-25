@@ -60,35 +60,37 @@ impl Purpose {
   fn prompt(self, origin: &str) -> Prompt {
     match self {
       Self::Storage => Prompt {
-        title: "Connect to another server?",
+        title: "Is this where your pod is?",
         message: format!(
-          "ArtCraft is asking to connect to:\n\n{origin}\n\n\
-Only allow this if it is where your Solid pod lives. This window will reload."
+          "ArtCraft wants to connect to:\n\n{origin}\n\n\
+Only allow this if you recognise it as the place where your pod is. ArtCraft reloads, so save your \
+work first."
         ),
         accept: "Allow",
       },
       Self::Profile => Prompt {
-        title: "Read your profile from another address?",
+        title: "Is this where your profile is?",
         message: format!(
-          "To finish connecting, ArtCraft needs to read your Solid profile from:\n\n{origin}\n\n\
-Only allow this if it is where your profile lives. This window will reload."
+          "To finish connecting, ArtCraft needs to read your profile, the page that says where your \
+pod is, from:\n\n{origin}\n\n\
+Only allow this if you recognise the address. ArtCraft reloads, so save your work first."
         ),
         accept: "Allow",
       },
       Self::SignIn => Prompt {
-        title: "Sign in at another address?",
+        title: "Is this where you sign in?",
         message: format!(
-          "ArtCraft was told that your Solid account signs in at:\n\n{origin}\n\n\
-This window will reload, then your browser will open there so you can sign in. Only allow this if \
-you recognise it as your Solid provider."
+          "ArtCraft was told that you sign in to your pod at:\n\n{origin}\n\n\
+ArtCraft reloads, then your browser opens there and may ask for your password. Only allow this if \
+you recognise the address."
         ),
         accept: "Allow",
       },
       Self::AppIdentity => Prompt {
-        title: "Contact ArtCraft's identity page?",
+        title: "Let your pod check that this is ArtCraft?",
         message: format!(
-          "To finish connecting, ArtCraft needs to read its own identity document from:\n\n{origin}\n\n\
-Your Solid provider uses it to recognise ArtCraft. This window will reload."
+          "To finish connecting, ArtCraft needs to read its own page at:\n\n{origin}\n\n\
+Your pod uses that page to recognise ArtCraft. ArtCraft reloads, so save your work first."
         ),
         accept: "Allow",
       },
@@ -176,7 +178,8 @@ pub enum CommandError {
   PersistFailed,
   WindowFailed,
   NotFresh,
-  /// The person already declined this origin in this pod-mode session.
+  /// The person already declined this storage origin in this pod-mode session, or this issuer
+  /// `MAX_ISSUER_DECLINES` times in this run.
   RefusedOrigin,
   /// This pod-mode session has shown its lifetime allowance of storage-origin dialogs.
   TooManyPrompts,
@@ -283,8 +286,8 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
 
   /// Enter pod mode for `issuer`: native confirmation naming it, persist, remember the approval
   /// in memory, rebuild the window. The dialogs are bounded here, not in the page: each is
-  /// counted before it opens, a declined issuer is not asked about again, and each refusal grows
-  /// the wait before the next dialog (the budget outlives leaving pod mode).
+  /// counted before it opens, an issuer declined `MAX_ISSUER_DECLINES` times is not asked about
+  /// again, and each refusal grows the wait before the next dialog (the budget outlives leaving pod mode).
   pub async fn enter(&self, caller: &str, issuer: &str) -> Result<Reply, CommandError> {
     self.only_main(caller)?;
     let _turn = self.in_flight.try_lock().map_err(|_| CommandError::Busy)?;
@@ -304,17 +307,16 @@ impl<D: Dialog, W: Windows, C: Clock, S: Store> Controller<D, W, C, S> {
     let counted = transition::enter_prompt_shown(&before);
     self.persist(&before, &counted)?;
     let mut prompt = Prompt {
-      title: "Connect your Solid pod?",
+      title: "Connect to your pod?",
       message: format!(
         "ArtCraft will connect to:\n\n{origin}\n\n\
-Your browser will open there so you can sign in. If your account signs in somewhere else, ArtCraft \
-asks you first.\n\n\
-This window reloads, so finish anything unsaved. Only continue if you just chose this address."
+Your browser opens so you can sign in. ArtCraft reloads first, so save your work. Only continue if \
+you just chose this address."
       ),
       accept: "Connect",
     };
     if let Some(identity) = self.app_identity.as_ref().filter(|identity| **identity != origin) {
-      prompt.message.push_str(&format!("\n\nIt may also read {identity}, the page that tells your provider what ArtCraft is."));
+      prompt.message.push_str(&format!("\n\nArtCraft also reads its own page at {identity}."));
     }
     if let Some(note) = self.enter_note {
       prompt.message.push_str("\n\n");
@@ -373,11 +375,11 @@ This window reloads, so finish anything unsaved. Only continue if you just chose
     self.check_cooldown()?;
     self.sign_in_again_prompts.fetch_add(1, SeqCst);
     let prompt = Prompt {
-      title: "Sign in to your Solid pod again?",
+      title: "Sign in to your pod again?",
       message: format!(
         "ArtCraft will sign you in again at:\n\n{issuer}\n\n\
-This window reloads, then your browser will open so you can sign in. Only continue if you just \
-chose to sign in again."
+ArtCraft reloads first, so save your work. Then your browser opens so you can sign in. Only \
+continue if you just chose to sign in."
       ),
       accept: "Sign in again",
     };
@@ -603,6 +605,7 @@ chose to sign in again."
 mod tests {
   use super::*;
   use crate::origin::Loopback::HttpRefused;
+  use crate::record::MAX_ISSUER_DECLINES;
   use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
   use std::sync::{Arc, Mutex as StdMutex};
   use tokio::sync::Notify;
@@ -715,7 +718,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn enter_changes_nothing_when_declined_and_the_issuer_is_not_asked_about_again() {
+  async fn enter_changes_nothing_when_declined_and_the_issuer_may_be_asked_about_again_after_the_wait() {
     let (w, c) = world();
     *w.answer.lock().unwrap() = Some((Answer::Declined, 3_000));
     assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Declined));
@@ -725,11 +728,38 @@ mod tests {
     assert!(!record.enabled && record.issuer.is_none());
     assert_eq!((record.enter_prompts, record.declined_issuers.clone()), (1, vec![ISSUER.to_string()]));
     assert!(record.backoff_until_ms > 0);
-    // Not even after the wait, and without a dialog.
-    w.now.fetch_add(MAX_COOLDOWN_MS + 1, SeqCst);
     let shown = w.prompts.lock().unwrap().len();
+    assert_eq!(c.enter(MAIN, ISSUER).await, Err(CommandError::CoolingDown));
+    assert_eq!(w.prompts.lock().unwrap().len(), shown, "no dialog during the wait");
+    w.now.store(record.backoff_until_ms, SeqCst);
+    *w.answer.lock().unwrap() = Some((Answer::Accepted, 3_000));
+    assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
+  }
+
+  #[tokio::test]
+  async fn a_page_that_keeps_asking_waits_longer_each_time_and_loses_an_address_refused_three_times() {
+    let (w, c) = world();
+    *w.answer.lock().unwrap() = Some((Answer::Declined, 1_000));
+    let mut waits = Vec::new();
+    for _ in 0..MAX_ISSUER_DECLINES {
+      assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Declined));
+      let until = w.record.lock().unwrap().backoff_until_ms;
+      waits.push(until - w.now.load(SeqCst));
+      // Leaving, clearing or asking about another address in between does not lift the wait.
+      assert_eq!(c.enter(MAIN, "https://other.example").await, Err(CommandError::CoolingDown));
+      w.now.store(until, SeqCst);
+    }
+    assert!(waits.windows(2).all(|pair| pair[1] > pair[0]), "{waits:?}");
+    let shown = w.prompts.lock().unwrap().len();
+    w.now.fetch_add(MAX_COOLDOWN_MS + 1, SeqCst);
     assert_eq!(c.enter(MAIN, ISSUER).await, Err(CommandError::RefusedOrigin));
-    assert_eq!(w.prompts.lock().unwrap().len(), shown);
+    assert_eq!(w.prompts.lock().unwrap().len(), shown, "locked without a dialog");
+    // Another address still may be asked about, and coming back from it unlocks nothing.
+    *w.answer.lock().unwrap() = Some((Answer::Accepted, 3_000));
+    assert_eq!(c.enter(MAIN, "https://other.example").await, Ok(Reply::Applied));
+    assert_eq!(c.leave(MAIN).await, Ok(Reply::Applied));
+    assert_eq!(c.credentials_cleared(MAIN).await, Ok(Reply::Applied));
+    assert_eq!(c.enter(MAIN, ISSUER).await, Err(CommandError::RefusedOrigin));
   }
 
   #[tokio::test]
@@ -754,7 +784,7 @@ mod tests {
     let (w, c) = world();
     assert_eq!(c.enter(MAIN, ISSUER).await, Ok(Reply::Applied));
     let text = w.prompts.lock().unwrap()[0].clone();
-    assert!(text.contains(ISSUER) && text.contains("browser will open there") && text.contains("reloads"));
+    assert!(text.contains(ISSUER) && text.contains("browser opens") && text.contains("reloads") && text.contains("save your work"));
     // The app cannot know who asked, so it says when to continue rather than that the person did.
     assert!(text.contains("Only continue if") && !text.contains("which you typed"));
   }
@@ -934,10 +964,10 @@ mod tests {
   #[tokio::test]
   async fn the_dialog_says_what_the_page_claims_and_for_a_sign_in_where_the_person_will_be_asked_to_sign_in() {
     for (purpose, expected, absent) in [
-      (Purpose::SignIn, ["account signs in at", "browser will open there", "recognise it as your Solid provider"], "identity document"),
-      (Purpose::AppIdentity, ["its own identity document", "to recognise ArtCraft", "To finish connecting"], "browser"),
-      (Purpose::Profile, ["needs to read your Solid profile", "Only allow this if", "profile lives"], "browser"),
-      (Purpose::Storage, ["asking to connect to", "Only allow this if", "pod lives"], "browser"),
+      (Purpose::SignIn, ["you sign in to your pod at", "browser opens there", "Only allow this if"], "its own page"),
+      (Purpose::AppIdentity, ["its own page", "to recognise ArtCraft", "To finish connecting"], "browser"),
+      (Purpose::Profile, ["needs to read your profile", "Only allow this if", "where your pod is"], "browser"),
+      (Purpose::Storage, ["wants to connect to", "Only allow this if", "where your pod is"], "browser"),
     ] {
       let (w, c) = world();
       in_pod_mode(&w);

@@ -14,7 +14,7 @@ export const PodGoneBlock = ({ count, kept = 0, remove }: { count: number; /** H
         {count} {count === 1 ? "item is" : "items are"} no longer in ArtCraft but still in your pod.{removed === 0 && left}
       </p>
       {removed === 0 ? (
-        <button type="button" className="self-start text-sm text-blue-400 underline hover:text-blue-300" onClick={() => void remove()}>
+        <button type="button" className="self-start text-sm text-status-link underline" onClick={() => void remove()}>
           Got it
         </button>
       ) : <ConfirmAction

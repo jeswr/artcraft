@@ -20,6 +20,7 @@ import {
   GalleryModal,
   galleryModalLightboxVisible,
   galleryModalVisibleDuringDrag,
+  onMyPodRequested,
   galleryModalVisibleViewMode,
 } from "@storyteller/ui-gallery-modal";
 import {
@@ -39,6 +40,7 @@ import {
   GallerySelectToggle,
   GalleryViewToggle,
 } from "@storyteller/ui-generation-list";
+import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { SettingsModal } from "@storyteller/ui-settings-modal";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -63,7 +65,7 @@ import {
   galleryModalDeleteMedia,
   galleryModalSubscribeToMediaEvents,
 } from "~/Helpers/galleryModalTauriBindings";
-import { ConnectPodLink, PodStatusButton } from "~/pod/PodStatus";
+import { ConnectPodLink, EmptyLibraryPodOffer, PodStatusButton } from "~/pod/PodStatus";
 import { AppsQuickMenu } from "./AppsQuickMenu";
 import { SceneTitleInput } from "./SceneTitleInput";
 import { TaskQueue } from "./TaskQueue";
@@ -214,6 +216,9 @@ export const TopBar = ({ pageName }: Props) => {
     setSettingsSection("accounts");
     setIsSettingsModalOpen(true);
   }, []);
+  useEffect(() => setPodSettingsOpener(openPodSettings), [openPodSettings]);
+  // A notice's "See it" opens the library at the pod: Settings makes way for it.
+  useEffect(() => onMyPodRequested(() => setIsSettingsModalOpen(false)), []);
 
   const tabStore = useTabStore();
 
@@ -547,6 +552,7 @@ export const TopBar = ({ pageName }: Props) => {
               <PopoverMenu
                 position="bottom"
                 align="end"
+                triggerAriaLabel={`Credits: ${sumTotalCredits.toLocaleString()}`}
                 triggerIcon={
                   <CreditsCoinWithStatus iconStatus={creditsIconStatus} />
                 }
@@ -555,13 +561,13 @@ export const TopBar = ({ pageName }: Props) => {
                     {sumTotalCredits.toLocaleString()}
                   </span>
                 }
-                buttonClassName="h-8 px-3 ps-2.5 bg-transparent hover:bg-white/10 border border-white/15 hover:border-white/30 shadow-none text-white/80 rounded-[3px] gap-1.5"
-                panelClassName="mt-2 bg-[#101014] border border-white/15 text-white rounded-[3px]"
+                buttonClassName="h-8 px-3 ps-2.5 bg-transparent hover:bg-base-fg/10 border border-ui-controls-border hover:border-base-fg/30 shadow-none text-base-fg/80 rounded-[3px] gap-1.5"
+                panelClassName="mt-2 bg-ui-panel border border-ui-panel-border text-base-fg rounded-[3px]"
               >
                 {(close) => (
-                  <div className="w-72 p-3 text-white">
+                  <div className="w-72 p-3 text-base-fg">
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="text-sm font-medium text-white/70">
+                      <span className="text-sm font-medium text-base-fg/70">
                         Your credit balance
                       </span>
                       <button
@@ -574,13 +580,13 @@ export const TopBar = ({ pageName }: Props) => {
                         Buy credits
                       </button>
                     </div>
-                    <div className="flex items-center gap-2 text-3xl font-semibold tracking-tight text-white">
+                    <div className="flex items-center gap-2 text-3xl font-semibold tracking-tight text-base-fg">
                       <CoinsIcon className="text-xl text-primary" />
                       {sumTotalCredits.toLocaleString()}
                     </div>
 
                     <button
-                      className="mt-2 flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-white/50 transition-colors hover:text-white"
+                      className="mt-2 flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-base-fg/70 transition-colors hover:text-base-fg"
                       onClick={() => {
                         close();
                         useCostBreakdownModalStore.getState().openModal();
@@ -634,7 +640,7 @@ export const TopBar = ({ pageName }: Props) => {
                 type="button"
                 onClick={handleOpenGalleryModal}
                 aria-label="My Library"
-                className="flex h-8 items-center gap-1.5 rounded-[3px] border border-white/15 px-3 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-white/80 transition-colors hover:border-white/30 hover:bg-white/10"
+                className="flex h-8 items-center gap-1.5 rounded-[3px] border border-ui-controls-border px-3 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-base-fg/80 transition-colors hover:border-base-fg/30 hover:bg-base-fg/10"
               >
                 <ImagesIcon className="text-[11px]" />
                 <span className="hidden whitespace-nowrap xl:block">
@@ -652,7 +658,7 @@ export const TopBar = ({ pageName }: Props) => {
                   variant="secondary"
                   icon={SettingsIcon}
                   iconClassName="h-4 w-4 shrink-0"
-                  className="h-8 w-8 border-white/15 bg-transparent p-0 text-white/80 hover:border-white/30 hover:bg-white/10"
+                  className="h-8 w-8 border-ui-controls-border bg-transparent p-0 text-base-fg/80 hover:border-base-fg/30 hover:bg-base-fg/10"
                   onClick={() => {
                     setSettingsSection("general");
                     setIsSettingsModalOpen(true);
@@ -671,6 +677,7 @@ export const TopBar = ({ pageName }: Props) => {
             {isDesktop && platform === "windows" && (
               <div className="no-drag flex items-center">
                 <Button
+                  aria-label="Minimize window"
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-white/10 hover:opacity-100"
                   onClick={minimize}
@@ -678,6 +685,7 @@ export const TopBar = ({ pageName }: Props) => {
                   <MinusIcon className="text-xs" />
                 </Button>
                 <Button
+                  aria-label={isMaximized ? "Restore window" : "Maximize window"}
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-white/10 hover:opacity-100"
                   onClick={toggleMaximize}
@@ -688,6 +696,7 @@ export const TopBar = ({ pageName }: Props) => {
                   />
                 </Button>
                 <Button
+                  aria-label="Close window"
                   variant="secondary"
                   className="h-[32px] w-[44px] rounded-none border-0 bg-transparent p-0 text-base-fg opacity-70 shadow-none hover:bg-red hover:text-white hover:opacity-100"
                   onClick={close}
@@ -717,6 +726,7 @@ export const TopBar = ({ pageName }: Props) => {
       <GalleryModal
         mode="view"
         sourceAction={<ConnectPodLink onOpen={openPodSettings} />}
+        emptyAction={<EmptyLibraryPodOffer onOpen={openPodSettings} />}
         onDownloadClicked={downloadFile}
         onEditClicked={handleEditFromGallery}
         onTurnIntoVideoClicked={handleTurnIntoVideoFromGallery}

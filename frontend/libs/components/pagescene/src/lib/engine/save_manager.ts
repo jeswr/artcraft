@@ -215,28 +215,28 @@ export class SaveManager {
     this.deps.removeTransformControls();
     this.deps.bus.emit(new EditorLoaderEvent(true));
 
-    const sceneJson = this.getSceneJson({ sceneGenerationMetadata });
+    try {
+      const sceneJson = this.getSceneJson({ sceneGenerationMetadata });
 
-    // Capture the thumbnail in parallel with the JSON.stringify of the
-    // scene. canvas.toBlob yields a Blob directly, no toDataURL →
-    // fetch → blob roundtrip. Adapters fire-and-forget the cover-image
-    // PATCH internally, so this doesn't extend the save's critical path.
-    const sceneThumbnailPromise = captureCanvasThumbnail(
-      this.deps.getRenderer(),
-    );
-    const saveJson = JSON.stringify(sceneJson);
-    const sceneThumbnail = await sceneThumbnailPromise;
+      // Capture the thumbnail in parallel with the JSON.stringify of the
+      // scene. canvas.toBlob yields a Blob directly, no toDataURL →
+      // fetch → blob roundtrip.
+      const sceneThumbnailPromise = captureCanvasThumbnail(
+        this.deps.getRenderer(),
+      );
+      const saveJson = JSON.stringify(sceneJson);
+      const sceneThumbnail = await sceneThumbnailPromise;
 
-    const result = await this.deps.saveSceneState({
-      saveJson,
-      sceneTitle,
-      sceneToken,
-      sceneThumbnail,
-    });
-
-    this.deps.bus.emit(new EditorLoaderEvent(false));
-    console.debug("Save Scene Result: ", result);
-    return result;
+      return await this.deps.saveSceneState({
+        saveJson,
+        sceneTitle,
+        sceneToken,
+        sceneThumbnail,
+      });
+    } finally {
+      // Also when the save failed: the loader covers the whole stage.
+      this.deps.bus.emit(new EditorLoaderEvent(false));
+    }
   }
 
   public async loadCache(cacheJson: string): Promise<{ applied: boolean }> {

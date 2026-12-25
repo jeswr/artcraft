@@ -207,10 +207,12 @@ describe("deleting a pod item", () => {
 
   it("asks first, says what goes and what stays, and does nothing on Cancel", async () => {
     const deleter = await start("deleted");
-    const text = await screen.findByText(/removed from your pod\. If your ArtCraft library has a copy, that copy stays/);
-    expect(text.textContent).toMatch(/^Item 2\./);
+    const question = await screen.findByRole("dialog", { name: 'Delete "Item 2" from your pod?' });
+    expect(within(question).getByText(/You cannot undo this\. If it is also in your ArtCraft library, it stays there\./)).toBeTruthy();
+    // The rare case is there for who looks for it, and out of the way of everyone else.
+    expect(within(question).getByText(/may copy it to your pod again/).closest("details")?.open).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByText(/removed from your pod\./)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/You cannot undo this/)).toBeNull());
     expect(deleter).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Item 2" })).toBeTruthy();
   });
@@ -244,11 +246,11 @@ describe("deleting a pod item that mood boards show", () => {
     mount(pod(), { deleter: Object.assign(vi.fn(async () => "deleted" as const), { boardsShowing }) });
     render(<Reminder />);
     fireEvent.click(within(await openItem("Item 1")).getByRole("button", { name: "Delete from pod" }));
-    return (await screen.findByText(/removed from your pod\./)).textContent;
+    return (await screen.findByRole("dialog", { name: /from your pod\?/ })).textContent;
   };
 
   it("names the board in the question", async () => {
-    expect(await ask(async () => ["Autumn"])).toMatch(/It is on your mood board "Autumn"\. A board opened from your pod can no longer show it\./);
+    expect(await ask(async () => ["Autumn"])).toMatch(/It is on your mood board "Autumn", and will be missing from that board when you open it from your pod\./);
   });
 
   it("says so when the boards could not be looked through", async () => {
@@ -280,5 +282,118 @@ describe("after an action from a tile's menu", () => {
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nothing like it" } });
     expect(announced()).not.toMatch(/Deleted/);
     expect(announced()).toMatch(/Nothing matches|0 /);
+  });
+});
+
+describe("several items of the pod at once", () => {
+  const tick = (name: string, how = {}) => fireEvent.click(screen.getByRole("checkbox", { name: `Select ${name}` }), how);
+  const bar = () => screen.getByRole("group", { name: "Selected items" });
+  const several = async (props: Parameters<typeof mount>[1], count = 4) => {
+    const view = mount(pod(count), props);
+    render(<Reminder />);
+    await screen.findByRole("button", { name: "Item 1" });
+    return view;
+  };
+  const deleter = (outcomes: Record<string, PodDeleteOutcome> = {}) => vi.fn(async (one: { name: string | null }) => outcomes[one.name ?? ""] ?? ("deleted" as const));
+  const confirmDelete = async (title: string) => {
+    fireEvent.click(within(bar()).getByRole("button", { name: "Delete from pod" }));
+    const question = await screen.findByRole("dialog", { name: title });
+    fireEvent.click(within(question).getByRole("button", { name: "Delete" }));
+    return question;
+  };
+
+  it("offers no tick boxes where nothing can be done with several", async () => {
+    await several({});
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("ticks with the box, then with a press on the tile, a whole stretch with Shift, and says how many", async () => {
+    await several({ deleter: deleter() });
+    tick("Item 4");
+    expect(announced()).toBe("1 item selected");
+    fireEvent.click(screen.getByRole("button", { name: "Item 2" }), { shiftKey: true });
+    expect(screen.queryByRole("dialog", { name: "Item 2" })).toBeNull();
+    expect(within(bar()).getByText("3 items selected")).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Select Item 3" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Deselect all" }));
+    expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Item 2" }));
+    expect(await screen.findByRole("dialog", { name: "Item 2" })).toBeTruthy();
+  });
+
+  it("lets go of the ticks on Escape without closing the gallery", async () => {
+    const { onClose } = await several({ deleter: deleter() });
+    tick("Item 4");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("deletes what is ticked after one question, and nothing else", async () => {
+    const remove = deleter();
+    await several({ deleter: remove });
+    tick("Item 4");
+    tick("Item 2");
+    await confirmDelete("Delete 2 items from your pod?");
+    await waitFor(() => expect(line()).toBe("Deleted 2 items from your pod.Dismiss"));
+    expect(remove.mock.calls.map(([one]) => one.name)).toEqual(["Item 4", "Item 2"]);
+    expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Item 3" })).toBeTruthy();
+    expect(announced()).toBe("Deleted 2 items from your pod.");
+  });
+
+  it("never deletes an item that a search hides", async () => {
+    const remove = deleter();
+    await several({ deleter: remove });
+    tick("Item 4");
+    tick("Item 2");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Item 2" } });
+    await confirmDelete('Delete "Item 2" from your pod?');
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect(remove.mock.calls[0]![0].name).toBe("Item 2");
+  });
+
+  it("says what was not deleted and why, and keeps it ticked", async () => {
+    await several({ deleter: deleter({ "Item 3": "shared", "Item 2": "failed" }) });
+    for (const name of ["Item 4", "Item 3", "Item 2"]) tick(name);
+    await confirmDelete("Delete 3 items from your pod?");
+    await waitFor(() => expect(line()).toMatch(/^Deleted 1 of 3 items from your pod\. 1 not deleted, because another ArtCraft account.*1 could not be deleted\. What was not deleted is still selected\./));
+    expect(within(bar()).getByText("2 items selected")).toBeTruthy();
+  });
+
+  it("stops after the one under way when cancelled", async () => {
+    let finish!: () => void;
+    const remove = vi.fn(() => new Promise<PodDeleteOutcome>((resolve) => (finish = () => resolve("deleted"))));
+    await several({ deleter: remove });
+    for (const name of ["Item 4", "Item 3", "Item 2"]) tick(name);
+    await confirmDelete("Delete 3 items from your pod?");
+    await waitFor(() => expect(line()).toMatch(/Deleting 1 of 3/));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => finish());
+    expect(line()).toMatch(/^Stopped\. Deleted 1 of 3 items/);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(within(bar()).getByText("2 items selected")).toBeTruthy();
+  });
+
+  it("finishes what was asked when the gallery is closed, and says how it ended on the page", async () => {
+    const waiting: (() => void)[] = [];
+    const remove = vi.fn(() => new Promise<PodDeleteOutcome>((resolve) => waiting.push(() => resolve("deleted"))));
+    const view = await several({ deleter: remove });
+    tick("Item 4");
+    tick("Item 3");
+    await confirmDelete("Delete 2 items from your pod?");
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    view.unmount();
+    await act(async () => waiting[0]!());
+    await act(async () => waiting[1]!());
+    expect(document.getElementById("pod-import-outcome")?.textContent).toBe("Deleted 2 items from your pod.");
+  });
+
+  it("names the boards of all of them once", async () => {
+    await several({ deleter: Object.assign(deleter(), { boardsShowing: async () => ["Autumn"] }) });
+    tick("Item 4");
+    tick("Item 3");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Delete from pod" }));
+    expect((await screen.findByRole("dialog", { name: "Delete 2 items from your pod?" })).textContent).toMatch(/Some are on your mood board "Autumn"/);
   });
 });

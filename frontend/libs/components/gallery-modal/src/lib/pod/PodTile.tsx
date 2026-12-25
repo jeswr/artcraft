@@ -20,6 +20,11 @@ export interface PodTileProps {
   onMenu?: (asset: PodAsset, at: { x: number; y: number }, opener: HTMLElement) => void;
   /** In a picker: whether this item is picked. */
   selected?: boolean;
+  /** Shows a tick box in the corner. `through`: Shift was held. */
+  onTick?: (asset: PodAsset, through: boolean) => void;
+  ticked?: boolean;
+  /** Something is ticked: every box shows, and a press on a tile ticks it instead of opening it. */
+  ticking?: boolean;
   /** In a picker: every slot is taken by other items. */
   unavailable?: boolean;
   style?: CSSProperties;
@@ -38,14 +43,14 @@ export function PodTile(props: PodTileProps) {
       library={library}
       asset={asset}
       size={size}
-      className={twMerge("h-full w-full bg-black/30", imageFit === "contain" ? "object-contain" : "object-cover")}
+      className={twMerge("h-full w-full bg-base-fg/10", imageFit === "contain" ? "object-contain" : "object-cover")}
     >
       {(media) => <TileBody {...props} media={media} />}
     </PodTilePicture>
   );
 }
 
-function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavailable, style }: PodTileProps & { media: PodImageView }) {
+function TileBody({ media, sessionEnded, asset, onOpen, onMenu, onTick, ticked = false, ticking = false, selected, unavailable, style }: PodTileProps & { media: PodImageView }) {
   const KindIcon = kindIcon(asset);
   const label = assetLabel(asset);
   const statusId = useId();
@@ -83,37 +88,37 @@ function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavai
     >
       <button
         type="button"
-        onClick={() => onOpen(asset)}
+        onClick={(event) => (ticking && onTick ? onTick(asset, event.shiftKey) : onOpen(asset))}
         aria-label={label}
         aria-describedby={describedBy}
-        aria-pressed={selected}
+        aria-pressed={ticking ? ticked : selected}
         aria-disabled={unavailable ? "true" : undefined}
         className={twMerge(
           "relative h-full w-full overflow-hidden border-2 border-transparent bg-ui-controls/30 hover:border-primary focus-visible:border-primary focus-visible:outline-none",
-          selected && "border-primary",
+          (selected || ticked) && "border-primary",
           unavailable && "cursor-not-allowed opacity-40 hover:border-transparent",
         )}
       >
         {media.status === "ready" && media.media ? (
           media.media
         ) : failed ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-failed-tile">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-base-fg/10 px-2 text-center text-base-fg/80" data-testid="pod-failed-tile">
             <ImageOffIcon className="text-xl" aria-hidden="true" />
             <span className="text-[11px] leading-tight">{problem}</span>
           </div>
         ) : waiting ? (
           <div className="h-full w-full motion-safe:animate-pulse bg-white/[0.06]" data-testid="pod-loading-tile" />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/30 px-2 text-center text-white/70" data-testid="pod-generic-tile">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-base-fg/10 px-2 text-center text-base-fg/80" data-testid="pod-generic-tile">
             <KindIcon className="text-2xl" aria-hidden="true" />
             <span className="line-clamp-2 break-words text-[11px] leading-tight">{label}</span>
             {motionNote && (
-              <span id={motionId} className="text-[10px] text-white/60">
+              <span id={motionId} className="text-[10px] text-base-fg/70">
                 {motionNote}
               </span>
             )}
             {showKind && (
-              <span id={kindId} className="text-[10px] uppercase tracking-wide text-white/60">
+              <span id={kindId} className="text-[10px] uppercase tracking-wide text-base-fg/70">
                 {kindWord(asset)}
               </span>
             )}
@@ -130,6 +135,24 @@ function TileBody({ media, sessionEnded, asset, onOpen, onMenu, selected, unavai
           </span>
         )}
       </button>
+      {onTick && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={ticked}
+          aria-label={`Select ${label}`}
+          onClick={(event) => onTick(asset, event.shiftKey)}
+          className={twMerge(
+            // The box is small; the area that takes the press is not.
+            "absolute left-0 top-0 flex h-9 w-9 items-center justify-center opacity-0 transition-opacity focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100",
+            ticking && "opacity-100",
+          )}
+        >
+          <span className={twMerge("flex h-5 w-5 items-center justify-center rounded-[3px] border-2", ticked ? "border-primary bg-primary" : "border-white/70 bg-black/50")}>
+            {ticked && <CheckIcon className="text-[10px] text-white" aria-hidden="true" />}
+          </span>
+        </button>
+      )}
       {problem && (
         <span id={statusId} className="sr-only" data-testid="pod-tile-status">
           {problem}

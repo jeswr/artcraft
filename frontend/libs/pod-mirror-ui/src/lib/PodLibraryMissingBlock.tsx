@@ -22,7 +22,7 @@ export function PodLibraryMissingBlock() {
         <div>
           <button
             type="button"
-            className="rounded-md bg-white/10 px-3 py-1.5 text-sm hover:bg-white/20 disabled:opacity-50"
+            className="rounded-[3px] bg-ui-controls/60 px-3 py-1.5 text-sm text-base-fg hover:bg-ui-controls/90 disabled:opacity-50"
             disabled={busy}
             onClick={() => {
               setBusy(true);

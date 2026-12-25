@@ -67,7 +67,7 @@ export type {
 // Host seams for the pod board copier (the lib has no pod dependency).
 export { setBoardPodHooks, BOARD_DELETE_NOT_RECORDED } from "./lib/boards/boardHooks";
 export type { BoardPodHooks, BoardDeleteGuardResult } from "./lib/boards/boardHooks";
-export { getCanvasSnapshotForBoard, importBoard, recordBoardPodCopyId, replaceBoard, switchActiveBoard } from "./lib/persistence/canvasBridge";
+export { addBoardCopy, copyBoard, dropBoardCopy, getCanvasSnapshotForBoard, importBoard, recordBoardPodCopyId, replaceBoard, switchActiveBoard } from "./lib/persistence/canvasBridge";
 
 // "Open from my pod": a picture or video brought back from the pod keeps its
 // pod reference (opaque here) and, without a copy in the library, shows this.

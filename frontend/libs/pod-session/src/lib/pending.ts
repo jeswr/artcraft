@@ -20,6 +20,11 @@ export interface PendingStore {
 
 const PENDING_KEY = 'artcraft.podSession.pending';
 const SIGNED_IN_KEY = 'artcraft.podSession.signedIn';
+const NEXT_KEY = 'artcraft.podSession.next';
+const PROVIDER_NOT_TOLD_KEY = 'artcraft.podSession.providerNotTold';
+const LAST_SERVICE_KEY = 'artcraft.podSession.lastService';
+/** How long a typed address waits for the window to leave the one before it. */
+const NEXT_FOR_MS = 2 * 60_000;
 
 /**
  * What the person typed for the sign-in that last succeeded in pod mode, so "Sign in again" asks
@@ -29,6 +34,73 @@ const SIGNED_IN_KEY = 'artcraft.podSession.signedIn';
 export interface HintStore {
   get(): SignInHint | null;
   set(value: SignInHint | null): void;
+}
+
+/** The origin of the service the person last signed in with. No path, so no account name. */
+export interface OriginStore {
+  get(): string | null;
+  set(origin: string | null): void;
+}
+
+/**
+ * That a sign-out did not reach the provider, until a disconnect has said so. Yes or no only: not
+ * who was signed in, nor where.
+ */
+export interface FlagStore {
+  get(): boolean;
+  set(value: boolean): void;
+}
+
+type PageStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/** Keeps one value in page storage. `read` re-validates it, because page storage is untrusted. */
+function stored<T>(key: string, storage: PageStorage | undefined, read: (value: unknown) => T | null, write: (value: T) => unknown = (value) => value) {
+  const pick = () => storage ?? globalThis.localStorage;
+  return {
+    get(): T | null {
+      try {
+        const raw = pick().getItem(key);
+        return raw === null ? null : read(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    set(value: T | null): void {
+      try {
+        if (value === null) pick().removeItem(key);
+        else pick().setItem(key, JSON.stringify(write(value)));
+      } catch {
+        // without it the person types the address again
+      }
+    },
+  };
+}
+
+/**
+ * The address typed while the window was still in pod mode for another one: the window leaves that
+ * first, and the ordinary window that follows asks about this one. Only for a short while, so an
+ * address left behind by a crash never opens a question at a later start.
+ */
+export function localStorageNext(storage?: PageStorage, allowLoopbackHttp = false, now = () => Date.now()): HintStore {
+  return stored<SignInHint>(
+    NEXT_KEY,
+    storage,
+    (value) => {
+      const { hint, at } = value as { hint?: unknown; at?: unknown };
+      const age = typeof at === 'number' ? now() - at : -1;
+      return age >= 0 && age <= NEXT_FOR_MS ? (validate({ hint }, allowLoopbackHttp)?.hint ?? null) : null;
+    },
+    (hint) => ({ hint, at: now() }),
+  );
+}
+
+export function localStorageLastService(storage?: PageStorage, allowLoopbackHttp = false): OriginStore {
+  return stored<string>(LAST_SERVICE_KEY, storage, (value) => parseOrigin(value, allowLoopbackHttp));
+}
+
+export function localStorageProviderNotTold(storage?: PageStorage): FlagStore {
+  const flag = stored<true>(PROVIDER_NOT_TOLD_KEY, storage, (value) => (value === true ? true : null));
+  return { get: () => flag.get() !== null, set: (value) => flag.set(value ? true : null) };
 }
 
 /** The origin the app is asked to confirm for this hint. */

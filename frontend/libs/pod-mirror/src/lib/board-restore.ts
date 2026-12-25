@@ -364,6 +364,7 @@ export async function restorePodBoard(deps: BoardRestoreDeps, handle: PodBoardHa
       writtenHash: exact ? projected.hash : undefined,
       writtenJsonHash: ours ? podJsonHash : undefined,
       writtenModifiedAt: ours ? row?.writtenModifiedAt : undefined,
+      takenModifiedAt: doc.description.dateModified?.getTime(),
       updatedAt: at,
     };
 
@@ -522,76 +523,346 @@ export async function takePodVersion(
       if (!saved.ok || !isLastSaved(saved, row.writtenHash)) return stopped() ? cancelled : ask();
     }
 
-    const twins = await deps.hosted(validatedAssets(parsed.board), signal).catch(() => new Map<string, HostedTwin & { kind: 'image' | 'video' }>());
-    if (stopped()) return cancelled;
-    const restored = toLocalBoard(parsed.board, {
-      boardId,
-      ownerId,
-      placeholderSrc: deps.placeholderSrc,
-      hosted: (asset, kind) => {
-        const twin = twins.get(asset);
-        return twin && twin.kind === kind ? { token: twin.token, url: twin.url } : undefined;
-      },
-    });
-    if (!agreed && losesUnsavedMedia(local, restored, deps.stateOf)) return ask();
-    const kept = keepLocalMedia(restored, local, (mediaId) => {
-      const state = deps.stateOf(mediaId);
-      return state?.kind === 'saved' ? savedAssetIri(state.descriptionUrl) : undefined;
-    });
-    const parts: LocalBoardParts = { ...kept, board: { ...kept.board, podCopyId: copyId } };
-    const projected = await buildPodBoardContent(parts.board as unknown as BoardSnapshot, parts.canvas as unknown as CanvasSnapshot | null, deps.stateOf, deps.storageRoot, copyId);
-    if (!projected.ok) return { ok: false, reason: 'invalid' };
-    const exact = sameAsPodCopy(projected, doc);
-    const podJsonHash = await jsonHash(JSON.stringify(doc.content));
-    const ours = row.writtenJsonHash === podJsonHash;
-    if (stopped()) return cancelled;
+    const swapped = await bringPodVersion(deps, { row, doc, board: parsed.board, local, ownerId }, {
+      acceptable: (restored) => agreed || !losesUnsavedMedia(local, restored, deps.stateOf),
+      untouched: () => !edited(),
+      put: (parts) => deps.replace(parts),
+    }, signal);
+    if (swapped.kind === 'stopped') return cancelled;
+    if (swapped.kind === 'refused' || swapped.kind === 'late') return ask();
+    if (swapped.kind === 'failed') return { ok: false, reason: swapped.reason };
+    return { ok: true, outcome: 'replaced', boardId, name: swapped.parts.board.name, report: swapped.parts.report };
+  });
+}
 
-    const before = recordedCopy(row);
-    const patch = (fields: BoardRecordPatch) => deps.journal.patch(webId, deps.storageRoot, boardId, { ...fields, updatedAt: (deps.now ?? Date.now)() });
-    // Best effort: when it fails too, the record keeps the conflict open, which only asks again.
-    const putBack = () => patch(before).catch(() => undefined);
+/** A board the pod's version took the place of. */
+export type ReplacedBoard = LocalBoard & {
+  /** What to call it when it is kept as a board of its own. */
+  copyName: string;
+};
+
+/** A board of this computer as it was at one moment: its grid and its canvas. */
+export type LocalBoard = { board: BoardSnapshot; canvas: CanvasSnapshot | null };
+
+type Swapped =
+  | { kind: 'replaced'; parts: LocalBoardParts }
+  | { kind: 'stopped' }
+  /** `acceptable` said no; nothing changed. */
+  | { kind: 'refused' }
+  /** `untouched` said no in the last moment; the record is as it was. */
+  | { kind: 'late' }
+  | { kind: 'failed'; reason: RestoreFailure };
+
+/**
+ * Puts a checked pod document over the local board, in the order `takePodVersion` describes. Runs
+ * under the copy lock. `untouched` and `put` run in one synchronous step.
+ */
+async function bringPodVersion(
+  deps: TakePodVersionDeps,
+  { row, doc, board, local, ownerId }: { row: BoardRecord; doc: ProjectDocument; board: Extract<ReturnType<typeof parsePodBoardContent>, { ok: true }>['board']; local: LocalBoard; ownerId: string },
+  how: { acceptable(restored: LocalBoardParts): boolean; untouched(): boolean; put(parts: LocalBoardParts): boolean },
+  signal?: AbortSignal,
+): Promise<Swapped> {
+  const { webId } = deps.account;
+  const { boardId, copyId } = row;
+  const stopped = () => signal?.aborted === true;
+  const twins = await deps.hosted(validatedAssets(board), signal).catch(() => new Map<string, HostedTwin & { kind: 'image' | 'video' }>());
+  if (stopped()) return { kind: 'stopped' };
+  const restored = toLocalBoard(board, {
+    boardId,
+    ownerId,
+    placeholderSrc: deps.placeholderSrc,
+    hosted: (asset, kind) => {
+      const twin = twins.get(asset);
+      return twin && twin.kind === kind ? { token: twin.token, url: twin.url } : undefined;
+    },
+  });
+  if (!how.acceptable(restored)) return { kind: 'refused' };
+  const kept = keepLocalMedia(restored, local, (mediaId) => {
+    const state = deps.stateOf(mediaId);
+    return state?.kind === 'saved' ? savedAssetIri(state.descriptionUrl) : undefined;
+  });
+  const parts: LocalBoardParts = { ...kept, board: { ...kept.board, podCopyId: copyId } };
+  const projected = await buildPodBoardContent(parts.board as unknown as BoardSnapshot, parts.canvas as unknown as CanvasSnapshot | null, deps.stateOf, deps.storageRoot, copyId);
+  if (!projected.ok) return { kind: 'failed', reason: 'invalid' };
+  const exact = sameAsPodCopy(projected, doc);
+  const podJsonHash = await jsonHash(JSON.stringify(doc.content));
+  const ours = row.writtenJsonHash === podJsonHash;
+  if (stopped()) return { kind: 'stopped' };
+
+  const before = recordedCopy(row);
+  const patch = (fields: BoardRecordPatch) => deps.journal.patch(webId, deps.storageRoot, boardId, { ...fields, updatedAt: (deps.now ?? Date.now)() });
+  // Best effort: when it fails too, the record keeps the conflict open, which only asks again.
+  const putBack = () => patch(before).catch(() => undefined);
+  try {
+    const patched = await patch({
+      descriptionUrl: doc.descriptionUrl,
+      contentUrl: doc.contentUrl,
+      version: { ...doc.version },
+      boardName: parts.board.name,
+      writing: undefined,
+      writingJsonHash: undefined,
+      attempts: 0,
+      nextAttemptAt: undefined,
+      confirmed: undefined,
+      lastError: 'conflict',
+      conflictVersion: { ...doc.version },
+      writtenHash: exact ? projected.hash : undefined,
+      writtenJsonHash: ours ? podJsonHash : undefined,
+      writtenModifiedAt: ours ? row.writtenModifiedAt : undefined,
+      takenModifiedAt: doc.description.dateModified?.getTime(),
+    });
+    if (!patched || patched.copyId !== copyId) return { kind: 'failed', reason: 'journal' };
+    if (patched.state !== 'active') {
+      await putBack();
+      return { kind: 'failed', reason: 'deleting' };
+    }
+  } catch {
+    return { kind: 'failed', reason: 'journal' };
+  }
+
+  // One synchronous step: no edit can come between the comparison and the replacement.
+  const untouched = how.untouched();
+  let replaced = false;
+  if (untouched) {
     try {
-      const patched = await patch({
-        descriptionUrl: doc.descriptionUrl,
-        contentUrl: doc.contentUrl,
-        version: { ...doc.version },
-        boardName: parts.board.name,
-        writing: undefined,
-        writingJsonHash: undefined,
-        attempts: 0,
-        nextAttemptAt: undefined,
-        confirmed: undefined,
-        lastError: 'conflict',
-        conflictVersion: { ...doc.version },
-        writtenHash: exact ? projected.hash : undefined,
-        writtenJsonHash: ours ? podJsonHash : undefined,
-        writtenModifiedAt: ours ? row.writtenModifiedAt : undefined,
-      });
-      if (!patched || patched.copyId !== copyId) return { ok: false, reason: 'journal' };
-      if (patched.state !== 'active') {
-        await putBack();
-        return { ok: false, reason: 'deleting' };
+      replaced = how.put(parts);
+    } catch {
+      replaced = false;
+    }
+  }
+  if (!replaced) {
+    await putBack();
+    return untouched ? { kind: 'failed', reason: 'local' } : { kind: 'late' };
+  }
+  await patch({ lastError: undefined, conflictVersion: undefined }).catch(() => undefined);
+  return { kind: 'replaced', parts };
+}
+
+export interface CheckPodVersionDeps extends TakePodVersionDeps {
+  /** The person is in the middle of something the library does not hold yet (typing, dragging). */
+  busy?(boardId: string): boolean;
+}
+
+export type PodVersionCheck =
+  /** The pod holds what this computer last saved. */
+  | { ok: true; outcome: 'same' }
+  /** Nothing was edited here, so the pod's newer version took its place. `replaced` is what was here, to keep it as well. */
+  | { ok: true; outcome: 'updated'; name: string; replaced: ReplacedBoard }
+  /** Two versions: the record holds the conflict, and the copier asks (`BoardMirror.noteConflict`). */
+  | { ok: true; outcome: 'differs' }
+  /** Not now: there are edits to save, a save or a choice is under way, or the person is busy. */
+  | { ok: true; outcome: 'later' }
+  /** The copy is no longer on the pod. */
+  | { ok: true; outcome: 'gone' }
+  | { ok: false; reason: RestoreFailure };
+
+/**
+ * Asks the pod, when a board comes on screen, whether its copy is still the one this computer last
+ * saved or opened: one read when it is. A newer one takes the board's place only when nothing at all
+ * was edited here and nothing would be lost; otherwise the person is asked, as for any conflict.
+ * That includes a pod version that looks like a mishap rather than someone's work: one without most of
+ * what is on the board here, or one older than what this computer saved or took from the pod last.
+ * Never writes to the pod.
+ */
+export async function checkPodVersion(deps: CheckPodVersionDeps, boardId: string, signal?: AbortSignal): Promise<PodVersionCheck> {
+  const { webId, ownerId } = deps.account;
+  if (!ownerId) return { ok: false, reason: 'no-account' };
+  const later = { ok: true, outcome: 'later' } as const;
+  const same = { ok: true, outcome: 'same' } as const;
+  const cancelled = { ok: false, reason: 'cancelled' } as const;
+  const stopped = () => signal?.aborted === true;
+  const busy = () => deps.busy?.(boardId) === true;
+  const recorded = () => deps.journal.get(webId, deps.storageRoot, boardId);
+
+  /** The record and the board, when both are settled: nothing to save, to finish or to answer. */
+  const settled = async (row: BoardRecord | undefined): Promise<PodVersionCheck | { row: BoardRecord & { version: ProjectVersion }; local: LocalBoard; saved: Extract<Awaited<ReturnType<typeof buildPodBoardContent>>, { ok: true }>; untouched(): boolean }> => {
+    if (!row) return later;
+    if (row.state === 'deleting') return { ok: false, reason: 'deleting' };
+    if (row.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
+    if (row.confirmed || row.writing !== undefined || !row.version) return later;
+    if (row.lastError === 'conflict' || row.conflictVersion) return { ok: true, outcome: 'differs' };
+    const local = deps.local(boardId);
+    if (!local) return later;
+    if (local.board.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
+    const read = contentKey(local);
+    const saved = await buildPodBoardContent(local.board, local.canvas, deps.stateOf, deps.storageRoot, row.copyId);
+    if (!saved.ok || !isLastSaved(saved, row.writtenHash)) return later;
+    const untouched = () => {
+      const now = deps.local(boardId);
+      return now !== undefined && contentKey(now) === read && !busy();
+    };
+    return { row: { ...row, version: row.version }, local, saved, untouched };
+  };
+
+  let first: Awaited<ReturnType<typeof settled>>;
+  try {
+    first = await settled(await recorded());
+  } catch {
+    return stopped() ? cancelled : { ok: false, reason: 'journal' };
+  }
+  if (stopped()) return cancelled;
+  if ('ok' in first) return first;
+  const { copyId, version } = first.row;
+
+  // The everyday case, read outside the lock: a slow pod must not hold up this board's own saves.
+  const seen = await deps.store.get(copyId, signal);
+  if (stopped()) return cancelled;
+  if (seen.ok && sameProjectVersion(seen.value.version, version)) return same;
+
+  return withCopyLock(copyId, async (): Promise<PodVersionCheck> => {
+    // This computer may have saved the board while that was read: both are read again, together.
+    let now: Awaited<ReturnType<typeof settled>>;
+    try {
+      const row = await recorded();
+      if (seen.ok && row?.copyId === copyId && row.version && sameProjectVersion(seen.value.version, row.version) && !row.conflictVersion) return same;
+      now = await settled(row);
+    } catch {
+      return stopped() ? cancelled : { ok: false, reason: 'journal' };
+    }
+    if (stopped()) return cancelled;
+    if ('ok' in now) return now;
+    const { row, local, saved, untouched } = now;
+    if (row.copyId !== copyId) return later;
+    const got = await deps.store.get(copyId, signal);
+    if (stopped()) return cancelled;
+    if (!got.ok) {
+      const reason = getFailure(got.error);
+      // Another computer is writing it right now.
+      if (reason === 'pending') return later;
+      return reason === 'gone' ? { ok: true, outcome: 'gone' } : { ok: false, reason };
+    }
+    const doc = got.value;
+    if (sameProjectVersion(doc.version, row.version)) return same;
+    const note = async (fields: BoardRecordPatch): Promise<boolean> => {
+      const patched = await deps.journal.patch(webId, deps.storageRoot, boardId, { ...fields, updatedAt: (deps.now ?? Date.now)() });
+      if (patched?.state === 'active') return true;
+      if (patched) await deps.journal.patch(webId, deps.storageRoot, boardId, recordedCopy(row)).catch(() => undefined);
+      return false;
+    };
+    try {
+      if (sameAsPodCopy(saved, doc)) {
+        // The same content under other validators: the next save is conditional on these.
+        await note({ version: { ...doc.version }, descriptionUrl: doc.descriptionUrl, contentUrl: doc.contentUrl });
+        return same;
+      }
+      const differs = async (): Promise<PodVersionCheck> =>
+        (await note({ lastError: 'conflict', conflictVersion: { ...doc.version } })) ? { ok: true, outcome: 'differs' } : later;
+      const parsed = parsePodBoardContent(doc.content, doc.description, deps.storageRoot);
+      if (!parsed.ok) return await differs();
+      if (!untouched()) return later;
+      const swapped = await bringPodVersion(deps, { row, doc, board: parsed.board, local, ownerId }, {
+        acceptable: (restored) => !losesUnsavedMedia(local, restored, deps.stateOf) && !losesMost(local, restored) && !isOlder(doc, row),
+        untouched,
+        put: (parts) => deps.replace(parts),
+      }, signal);
+      switch (swapped.kind) {
+        case 'replaced':
+          return { ok: true, outcome: 'updated', name: swapped.parts.board.name, replaced: { ...local, copyName: keptCopyName(local.board.name) } };
+        case 'refused':
+          return await differs();
+        case 'late':
+          return later;
+        case 'stopped':
+          return cancelled;
+        case 'failed':
+          return { ok: false, reason: swapped.reason };
       }
     } catch {
       return { ok: false, reason: 'journal' };
     }
+  });
+}
 
-    // One synchronous step: no edit can come between the comparison and the replacement.
-    const late = edited();
-    let replaced = false;
-    if (!late) {
-      try {
-        replaced = deps.replace(parts);
-      } catch {
-        replaced = false;
-      }
+export interface KeepBothDeps extends TakePodVersionDeps {
+  /**
+   * Adds a copy of a local board, grid and canvas as they are now, under another id and name and
+   * without a pod copy of its own; false when it could not. Synchronous.
+   */
+  copy(boardId: string, as: { id: string; name: string }): boolean;
+  /** Takes back a copy made a moment ago. Never touches the pod. */
+  discard(boardId: string): void;
+}
+
+export type KeepBothResult =
+  | { ok: true; outcome: 'replaced'; boardId: string; name: string; copyId: string; copyName: string }
+  | { ok: false; reason: RestoreFailure | 'uploading' };
+
+/** The name of the copy that holds this computer's version. */
+export const keptCopyName = (name: string) => `${name.trim().slice(0, 150) || 'Untitled board'} (from this computer)`;
+
+/**
+ * The third answer to a conflict: the version here becomes a board of its own, which the copier saves
+ * like any new board, and the pod's version takes this board's place. Both in one synchronous step,
+ * so nothing is lost and nothing needs asking; when either cannot be stored, neither happens.
+ */
+export async function keepBothVersions(deps: KeepBothDeps, boardId: string, signal?: AbortSignal): Promise<KeepBothResult> {
+  const { webId, ownerId } = deps.account;
+  if (!ownerId) return { ok: false, reason: 'no-account' };
+  const cancelled = { ok: false, reason: 'cancelled' } as const;
+  const stopped = () => signal?.aborted === true;
+  const recorded = () => deps.journal.get(webId, deps.storageRoot, boardId);
+  let found: BoardRecord | undefined;
+  try {
+    found = await recorded();
+  } catch {
+    return { ok: false, reason: 'journal' };
+  }
+  if (!found) return { ok: false, reason: 'changed' };
+  const { copyId } = found;
+  return withCopyLock(copyId, async (): Promise<KeepBothResult> => {
+    const got = await deps.store.get(copyId, signal);
+    if (stopped()) return cancelled;
+    if (!got.ok) return { ok: false, reason: getFailure(got.error) };
+    let row: BoardRecord | undefined;
+    try {
+      row = await recorded();
+    } catch {
+      return { ok: false, reason: 'journal' };
     }
-    if (!replaced) {
-      await putBack();
-      return late ? ask() : { ok: false, reason: 'local' };
-    }
-    await patch({ lastError: undefined, conflictVersion: undefined }).catch(() => undefined);
-    return { ok: true, outcome: 'replaced', boardId, name: parts.board.name, report: parts.report };
+    // Only an open question is answered: one already answered elsewhere needs no second board.
+    if (!row || row.copyId !== copyId || (row.lastError !== 'conflict' && !row.conflictVersion)) return { ok: false, reason: 'changed' };
+    if (row.state === 'deleting') return { ok: false, reason: 'deleting' };
+    if (row.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
+    const local = deps.local(boardId);
+    if (!local) return { ok: false, reason: 'changed' };
+    if (local.board.ownerId !== ownerId) return { ok: false, reason: 'other-account' };
+    if (uploading(local)) return { ok: false, reason: 'uploading' };
+    const parsed = parsePodBoardContent(got.value.content, got.value.description, deps.storageRoot);
+    if (!parsed.ok) return { ok: false, reason: parsed.reason };
+    const id = (deps.randomId ?? (() => crypto.randomUUID()))();
+    let copyName = '';
+    const swapped = await bringPodVersion(deps, { row, doc: got.value, board: parsed.board, local, ownerId }, {
+      acceptable: () => true,
+      untouched: () => {
+        const now = deps.local(boardId);
+        return now !== undefined && !uploading(now);
+      },
+      put: (parts) => {
+        const now = deps.local(boardId);
+        copyName = keptCopyName(now?.board.name ?? '');
+        if (!deps.copy(boardId, { id, name: copyName })) return false;
+        let replaced = false;
+        try {
+          replaced = deps.replace(parts);
+        } finally {
+          if (!replaced) deps.discard(id);
+        }
+        return replaced;
+      },
+    }, signal);
+    if (swapped.kind === 'stopped') return cancelled;
+    if (swapped.kind === 'late') return { ok: false, reason: deps.local(boardId) ? 'uploading' : 'changed' };
+    if (swapped.kind !== 'replaced') return { ok: false, reason: swapped.kind === 'failed' ? swapped.reason : 'changed' };
+    return { ok: true, outcome: 'replaced', boardId, name: swapped.parts.board.name, copyId: id, copyName };
+  });
+}
+
+/** A picture or video still on its way to ArtCraft: its upload ends in this board, not in a copy of it. */
+function uploading({ board, canvas }: LocalBoard): boolean {
+  return [...Object.values(board.items), ...Object.values(canvas?.nodes ?? {})].some((entry) => {
+    const { src } = entry as { src?: unknown };
+    return typeof src === 'string' && src.startsWith('blob:');
   });
 }
 
@@ -610,10 +881,25 @@ function losesUnsavedMedia(
   return missing(local.board.items, pod.board.items) || missing(local.canvas?.nodes ?? {}, pod.canvas?.nodes ?? {});
 }
 
+type Content = { board: { items: object }; canvas: { nodes: object } | null };
+
+/** Whether fewer than half of the things on this board, grid and canvas together, are on the pod's version. */
+function losesMost(local: Content, pod: Content): boolean {
+  const here = [...Object.keys(local.board.items).map((id) => id in pod.board.items), ...Object.keys(local.canvas?.nodes ?? {}).map((id) => id in (pod.canvas?.nodes ?? {}))];
+  return here.filter(Boolean).length * 2 < here.length;
+}
+
+/** Whether a pod document says it was changed before the version known here: an old copy put back, or a clock that is behind. */
+function isOlder(doc: ProjectDocument, row: BoardRecord): boolean {
+  const changed = doc.description.dateModified?.getTime();
+  const known = row.writtenModifiedAt ?? row.takenModifiedAt;
+  return changed !== undefined && known !== undefined && changed < known;
+}
+
 /** What of a record `takePodVersion` changes, as it was, to put it back. */
 function recordedCopy(row: BoardRecord): BoardRecordPatch {
-  const { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt } = row;
-  return { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt };
+  const { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt, takenModifiedAt } = row;
+  return { descriptionUrl, contentUrl, version, boardName, writing, writingJsonHash, attempts, nextAttemptAt, confirmed, lastError, conflictVersion, writtenHash, writtenJsonHash, writtenModifiedAt, takenModifiedAt };
 }
 
 /** Everything the person can edit on a board, to notice any change of it. The view is no edit. */

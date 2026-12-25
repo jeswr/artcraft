@@ -1,10 +1,12 @@
 // AUTHORED-BY Claude Opus 5.5
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreResult } from '@storyteller/pod-mirror';
+import { openPodSettings, setPodSettingsOpener } from '@storyteller/pod-session';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { USE_POD_VERSION_TEXT, usePodVersionConsequence } from './UsePodVersion.js';
-import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredNotes } from './BoardsOnPod.js';
+import { sceneFailureText } from './scene-text.js';
+import { BOARDS_ON_POD_TEXT, BoardsOnPod, type BoardRestoreView, restoredNotes, restoreFailureText } from './BoardsOnPod.js';
 
 const handle = () => Object.freeze({}) as PodBoardHandle;
 const row = (over: Partial<PodBoardRow> = {}): PodBoardRow => ({ handle: handle(), name: 'Colour studies', savedAt: new Date('2026-12-10T10:00:00Z'), media: 3, state: 'can-restore', ...over });
@@ -62,7 +64,7 @@ afterEach(() => {
 
 describe('a board of this computer that was changed on the pod (finding 2)', () => {
   const changed = () => row({ state: 'here', boardId: 'local-1', changed: true });
-  const useIt = `${USE_POD_VERSION_TEXT.action}: Colour studies`;
+  const useIt = `${USE_POD_VERSION_TEXT.openPod}: Colour studies`;
   const question = { ok: true, outcome: 'confirm', name: 'Colour studies', edits: Object.freeze({}) };
   const asked = () => screen.getByRole('dialog', { name: USE_POD_VERSION_TEXT.title });
   const answer = (name: string) => act(async () => { fireEvent.click(within(asked()).getByRole('button', { name })); });
@@ -314,7 +316,7 @@ describe('Open from my pod', () => {
     cleanup();
     const failing = viewWith({ load: vi.fn(async () => ({ ok: false as const, reason: 'offline' as const })) });
     await openDialog(failing);
-    expect(screen.getByRole('alert').textContent).toBe(BOARDS_ON_POD_TEXT.list.offline);
+    expect(screen.getByRole('alert').textContent).toMatch(/^Your pod is not answering\./);
     await press(BOARDS_ON_POD_TEXT.tryAgain);
     expect(failing.load).toHaveBeenCalledTimes(2);
     cleanup();
@@ -449,5 +451,112 @@ describe('Open from my pod', () => {
   it('shows the gallery sentence for an address that is not allowed yet', async () => {
     await openDialog(viewWith({ blocked: 'ArtCraft may not contact pod.example yet.' }));
     expect(screen.getAllByRole('alert').some((a) => a.textContent === 'ArtCraft may not contact pod.example yet.')).toBe(true);
+  });
+});
+
+describe('what leads to Settings', () => {
+  // The dialog stayed open underneath, and kept Tab and the first Escape from Settings.
+  it.each([
+    ['an address that is not allowed yet', { blocked: 'ArtCraft may not contact pod.example yet.' }, BOARDS_ON_POD_TEXT.openSettings],
+    ['storage that is not known', { storageUnknown: 'ArtCraft cannot find your storage.' }, BOARDS_ON_POD_TEXT.openSettings],
+    ['an address that may be wrong', { signedOut: { signInAgain: vi.fn(), anotherAddress: () => openPodSettings() } }, BOARDS_ON_POD_TEXT.anotherAddress],
+  ])('closes first and leaves the keyboard to it: %s', async (_, over: Partial<BoardRestoreView>, button) => {
+    const opened = vi.fn();
+    const stop = setPodSettingsOpener(opened);
+    await openDialog(viewWith(over));
+    await press(button);
+    stop();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    for (const key of ['Tab', 'Escape']) expect(fireEvent.keyDown(document.body, { key })).toBe(true);
+  });
+
+  it('offers no other address where the pod was connected before', async () => {
+    await openDialog(viewWith({ signedOut: { signInAgain: vi.fn(), anotherAddress: null } }));
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.anotherAddress })).toBeNull();
+  });
+});
+
+describe('a pod that gives no answer', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it('is blamed on the connection only when this computer is offline', () => {
+    expect(restoreFailureText('offline')).not.toMatch(/connection|offline/i);
+    expect(sceneFailureText('offline')).not.toMatch(/connection|offline/i);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    expect(restoreFailureText('offline')).toMatch(/you are offline/i);
+    expect(sceneFailureText('offline')).toMatch(/you are offline/i);
+  });
+});
+
+describe('without a pod (finding 8)', () => {
+  it('says what opens here and leads to connecting one, reading nothing', async () => {
+    const connect = vi.fn();
+    const view = viewWith({ notConnected: { connect } });
+    const dialog = await openDialog(view);
+    expect(dialog.textContent).toContain(BOARDS_ON_POD_TEXT.connect.text);
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.refresh })).toBeNull();
+    await press(BOARDS_ON_POD_TEXT.connect.action);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(view.load).not.toHaveBeenCalled();
+  });
+
+  // It said "Sign in", which did nothing while a sign-in was already part-way.
+  it('shows the step a sign-in is at, with its own button, and keeps the keyboard in the dialog', async () => {
+    const pressed = vi.fn();
+    const view = viewWith({ notConnected: { status: 'Your account signs in at idp.example.', action: { label: 'Sign in at idp.example', press: pressed } } });
+    const at = (v: BoardRestoreView) => <BoardsOnPod view={v} open onOpenChange={() => undefined} />;
+    const page = render(at(view));
+    const status = screen.getByText('Your account signs in at idp.example.');
+    expect(status.getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.connect.action })).toBeNull();
+    await press('Sign in at idp.example');
+    expect(pressed).toHaveBeenCalledTimes(1);
+    await act(async () => page.rerender(at({ ...view, notConnected: { status: 'Finish in your browser.', action: null } })));
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toBe('Finish in your browser.');
+    expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull();
+    expect(view.load).not.toHaveBeenCalled();
+  });
+
+  it('closes before a step that opens Settings', async () => {
+    const pressed = vi.fn();
+    await openDialog(viewWith({ notConnected: { status: 'Needs your permission.', action: { label: 'Open Settings', press: pressed, leaves: true } } }));
+    await press('Open Settings');
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('lists the boards by itself once the pod has connected', async () => {
+    const view = viewWith({ notConnected: 'connecting' });
+    const at = (v: BoardRestoreView) => <BoardsOnPod view={v} open onOpenChange={() => undefined} />;
+    const page = render(at(view));
+    expect(screen.getByRole('dialog').textContent).toContain(BOARDS_ON_POD_TEXT.connect.waiting);
+    expect(screen.queryByRole('button', { name: BOARDS_ON_POD_TEXT.connect.action })).toBeNull();
+    await act(async () => page.rerender(at({ ...view, notConnected: null })));
+    expect(screen.getByText('Colour studies')).toBeTruthy();
+  });
+});
+
+describe('the pictures of an opened board that are only on the pod (finding 22)', () => {
+  const add = BOARDS_ON_POD_TEXT.addToLibrary;
+  it('can be added from the notice, for the board it is about', async () => {
+    const addToLibrary = vi.fn();
+    await openDialog(viewWith({ addToLibrary }));
+    await press('Open Colour studies');
+    await press(add);
+    expect(addToLibrary).toHaveBeenCalledWith('local-1');
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
+  });
+
+  it('offers it only where it can be done and there is something to add', async () => {
+    await openDialog(viewWith());
+    await press('Open Colour studies');
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
+    cleanup();
+    await openDialog(viewWith({ addToLibrary: vi.fn(), restore: vi.fn(async () => ({ ...restored, report: { ...restored.report, placeholders: 0 } })) as never }));
+    await press('Open Colour studies');
+    expect(screen.getByRole('button', { name: BOARDS_ON_POD_TEXT.dismiss })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: add })).toBeNull();
   });
 });

@@ -142,10 +142,12 @@ describe("the My pod panel: folders", () => {
     await user.click(await folderButton("2026"));
     await user.click(await folderButton("June"));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Sign in to your pod again");
+    expect(alert.textContent).toContain("signed out of your pod");
     expect(screen.queryByText("Loading more items")).toBeNull();
     expect(announcement()).not.toMatch(/Nothing|Loading more/i);
     await waitFor(() => expect(document.activeElement).toBe(alert));
+    await user.tab();
+    expect(document.activeElement).toBe(within(alert).getByRole("button", { name: "Open Settings" }));
     await user.tab();
     expect(document.activeElement).toBe(within(alert).getByRole("button", { name: "Retry" }));
     await user.keyboard("{Enter}");
@@ -196,7 +198,7 @@ describe("the My pod panel: folders", () => {
     await user.click(await folderButton("2026"));
     await user.click(await folderButton("June"));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Sign in to your pod again");
+    expect(alert.textContent).toContain("signed out of your pod");
     await waitFor(() => expect(document.activeElement).toBe(alert.querySelector("[data-pod-focus-target]")));
     expect(document.activeElement).not.toBe(document.body);
     expect(screen.queryAllByText(/offline/i)).toHaveLength(0);

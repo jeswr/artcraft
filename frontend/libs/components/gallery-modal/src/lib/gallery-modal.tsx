@@ -53,6 +53,7 @@ import {
 import {
   galleryModalDraggingUnder,
   galleryReopenAfterDragSignal,
+  onMyPodRequested,
   galleryModalVisibleViewMode,
   galleryModalLightboxMediaId,
   galleryModalLightboxImage,
@@ -88,6 +89,7 @@ import {
   usePrompts,
 } from "@storyteller/ui-generation-list";
 import { SliderV2 } from "@storyteller/ui-sliderv2";
+import { PodCopyGoesToo } from "@storyteller/pod-mirror-ui";
 import { Tooltip } from "@storyteller/ui-tooltip";
 import {
   showActionReminder,
@@ -101,6 +103,7 @@ import {
   type GallerySource,
 } from "@storyteller/pod-gallery";
 import { usePodRelayAccess } from "@storyteller/pod-relay";
+import { openPodSettings } from "@storyteller/pod-session";
 import { kindsForPicker } from "./pod/podHosted";
 import { PodPanelBoundary } from "./pod/PodPanelBoundary";
 import { PodPanelFrame, PodSignedOut, PodSkeleton, PodStorageUnknown } from "./pod/PodPanelFrame";
@@ -281,6 +284,8 @@ type ModalMode = "select" | "view";
 interface GalleryModalProps {
   /** Shown where the library's source is chosen, while there is no pod to choose. */
   sourceAction?: React.ReactNode;
+  /** Shown in a library with nothing in it yet, while there is no pod to choose. */
+  emptyAction?: React.ReactNode;
   onClose?: () => void;
   mode: ModalMode;
   selectedItemIds?: string[];
@@ -613,6 +618,7 @@ export const GalleryModal = React.memo(
     hideFilter,
     onDeleteMedia,
     sourceAction,
+    emptyAction,
     subscribeToMediaEvents,
   }: GalleryModalProps) => {
     const [loading, setLoading] = useState(false);
@@ -653,6 +659,10 @@ export const GalleryModal = React.memo(
       // A disconnected pod takes the choice with it: reconnecting starts on the ArtCraft library.
       if (!podOffered) setSource("hosted");
     }, [podOffered]);
+    useEffect(() => {
+      if (mode !== "view" || !podOffered) return;
+      return onMyPodRequested(() => setSource("pod"));
+    }, [mode, podOffered]);
     // Not tied to the gallery being visible: while the modal fades out the pod view stays, so the
     // ArtCraft library never flashes through. The modal unmounts it (releasing every picture)
     // once it has closed.
@@ -1732,10 +1742,13 @@ export const GalleryModal = React.memo(
         reminderType: "default",
         title: `Delete ${count} item${count > 1 ? "s" : ""}?`,
         message: (
-          <p className="text-sm text-white/70">
-            This will permanently remove {count} item{count > 1 ? "s" : ""} from
-            your library. This action cannot be undone.
-          </p>
+          <>
+            <p className="text-sm text-base-fg/70">
+              This will permanently remove {count} item{count > 1 ? "s" : ""}{" "}
+              from your library. This action cannot be undone.
+            </p>
+            <PodCopyGoesToo tokens={Array.from(bulkSelectedIds)} />
+          </>
         ),
         primaryActionText: "Delete",
         secondaryActionText: "Cancel",
@@ -2140,7 +2153,7 @@ export const GalleryModal = React.memo(
           reminderType: "default",
           title: `Delete "${folder.name}"?`,
           message: (
-            <p className="text-sm text-white/70">
+            <p className="text-sm text-base-fg/70">
               {hasSubfolders
                 ? "This folder will be deleted and its subfolders moved to the top level. "
                 : "This folder will be deleted. "}
@@ -2636,6 +2649,9 @@ export const GalleryModal = React.memo(
     return (
       <>
         <Modal
+          accessibleTitle={
+            mode === "view" ? "My Library" : "Choose from your library"
+          }
           resizable={mode === "view"}
           // While dragging an item out, the panel becomes pointer-transparent so
           // the drag passes under it onto the canvas. With "Reopen after adding"
@@ -2695,6 +2711,7 @@ export const GalleryModal = React.memo(
                 asking={podSignedOut.asking}
                 problem={podSignedOut.problem}
                 canPress={podSignedOut.canPress}
+                onAnotherAddress={podSignedOut.anotherAddress}
                 step={podSignedOut.step}
                 ended={podSignedOut.ended === true}
               />
@@ -2708,7 +2725,14 @@ export const GalleryModal = React.memo(
                 galleryModalVisibleViewMode.value = false;
               }}
             >
-              <PodStorageUnknown sentence={podAccess.storageUnknown} />
+              <PodStorageUnknown
+                sentence={podAccess.storageUnknown}
+                supportMessage={podAccess.supportMessage}
+                onSettings={() => {
+                  handleCloseGallery();
+                  openPodSettings();
+                }}
+              />
             </PodPanelFrame>
           ) : showPod && podAccess ? (
             (() => {
@@ -2900,6 +2924,8 @@ export const GalleryModal = React.memo(
                         <button
                           type="button"
                           onClick={() => setFolderMenuOpen((v) => !v)}
+                          aria-label="Folder actions"
+                          aria-expanded={folderMenuOpen}
                           className="flex h-7 w-7 items-center justify-center rounded-[3px] hover:bg-ui-controls/60 text-base-fg/60 hover:text-base-fg transition-colors"
                         >
                           <EllipsisIcon className="text-sm" />
@@ -3021,6 +3047,7 @@ export const GalleryModal = React.memo(
                         )
                       }
                       className="relative z-[51] h-9 w-9 p-2.5"
+                      aria-label="Toggle image fit"
                     >
                       <DynamicIcon
                         icon={
@@ -3562,8 +3589,9 @@ export const GalleryModal = React.memo(
                       !loading &&
                       currentSubfolders.length === 0 ? (
                       <div className="flex h-full items-center justify-center">
-                        <div className="text-base-fg/40 text-sm">
+                        <div className="flex flex-col items-center gap-2 text-base-fg/40 text-sm">
                           No items yet
+                          {mode === "view" && !podOffered && emptyAction}
                         </div>
                       </div>
                     ) : (

@@ -1,0 +1,91 @@
+// AUTHORED-BY Claude Opus 5.6
+import { expect, test } from "../support/fixtures.js";
+
+test("My pod shows what is on the pod; a picture opens, and can be deleted from the pod alone", async ({ artcraft, hosted, provider, account }) => {
+  hosted.seedLibrary(3);
+  await artcraft.connect();
+  await artcraft.copyLibrary();
+  await artcraft.expectLibraryCopied();
+  const before = provider.contents(account).filter((url) => url.endsWith(".png"));
+
+  await artcraft.openMyPod();
+  await expect(artcraft.podItems).toHaveCount(3);
+  await artcraft.podItem("Earlier picture 2").click();
+  const viewer = artcraft.viewer("Earlier picture 2");
+  await expect(viewer).toBeVisible();
+  // Drawn, not only framed.
+  await expect.poll(() => viewer.getByRole("img", { name: "Earlier picture 2" }).evaluate((img) => (img instanceof HTMLImageElement ? img.naturalWidth : (img as HTMLCanvasElement).width))).toBeGreaterThan(0);
+
+  await artcraft.deleteFromPod(viewer);
+  await expect(artcraft.podItem("Earlier picture 2")).toHaveCount(0);
+  await expect(artcraft.podItems).toHaveCount(2);
+  await expect.poll(() => provider.contents(account).filter((url) => url.endsWith(".png")).length).toBeLessThan(before.length);
+  expect(hosted.tokens()).toHaveLength(3);
+});
+
+test("a picture on the pod can be the reference of the next one", async ({ artcraft }) => {
+  await artcraft.connect();
+  await artcraft.createImage("a paper lantern");
+  await artcraft.expectSaved(1);
+
+  await artcraft.pickReference();
+  await artcraft.showMyPod();
+  await artcraft.usePodPicture("Image");
+  await artcraft.createImage("the same lantern, lit");
+  // ArtCraft was asked for a picture that starts from another.
+  expect(artcraft.shell.asked.at(-1)?.image_media_tokens).toHaveLength(1);
+});
+
+test("deleting in ArtCraft says that the copies in the pod go too, and they go", async ({ artcraft, hosted, provider, account }) => {
+  hosted.seedLibrary(3);
+  await artcraft.connect();
+  await artcraft.copyLibrary();
+  await artcraft.expectLibraryCopied();
+
+  await artcraft.deleteFromLibrary(["Earlier picture 1", "Earlier picture 3"]);
+  expect(hosted.tokens()).toHaveLength(1);
+  await artcraft.openMyPod();
+  await expect(artcraft.podItem("Earlier picture 2")).toBeVisible();
+  await expect.poll(() => provider.contents(account).filter((url) => /picture-?.?1|picture-?.?3/i.test(decodeURIComponent(url)))).toHaveLength(0);
+});
+
+test("several things of the pod are saved to the computer, then deleted, in one go", async ({ artcraft, hosted }) => {
+  hosted.seedLibrary(4);
+  await artcraft.connect();
+  await artcraft.copyLibrary();
+  await artcraft.expectLibraryCopied();
+  await artcraft.openMyPod();
+  await expect(artcraft.podItems).toHaveCount(4);
+
+  await artcraft.tick("Earlier picture 1", "Earlier picture 3");
+  await artcraft.saveTicked();
+  await expect(artcraft.said(/saved 2 items/i)).toBeAttached();
+  expect(artcraft.shell.savedFiles.map((file) => file.name).sort()).toEqual(["Earlier picture 1.png", "Earlier picture 3.png"]);
+  expect(artcraft.shell.savedFiles.every((file) => file.bytes.subarray(1, 4).toString() === "PNG")).toBe(true);
+
+  await artcraft.tick("Earlier picture 1", "Earlier picture 3");
+  // Escape lets go of them and leaves My pod open.
+  await artcraft.page.keyboard.press("Escape");
+  await expect(artcraft.ticked).toBeHidden();
+  await expect(artcraft.podItems).toHaveCount(4);
+  await artcraft.tick("Earlier picture 1", "Earlier picture 3");
+  await artcraft.deleteTicked();
+  await artcraft.meanIt();
+  await expect(artcraft.said(/deleted 2 items/i)).toBeAttached();
+  await expect(artcraft.podItems).toHaveCount(2);
+  expect(hosted.tokens()).toHaveLength(4);
+});
+
+test("My pod opened while the pod is down says so, and fills by itself when it is back", async ({ artcraft, provider }) => {
+  await artcraft.connect();
+  await artcraft.createImage("a boat at anchor");
+  await artcraft.expectSaved(1);
+  await provider.stop();
+  try {
+    await artcraft.openMyPod();
+    await artcraft.expectPodNotAnswering();
+  } finally {
+    await provider.start();
+  }
+  await expect(artcraft.podItems).toHaveCount(1, { timeout: 60_000 });
+});

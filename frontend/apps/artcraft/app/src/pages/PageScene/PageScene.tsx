@@ -36,7 +36,7 @@ export const PageScene = ({ sceneToken }: { sceneToken?: string }) => {
     onSceneSerialized,
   });
 
-  // "Open from my pod…" in the File menu, while a pod is connected.
+  // "Open from my pod…" in the File menu.
   const [openOnStage, setOpenOnStage] = useState<OpenOnStage | null>(null);
   const podScenesOffered = useScenesOnPodOffered();
   const externalScenes = useMemo(

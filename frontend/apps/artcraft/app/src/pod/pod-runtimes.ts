@@ -13,6 +13,7 @@
  * every build) fails if any chunk imports a waiting chunk without waiting for it.
  */
 export { boardCopyStatus, recordBoardDeletion, startBoardMirror } from "./board-runtime";
+export { BoardChecker } from "@storyteller/pod-mirror";
 export { findLibraryTwins, openBoardRestore } from "./board-restore-runtime";
 export { buildPodLibrary } from "./gallery-runtime";
 export { startPodMirror } from "./mirror-runtime";

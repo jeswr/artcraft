@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localStoragePending, localStorageSignedIn, originOfHint } from './pending.js';
+import { localStorageLastService, localStorageNext, localStorageProviderNotTold, localStoragePending, localStorageSignedIn, originOfHint } from './pending.js';
 
 function storage(initial?: string) {
   const data = new Map<string, string>(initial === undefined ? [] : [['artcraft.podSession.pending', initial]]);
@@ -120,5 +120,57 @@ describe('localStorageSignedIn', () => {
     }
     store.set(null);
     expect(s.data.size).toBe(0);
+  });
+});
+
+describe('localStorageNext', () => {
+  const hint = { kind: 'issuer', issuer: 'https://pod.example' } as const;
+
+  it('keeps a typed address for a short while only, so a later start asks nothing', () => {
+    let now = 1_000_000;
+    const store = localStorageNext(undefined, false, () => now);
+    store.set(hint);
+    expect(store.get()).toEqual(hint);
+    now += 10 * 60_000;
+    expect(store.get()).toBeNull();
+    // Nor when the clock was set back.
+    now = 0;
+    expect(store.get()).toBeNull();
+    store.set(null);
+  });
+
+  it.each(['null', '{}', '"x"', '{"hint":{"kind":"issuer","issuer":"javascript:alert(1)"},"at":1}', '{"hint":{"kind":"issuer","issuer":"https://pod.example"}}'])('reads %s as nothing', (raw) => {
+    localStorage.setItem('artcraft.podSession.next', raw);
+    expect(localStorageNext(undefined, false, () => 1).get()).toBeNull();
+    localStorage.clear();
+  });
+});
+
+describe('localStorageLastService', () => {
+  it('round-trips an origin and reads anything else as nothing', () => {
+    const store = localStorageLastService();
+    store.set('https://pod.example');
+    expect(store.get()).toBe('https://pod.example');
+    for (const raw of ['"https://pod.example/alice"', '"http://pod.example"', '{}', 'x']) {
+      localStorage.setItem('artcraft.podSession.lastService', raw);
+      expect(store.get()).toBeNull();
+    }
+    store.set(null);
+    expect(localStorage.getItem('artcraft.podSession.lastService')).toBeNull();
+  });
+});
+
+describe('localStorageProviderNotTold', () => {
+  it('is remembered by the next window as a bare yes, and gone once it was said', () => {
+    localStorageProviderNotTold().set(true);
+    expect(localStorageProviderNotTold().get()).toBe(true);
+    expect(localStorage.getItem('artcraft.podSession.providerNotTold')).toBe('true');
+    localStorageProviderNotTold().set(false);
+    expect(localStorage.length).toBe(0);
+    for (const raw of ['false', '1', 'x']) {
+      localStorage.setItem('artcraft.podSession.providerNotTold', raw);
+      expect(localStorageProviderNotTold().get()).toBe(false);
+    }
+    localStorage.clear();
   });
 });

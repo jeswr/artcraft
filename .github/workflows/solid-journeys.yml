@@ -1,0 +1,51 @@
+# AUTHORED-BY Claude Opus 5.6
+# Fork only: drives the production build of the page through the Solid pod journeys, with a real
+# Community Solid Server beside it (frontend/apps/artcraft/e2e). Builds no Rust.
+name: Solid journeys
+on:
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - 'crates/desktop/artcraft/tauri.conf.json'
+      - '.github/workflows/solid-journeys.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: solid-journeys-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journeys:
+    if: github.repository == 'jeswr/artcraft'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            frontend/apps/artcraft/e2e/package-lock.json
+      - name: Install
+        run: |
+          npm ci --ignore-scripts --prefix frontend
+          npm ci --ignore-scripts --prefix frontend/apps/artcraft/e2e
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Build the page
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build:app --prefix frontend/apps/artcraft/e2e
+      - name: Journeys
+        run: npm test --prefix frontend/apps/artcraft/e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: journeys-report
+          path: frontend/apps/artcraft/e2e/.output
+          include-hidden-files: true
+          retention-days: 7

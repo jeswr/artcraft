@@ -1,4 +1,4 @@
-import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, SceneMirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, NotCopiedItem, SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -23,6 +23,10 @@ export interface BoardCopyView {
   retry(boardId: string, action: 'retry' | 'replace'): Promise<BoardRetryResult>;
   keepPodCopy(boardId: string, copyId: string): Promise<void>;
   confirmDelete(boardId: string, copyId: string): Promise<void>;
+  /** Shows the question at once when a check of the pod found another version (`checkPodVersion`). */
+  noteConflict?(boardId: string): Promise<void>;
+  /** Saves a board again whose copy is gone from the pod; only the person decides that. */
+  saveAgain?(boardId: string): Promise<void>;
   /** Assigns a board made without an account to the signed-in account, so it is copied (D1). */
   assign?(boardId: string): void;
 }
@@ -31,8 +35,8 @@ export interface BoardCopyView {
 export interface SceneCopyView {
   summary(): SceneMirrorSummary;
   subscribe(listener: () => void): () => void;
-  /** Only `replace` authorizes overwriting a pod copy that something else changed. */
-  retry(token: string, action: 'retry' | 'replace'): void;
+  /** Only `replace` authorizes overwriting a pod copy that something else changed; `leave` keeps that copy. */
+  retry(token: string, action: 'retry' | 'replace' | 'leave'): void;
   /** Asks the pod again whether the library is private. */
   recheck(): void;
 }
@@ -47,12 +51,20 @@ export interface PodMirrorView {
   retryAllFailed(): Promise<number>;
   /** Removes the pod copies of items ArtCraft no longer lists, after the person confirmed; resolves with how many. */
   removeGoneFromPod(): Promise<number>;
+  /** Calls the listener with the description's address of each item that was just saved to the pod. */
+  onSaved?(listener: (descriptionUrl: string) => void): () => void;
+  /** How many of these items take their pod copy with them when they are deleted in ArtCraft. */
+  copiesDeletedWith?(tokens: readonly string[]): number;
+  /** How many of those stay after all, because another account on this computer uses the same copy. */
+  copiesKeptForOthers?(tokens: readonly string[]): Promise<number>;
   /**
    * After the pod check found much of the library missing from the pod (`summary.libraryMissing`):
    * copies those items again, on the person's say-so; resolves with how many were queued.
    */
   copyAgain?(): Promise<number>;
-  /** Lifts an exposure pause and asks the pod again. */
+  /** The items that are not in the pod, or not up to date there, with their names and why. */
+  notCopied?(): Promise<readonly NotCopiedItem[]>;
+  /** Asks the pod again now, and lifts an exposure pause. */
   recheckExposure(): void;
   /** The person says the container is private, for a pod that cannot say; resolves false if nothing was waiting. */
   confirmPrivate(): Promise<boolean>;

@@ -1,8 +1,10 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { PodBoardHandle, PodBoardList, PodBoardRow, RestoreReport, RestoreResult } from '@storyteller/pod-mirror';
+import { openPodSettings } from '@storyteller/pod-session';
 import { Button } from '@storyteller/ui-button';
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { BOARDS_ON_POD_TEXT, type BoardRestoreUnavailable, plainName, restoreFailureText } from './board-text.js';
+import { BOARDS_ON_POD_TEXT, type BoardRestoreUnavailable, plainName, listFailureText, restoreFailureText } from './board-text.js';
+import { type PodNotConnected, pressStep, stepOf } from './not-connected.js';
 import { type PodVersionTaken, type TakePodVersion, USE_POD_VERSION_TEXT, useTakePodVersion } from './UsePodVersion.js';
 
 /**
@@ -29,7 +31,11 @@ export interface BoardRestoreView {
    * session's own sentence when it knows why. The dialog never says that a session ended: at launch
    * with the provider unreachable it did not (webview round 11, R11-2).
    */
-  signedOut: { signInAgain(): void; problem?: string | null } | null;
+  signedOut: { signInAgain(): void; problem?: string | null; /** Leads to typing another address, where the one that was tried may be wrong. */ anotherAddress?: (() => void) | null } | null;
+  /** Set when no pod is connected: how to connect one, that it is on its way, or where its sign-in stands. */
+  notConnected?: PodNotConnected | null;
+  /** Offers to add the pictures of a board that is on screen to the ArtCraft library, where that can be done. */
+  addToLibrary?: ((boardId: string) => void) | null;
   /** The gallery's sentence for an address this window may not contact yet. */
   blocked: string | null;
   /** The gallery's sentence for an account whose storage is not known. */
@@ -72,7 +78,7 @@ type ListState =
 type Outcome =
   | { kind: 'working'; name: string }
   /** `open`: the board is on screen; otherwise the notice offers to open it. */
-  | { kind: 'done'; name: string; notes: string[]; boardId: string; open: boolean }
+  | { kind: 'done'; name: string; notes: string[]; boardId: string; open: boolean; addable: boolean }
   | { kind: 'failed'; message: string };
 
 type Done = Extract<Outcome, { kind: 'done' }>;
@@ -168,6 +174,7 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
       notes: result.outcome === 'here' ? [] : restoredNotes(result),
       boardId: result.boardId,
       open: show,
+      addable: result.outcome !== 'here' && result.report.placeholders > 0,
     };
     if (!mounted.current) {
       if (cameBack) unannounced = { account: view.account, done };
@@ -194,6 +201,13 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
     // The pressed button goes with the notice: focus moves to the control the notice belongs to.
     queueMicrotask(() => returnFocus.current?.focus());
   }, []);
+
+  const addPictures = (boardId: string) => {
+    openBoard(boardId);
+    // The button that is pressed goes with the notice; the dialog that follows returns focus here.
+    returnFocus.current?.focus();
+    view.addToLibrary?.(boardId);
+  };
 
   const shown = notice && !open && outcome?.kind === 'done' ? outcome : null;
   // A board that came back whole needs no card: it is on screen. Screen readers still hear it.
@@ -230,8 +244,13 @@ export function BoardsOnPod({ view, open, onOpenChange }: { view: BoardRestoreVi
         {shown && card && (
           <div className="flex justify-end gap-2">
             {!shown.open && (
-              <Button variant="primary" onClick={() => openBoard(shown.boardId)}>
+              <Button variant="primary" className="border border-ui-divider" onClick={() => openBoard(shown.boardId)}>
                 {BOARDS_ON_POD_TEXT.openBoard}
+              </Button>
+            )}
+            {shown.addable && view.addToLibrary && (
+              <Button variant={shown.open ? 'primary' : 'secondary'} onClick={() => addPictures(shown.boardId)}>
+                {BOARDS_ON_POD_TEXT.addToLibrary}
               </Button>
             )}
             <Button variant="secondary" onClick={dismiss}>
@@ -250,7 +269,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
   outcome: Outcome | null;
   onBringBack(row: PodBoardRow): void;
   onTakePodVersion(row: PodBoardRow): void;
-  /** "Use the pod version" is reading the pod. */
+  /** The pod's version of a board that is here is being read the pod. */
   reading: boolean;
   /** Its question is open on top of this dialog and has the keyboard. */
   asking: boolean;
@@ -261,7 +280,16 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
   const heading = useRef<HTMLHeadingElement>(null);
   const [list, setList] = useState<ListState>({ kind: 'idle' });
   const life = useRef<AbortController>(new AbortController());
-  const reads = !view.signedOut && !view.storageUnknown;
+  const { notConnected = null } = view;
+  const step = stepOf(notConnected, BOARDS_ON_POD_TEXT.connect.waiting);
+  const stepText = useRef<HTMLParagraphElement>(null);
+  const anotherAddress = view.signedOut?.anotherAddress;
+  // Closed first: the dialog would keep Tab and Escape from what opens on top of it.
+  const leaveFor = (next: () => void) => {
+    onClose();
+    next();
+  };
+  const reads = !view.signedOut && !view.storageUnknown && !notConnected;
 
   const load = useCallback(async () => {
     setList({ kind: 'loading' });
@@ -343,12 +371,29 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
           {BOARDS_ON_POD_TEXT.heading}
         </h2>
         {view.signedOut && (
-          <Action label={BOARDS_ON_POD_TEXT.signIn} onPress={() => view.signedOut?.signInAgain()}>
+          <Action
+            label={BOARDS_ON_POD_TEXT.signIn}
+            onPress={() => view.signedOut?.signInAgain()}
+            other={anotherAddress && { label: BOARDS_ON_POD_TEXT.anotherAddress, press: () => leaveFor(anotherAddress) }}
+          >
             <p>{view.signedOut.problem ? `${view.signedOut.problem} ` : ''}{BOARDS_ON_POD_TEXT.notConnected}</p>
           </Action>
         )}
-        {view.storageUnknown && <p>{view.storageUnknown}</p>}
-        {view.blocked && <p role="alert">{view.blocked}</p>}
+        {step && (
+          <Action label={step.action?.label ?? ''} onPress={step.action && (() => pressStep(step.action, leaveFor, stepText.current))}>
+            <p ref={stepText} role="status" tabIndex={-1} className="min-w-0 break-words focus:outline-none">{step.status}</p>
+          </Action>
+        )}
+        {notConnected && notConnected !== 'connecting' && 'connect' in notConnected && (
+          <Action
+            label={BOARDS_ON_POD_TEXT.connect.action}
+            onPress={() => leaveFor(notConnected.connect)}
+          >
+            <p>{BOARDS_ON_POD_TEXT.connect.text}</p>
+          </Action>
+        )}
+        {view.storageUnknown && <Action label={BOARDS_ON_POD_TEXT.openSettings} onPress={() => leaveFor(openPodSettings)}><p>{view.storageUnknown}</p></Action>}
+        {view.blocked && <Action label={BOARDS_ON_POD_TEXT.openSettings} onPress={() => leaveFor(openPodSettings)}><p role="alert">{view.blocked}</p></Action>}
         {reads && !view.canRestore && <p>{BOARDS_ON_POD_TEXT.noAccount}</p>}
         {list.kind === 'loading' && <p role="status" className="text-base-fg/70">{BOARDS_ON_POD_TEXT.loading}</p>}
         {list.kind === 'failed' && (
@@ -356,7 +401,7 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
             label={BOARDS_ON_POD_TEXT.tryAgain}
             onPress={list.reason === 'code' || list.reason === 'sign-in' ? undefined : () => void load()}
           >
-            <p role="alert">{list.reason === 'sign-in' ? BOARDS_ON_POD_TEXT.notConnected : BOARDS_ON_POD_TEXT.list[list.reason]}</p>
+            <p role="alert">{listFailureText(list.reason)}</p>
           </Action>
         )}
         {list.kind === 'listed' && list.list.rows.length === 0 && <p className="text-base-fg/70">{BOARDS_ON_POD_TEXT.empty}</p>}
@@ -394,10 +439,10 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
             {outcome.message}
           </p>
         )}
-        <details className="text-xs text-base-fg/70">
+        {!notConnected && <details className="text-xs text-base-fg/70">
           <summary className="w-fit cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">{BOARDS_ON_POD_TEXT.how}</summary>
           <p className="mt-1">{BOARDS_ON_POD_TEXT.howDetail}</p>
-        </details>
+        </details>}
         <div className="flex justify-end gap-2">
           {reads && (
             <Button variant="ghost" disabled={list.kind === 'loading' || working} onClick={() => void load()}>
@@ -413,12 +458,15 @@ function BoardsOnPodDialog({ view, onClose, outcome, onBringBack, onTakePodVersi
   );
 }
 
-/** A sentence and the one thing to do about it. */
-function Action({ children, label, onPress }: { children: ReactNode; label: string; onPress?: () => void }) {
+/** A sentence and what to do about it. */
+function Action({ children, label, onPress, other }: { children: ReactNode; label: string; onPress?: (() => void) | null; other?: { label: string; press(): void } | null }) {
   return (
     <div className="flex items-center justify-between gap-3">
       {children}
-      {onPress && <Button variant="primary" className="shrink-0" onClick={onPress}>{label}</Button>}
+      <div className="flex shrink-0 flex-col items-end gap-2">
+        {onPress && <Button variant="primary" className="border border-ui-divider" onClick={onPress}>{label}</Button>}
+        {other && <Button variant="secondary" onClick={other.press}>{other.label}</Button>}
+      </div>
     </div>
   );
 }
@@ -450,14 +498,14 @@ function BoardRow({ row, canRestore, working, opening, onBringBack, onTakePodVer
       {take && (
         <Button
           variant="primary"
-          aria-label={`${USE_POD_VERSION_TEXT.action}: ${name}`}
+          aria-label={`${USE_POD_VERSION_TEXT.openPod}: ${name}`}
           aria-disabled={working}
           className="shrink-0 aria-disabled:opacity-50"
           onClick={() => {
             if (!working) onTakePodVersion();
           }}
         >
-          {opening ? BOARDS_ON_POD_TEXT.opening : USE_POD_VERSION_TEXT.action}
+          {opening ? BOARDS_ON_POD_TEXT.opening : USE_POD_VERSION_TEXT.openPod}
         </Button>
       )}
       {!blocked && (hereId !== undefined || canRestore) && (

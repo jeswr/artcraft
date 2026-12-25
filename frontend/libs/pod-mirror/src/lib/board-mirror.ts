@@ -267,6 +267,26 @@ export class BoardMirror {
   }
 
   /**
+   * `checkPodVersion` found another version on the pod and recorded it: the question shows at once,
+   * also while copying is paused. Reads the record only.
+   */
+  async noteConflict(boardId: string): Promise<void> {
+    if (!this.running || !this.store || !this.o.boards.get(boardId)) return;
+    const row = await this.o.journal.get(this.o.account.webId, this.store.root, boardId);
+    if (!this.running || row?.state !== 'active' || row.ownerId !== this.o.account.ownerId || row.lastError !== 'conflict' || row.confirmed) return;
+    this.writeConflicts.set(boardId, row);
+    this.states.set(boardId, { kind: 'failed', reason: 'conflict' });
+    this.changed();
+  }
+
+  /** The person puts a board on the pod again whose copy is gone from it. A copy that is there after all is not replaced. */
+  async saveAgain(boardId: string): Promise<void> {
+    if (this.states.get(boardId)?.kind !== 'saved' || !this.store) return;
+    await this.o.journal.patch(this.o.account.webId, this.store.root, boardId, { version: undefined, writtenHash: undefined, writtenJsonHash: undefined, writtenModifiedAt: undefined });
+    await this.retry(boardId);
+  }
+
+  /**
    * Record this account's explicit delete before the board leaves the local library.
    * A failed journal write leaves the board eligible for copying.
    */
@@ -916,6 +936,8 @@ export class BoardMirror {
         descriptionUrl: doc.descriptionUrl,
         contentUrl: doc.contentUrl,
         version: { ...doc.version },
+        // What the pod's version is dated, so an older one put there later is asked about, not taken.
+        takenModifiedAt: doc.description.dateModified?.getTime(),
         ...(doc.description.name !== undefined ? { boardName: doc.description.name.slice(0, 200) } : {}),
         ...(exact ? { writtenHash: content.hash } : { lastError: 'conflict', conflictVersion: { ...doc.version } }),
       });

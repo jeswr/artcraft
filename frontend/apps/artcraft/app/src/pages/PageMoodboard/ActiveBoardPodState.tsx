@@ -1,7 +1,8 @@
 // AUTHORED-BY Claude Opus 5.5
 import { useMemo } from "react";
 import { type Board, useMoodboardStore } from "@storyteller/ui-moodboard";
-import { BoardPodState, type TakePodVersion } from "@storyteller/pod-mirror-ui";
+import { BoardPodState } from "@storyteller/pod-mirror-ui";
+import type { BoardOnScreen } from "../../pod/BoardsOnPodHost";
 
 /**
  * The pod icon for the active board (design phase 3, D4): whether the board itself is on the
@@ -13,17 +14,14 @@ import { BoardPodState, type TakePodVersion } from "@storyteller/pod-mirror-ui";
  * copier writes and follows nodes as they are added, removed or uploaded, before the canvas is
  * stashed.
  *
- * `takePodVersion` lets the person answer a conflict with the pod's version.
+ * The rest (`BoardOnScreen`) is what is known of the pod's own version and the answers to a conflict.
  */
-export const ActiveBoardPodState = ({ board, takePodVersion }: {
-  board: Board | null;
-  takePodVersion?: TakePodVersion<{ boardId: string }>;
-}) => {
+export const ActiveBoardPodState = ({ board, ...onScreen }: { board: Board | null } & BoardOnScreen) => {
   const items = useMemo(
     () => (board ? board.itemOrder.map((id) => board.items[id]).filter((item) => Boolean(item)) : []),
     [board?.itemOrder, board?.items],
   );
   const nodes = useMoodboardStore((state) => state.nodes);
   const canvas = useMemo(() => (board ? { nodes } : null), [board !== null, nodes]);
-  return <BoardPodState items={items} canvas={canvas} boardId={board?.id} takePodVersion={takePodVersion} />;
+  return <BoardPodState items={items} canvas={canvas} boardId={board?.id} {...onScreen} />;
 };

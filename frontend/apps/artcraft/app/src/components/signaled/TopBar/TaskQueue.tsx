@@ -1012,7 +1012,12 @@ export const TaskQueue = () => {
           )}
           <PopoverMenu
             mode="default"
-            buttonClassName="h-8 w-8 !p-0 relative bg-transparent hover:bg-white/10 border border-white/15 hover:border-white/30 text-white/80 rounded-[3px] shadow-none"
+            triggerAriaLabel={
+              inProgressCount > 0
+                ? `Task Queue, ${inProgressCount} in progress`
+                : "Task Queue"
+            }
+            buttonClassName="h-8 w-8 !p-0 relative bg-transparent hover:bg-base-fg/10 border border-ui-controls-border hover:border-base-fg/30 text-base-fg/80 rounded-[3px] shadow-none"
             panelClassName="w-[400px] p-2 bg-[#101014] border border-white/15 mt-2 rounded-[3px]"
             position="bottom"
             align="end"

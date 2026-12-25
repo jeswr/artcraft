@@ -8,6 +8,8 @@ import {
   POD_PROVIDERS,
   type PodSession,
   PodSessionProvider,
+  openPodSettings,
+  openPodSettingsToCopyLibrary,
   type PodSessionErrorKind,
   STORAGE_UNKNOWN_TEXT,
   type PodSessionState,
@@ -20,13 +22,15 @@ import { PodAccountBlock } from "./PodAccountBlock";
 const openUrl = vi.hoisted(() => vi.fn(async (_url: string) => ({})));
 vi.mock("@storyteller/tauri-api", () => ({ OpenUrl: openUrl }));
 
-const ADDRESS = "Or enter your pod's address";
+const ADDRESS = "Somewhere else: your pod's address";
 const WEBID = "https://pod.example/alice/profile/card#me";
 
 afterEach(() => {
   cleanup();
   openUrl.mockReset().mockImplementation(async () => ({}));
 });
+
+const havePod = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "I have a pod" }));
 
 /** Presses Disconnect and says yes to its question. */
 async function disconnect(user: ReturnType<typeof userEvent.setup>) {
@@ -35,10 +39,11 @@ async function disconnect(user: ReturnType<typeof userEvent.setup>) {
 }
 const copyLine = () => screen.getByTestId("pod-copy-line").textContent ?? "";
 
-type FakeOptions = { podWindow?: boolean; config?: ConfigCheck; finishing?: boolean; canSignInAgain?: boolean };
+type FakeOptions = { podWindow?: boolean; config?: ConfigCheck; finishing?: boolean; canSignInAgain?: boolean; neverSignedIn?: boolean; tried?: string; lastService?: string };
 
 function fakeSession(initial: PodSessionState, options: FakeOptions = {}) {
   let state = initial;
+  let service = options.lastService ?? null;
   const listeners = new Set<(s: PodSessionState) => void>();
   const session = {
     getState: () => state,
@@ -55,6 +60,14 @@ function fakeSession(initial: PodSessionState, options: FakeOptions = {}) {
     retry: vi.fn(async () => undefined),
     canSignInAgain: () => options.canSignInAgain ?? false,
     signInAgain: vi.fn(async () => undefined),
+    canTryAnotherAddress: () => options.neverSignedIn ?? false,
+    triedAddress: () => options.tried ?? null,
+    lastService: () => service,
+    forgetLastService: vi.fn(() => {
+      service = null;
+      state = { ...state };
+      listeners.forEach((l) => l(state));
+    }),
     leave: vi.fn(async () => undefined),
     getFetch: () => null,
     getBackgroundFetch: () => null,
@@ -86,9 +99,17 @@ it("renders nothing without a session provider", () => {
   expect(container.textContent).toBe("");
 });
 
+it("says what a pod is and asks one question before anything else", () => {
+  renderBlock({ kind: "disconnected" });
+  expect(screen.getByRole("status").textContent).toMatch(/online storage that belongs to you, not to ArtCraft/);
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["I need a pod", "I have a pod"]);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
 it("connects from the keyboard with the typed address", async () => {
   const user = userEvent.setup();
   const { session } = renderBlock({ kind: "disconnected" });
+  await havePod(user);
   expect((screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
   screen.getByRole("textbox", { name: ADDRESS }).focus();
   await user.keyboard("login.example{Enter}");
@@ -98,24 +119,65 @@ it("connects from the keyboard with the typed address", async () => {
 it("connects to a known provider in one press", async () => {
   const user = userEvent.setup();
   const { session } = renderBlock({ kind: "disconnected" });
-  const choices = within(screen.getByRole("group", { name: "Pod providers" })).getAllByRole("button");
+  await havePod(user);
+  const choices = within(screen.getByRole("group", { name: "Where is it?" })).getAllByRole("button");
   expect(choices.map((b) => b.textContent)).toEqual(POD_PROVIDERS.map((p) => p.name));
   await user.click(choices[0]);
   expect(session.connect).toHaveBeenCalledWith(POD_PROVIDERS[0].issuer);
 });
 
-it("opens a provider's own sign-up page in the browser for a person without a pod, and says when it could not", async () => {
+it("takes a person without a pod to a service's own sign-up page, and back to connecting there", async () => {
   const user = userEvent.setup();
   const { session } = renderBlock({ kind: "disconnected" });
   const provider = POD_PROVIDERS[0];
-  const link = within(screen.getByText(/No pod yet/)).getByRole("button", { name: provider.name });
-  await user.click(link);
-  expect(openUrl).toHaveBeenCalledWith(provider.signUpUrl);
+  const back = () => screen.queryByRole("button", { name: `Connect to ${provider.name}` });
+  await user.click(screen.getByRole("button", { name: "I need a pod" }));
+  // Only services where a person can sign up.
+  expect(screen.getAllByRole("button", { name: /^Sign up at/ })).toHaveLength(POD_PROVIDERS.filter((p) => p.signUpUrl).length);
+  // It may close: a new person is not sent there. A person with a pod there can still choose it.
+  expect(screen.queryByRole("button", { name: "Sign up at Inrupt PodSpaces" })).toBeNull();
+  expect(POD_PROVIDERS.map((p) => p.name)).toContain("Inrupt PodSpaces");
+  const signUp = screen.getByRole("button", { name: `Sign up at ${provider.name}` });
+
+  openUrl.mockRejectedValueOnce(new Error("no browser"));
+  await user.click(signUp);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/could not be opened/);
+  expect(back()).toBeNull();
+
+  await user.click(signUp);
+  expect(openUrl).toHaveBeenLastCalledWith(provider.signUpUrl);
   expect(session.connect).not.toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
-  openUrl.mockRejectedValueOnce(new Error("no browser"));
-  await user.click(link);
-  expect((await screen.findByRole("alert")).textContent).toMatch(/could not be opened/);
+  expect(screen.getByText(/come back and press Connect/)).toBeTruthy();
+  await user.click(back()!);
+  expect(session.connect).toHaveBeenCalledWith(provider.issuer);
+});
+
+it("offers the last service again after a disconnect, and forgets it on request", async () => {
+  const user = userEvent.setup();
+  const { session } = renderBlock({ kind: "disconnected", outcome: "disconnected" }, { lastService: "https://solidcommunity.net" });
+  await user.click(screen.getByRole("button", { name: "Connect to solidcommunity.net again" }));
+  expect(session.connect).toHaveBeenCalledWith("https://solidcommunity.net");
+  expect(screen.getByTestId("pod-account").textContent).toMatch(/kept on this computer until you press Forget it/);
+  await user.click(screen.getByRole("button", { name: "Forget it" }));
+  expect(screen.queryByRole("button", { name: /again$/ })).toBeNull();
+  // The button that had the focus is gone; the person is still in the pod's part of Settings.
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: /pod/ }));
+});
+
+it("lets the person correct an address that did not work, at once", async () => {
+  const user = userEvent.setup();
+  const { session } = renderBlock({ kind: "error", error: "sign-in-failed" }, { podWindow: true, canSignInAgain: true, neverSignedIn: true, tried: "https://blog.example" });
+  expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+  const field = screen.getByRole("textbox", { name: ADDRESS }) as HTMLInputElement;
+  expect(field.value).toBe("blog.example");
+  await user.clear(field);
+  await user.type(field, "pod.example{Enter}");
+  expect(session.connect).toHaveBeenCalledWith("pod.example");
+  // The way back to a window without a pod.
+  await user.click(screen.getByRole("button", { name: "Stop connecting" }));
+  await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Stop connecting" }));
+  expect(session.leave).toHaveBeenCalledTimes(1);
 });
 
 it.each([
@@ -127,15 +189,18 @@ it.each([
   expect((how as HTMLDetailsElement).open).toBe(false);
   expect(within(how).getByText("How this works")).toBeTruthy();
   const text = how.textContent ?? "";
-  expect(text).toMatch(/New generations, uploads and edits are copied to your pod, with their prompt and settings/);
-  expect(text).toMatch(/ArtCraft's servers still receive your work/);
+  expect(text).toMatch(/pictures, videos, sounds, 3D files, mood boards and saved 3D scenes are copied to your pod/);
+  expect(text).toMatch(/ArtCraft's servers still get your work/);
   // Only a delete the running mirror sees removes the pod copy: it runs while the pod is connected.
-  expect(text).toMatch(/Deleting an item in ArtCraft while connected also deletes its pod copy/);
-  expect(text).toMatch(/Items deleted at other times stay in your pod until you remove them here/);
-  expect(text).toMatch(/3D scenes, files over 100 MB and a few less common formats are not copied/);
+  expect(text).toMatch(/delete something in ArtCraft while connected, its copy in your pod is deleted too/);
+  // `removeCopy` keeps a copy another account pairs with, and the scene copier never deletes.
+  expect(text).toMatch(/unless another account on this computer uses it/);
+  expect(text).toMatch(/3D scenes are the exception: ArtCraft never deletes them/);
+  expect(text).toMatch(/What you delete at other times stays in your pod until you remove it here/);
+  expect(text).toMatch(/Files over 100 MB, 3D scenes over 2 MB and a few rare formats are not copied/);
   expect(text).toMatch(/Google Fonts/);
-  expect(text).toMatch(/usage analytics are off/);
-  expect(text).toMatch(/reload ArtCraft, so save your work first/);
+  expect(text).toMatch(/sends no usage statistics/);
+  expect(text).toMatch(/reload ArtCraft. Save your work first/);
 });
 
 it("shows no copy status or forget button without a mirror, even when connected", () => {
@@ -157,13 +222,16 @@ it("says a declined address is not asked about again until a restart, instead of
   renderBlock({ kind: "error", error: "connect-declined-earlier" });
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toBe(ERROR_TEXT["connect-declined-earlier"]);
-  expect(alert.textContent).toMatch(/You declined/);
+  expect(alert.textContent).toMatch(/You pressed Cancel/);
   expect(alert.textContent).not.toMatch(/could not change the window mode|Try again/);
 });
 
 it("explains why the feature is off and offers no form in an ordinary window", () => {
   renderBlock({ kind: "unsupported", reason: "web-locks-missing" });
-  expect(screen.getByRole("status").textContent).toMatch(/not available.*Web Locks/);
+  expect(screen.getByRole("status").textContent).toMatch(/cannot connect a pod safely/);
+  // The reason is for whoever helps, not for the person.
+  expect(screen.getByRole("status").textContent).not.toMatch(/Web Locks/);
+  expect(screen.getByText(/Web Locks/).closest("details")?.open).toBe(false);
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
 });
@@ -180,8 +248,7 @@ it.each([
   ["an invalid config", "invalid", /set up incorrectly/],
 ] as const)("disables Connect for %s", (_name, config, text) => {
   renderBlock({ kind: "disconnected" }, { config });
-  expect((screen.getByRole("textbox") as HTMLInputElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
+  for (const button of screen.getAllByRole("button")) expect((button as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText(text)).toBeTruthy();
 });
 
@@ -263,18 +330,49 @@ it("says a disconnect is in progress and offers nothing to press", () => {
 
 it("shows the confirmation after the window came back, in text, without hunting", () => {
   renderBlock({ kind: "disconnected", outcome: "disconnected" });
-  expect(screen.getByRole("status").textContent).toMatch(/Disconnected. Your sign-in was removed/);
+  expect(screen.getByRole("status").textContent).toMatch(/^Disconnected\. Everything in your pod is still there.*sign-in was removed/);
 });
 
-it("says plainly when the provider could not be told, and still offers Connect", () => {
+it("says plainly when the provider could not be told, and still offers connecting", async () => {
+  const user = userEvent.setup();
   renderBlock({ kind: "signed-out-locally" });
-  expect(screen.getByRole("status").textContent).toMatch(/your provider could not be told/);
+  expect(screen.getByRole("status").textContent).toMatch(/could not be told/);
+  await havePod(user);
   expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
 });
 
-it("says the person declined", () => {
+it("names the button to press after a Cancel in the app's own question", () => {
   renderBlock({ kind: "disconnected", outcome: "declined" });
-  expect(screen.getByRole("status").textContent).toMatch(/You declined/);
+  expect(screen.getByRole("status").textContent).toMatch(/^Not connected\. Press Connect/);
+  cleanup();
+  renderBlock({ kind: "disconnected", outcome: "declined" }, { podWindow: true, canSignInAgain: true });
+  expect(screen.getByRole("status").textContent).toMatch(/Press Sign in again/);
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+});
+
+// The restarted window is an ordinary one: it said "Press Connect" and had no Connect button.
+it("keeps the address of a question that was declined, with the Connect button the sentence names", async () => {
+  const user = userEvent.setup();
+  const { session } = renderBlock({ kind: "disconnected", outcome: "declined" }, { tried: "https://right.example" });
+  expect(screen.getByRole("status").textContent).toMatch(/Press Connect/);
+  expect((screen.getByLabelText(ADDRESS) as HTMLInputElement).value).toBe("right.example");
+  await user.click(screen.getByRole("button", { name: "Connect" }));
+  expect(session.connect).toHaveBeenCalledWith("right.example");
+});
+
+it("goes on from the service a new person chose when its question was declined", async () => {
+  const user = userEvent.setup();
+  const options: FakeOptions = {};
+  const fake = renderBlock({ kind: "disconnected" }, options);
+  await user.click(screen.getByRole("button", { name: "I need a pod" }));
+  await user.click(screen.getAllByRole("button", { name: /^Sign up at/ })[0]);
+  await user.click(await screen.findByRole("button", { name: /^Connect to/ }));
+  const [service] = vi.mocked(fake.session.connect).mock.calls[0] as unknown as [string];
+  options.tried = service;
+  fake.set({ kind: "connecting", issuer: service });
+  fake.set({ kind: "disconnected", outcome: "declined" });
+  expect(service.endsWith((screen.getByLabelText(ADDRESS) as HTMLInputElement).value)).toBe(true);
+  expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
 });
 
 it("starts the session once when mounted", () => {
@@ -347,11 +445,11 @@ const NONE: MirrorSummary["counts"] = { saved: 0, pending: 0, failed: 0, skipped
 const POD_LIBRARY = "https://pod.example/alice/creative-assets/";
 
 it.each<[string, Partial<MirrorSummary["counts"]>, Partial<MirrorSummary["import"]>, string]>([
-  ["nothing yet", { saved: 0 }, {}, "Connected. New work is saved to your pod."],
-  ["new work saved", { saved: 4 }, {}, "4 items saved to your pod"],
-  ["the whole library saved", { saved: 128 }, { state: "done" }, "All 128 items saved to your pod"],
-  // Never "all" when something was left out or could not be copied.
-  ["all but one that is not copied", { saved: 128, skipped: 1 }, { state: "done" }, "128 items saved to your pod"],
+  ["nothing yet", { saved: 0 }, {}, "New work is copied to your pod."],
+  ["new work saved", { saved: 4 }, {}, "4 items saved to your pod. New work is copied too."],
+  ["the whole library saved", { saved: 128 }, { state: "done" }, "Your library is in your pod: 128 items."],
+  // Never the whole library when something was left out or could not be copied.
+  ["all but one that is not copied", { saved: 128, skipped: 1 }, { state: "done" }, "128 items saved to your pod. New work is copied too."],
   ["some still waiting", { saved: 3, pending: 125 }, {}, "Saving to your pod: 3 of 128 done"],
   ["the library being copied", { saved: 20, pending: 8 }, { state: "running", walked: 30, total: 120, pending: 8 }, "Copying your library: 22 of 120 done"],
   ["one failed", { saved: 4, failed: 1 }, {}, "1 item couldn't be saved or removed."],
@@ -363,12 +461,12 @@ it.each<[string, Partial<MirrorSummary["counts"]>, Partial<MirrorSummary["import
 
 it("says what was left out, quietly", () => {
   renderWithMirror(SUMMARY);
-  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items not copied, for example because of type or size/);
+  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/3 items were not copied/);
 });
 
 it("does not count project files among the items that were left out", () => {
   renderWithMirror({ ...SUMMARY, counts: { ...NONE, saved: 4, skipped: 2, projects: 2 }, import: { ...SUMMARY.import, state: "done" } });
-  expect(copyLine()).toBe("All 4 items saved to your pod");
+  expect(copyLine()).toBe("Your library is in your pod: 4 items.");
   expect(screen.getByTestId("pod-mirror-status").textContent).not.toMatch(/not copied/);
 });
 
@@ -411,15 +509,15 @@ it("announces a change that is being saved, or that could not be, and offers the
   expect(second.retryAllFailed).toHaveBeenCalledTimes(1);
   cleanup();
   renderWithMirror({ ...SUMMARY, counts: { ...SUMMARY.counts, failed: 0, updateNotCopied: 1 } });
-  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/1 change not copied/);
+  expect(screen.getByTestId("pod-mirror-status").textContent).toMatch(/1 change was not copied/);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 it("says why copying is paused when the pod library is readable by others, and checks again on request", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "exposed", exposureTarget: POD_LIBRARY });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/can be read by others/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/Other people may be able to see the folder/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -427,8 +525,8 @@ it("says why copying is paused when the pod library is readable by others, and c
 it("names what could not be verified and lets the person confirm the container is private", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "exposure-unknown", exposureTarget: POD_LIBRARY });
-  expect(screen.getByTestId("pod-mirror-unverified").textContent).toContain(POD_LIBRARY);
-  await user.click(screen.getByRole("button", { name: "Only I can read it" }));
+  expect(screen.getByTestId("pod-folder").textContent).toContain(POD_LIBRARY);
+  await user.click(screen.getByRole("button", { name: "Only I can see it" }));
   expect(view.confirmPrivate).toHaveBeenCalledTimes(1);
   expect(view.recheckExposure).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
@@ -480,7 +578,7 @@ const RUNNING = { ...SUMMARY.import, state: "running" as const, walked: 30, tota
 it("says what copying the existing library will do before it starts, and starts only on a second click", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror(SUMMARY);
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   const disclosure = await screen.findByTestId("pod-import-disclosure");
   expect(disclosure.textContent).toMatch(/the 120 items in your ArtCraft library/);
   expect(disclosure.textContent).toMatch(/take a while/);
@@ -492,10 +590,35 @@ it("says what copying the existing library will do before it starts, and starts 
   expect(view.import?.start).toHaveBeenCalledWith(120);
 });
 
+// "Copy my library to my pod" in the empty library led to a second button saying the same.
+it("begins at the question when the person has just asked for it in the library, and only that once", async () => {
+  const user = userEvent.setup();
+  openPodSettingsToCopyLibrary();
+  const view = renderWithMirror(SUMMARY);
+  expect((await screen.findByTestId("pod-import-disclosure")).textContent).toMatch(/the 120 items/);
+  expect(document.activeElement).toBe(screen.getByRole("alertdialog"));
+  expect(view.import?.start).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Not now" }));
+  expect(screen.getByRole("button", { name: "Copy my library" })).toBeTruthy();
+  cleanup();
+  openPodSettings();
+  renderWithMirror(SUMMARY);
+  expect(screen.queryByTestId("pod-import-disclosure")).toBeNull();
+});
+
+it("does not begin at the question in a Settings opened later for something else", () => {
+  const now = vi.spyOn(Date, "now");
+  openPodSettingsToCopyLibrary();
+  now.mockReturnValue(Date.now() + 60_000);
+  renderWithMirror(SUMMARY);
+  expect(screen.queryByTestId("pod-import-disclosure")).toBeNull();
+  now.mockRestore();
+});
+
 it("names the whole library when the number is not known, and Not now starts nothing", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror(SUMMARY, { import: { ...renderlessControls(), estimate: async () => ({ total: null }) } });
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   expect((await screen.findByTestId("pod-import-disclosure")).textContent).toMatch(/everything in your ArtCraft library/);
   await user.click(screen.getByRole("button", { name: "Not now" }));
   expect(view.import?.start).not.toHaveBeenCalled();
@@ -526,7 +649,7 @@ it("keeps the counts out of the live region and shows no bar value when the tota
 it("explains a pause for lack of pod space and offers resume", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "paused", pausedBy: "quota" } });
-  expect(screen.getByTestId("pod-import-state").textContent).toMatch(/pod is full/);
+  expect(copyLine()).toMatch(/pod is full/);
   await user.click(screen.getByRole("button", { name: "Resume" }));
   expect(view.import?.resume).toHaveBeenCalledTimes(1);
 });
@@ -534,7 +657,7 @@ it("explains a pause for lack of pod space and offers resume", async () => {
 it("offers the copy as the main action until it is done, then only under Advanced", () => {
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "cancelled" } });
   expect(screen.getByTestId("pod-import-state").textContent).toMatch(/already copied stay in your pod/);
-  expect(within(screen.getByTestId("pod-import")).getByRole("button", { name: "Copy my library to my pod" })).toBeTruthy();
+  expect(within(screen.getByTestId("pod-import")).getByRole("button", { name: "Copy my library" })).toBeTruthy();
   cleanup();
   renderWithMirror({ ...SUMMARY, import: { ...RUNNING, state: "done" } });
   expect(within(screen.getByTestId("pod-import")).queryByRole("button")).toBeNull();
@@ -602,9 +725,8 @@ it("says so when ArtCraft's media host cannot be reached", () => {
 it("explains a pod where a new folder would be open to others or cannot be checked, offers only Check again, and never offers to confirm it", async () => {
   const user = userEvent.setup();
   const view = renderWithMirror({ ...SUMMARY, paused: "storage-unsafe", exposureTarget: "https://pod.example/alice/" });
-  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/a new folder in your pod would be open to others, or ArtCraft could not check/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
-  expect(screen.queryByTestId("pod-mirror-unverified")).toBeNull();
+  expect(screen.getByTestId("pod-copy-line").textContent).toMatch(/A new folder in your pod would be open to other people, or ArtCraft could not check/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -614,8 +736,8 @@ it("says the pod could not be read as the person, not that it is public, when it
   const view = renderWithMirror({ ...SUMMARY, paused: "storage-refused", exposureTarget: "https://pod.example/" });
   const text = screen.getByTestId("pod-copy-line").textContent ?? "";
   expect(text).toMatch(/did not accept your sign-in/);
-  expect(text).not.toMatch(/can be read by others/);
-  expect(screen.queryByRole("button", { name: "Only I can read it" })).toBeNull();
+  expect(text).not.toMatch(/Other people/);
+  expect(screen.queryByRole("button", { name: "Only I can see it" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Check again" }));
   expect(view.recheckExposure).toHaveBeenCalledTimes(1);
 });
@@ -636,7 +758,7 @@ it.each<[string, PodMirrorView | null | undefined]>([
     );
   }
   expect(screen.getByTestId("pod-storage-unknown").textContent).toBe(STORAGE_UNKNOWN_TEXT["no-storage-declared"]);
-  expect(screen.getByTestId("pod-storage-unknown").textContent).toMatch(/Nothing is being saved to your pod.*Add your pod's address.*reopen ArtCraft/);
+  expect(screen.getByTestId("pod-storage-unknown").textContent).toMatch(/nothing is being copied.*Ask the people who run your pod.*reopen ArtCraft/);
   // The mirror's own words ("waiting for your pod") would mislead, and checking again cannot help.
   expect(screen.queryByTestId("pod-mirror-status")).toBeNull();
   expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
@@ -737,11 +859,11 @@ it("says the copy waits for the address, in the gallery's words, only when the m
 it("moves focus into the import confirmation, back to its button on Not now, and to the status line once copying starts", async () => {
   const user = userEvent.setup();
   const summary = renderWithSummary(SUMMARY);
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   expect(document.activeElement).toBe(screen.getByRole("alertdialog"));
   await user.click(screen.getByRole("button", { name: "Not now" }));
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy my library to my pod" }));
-  await user.click(screen.getByRole("button", { name: "Copy my library to my pod" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy my library" }));
+  await user.click(screen.getByRole("button", { name: "Copy my library" }));
   await user.click(screen.getByRole("button", { name: "Start copying" }));
   (document.activeElement as HTMLElement).blur();
   summary.rerender({ ...SUMMARY, import: RUNNING });
@@ -751,6 +873,7 @@ it("moves focus into the import confirmation, back to its button on Not now, and
 it("accepts a WebID as well as a provider address, and passes what was typed", async () => {
   const user = userEvent.setup();
   const { session } = renderBlock({ kind: "disconnected" });
+  await havePod(user);
   await user.type(screen.getByRole("textbox", { name: ADDRESS }), `${WEBID}{Enter}`);
   expect(session.connect).toHaveBeenCalledWith(WEBID);
 });
@@ -826,7 +949,7 @@ it("says a reconnect needs an address and that ArtCraft reloads, and asks only o
 
 it.each([
   ["too-fast", /came too quickly to count\. Press Allow again/],
-  ["busy", /cannot ask just yet.*press Allow again/],
+  ["busy", /waits a little before it asks again\. Press Allow/],
 ] as const)("tells the person what to do after a %s answer, and Allow is still there", async (wait, expected) => {
   const user = userEvent.setup();
   const { session } = renderBlock(
@@ -894,12 +1017,13 @@ it("offers nothing to press while the app's dialog about an address is open", ()
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-it("keeps the typed address when the app could not ask yet", () => {
+it("keeps the typed address when the app could not ask yet", async () => {
   const fake = renderBlock({ kind: "disconnected" });
+  await havePod(userEvent.setup());
   fireEvent.change(screen.getByLabelText(ADDRESS), { target: { value: "pod.example" } });
   act(() => fake.set({ kind: "connecting", issuer: "https://pod.example" }));
   expect(screen.queryByLabelText(ADDRESS)).toBeNull();
   act(() => fake.set({ kind: "error", error: "approval-wait" }));
   expect((screen.getByLabelText(ADDRESS) as HTMLInputElement).value).toBe("pod.example");
-  expect(screen.getByRole("alert").textContent).toMatch(/Wait a few seconds/);
+  expect(screen.getByRole("alert").textContent).toMatch(/Press Connect in a few seconds/);
 });
