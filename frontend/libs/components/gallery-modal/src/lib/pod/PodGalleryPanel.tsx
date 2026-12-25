@@ -251,7 +251,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   if (open) lastOpen.current = open;
   const orderedRef = useRef(ordered);
   orderedRef.current = ordered;
-  // The tile that had focus is gone with its item: focus goes to its neighbour, unless it is somewhere else.
+  // After a deletion, or a save that removes the selection bar, return lost focus to a tile.
   const refocus = useRef<{ to: PodAsset | null } | null>(null);
   useEffect(() => {
     if (!refocus.current) return;
@@ -262,7 +262,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     if (!document.activeElement || document.activeElement === document.body) focusTile(to);
     // `open` is the one of this same update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordered, focusTile]);
+  }, [ordered, ticked, focusTile]);
   const deleted = useCallback(
     (asset: PodAsset) => {
       const key = podAssetKey(asset.ref);
@@ -277,7 +277,11 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [remove, untick],
   );
-  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, onSaved: untick, announce: announceImport });
+  const saved = (asset: PodAsset) => {
+    if (document.activeElement?.closest('[role="group"][aria-label="Selected items"]')) refocus.current = { to: asset };
+    untick(asset);
+  };
+  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, onSaved: saved, ticked, announce: announceImport });
   // Closing the gallery frees every picture: the library outlives this panel, so releasing the holds
   // would leave the pictures cached as live blob URLs. Purging revokes them; resuming lets the next
   // open load again.

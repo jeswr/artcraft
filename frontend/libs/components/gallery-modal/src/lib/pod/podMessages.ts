@@ -169,7 +169,7 @@ export const FOLDER_FAILED = "ArtCraft couldn’t open the folder for these file
 export const describeSavingMany = (index: number, total: number): string => `Saving ${index} of ${total}`;
 
 /** What came of saving several items. `stopped` means the person cancelled the job. */
-export function describeSaveMany({ total, saved, stopped, errors, away }: { total: number; saved: number; stopped: boolean; errors: readonly PodSaveErrorKind[]; away?: boolean }): string {
+export function describeSaveMany({ total, saved, stopped, errors, stillSelected }: { total: number; saved: number; stopped: boolean; errors: readonly PodSaveErrorKind[]; stillSelected: boolean }): string {
   if (saved === total) return `Saved ${countOf(total, "item")} to your computer.`;
   const parts = [`${stopped ? "Stopped. " : ""}Saved ${saved} of ${countOf(total, "item")} to your computer.`];
   const unconfirmed = errors.filter((kind) => kind === "write-unconfirmed").length;
@@ -184,7 +184,7 @@ export function describeSaveMany({ total, saved, stopped, errors, away }: { tota
   if (tooLarge > 0) parts.push(`${tooLarge} ${tooLarge === 1 ? "was" : "were"} too large to save from here.`);
   if (unconfirmed > 0) parts.push(`ArtCraft couldn't tell whether ${unconfirmed} of them ${unconfirmed === 1 ? "was" : "were"} saved. Check your folder before retrying.`);
   if (!stopped && untried > 0) parts.push(`${untried} ${untried === 1 ? "was" : "were"} skipped.`);
-  if (!away) parts.push(unconfirmed > 0 ? "Files without a confirmed save are still selected." : "What was not saved is still selected.");
+  if (stillSelected) parts.push(unconfirmed > 0 ? "Files without a confirmed save are still selected." : "What was not saved is still selected.");
   return parts.join(" ");
 }
 

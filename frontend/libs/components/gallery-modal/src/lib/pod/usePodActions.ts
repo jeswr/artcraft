@@ -66,6 +66,7 @@ export function usePodActions({
   onImported,
   onDeleted,
   onSaved,
+  ticked,
   announce,
 }: {
   library: PodLibrary | null;
@@ -74,10 +75,13 @@ export function usePodActions({
   /** The item is gone from the pod (or is going): it leaves the list. */
   onDeleted: (asset: PodAsset) => void;
   /** One of several items is on the computer now. */
-  onSaved?: (asset: PodAsset) => void;
+  onSaved: (asset: PodAsset) => void;
+  ticked: readonly PodAsset[];
   announce: (text: string) => void;
 }) {
   const [job, setJob] = useState<PodJob | null>(null);
+  const selection = useRef(ticked);
+  selection.current = ticked;
   const busy = useRef(false);
   const saver = usePodDiskSaver();
   const deleter = usePodDeleter();
@@ -141,7 +145,7 @@ export function usePodActions({
       saving.current = null;
       savingFrom.current = null;
     }
-    if (selected && result.ok && result.outcome === "saved") onSaved?.(asset);
+    if (selected && result.ok && result.outcome === "saved") onSaved(asset);
     // Closing the save dialog, or cancelling here, is not a failure.
     if (result.ok) return end(key, "done", result.outcome === "saved" ? SAVED_TEXT : "");
     end(key, "error", result.error === "aborted" ? (abort.signal.reason === ANOTHER_LIBRARY ? SAVE_STOPPED : "") : describeSaveError(result.error, POD_SAVE_MAX_BYTES));
@@ -167,7 +171,7 @@ export function usePodActions({
     savingFrom.current = library;
     const { signal } = abort;
     const errors: PodSaveErrorKind[] = [];
-    let saved = 0;
+    const remaining = new Set(assets);
     let stopped = false;
     setJob({ key: SEVERAL, status: "working", text: CHOOSING_FOLDER, cancellable: false });
     try {
@@ -180,8 +184,8 @@ export function usePodActions({
           setJob({ key: SEVERAL, status: "working", text: describeSavingMany(index + 1, assets.length), cancellable: true });
           const result = await savePodOriginal(library, asset, folder, { signal });
           if (result.ok && result.outcome === "saved") {
-            saved++;
-            onSaved?.(asset);
+            remaining.delete(asset);
+            onSaved(asset);
           } else if (!result.ok && result.error !== "aborted") errors.push(result.error);
           stopped = signal.aborted || (result.ok ? result.outcome === "cancelled" : result.error === "aborted");
           // A lost session, unreachable pod or expired folder affects every remaining file.
@@ -194,8 +198,10 @@ export function usePodActions({
       saving.current = null;
       savingFrom.current = null;
     }
-    const away = signal.reason === CLOSED || signal.reason === ANOTHER_LIBRARY;
-    const text = saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors, away });
+    const saved = assets.length - remaining.size;
+    // Escape, a filter or a refresh may have cleared the ticks while the save was running.
+    const stillSelected = signal.reason !== CLOSED && signal.reason !== ANOTHER_LIBRARY && selection.current.filter((asset) => remaining.has(asset)).length === remaining.size;
+    const text = saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors, stillSelected });
     if (signal.reason === CLOSED) {
       if (text) {
         const notify = saved === assets.length ? toast.success : toast.error;

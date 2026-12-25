@@ -234,8 +234,29 @@ describe("saving several pod items", () => {
     expect(screen.getByRole("checkbox", { name: "Select Item 2" }).getAttribute("aria-checked")).toBe("true");
     const bar = screen.getByRole("group", { name: "Selected items" });
     expect(within(bar).getByText("1 item selected")).toBeTruthy();
-    fireEvent.click(within(bar).getByRole("button", { name: SAVE }));
+    const retry = within(bar).getByRole("button", { name: SAVE });
+    retry.focus();
+    fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull());
     expect(single).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 2" }));
+  });
+
+  it("does not promise a selection the artist has already cleared while the folder was open", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    const save = vi.fn().mockResolvedValueOnce("saved").mockResolvedValueOnce("failed");
+    const chooseFolder = async () => {
+      await pending;
+      return { save, close: async () => undefined };
+    };
+    mount(setup({ files: pngFiles(3) }, items), { diskSaver: { save: vi.fn(), chooseFolder } });
+    for (const name of ["Item 2", "Item 1"]) fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}` }));
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
+    await act(async () => finish());
+    await waitFor(() => expect(result()).toMatch(/Saved 1 of 2 items.*1 could not be saved/));
+    expect(result()).not.toMatch(/still selected/);
   });
 });
