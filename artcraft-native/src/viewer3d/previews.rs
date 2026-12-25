@@ -168,6 +168,37 @@ mod tests {
   }
 
   #[test]
+  fn a_picture_ready_from_the_last_pod_is_discarded_before_upload() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (send, result) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let job = Job { address: "model".into(), visible: true, result, task: runtime.spawn(std::future::pending()), stop: stop.clone() };
+    let mut previews = Previews { epoch: 1, job: Some(job), ..Default::default() };
+    send.send(Ok(ColorImage::new([1, 1], vec![egui::Color32::WHITE]))).unwrap();
+    previews.poll(&Context::default(), 2, 1);
+    assert!(stop.load(Ordering::Relaxed));
+    assert!(previews.get("model").is_none());
+    assert_eq!(previews.next.as_deref(), Some("model"), "the new pod needs its own read");
+  }
+
+  #[test]
+  fn a_screen_full_of_pictures_does_not_cause_an_eviction_loop() {
+    let mut previews = Previews::default();
+    let ctx = Context::default();
+    previews.poll(&ctx, 0, 1);
+    for i in 0..CAPACITY {
+      previews.entries.insert(i.to_string(), Entry { texture: None, retry_at: None, last_used: 1 });
+    }
+    assert!(!previews.make_room());
+    previews.poll(&ctx, 0, 2);
+    for i in 1..CAPACITY {
+      previews.get(&i.to_string());
+    }
+    assert!(previews.make_room());
+    assert!(!previews.entries.contains_key("0"), "only the card that left the screen can go");
+  }
+
+  #[test]
   fn scrolling_away_stops_even_a_job_waiting_for_the_reader() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let cache = MediaCache::new(runtime.handle().clone(), reqwest::Client::new());
