@@ -62,7 +62,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
         </Button>
       )}
       {summary.problems.length > 0 && (
-        <ul ref={problems} className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
+        <ul ref={problems} className="flex flex-col gap-2" aria-label="3D scenes that need attention">
           {summary.problems.map((problem) => {
             const { token, name, reason, cannotReplace, podName } = problem;
             return (

@@ -134,6 +134,12 @@ it('points to the separate scene by name only after Keep both succeeds', () => {
   expect(sceneSavedNotice({ name: 'Harbour', problem: 'copy-changed' })).toMatchObject({ level: 'error', message: expect.stringMatching(/changed.*retry/i) });
 });
 
+it('names the list as needing attention when both copies may already be on the pod', () => {
+  show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'both-unverified' }] });
+  const list = screen.getByRole('list', { name: /3D scenes.*attention/i });
+  expect(within(list).getByRole('listitem').textContent).toMatch(/could not verify both versions/i);
+});
+
 it('asks the artist to check an unverified pair without claiming either version was lost or saved', () => {
   const problem = { token: 'm_1', name: 'Harbour', reason: 'both-unverified' as const };
   const { scenes } = show({ problems: [problem] });
