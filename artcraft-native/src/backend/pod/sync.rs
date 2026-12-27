@@ -620,6 +620,7 @@ impl Worker {
       },
       Err(PodError::Shared) => Err(Miss::Blocked(Trouble::Shared)),
       Err(PodError::MaybeShared) => Err(Miss::Blocked(Trouble::MaybeShared)),
+      Err(PodError::WriteRefused) => Err(Miss::Refused(Trouble::Month)),
       Err(PodError::Forbidden) => Err(Miss::Refused(Trouble::Refused)),
       Err(PodError::Offline) => match library.ping().await {
         Ok(()) => Err(Miss::Refused(Trouble::Failing)),

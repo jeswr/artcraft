@@ -238,9 +238,11 @@ fn failed_card(ui: &mut Ui, id: Id, rect: Rect, job: &FailedJob, cache: &mut Med
 fn reachable(resp: &egui::Response, view: &FeedView<'_>, item: &FeedItem) {
   resp.widget_info(|| {
     let prompt = item.prompt_token.as_deref().and_then(|token| view.prompts.get(token));
-    let name = match prompt.or(item.title.as_ref()) {
-      Some(text) => format!("{}: {text}", item.kind.label()),
-      None => fallback_title(item),
+    let name = match (item.kind, item.title.as_ref(), prompt) {
+      (MediaKind::Model, Some(title), Some(prompt)) => format!("{title}, {}: {prompt}", item.kind.label()),
+      (MediaKind::Model, Some(title), None) => format!("{title}, {}", item.kind.label()),
+      (_, _, Some(text)) | (_, Some(text), None) => format!("{}: {text}", item.kind.label()),
+      _ => fallback_title(item),
     };
     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
   });

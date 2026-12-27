@@ -20,6 +20,9 @@ pub enum PodError {
   /// The pod refuses this account.
   #[error("the pod refused access")]
   Forbidden,
+  /// Access to the library worked, but a particular file could not be created.
+  #[error("the pod refused to create a file here")]
+  WriteRefused,
   #[error("not found in the pod")]
   NotFound,
   /// Something else is already stored there, or it changed meanwhile.

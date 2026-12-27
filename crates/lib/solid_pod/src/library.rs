@@ -636,7 +636,10 @@ impl Maker<'_> {
     if status.is_success() {
       return Ok(Making::New);
     }
-    let error = http::failure(status);
+    let error = match http::failure(status) {
+      PodError::Forbidden => PodError::WriteRefused,
+      other => other,
+    };
     if error == PodError::Conflict {
       // A competing create won. Even a retry with the same bytes cannot claim it.
       self.disown(url);

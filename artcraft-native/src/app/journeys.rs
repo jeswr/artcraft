@@ -43,7 +43,7 @@ fn my_pod_fills_while_it_is_open() {
   person.sees("3D model: a prompt");
   person.sees("2 items saved. Up to date.");
 
-  person.click("3D model: a prompt");
+  person.click("Title of cube, 3D model: a prompt");
   person.sees("Title of cube");
   person.sees("Download");
 }
@@ -56,7 +56,7 @@ fn a_model_gets_a_picture_on_its_card() {
   person.world.lock().unwrap().add_file("wedge", "dimensional", "obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
   person.app.state().backend.pod().nudge();
   person.click("My pod");
-  let name = "3D model: a prompt";
+  let name = "Title of wedge, 3D model: a prompt";
   person.sees(name);
   person.app.get_by_label(name).focus();
   person.settle();
@@ -86,7 +86,10 @@ fn a_3d_model_opens_and_turns() {
   person.click("My pod");
   person.sees("2 items saved. Up to date.");
   let slab = "Title of slab. 3D model";
-  person.open("3D model: a prompt", 1);
+  let label = "Title of slab, 3D model: a prompt";
+  person.sees(label);
+  assert_eq!(person.app.query_all_by_label_contains("3D model: a prompt").nth(1).unwrap().accesskit_node().label().as_deref(), Some(label));
+  person.click(label);
   person.sees(slab);
   person.model_stands_still();
   let first = person.model_view();
@@ -141,7 +144,7 @@ fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
   person.click("My pod");
   person.sees("3D model: a prompt");
   person.world.lock().unwrap().fail("GET", ".obj", 503);
-  person.click("3D model: a prompt");
+  person.click("Title of cube, 3D model: a prompt");
   person.sees("Your pod can't be reached right now.");
   person.world.lock().unwrap().recover();
   person.click("Try again");
@@ -593,4 +596,48 @@ fn a_new_arrival_cannot_hide_a_completed_deletion() {
   person.sees_pictures(1);
   person.click(PICTURE);
   person.sees("Title of b");
+}
+
+#[test]
+fn the_first_month_refused_by_the_pod_offers_a_retry() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add_earlier("a");
+    world.add_earlier("b");
+    world.fail("PUT", "/2026/11/", 403);
+  }
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items waiting.");
+  assert!(person.shows("Try again") && !person.shows("Sign in again"));
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
+  person.sees_pictures(2);
+}
+
+#[test]
+fn two_models_with_the_same_prompt_are_named_by_their_visible_titles() {
+  let mut person = Person::with_pod();
+  for name in ["sail", "wing"] {
+    let model = format!("o {name}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    person.world.lock().unwrap().add_file(name, "dimensional", "obj", model.as_bytes());
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("2 items saved. Up to date.");
+  person.sees("3D model: a prompt");
+  person.settle();
+  for layout in ["grid", "list"] {
+    if layout == "list" {
+      person.click("List view");
+    }
+    let names: Vec<_> = person.app.query_all_by_label_contains("3D model: a prompt").filter(|node| node.accesskit_node().role() == Role::Button).filter_map(|node| node.accesskit_node().label()).collect();
+    assert_eq!(names.len(), 2);
+    for title in ["Title of sail", "Title of wing"] {
+      assert!(names.iter().any(|name| name.starts_with(title)), "{layout} did not name {title}");
+    }
+  }
 }
