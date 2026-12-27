@@ -26,11 +26,23 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
   const summary = useSyncExternalStore((listener) => scenes.subscribe(listener), () => scenes.summary());
   const line = describeScenes(summary);
   const status = useRef<HTMLParagraphElement>(null);
-  const keepingBoth = useRef(false);
+  const problems = useRef<HTMLUListElement>(null);
+  const keepingBoth = useRef<string | null>(null);
   useEffect(() => {
-    if (!keepingBoth.current) return;
-    keepingBoth.current = false;
-    if (document.activeElement === document.body) status.current?.focus();
+    const token = keepingBoth.current;
+    if (token === null) return;
+    // Follow this scene through the waiting message unless the person moved on.
+    if (document.activeElement === document.body || document.activeElement === status.current) {
+      const index = summary.problems.findIndex((problem) => problem.token === token);
+      if (index >= 0) {
+        const item = problems.current?.querySelectorAll('li')[index];
+        (item?.querySelector('button') ?? item)?.focus();
+      } else {
+        status.current?.focus();
+        if (summary.waiting > 0) return;
+      }
+    }
+    keepingBoth.current = null;
   }, [summary]);
   const [question, setAsking] = useState<{ problem: SceneProblem; action: 'replace' | 'leave' } | null>(null);
   // A newer save can have the same name and token. Only the original question is valid.
@@ -50,11 +62,11 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
         </Button>
       )}
       {summary.problems.length > 0 && (
-        <ul className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
+        <ul ref={problems} className="flex flex-col gap-2" aria-label="3D scenes that are not saved to your pod">
           {summary.problems.map((problem) => {
             const { token, name, reason, cannotReplace, podName } = problem;
             return (
-              <li key={token} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
+              <li key={token} tabIndex={-1} className={reason === 'conflict' ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3'}>
                 <p className="min-w-0 text-status-warning [overflow-wrap:anywhere]">
                   {reason === 'conflict'
                     ? (cannotReplace ? VERSIONS.occupied(name) : VERSIONS.question(name, podName))
@@ -63,7 +75,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
                 {reason === 'conflict' ? (
                   <div className="flex flex-wrap gap-2">
                     <Button aria-label={`${VERSIONS.both}: ${name}`} onClick={() => {
-                      keepingBoth.current = true;
+                      keepingBoth.current = token;
                       scenes.retry(token, 'both');
                     }}>
                       {VERSIONS.both}

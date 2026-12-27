@@ -1,6 +1,7 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SCENE_VERSIONS_TEXT, sceneSavedNotice } from './scene-text.js';
 import { ScenePodStatus } from './ScenePodStatus.js';
@@ -72,6 +73,26 @@ it('keeps keyboard focus on the result when Keep both removes its button', () =>
   summary = { ...SUMMARY, version: 3, saved: 1 };
   panel.rerender(<ScenePodStatus scenes={scenes} />);
   expect(document.activeElement?.textContent).toMatch(/saved to your pod/);
+});
+
+it.each([
+  ['pod-full', 'Retry: Harbour'],
+  ['conflict', 'Keep both: Harbour'],
+] as const)('returns focus to the next choice after Keep both ends with %s', async (reason, next) => {
+  const user = userEvent.setup();
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const };
+  let summary: SceneMirrorSummary = { ...SUMMARY, problems: [problem] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  screen.getByRole('button', { name: 'Keep both: Harbour' }).focus();
+  await user.keyboard('{Enter}');
+  expect(scenes.retry).toHaveBeenCalledWith('m_1', 'both');
+  summary = { ...SUMMARY, version: 2, waiting: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('status'));
+  summary = { ...SUMMARY, version: 3, problems: [{ ...problem, reason }] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: next }));
 });
 
 it('withdraws an old replacement question when a newer conflict has the same scene name', async () => {
