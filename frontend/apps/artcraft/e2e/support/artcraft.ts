@@ -426,6 +426,7 @@ export class ArtCraft {
     await this.library.getByRole("button", { name: /^delete/i }).click();
     const question = this.page.getByRole("dialog", { name: /^delete \d+ items?/i });
     await expect(question).toContainText(WORDS.podCopyGoesToo);
+    await expect(question).toContainText(/copies in your pod stay if they have changed or ArtCraft can’t verify them.*the rest are deleted too/i);
     await expect(question).toContainText(WORDS.sceneCopiesStay);
     await question.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(question).toBeHidden();
