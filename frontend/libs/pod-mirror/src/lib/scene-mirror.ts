@@ -4,7 +4,7 @@ import type { ProjectDocument, ProjectDocumentStore, ProjectVersion } from '@jes
 import { type OpenDocumentsResult, isOutage, sameProjectVersion, withCopyLock } from './board-mirror.js';
 import { BytesError } from './bytes.js';
 import { backoffDelay, podRefusal } from './mirror.js';
-import { buildPodScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneCopyName, sceneHash, sceneName, sceneParts } from './scene-content.js';
+import { buildPodScene, isUntouchedScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneCopyName, sceneHash, sceneName, sceneParts } from './scene-content.js';
 import type { SceneRecord, SceneRecords } from './scene-records.js';
 import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
 
@@ -13,7 +13,7 @@ import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } fr
  * hosted library is the source of truth: a save is handed over once ArtCraft has accepted it, and
  * the hosted lists are looked through for scenes that changed elsewhere, or while nothing ran.
  *
- * - Only an explicit choice about the two versions being compared can replace a pod scene.
+ * - Automatically update only the exact pod version this computer wrote. Otherwise ask first.
  *   Keep both creates a separate scene and leaves the changed one intact.
  * - Nothing here deletes from the pod.
  * - Scenes older than the connection wait for "Copy my library" (the asset mirror's import).
@@ -134,7 +134,7 @@ const MAX_COPY_LOOKUPS = 16;
 const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
 
 type Outcome =
-  | { kind: 'done'; hash: string; copyNumber: number; name: string }
+  | { kind: 'done'; hash: string; copyNumber: number; name: string; written?: SceneRecord['written'] }
   | { kind: 'kept' }
   | { kind: 'stopped' }
   | { kind: 'later'; dueAt?: number }
@@ -407,9 +407,9 @@ export class SceneMirror {
       if (outcome.kind === 'done') {
         if (current) this.jobs.delete(job.token);
         // Unknown for a save made here: the next check of the library reads it once and finds it equal.
-        const revision = job.revision;
-        // The copy is on the pod even if that cannot be remembered.
-        await this.remember(job.token, { state: 'copied', hash: outcome.hash, copyNumber: outcome.copyNumber, ...(revision !== undefined ? { revision } : {}) }).catch(() => undefined);
+        await this.remember(job.token, {
+          state: 'copied', hash: outcome.hash, copyNumber: outcome.copyNumber, revision: job.revision, written: outcome.written,
+        }).catch(() => undefined);
         if (current) this.tell(job, null, outcome.name, outcome.copyNumber);
       } else if (outcome.kind === 'kept') {
         if (current) this.jobs.delete(job.token);
@@ -525,6 +525,9 @@ export class SceneMirror {
     let title = sceneCopyName(job.title, copyNumber);
     for (let lookups = 0; existing; lookups++) {
       const { content, description, version } = existing;
+      // A matching read can retain proof of a write. It can never supply it.
+      const written = record?.state === 'copied' && record.written?.key === existing.key && sameProjectVersion(record.written.version, version)
+        ? record.written : undefined;
       const isScene = description.schemaVersion === SCENE_POD_FORMAT && content['schemaVersion'] === SCENE_POD_FORMAT && content['copyId'] === copyId;
       const conflict = (): Outcome => {
         job.copyNumber = copyNumber;
@@ -535,7 +538,7 @@ export class SceneMirror {
       if (!job.title?.trim()) title = sceneName(description.name);
       if (isScene && description.name === title && content['name'] === title &&
           (await sceneHash(sceneName(job.title), content['scene']).catch(() => null)) === hash) {
-        return { kind: 'done', hash, copyNumber, name: title };
+        return { kind: 'done', hash, copyNumber, name: title, written };
       }
 
       if (choice) {
@@ -554,8 +557,11 @@ export class SceneMirror {
       const nextId = await sceneCopyId(job.token, copyNumber + 1);
       const next = await this.read(job, docs, nextId, signal);
       if (next.kind !== 'read') return next;
-      // A gap cannot tell us whether a later copy exists or another computer protected this one.
-      if (!next.document && !choice) return conflict();
+      // Follow a separate copy if one exists. A gap alone never authorizes replacement.
+      if (!next.document && !choice) {
+        if (written && await isUntouchedScene(content, description, copyId)) break;
+        return conflict();
+      }
       copyId = nextId;
       copyNumber++;
       title = sceneCopyName(job.title, copyNumber);
@@ -585,7 +591,9 @@ export class SceneMirror {
       ...(existing ? { ifMatch: existing.version } : {}),
       signal,
     });
-    return written.ok ? { kind: 'done', hash, copyNumber, name: title } : this.failure(job, written.error);
+    if (!written.ok) return this.failure(job, written.error);
+    const { key, version } = written.value;
+    return { kind: 'done', hash, copyNumber, name: title, written: { key, version } };
   }
 
   private async read(job: Job, docs: ProjectDocumentStore, copyId: string, signal: AbortSignal): Promise<Outcome | { kind: 'read'; document?: ProjectDocument }> {

@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('saving a scene', () => {
-  it('puts it on the pod, and a confirmed later save replaces the same document', async () => {
+  it('puts it on the pod, and a later save replaces the same document', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
     await a.start();
@@ -39,8 +39,6 @@ describe('saving a scene', () => {
     expect(a.told).toEqual([{ name: 'Harbour', problem: null }]);
     a.save('m_1', 'Harbour at dusk', 'second');
     await a.settle();
-    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
-    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour at dusk', prompt: 'second' }]);
     expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
   });
@@ -71,6 +69,25 @@ describe('saving a scene', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
   });
 
+  it('does not adopt a matching read as a local write, even if it once wrote those bytes', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'changed');
+    await editOnPod(pod, 'm_1', 'first');
+    a.host('m_1', 'Harbour', 'first', 'restored');
+    await a.mirror.checkLibrary();
+    await a.settle();
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    const puts = pod.puts();
+    a.save('m_1', 'Harbour', 'next');
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+  });
+
   it('keeps a save that arrives while an older one is being written', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -81,8 +98,6 @@ describe('saving a scene', () => {
     };
     a.save('m_1', 'Harbour', 'older');
     await a.settle();
-    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'older' }]);
-    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'newer' }]);
   });
 
@@ -203,7 +218,12 @@ describe('a pod copy that something else changed', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
   });
 
-  it.each(['unanswered', 'kept'])('the laptop cannot replace a copy that is %s on the desktop', async (decision) => {
+  it.each([
+    ['unanswered', 'unchanged'],
+    ['kept', 'unchanged'],
+    ['unanswered', 'rewritten'],
+    ['kept', 'rewritten'],
+  ])('with a decision %s on the desktop, the laptop checks whether its copy is %s', async (decision, version) => {
     const pod = await memoryPod();
     const laptop = computer(pod);
     const desktop = computer(pod);
@@ -218,6 +238,11 @@ describe('a pod copy that something else changed', () => {
     await desktop.settle();
     laptop.mirror.retry('m_1', 'both');
     await laptop.settle();
+    if (version === 'rewritten') {
+      // The very same content can be a different version of the separate copy.
+      await editOnPod(pod, 'm_1', 'new edit', 1);
+      await editOnPod(pod, 'm_1', 'A', 1);
+    }
     desktop.mirror.retry('m_1', 'both');
     await desktop.settle();
     const question = desktop.mirror.summary().problems;
@@ -234,6 +259,13 @@ describe('a pod copy that something else changed', () => {
     } else {
       await laptop.mirror.stop();
       await checking.start();
+    }
+    if (version === 'unchanged') {
+      // Decisions are local. Only the laptop still has proof that it wrote this version.
+      expect(pod.puts()).toBe(puts + 1);
+      expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['edited elsewhere', 'B']);
+      expect(checking.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+      return;
     }
     expect(pod.puts()).toBe(puts);
     expect(await scenesOn(pod)).toEqual(before);
@@ -386,8 +418,6 @@ describe('a pod copy that something else changed', () => {
     expect(pod.puts()).toBe(puts);
     again.save('m_1', 'Harbour', 'third');
     await again.settle();
-    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: copy.name, prompt: 'second' }]);
-    await confirmReplacement(again);
     expect(await pod.docs.get(id)).toEqual(original);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: copy.name, prompt: 'third' }]);
   });
@@ -532,7 +562,6 @@ describe('a pod copy that something else changed', () => {
     };
     a.save('m_1', 'Harbour', 'second');
     await a.settle();
-    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
     expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
   });
@@ -576,8 +605,6 @@ describe('when nothing may be written', () => {
     expect(a.mirror.summary().paused).toBe('session');
     a.session.set(true);
     await a.settle();
-    expect(pod.puts()).toBe(1);
-    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'two' }]);
   });
 });
@@ -638,8 +665,6 @@ describe('scenes found in the hosted library', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'New', prompt: 'new' }, { name: 'Old', prompt: 'old' }]);
     a.host('m_old', 'Old', 'edited on the website', 'r2');
     await a.settle(LIST_EVERY);
-    expect(await scenesOn(pod)).toContainEqual({ name: 'Old', prompt: 'old' });
-    await confirmReplacement(a, 'm_old');
     expect(await scenesOn(pod)).toContainEqual({ name: 'Old', prompt: 'edited on the website' });
   });
 

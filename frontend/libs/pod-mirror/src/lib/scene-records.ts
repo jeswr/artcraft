@@ -4,7 +4,7 @@ import { JournalError } from './journal.js';
 
 /**
  * What this computer remembers of an account's scenes, so a check of the library asks for changed
- * scenes only. A cache: the pod and the hosted library are the truth, and losing it costs requests.
+ * scenes only. Without proof of a local write, replacing a different pod copy needs confirmation.
  */
 export interface SceneRecord {
   /** A conflict protects the named copy until the person answers, including across restarts. */
@@ -15,6 +15,8 @@ export interface SceneRecord {
   revision?: string;
   /** `sceneHash` of what the pod holds. */
   hash?: string;
+  /** The document key and both validators returned by this computer's last successful write. */
+  written?: { key: string; version: ProjectVersion };
   /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
   problem?: 'too-large' | 'unreadable-scene';
   /** The person keeps this version of the pod copy beside this content of the scene (`sceneHash`): not asked about again. */
