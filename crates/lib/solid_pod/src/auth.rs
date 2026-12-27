@@ -234,7 +234,7 @@ impl Session {
       return Err(PodError::unexpected("an address that isn't secure"));
     }
     let origin = ask.url.origin().ascii_serialization();
-    let (sent, status_only) = (ask.body.as_ref().map_or(0, |body| body.len()), ask.method != Method::GET);
+    let (sent, status_only) = (ask.body.as_ref().map_or(0, |body| body.len()), ask.method != Method::GET || ask.limit == 0);
     if !lock(&self.inner.trusted).contains(&origin) {
       return http::exchange(self.plain(&ask), sent, ask.limit, status_only).await;
     }

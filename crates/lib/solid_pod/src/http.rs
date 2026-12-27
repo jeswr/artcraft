@@ -103,6 +103,7 @@ pub(crate) struct Ask<'a> {
   pub url: &'a Url,
   pub headers: Vec<(HeaderName, HeaderValue)>,
   pub body: Option<Bytes>,
+  /// Zero requests only the status and headers from an authenticated GET.
   pub limit: usize,
 }
 
@@ -124,6 +125,22 @@ impl Session {
       status if status.is_success() => Ok(true),
       StatusCode::NOT_FOUND | StatusCode::GONE => Ok(false),
       status => Err(failure(status)),
+    }
+  }
+
+  /// Look for a match in a month we couldn't list. Some pods still serve GET when HEAD
+  /// fails. Only the status is needed, even for a large original. A negative answer here
+  /// must never authorize a write or cancel evidence from a receipt.
+  pub(crate) async fn found_in_search(&self, url: &Url) -> Result<bool> {
+    match self.exists(url).await {
+      Ok(found) => return Ok(found),
+      Err(err @ (PodError::SignedOut | PodError::Full)) => return Err(err),
+      Err(_) => {},
+    }
+    match self.read_file(url, 0).await {
+      Ok(_) => Ok(true),
+      Err(err @ (PodError::SignedOut | PodError::Full)) => Err(err),
+      Err(_) => Ok(false),
     }
   }
 

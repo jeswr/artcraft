@@ -59,7 +59,7 @@ enum Miss {
   Prompt,
   /// The folder itself can't be used. Nothing in it should cost a try.
   Folder(Trouble),
-  /// A previous copy elsewhere may have different access rules.
+  /// A previous copy elsewhere may be unavailable or have different access rules.
   Blocked(Trouble),
   /// A single file was turned away while the pod answered.
   Refused(Trouble),
@@ -268,6 +268,14 @@ impl Worker {
     let found = self.look(&api, &connection).await?;
     let total = found.waiting.len();
     let mut batch = SaveBatch::default();
+    if total > 0 {
+      let state = self.state()?;
+      for copy in state.copies.of(library.storage()).filter(|copy| copy.belongs_to(state.username.as_deref())) {
+        if matches!(copy.state, CopyState::Saved | CopyState::Failed | CopyState::Deleting) {
+          batch.remember(&library, copy.saved.as_ref(), &copy.made);
+        }
+      }
+    }
     self.troubles = 0;
     let mut missed_prompts = 0;
     for (done, file) in found.waiting.iter().enumerate() {
@@ -629,6 +637,7 @@ impl Worker {
       },
       Err(PodError::Shared) => Err(Miss::Blocked(Trouble::Shared)),
       Err(PodError::MaybeShared) => Err(Miss::Blocked(Trouble::MaybeShared)),
+      Err(PodError::PreviousUnavailable) => Err(Miss::Blocked(Trouble::Month)),
       Err(PodError::WriteRefused) => Err(Miss::Refused(Trouble::Month)),
       Err(PodError::Forbidden) => Err(Miss::Refused(Trouble::Refused)),
       Err(PodError::Offline) => match library.ping().await {

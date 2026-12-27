@@ -1500,6 +1500,40 @@ fn a_late_video_download_cannot_fill_a_new_accounts_slot() {
 }
 
 #[test]
+fn an_unreachable_previous_month_delays_only_known_duplicates() {
+  let rig = Rig::start();
+  rig.world.lock().unwrap().add_earlier("november");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.view().saved == 1 && rig.view().activity == Activity::Idle);
+  rig.fail("GET", "/2026/11/", 503);
+  rig.fail("HEAD", "/2026/11/", 503);
+  {
+    let mut world = rig.world.lock().unwrap();
+    world.add("one", "december one");
+    world.add("duplicate", "november");
+    world.add("duplicate2", "november");
+    world.add("two", "december two");
+    world.add("three", "january");
+    world.items.last_mut().unwrap()["created_at"] = json!("2027-01-05T00:00:00Z");
+  }
+  rig.pod.nudge();
+  rig.until("checked all months", |rig| rig.state("three").is_some() && rig.view().activity == Activity::Idle);
+  let before = rig.hits("/v1/media_files/list");
+  rig.pod.try_again();
+  rig.until("checked again", |rig| rig.hits("/v1/media_files/list") > before && rig.view().activity == Activity::Idle);
+  for token in ["one", "two", "three"] {
+    assert_eq!(rig.state(token), Some(CopyState::Saved), "{token} has no match in the unreachable month");
+  }
+  assert_eq!((rig.view().saved, rig.view().waiting, rig.pictures()), (4, 2, 4));
+  assert_eq!(rig.copy("duplicate").unwrap().attempts, 0);
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("reused November", |rig| rig.view().waiting == 0 && rig.state("duplicate2") == Some(CopyState::Saved));
+  assert_eq!(rig.copy("november").unwrap().saved, rig.copy("duplicate").unwrap().saved);
+  assert_eq!((rig.view().saved, rig.pictures()), (4, 4));
+}
+
+#[test]
 fn a_failed_listing_does_not_count_the_same_content_twice() {
   let rig = Rig::start();
   rig.add("a", "one");

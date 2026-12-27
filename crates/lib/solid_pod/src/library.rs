@@ -236,67 +236,14 @@ impl Library {
     let file_type = filetype::identify(&new.bytes, new.declared_extension.as_deref()).ok_or(PodError::Unsupported)?;
     let hash = sha256(&new.bytes);
     let created = new.details.created.unwrap_or_else(Utc::now);
-    let month = self.month_folder(created)?;
-    self.require_private(&month, accept_unknown, Check::Preflight).await?;
+    let requested = self.month_folder(created)?;
+    self.require_private(&requested, accept_unknown, Check::Preflight).await?;
 
     let filename = format!("{hash}{}", file_type.extension);
-    let (month, existing) = batch.destination(self, month, &hash, &filename, made, accept_unknown).await?;
-    // Sharing can change while the file downloads or earlier months are searched. Only a
-    // fresh answer for the actual destination counts when it is time to write.
-    self.require_private(&month, accept_unknown, Check::Saving).await?;
-    let (description_url, file_url) = (place(&month, &hash)?, place(&month, &filename)?);
-    let mut maker = Maker { library: self, month: &month, accept_unknown, made, record };
-
-    let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
-    let small = match small {
-      Some((bytes, found)) => Some((bytes, FileLink { url: place(&month, &format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
-      None => None,
-    };
-    let mut details = new.details.clone();
-    if !matches!(file_type.kind, Kind::Video | Kind::Audio) {
-      details.duration = None;
-    }
-    let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail: small.as_ref().map(|(_, link, _)| link.clone()), details };
-    let turtle = description.to_turtle()?;
-    let print = fingerprint(&rdf::parse(&turtle, &description_url)?);
-
-    if let Some((existing, found)) = existing {
-      maker.confirm(&description_url, &found, &print);
-      if let Some((bytes, link, _)) = &small
-        && maker.made.0.get(&link.url).and_then(Option::as_deref).is_some_and(|noted| !is_digest(noted))
-      {
-        let digest = sha256(&self.session.read_bytes(&link.url, MAX_THUMBNAIL).await?);
-        maker.confirm(&link.url, &digest, &sha256(bytes));
-      }
-      if existing.kind != file_type.kind || !existing.file.url.as_str().starts_with(&format!("{description_url}.")) {
-        // It describes some other file, so this one would not be saved.
-        return Err(PodError::Conflict);
-      }
-      if existing.file.url == file_url {
-        maker.original(&file_url, file_type.mime, &new.bytes).await?;
-      } else if self.open_file(&existing.file.url).await?.as_slice() != new.bytes.as_ref() {
-        return Err(PodError::Conflict);
-      }
-      return Ok(Saved { description: description_url, file: existing.file.url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
-    }
-
-    maker.original(&file_url, file_type.mime, &new.bytes).await?;
-    if let Some((bytes, link, mime)) = small
-      && maker.make(&link.url, mime, bytes.clone(), Some(sha256(bytes))).await? == Making::Found
-      && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await?.as_slice() != bytes.as_ref()
-    {
-      maker.disown(&link.url);
-      return Err(PodError::Conflict);
-    }
-    if maker.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found {
-      let (existing, found) = self.existing(&description_url).await?.ok_or(PodError::Conflict)?;
-      maker.confirm(&description_url, &found, &print);
-      if existing.file.url != file_url || existing.kind != file_type.kind {
-        return Err(PodError::Conflict);
-      }
-      return Ok(Saved { description: description_url, file: file_url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
-    }
-    Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
+    let (month, existing) = batch.destination(self, requested.clone(), &hash, &filename, made, accept_unknown).await?;
+    let maker = Maker { library: self, month: &month, accept_unknown, made, record };
+    let result = maker.save(new, file_type, &hash, &filename, existing).await;
+    if month == requested { result } else { result.map_err(previous_error) }
   }
 
   /// Whether a file made at `created` may be saved, without needing the file. The error is the one
@@ -508,15 +455,36 @@ impl Library {
 }
 
 impl SaveBatch {
+  /// Include earlier saves and interrupted writes in the search, even during a listing outage.
+  pub fn remember(&mut self, library: &Library, saved: Option<&Saved>, made: &Made) {
+    self.select(library);
+    for url in saved.map(|saved| &saved.description).into_iter().chain(made.0.keys()) {
+      if let Some(hash) = recorded_digest(library.folder(), url)
+        && !self.folders.contains_key(hash)
+        && let Ok(folder) = url.join(".")
+      {
+        self.folders.insert(hash.to_owned(), Arc::new(folder));
+      }
+    }
+  }
+
+  fn select(&mut self, library: &Library) {
+    if self.library.as_ref() != Some(library.folder()) {
+      self.library = Some(library.folder().clone());
+      self.folders.clear();
+    }
+  }
+
   /// An upload of a pod file gets a new creation date. An undated file can also be retried in
   /// a different month. Keep the first file and its description, including a partial write.
   async fn destination(&mut self, library: &Library, month: Url, hash: &str, filename: &str, made: &Made, accept_unknown: bool) -> Result<(Url, Option<(Description, String)>)> {
+    self.select(library);
     if let Some(existing) = library.existing(&place(&month, hash)?).await? {
+      self.folders.insert(hash.to_owned(), Arc::new(month.clone()));
       return Ok((month, Some(existing)));
     }
-    if self.library.as_ref() == Some(library.folder())
-      && let Some(previous) = self.folders.get(hash).filter(|folder| folder.as_ref() != &month)
-      && let Some(existing) = library.existing(&place(previous, hash)?).await?
+    if let Some(previous) = self.folders.get(hash).filter(|folder| folder.as_ref() != &month)
+      && let Some(existing) = library.existing(&place(previous, hash)?).await.map_err(previous_error)?
     {
       return Ok((previous.as_ref().clone(), Some(existing)));
     }
@@ -524,8 +492,6 @@ impl SaveBatch {
     // A positive match can save a search. Never cache absence, including a listing
     // failure. A local receipt may also outlive a directory listing.
     let mut orphan = None;
-    self.library = Some(library.folder().clone());
-    self.folders.clear();
     for prior in library.months().await? {
       if prior.folder == month {
         continue;
@@ -543,10 +509,12 @@ impl SaveBatch {
         },
         Err(err @ (PodError::SignedOut | PodError::Full)) => return Err(err),
         Err(_) => {
-          // Even when a container can't be listed, its children may be readable.
-          if library.session.exists(&place(&folder, hash)?).await? {
+          // Check the two exact names. With no receipt and no readable listing or
+          // child, only a server-wide index could distinguish an unseen duplicate
+          // from an unrelated file. Preserve positive hints and let other files pass.
+          if library.session.found_in_search(&place(&folder, hash)?).await? {
             self.folders.insert(hash.to_owned(), folder.clone());
-          } else if library.session.exists(&place(&folder, filename)?).await? {
+          } else if library.session.found_in_search(&place(&folder, filename)?).await? {
             orphan = Some(folder.as_ref().clone());
           }
         },
@@ -556,17 +524,25 @@ impl SaveBatch {
     let noted = made.folder_of(&library.folder, hash);
     let mut partial = None;
     for previous in [listed, noted, orphan].into_iter().flatten().filter(|folder| folder != &month) {
-      library.require_private(&previous, accept_unknown, Check::Preflight).await?;
-      if let Some(description) = library.existing(&place(&previous, hash)?).await? {
+      library.require_private(&previous, accept_unknown, Check::Preflight).await.map_err(previous_error)?;
+      if let Some(description) = library.existing(&place(&previous, hash)?).await.map_err(previous_error)? {
         return Ok((previous, Some(description)));
       }
-      if partial.is_none() && library.session.exists(&place(&previous, filename)?).await? {
+      if partial.is_none() && library.session.exists(&place(&previous, filename)?).await.map_err(previous_error)? {
         partial = Some(previous);
       }
     }
     let destination = partial.unwrap_or(month);
     self.folders.insert(hash.to_owned(), Arc::new(destination.clone()));
     Ok((destination, None))
+  }
+}
+
+// An unavailable match delays this item alone, not other files in the requested month.
+fn previous_error(err: PodError) -> PodError {
+  match err {
+    PodError::Offline | PodError::Forbidden | PodError::WriteRefused => PodError::PreviousUnavailable,
+    other => other,
   }
 }
 
@@ -614,6 +590,65 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
+  async fn save(mut self, new: &NewFile, file_type: filetype::FileType, hash: &str, filename: &str, existing: Option<(Description, String)>) -> Result<Saved> {
+    // Sharing can change while the file downloads or earlier months are searched. Only a
+    // fresh answer for the actual destination counts when it is time to write.
+    let month = self.month;
+    self.library.require_private(month, self.accept_unknown, Check::Saving).await?;
+    let (description_url, file_url) = (place(month, hash)?, place(month, filename)?);
+
+    let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
+    let small = match small {
+      Some((bytes, found)) => Some((bytes, FileLink { url: place(month, &format!("{hash}-thumb{}", found.extension))?, mime: Some(found.mime.to_string()) }, found.mime)),
+      None => None,
+    };
+    let mut details = new.details.clone();
+    if !matches!(file_type.kind, Kind::Video | Kind::Audio) {
+      details.duration = None;
+    }
+    let description = Description { url: description_url.clone(), kind: file_type.kind, file: FileLink { url: file_url.clone(), mime: Some(file_type.mime.to_string()) }, thumbnail: small.as_ref().map(|(_, link, _)| link.clone()), details };
+    let turtle = description.to_turtle()?;
+    let print = fingerprint(&rdf::parse(&turtle, &description_url)?);
+
+    if let Some((existing, found)) = existing {
+      self.confirm(&description_url, &found, &print);
+      if let Some((bytes, link, _)) = &small
+        && self.made.0.get(&link.url).and_then(Option::as_deref).is_some_and(|noted| !is_digest(noted))
+      {
+        let digest = sha256(&self.library.session.read_bytes(&link.url, MAX_THUMBNAIL).await?);
+        self.confirm(&link.url, &digest, &sha256(bytes));
+      }
+      if existing.kind != file_type.kind || !existing.file.url.as_str().starts_with(&format!("{description_url}.")) {
+        // It describes some other file, so this one would not be saved.
+        return Err(PodError::Conflict);
+      }
+      if existing.file.url == file_url {
+        self.original(&file_url, file_type.mime, &new.bytes).await?;
+      } else if self.library.open_file(&existing.file.url).await?.as_slice() != new.bytes.as_ref() {
+        return Err(PodError::Conflict);
+      }
+      return Ok(Saved { description: description_url, file: existing.file.url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
+    }
+
+    self.original(&file_url, file_type.mime, &new.bytes).await?;
+    if let Some((bytes, link, mime)) = small
+      && self.make(&link.url, mime, bytes.clone(), Some(sha256(bytes))).await? == Making::Found
+      && self.library.session.read_bytes(&link.url, MAX_THUMBNAIL).await?.as_slice() != bytes.as_ref()
+    {
+      self.disown(&link.url);
+      return Err(PodError::Conflict);
+    }
+    if self.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found {
+      let (existing, found) = self.library.existing(&description_url).await?.ok_or(PodError::Conflict)?;
+      self.confirm(&description_url, &found, &print);
+      if existing.file.url != file_url || existing.kind != file_type.kind {
+        return Err(PodError::Conflict);
+      }
+      return Ok(Saved { description: description_url, file: file_url, thumbnail: existing.thumbnail.map(|thumbnail| thumbnail.url) });
+    }
+    Ok(Saved { description: description_url, file: file_url, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })
+  }
+
   /// A digest in the name is a hint, not proof. A competing write or interrupted transfer
   /// must not turn the wrong content into a successful save.
   async fn original(&mut self, url: &Url, mime: &'static str, bytes: &Bytes) -> Result<()> {

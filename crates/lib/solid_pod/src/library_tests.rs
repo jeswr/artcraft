@@ -888,6 +888,45 @@ async fn sharing_during_a_save_stops_the_next_write() {
 }
 
 #[tokio::test]
+async fn a_match_seen_in_this_batch_survives_a_month_outage() {
+  let pod = Pod::start().await;
+  let first = save(&pod.library().await, &mut Made::default()).await.unwrap();
+  let library = pod.library().await;
+  let mut batch = SaveBatch::default();
+  let mut upload = picture();
+  let found = library.save_next(&mut batch, &upload, false, &mut Made::default(), &|_| {}).await.unwrap();
+  assert_eq!(first, found);
+  let before = pod.puts();
+  *pod.fault.lock().unwrap() = Some(Box::new(|_, path| path.starts_with("/creative-assets/2026/12/").then_some((false, "HTTP/1.1 503 Busy"))));
+  upload.details.created = Some("2027-01-01T00:00:00Z".parse().unwrap());
+  let result = library.save_next(&mut batch, &upload, false, &mut Made::default(), &|_| {}).await;
+  assert!(matches!(result, Err(PodError::PreviousUnavailable)));
+  assert_eq!(pod.puts(), before);
+}
+
+#[tokio::test]
+async fn an_unreachable_previous_month_does_not_hide_readable_matches_or_stop_other_files() {
+  let pod = Pod::start().await;
+  let first = save(&pod.library().await, &mut Made::default()).await.unwrap();
+  let library = pod.library().await;
+  let earlier = "/creative-assets/2026/12/";
+  *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| {
+    let unavailable = (method == "GET" && path == earlier) || (method == "HEAD" && path.starts_with(earlier));
+    unavailable.then_some((false, "HTTP/1.1 503 Busy"))
+  }));
+  let mut upload = picture();
+  upload.details.created = Some("2027-01-01T00:00:00Z".parse().unwrap());
+  let before = pod.puts();
+  // A fresh client might have only a direct GET to tell it the file already exists.
+  assert_eq!(library.save(&upload, false, &mut Made::default(), &|_| {}).await, Err(PodError::PreviousUnavailable));
+  assert_eq!(pod.puts(), before);
+  upload.bytes = Bytes::from_static(b"\x89PNG\r\n\x1a\nother");
+  let saved = library.save(&upload, false, &mut Made::default(), &|_| {}).await.unwrap();
+  assert!(saved.description.path().contains("/2027/01/"));
+  assert!(pod.has(first.file.path()) && pod.has(saved.file.path()));
+}
+
+#[tokio::test]
 async fn a_failed_month_listing_cannot_hide_an_original_or_an_interrupted_save() {
   for interrupted in [false, true] {
     let pod = Pod::start().await;

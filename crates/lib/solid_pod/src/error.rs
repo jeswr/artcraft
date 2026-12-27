@@ -8,6 +8,9 @@ pub enum PodError {
   /// The pod or the sign-in provider can't be reached, or says it is overloaded. Worth retrying.
   #[error("the pod can't be reached right now")]
   Offline,
+  /// Only a matching copy in a different month is unavailable.
+  #[error("a previous copy can't be checked right now")]
+  PreviousUnavailable,
   /// The session has ended. Only signing in again helps.
   #[error("the pod session has ended")]
   SignedOut,
