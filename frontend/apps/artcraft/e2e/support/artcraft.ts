@@ -585,18 +585,22 @@ export class ArtCraft {
     await this.closeEverything();
     await expect(this.onStage(name)).toBeVisible();
   }
-  async saveScene(name: string): Promise<void> {
+  async saveScene(name: string, mode: "new" | "update" = "new"): Promise<void> {
+    const saved = this.page.getByText(WORDS.sceneSaved(name));
+    if (mode === "update") await expect(saved).toBeHidden();
     await this.sceneMenu.click();
     await this.page.getByRole("menuitem", { name: /^save scene ctrl/i }).click();
-    const dialog = this.page.getByRole("dialog", { name: /save scene/i });
-    await dialog.getByRole("textbox").fill(name);
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(dialog).toBeHidden();
+    if (mode === "new") {
+      const dialog = this.page.getByRole("dialog", { name: /save scene/i });
+      await dialog.getByRole("textbox").fill(name);
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(dialog).toBeHidden();
+    }
     // The scene takes its new name when ArtCraft has it.
     await expect(this.page.getByRole("navigation").getByRole("button", { name })).toBeVisible();
     // Drawn without a graphics card, the open stage slows every request; the artist goes on elsewhere.
     await this.goHome();
-    await expect(this.page.getByText(WORDS.sceneSaved(name))).toBeVisible();
+    await expect(saved).toBeVisible();
   }
   async openSceneFromPod(name: string): Promise<void> {
     await this.sceneMenu.click();

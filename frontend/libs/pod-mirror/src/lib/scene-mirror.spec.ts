@@ -221,7 +221,7 @@ describe('a pod copy that something else changed', () => {
   it('does not undo a freshly confirmed replacement with an older library listing', async () => {
     const { pod, a } = await edited();
     a.host('m_1', 'Harbour', 'discarded', 'older');
-    let release = () => {};
+    let release: () => void = () => undefined;
     a.hold = new Promise<void>((resolve) => (release = resolve));
     const checking = a.mirror.checkLibrary();
     a.hold = undefined;
