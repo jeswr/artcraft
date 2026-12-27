@@ -215,7 +215,11 @@ impl Copies {
     if copy.state == CopyState::Saved {
       let leaving: Vec<Copy> = self.of(&copy.storage).filter(|other| other.token != copy.token && other.state == CopyState::Deleting && copy.needs(&other.made)).cloned().collect();
       for mut other in leaving {
-        copy.made.absorb(std::mem::take(&mut other.made));
+        // A second account using the same pod can keep a file in use, but cannot
+        // acquire the first account's permission to remove it.
+        if copy.owner == other.owner {
+          copy.made.absorb(std::mem::take(&mut other.made));
+        }
         self.put(Copy { state: CopyState::Deleted, ..other });
       }
     }
@@ -226,13 +230,17 @@ impl Copies {
   /// file stays for it, and that item becomes the one that may delete it later.
   pub fn deleted(&mut self, storage: &Url, token: &str) {
     let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Deleted));
-    if let Some(mut twin) = self.twin(&copy).cloned() {
-      twin.made.absorb(std::mem::take(&mut copy.made));
-      self.put(twin);
-    }
     copy.attempts = 0;
     copy.retry_after = None;
-    copy.state = if copy.made.is_empty() { CopyState::Deleted } else { CopyState::Deleting };
+    if let Some(mut twin) = self.twin(&copy).cloned() {
+      if copy.owner == twin.owner {
+        twin.made.absorb(std::mem::take(&mut copy.made));
+        self.put(twin);
+      }
+      copy.state = CopyState::Deleted;
+    } else if copy.state != CopyState::Deleted {
+      copy.state = if copy.made.is_empty() { CopyState::Deleted } else { CopyState::Deleting };
+    }
     self.put(copy);
   }
 }
@@ -323,6 +331,28 @@ mod tests {
     let get = |token: &str| copies.get(&storage(), token).unwrap();
     assert_eq!((get("one").state, get("one").made.is_empty()), (CopyState::Deleted, true));
     assert_eq!(get("two").made, copy("", "same", true).made);
+  }
+
+  #[test]
+  fn a_shared_file_never_transfers_deletion_rights_between_accounts() {
+    for late in [false, true] {
+      let dir = tempfile::tempdir().unwrap();
+      let mut copies = Copies::load(dir.path());
+      let first = Copy { owner: Some("alice".into()), ..copy("one", "same", true) };
+      let other = Copy { owner: Some("carol".into()), ..copy("two", "same", false) };
+      copies.put(first.clone());
+      if !late {
+        copies.finish(other.clone());
+      }
+      copies.deleted(&storage(), "one");
+      if late {
+        copies.finish(other);
+      }
+      assert!(copies.get(&storage(), "two").unwrap().made.is_empty());
+      assert_eq!(copies.get(&storage(), "one").unwrap().made, first.made);
+      copies.deleted(&storage(), "two");
+      assert!(copies.of(&storage()).all(|copy| copy.state == CopyState::Deleted));
+    }
   }
 
   #[test]

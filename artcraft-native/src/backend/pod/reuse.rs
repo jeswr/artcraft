@@ -39,6 +39,9 @@ impl PodFiles {
     for token in tokens {
       // It can have been deleted on another computer.
       if let Some(media) = api.find_upload(&token).await.map_err(|_| UNAVAILABLE)? {
+        if self.epoch() != epoch {
+          return Err("your pod changed".to_owned());
+        }
         return Ok(media);
       }
     }

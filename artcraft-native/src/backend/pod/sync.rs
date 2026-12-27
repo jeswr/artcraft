@@ -361,14 +361,16 @@ impl Worker {
   /// Returns whether anything went.
   async fn finish_deletes(&mut self, library: &Library) -> Result<bool, Halt> {
     let mut any = false;
-    let deletes: Vec<Copy> = self.state()?.copies.of(library.storage()).filter(|copy| copy.state == CopyState::Deleting && !(copy.attempts > 0 && self.is_resting(copy))).cloned().collect();
+    let owner = self.state()?.username.clone().ok_or(Halt::Over)?;
+    let pending = |copy: &&Copy| copy.owner.as_ref() == Some(&owner) && copy.state == CopyState::Deleting;
+    let deletes: Vec<_> = self.state()?.copies.of(library.storage()).filter(pending).filter(|copy| !(copy.attempts > 0 && self.is_resting(copy))).map(|copy| copy.token.clone()).collect();
     let inner = self.inner.clone();
-    for copy in deletes {
+    for token in deletes {
       // A file that is being used goes later, or not at all when what it is used for needs it.
       let Ok(_unused) = inner.uploading.try_lock() else {
         break;
       };
-      let Some(mut copy) = self.state()?.copies.get(&copy.storage, &copy.token).filter(|now| now.state == CopyState::Deleting).cloned() else {
+      let Some(mut copy) = self.state()?.copies.get(library.storage(), &token).filter(pending).cloned() else {
         continue;
       };
       let mut remaining = copy.made.clone();
@@ -417,7 +419,7 @@ impl Worker {
     drop(self.inner.uploading.lock().await);
     let retries: Vec<String> = {
       let state = self.state()?;
-      let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
+      let settled = |token: &str| state.copies.get(&connection.storage, token).is_some_and(|copy| !copy.belongs_to(Some(&username)) || copy.state != CopyState::Failed || copy.attempts >= MAX_ATTEMPTS || self.is_resting(copy));
       found.retain(|file| !file.token.is_empty() && !settled(&file.token));
       state.copies.of(&connection.storage).filter(|copy| copy.belongs_to(Some(&username)) && !settled(&copy.token) && !found.iter().any(|file| file.token == copy.token)).map(|copy| copy.token.clone()).collect()
     };
@@ -426,7 +428,7 @@ impl Worker {
       match fetch::<MediaFileResponse>(api, Record::File(&token)).await {
         Ok(Some(response)) if response.media_file.token == token => found.push(response.media_file),
         // Deleted somewhere else before it was copied.
-        Ok(None) => self.inner.lock().copies.deleted(&connection.storage, &token),
+        Ok(None) => self.state()?.copies.deleted(&connection.storage, &token),
         Err(Miss::Later) => {
           // A previous upload or deletion may have settled this file during the request.
           let mut state = self.state()?;

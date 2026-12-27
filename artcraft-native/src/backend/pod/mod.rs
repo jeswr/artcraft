@@ -350,6 +350,9 @@ impl Pod {
     let Some(storage) = state.connection().map(|connection| connection.storage.clone()) else {
       return;
     };
+    if state.copies.get(&storage, token).is_some_and(|copy| copy.owner != state.username) {
+      return;
+    }
     state.copies.deleted(&storage, token);
     state.refresh_view();
     drop(state);
@@ -360,7 +363,7 @@ impl Pod {
   pub fn copy_of(&self, token: &str) -> Option<bool> {
     let state = self.inner.lock();
     let storage = &state.connection()?.storage;
-    let copy = state.copies.get(storage, token).filter(|copy| copy.state == CopyState::Saved)?;
+    let copy = state.copies.get(storage, token).filter(|copy| copy.owner == state.username && copy.state == CopyState::Saved)?;
     Some(copy.saved.as_ref().is_some_and(|saved| copy.made.contains(&saved.file) && copy.made.contains(&saved.description)) && !state.copies.has_twin(copy))
   }
 }

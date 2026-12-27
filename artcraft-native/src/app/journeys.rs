@@ -527,3 +527,23 @@ impl Person {
     self.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect())
   }
 }
+
+#[test]
+fn a_pod_start_frame_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.app.state_mut().catalog.set_video(vec![crate::models::ModelInfo { id: "frames".into(), name: "Frames".into(), start_frame: true, ..Default::default() }]);
+  person.click("My pod");
+  person.click(PICTURE);
+  person.click("Make Video");
+  assert!(!person.app.state().video.refs.is_empty());
+  let ctx = person.app.ctx.clone();
+  person.world.lock().unwrap().delay("POST", "/v1/logout", 1200);
+  person.app.state().backend.logout();
+  person.app.step();
+  assert!(person.app.state().video.refs.is_empty(), "signing out takes effect locally while the server is still answering");
+  person.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(Some(crate::backend::wire::SessionUser { username: "bob".into(), display_name: "Bob".into(), ..Default::default() })));
+  person.settle();
+  assert!(person.app.state().video.refs.is_empty());
+}

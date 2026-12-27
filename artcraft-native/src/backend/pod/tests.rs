@@ -883,6 +883,10 @@ impl World {
     self.items.push(item);
   }
 
+  pub(crate) fn delay(&mut self, method: &str, part: &str, millis: u64) {
+    self.slow.push((method.into(), part.into(), millis));
+  }
+
   pub(crate) fn fail(&mut self, method: &str, part: &str, status: u16) {
     self.failing.push((method.into(), part.into(), status));
   }
@@ -1154,7 +1158,7 @@ impl Rig {
   }
 
   fn slow(&self, method: &str, part: &str, millis: u64) {
-    self.world.lock().unwrap().slow.push((method.into(), part.into(), millis));
+    self.world.lock().unwrap().delay(method, part, millis);
   }
 
   fn recover(&self) {
@@ -1258,4 +1262,107 @@ fn a_conflict_on_delete_stays_in_the_journal_until_retry() {
   rig.pod.try_again();
   rig.until("retried", |rig| rig.state("a") == Some(CopyState::Deleted));
   assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn only_the_requesting_account_resumes_deletion_in_a_shared_pod() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let connection = rig.pod.inner.lock().connections.get("alice").cloned();
+  rig.pod.inner.lock().connections.set("carol", connection);
+  let get = format!("GET /creative-assets/2026/12/{}", rig.digest("a"));
+  let before = rig.hits(&get);
+  rig.slow("GET", "-description", 1500);
+  rig.delete("a");
+  rig.until("checking deletion", |rig| rig.hits(&get) > before);
+  rig.pod.set_user(None);
+  rig.recover();
+  rig.sign_in("carol");
+  rig.until("other account checked", |rig| rig.hits("/v1/media_files/list/user/carol") > 0 && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.hits("DELETE "), 0);
+  assert_eq!(rig.state("a"), Some(CopyState::Deleting));
+  rig.sign_in("alice");
+  rig.until("deleted by owner", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
+}
+
+#[test]
+fn a_delayed_hosted_lookup_cannot_return_a_reference_after_sign_out() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let path = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  rig.slow_answer("GET", "/v1/media_files/file/a", 500);
+  std::thread::scope(|scope| {
+    let lookup = scope.spawn(|| rig.bring(&path, RefKind::Image));
+    rig.until("looking up hosted original", |rig| rig.hits("/v1/media_files/file/a") > 0);
+    rig.sign_in("bob");
+    assert!(lookup.join().unwrap().is_err());
+  });
+  assert_eq!(rig.hits("POST /v1/media_files/upload"), 0);
+}
+
+#[test]
+fn a_thumbnail_from_another_pod_cannot_use_the_previous_cache_entry() {
+  use crate::backend::media_cache::{Lookup, MediaCache};
+  use image::ImageEncoder;
+
+  let rig = Rig::start();
+  let mut png = Vec::new();
+  image::codecs::png::PngEncoder::new(&mut png).write_image(&[25, 100, 150], 1, 1, image::ExtendedColorType::Rgb8).unwrap();
+  rig.put("/alice/photo.png", &png);
+  rig.connect_too("bob");
+  rig.sign_in("alice");
+  let ctx = egui::Context::default();
+  let address = format!("pod:{}photo.png", rig.storage("alice"));
+  let files = rig.pod.files();
+  let mut cache = MediaCache::new(rig.rt.handle().clone(), reqwest::Client::new()).with_pod(files.clone());
+  let start = Instant::now();
+  loop {
+    cache.poll(&ctx);
+    if matches!(cache.get(&ctx, &address), Lookup::Ready(_)) {
+      break;
+    }
+    assert!(start.elapsed() < Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  rig.sign_in("bob");
+  assert!(rig.rt.block_on(files.read(&address)).is_err());
+  cache.poll(&ctx);
+  assert!(!matches!(cache.get(&ctx, &address), Lookup::Ready(_)));
+}
+
+#[test]
+fn a_late_delete_notification_cannot_queue_another_accounts_files() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let connection = rig.pod.inner.lock().connections.get("alice").cloned();
+  rig.pod.inner.lock().connections.set("carol", connection);
+  rig.world.lock().unwrap().items.clear();
+  rig.sign_in("carol");
+  rig.pod.deleted("a");
+  assert_eq!(rig.state("a"), Some(CopyState::Saved));
+  assert_eq!(rig.pod.copy_of("a"), None);
+}
+
+#[test]
+fn a_late_video_download_cannot_fill_a_new_accounts_slot() {
+  let rig = Rig::start();
+  rig.put("/alice/clip.mp4", b"\0\0\0\x18ftypisom\0\0\0\0isommp42");
+  rig.connect_too("bob");
+  rig.sign_in("alice");
+  rig.slow_answer("GET", "clip.mp4", 400);
+  let files = rig.pod.files();
+  let address = format!("pod:{}clip.mp4", rig.storage("alice"));
+  assert_eq!(files.local(rig.rt.handle(), &address), LocalFile::Loading);
+  rig.until("reading video", |rig| rig.hits("GET /alice/clip.mp4") > 0);
+  rig.sign_in("bob");
+  rig.until("refused", |_| files.local(rig.rt.handle(), &address) == LocalFile::Failed);
+  std::thread::sleep(Duration::from_millis(550));
+  assert_eq!(files.local(rig.rt.handle(), &address), LocalFile::Failed);
 }

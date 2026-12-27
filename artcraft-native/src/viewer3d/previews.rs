@@ -49,6 +49,10 @@ impl Drop for Job {
 }
 
 impl Previews {
+  pub fn epoch(&self) -> u64 {
+    self.epoch
+  }
+
   /// Called before painting. Dropping a job also drops its receiver, so a late picture can
   /// never be mistaken for a new request at the same address.
   pub fn poll(&mut self, ctx: &Context, epoch: u64, frame: u64) {

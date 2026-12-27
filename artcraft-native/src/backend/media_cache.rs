@@ -158,7 +158,13 @@ impl MediaCache {
   /// Uploads finished downloads and evicts stale textures. Call once per frame.
   pub fn poll(&mut self, ctx: &egui::Context) {
     self.frame += 1;
-    self.previews.poll(ctx, self.pod.as_ref().map_or(0, PodFiles::epoch), self.frame);
+    let epoch = self.pod.as_ref().map_or(0, PodFiles::epoch);
+    if self.previews.epoch() != epoch {
+      // A new account can supply the same URL. Drop late answers along with the textures.
+      self.entries.clear();
+      (self.tx, self.rx) = channel();
+    }
+    self.previews.poll(ctx, epoch, self.frame);
     while let Ok(Loaded { key, decoded, retry }) = self.rx.try_recv() {
       // Dropped while loading (evicted): don't resurrect it.
       let Some(entry) = self.entries.get_mut(&key) else {

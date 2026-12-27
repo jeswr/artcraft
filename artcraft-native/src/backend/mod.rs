@@ -172,7 +172,10 @@ pub enum Event {
   },
   /// A provider account was connected or disconnected.
   ProviderAccountsChanged,
-  Deleted(String),
+  Deleted {
+    token: String,
+    epoch: u64,
+  },
   Saved(PathBuf),
   Toast {
     error: bool,
@@ -378,14 +381,16 @@ impl Backend {
       *c = None;
     }
     session::delete(&root);
-    self.spawn(move |tx| async move {
+    self.pod.set_user(None);
+    let _ = self.tx.send(Event::Session(None));
+    self.ctx.request_repaint();
+    self.spawn(move |_| async move {
       if let Some(set) = api.creds.as_ref() {
         let result: Result<Value, _> = basic_json_post_request(&api.host, "/v1/logout", Some(set), serde_json::json!({})).await;
         if let Err(err) = result {
           warn!("Logout request failed: {err}");
         }
       }
-      let _ = tx.send(Event::Session(None));
     });
   }
 
@@ -556,9 +561,15 @@ impl Backend {
   /// Makes a pod item (its feed token) a reference ArtCraft can use, uploading it if need be.
   pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String) {
     let (api, files) = (self.api(), self.pod.files());
+    let epoch = files.epoch();
     self.spawn(move |tx| async move {
+      if files.epoch() != epoch {
+        return;
+      }
       let result = files.bring(&api, &item, kind).await;
-      let _ = tx.send(Event::Uploaded { ref_id, result });
+      if files.epoch() == epoch {
+        let _ = tx.send(Event::Uploaded { ref_id, result });
+      }
     });
   }
 
@@ -726,10 +737,11 @@ impl Backend {
 
   pub fn delete_media(&self, token: String) {
     let api = self.api();
+    let epoch = self.pod.files().epoch();
     self.spawn(move |tx| async move {
       match delete_media_file(&api.host, api.creds.as_ref(), &MediaFileToken::new(token.clone())).await {
         Ok(_) => {
-          let _ = tx.send(Event::Deleted(token));
+          let _ = tx.send(Event::Deleted { token, epoch });
           let _ = tx.send(Event::Toast { error: false, message: "File deleted.".to_owned() });
         },
         Err(err) => {

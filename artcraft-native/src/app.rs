@@ -201,12 +201,43 @@ impl ArtcraftApp {
     self.image.feed.restore_local(&self.backend.provider_jobs(), &self.catalog);
   }
 
+  /// A reference can already be a hosted token, or still be waiting for one. Drop the
+  /// prompt boxes and viewers together so neither kind can follow an account switch.
+  fn clear_account(&mut self) {
+    self.lightbox = None;
+    self.picker = None;
+    self.preview = None;
+    self.player = AudioPlayer::new(self.backend.runtime(), self.backend.http()).with_pod(self.backend.pod().files());
+    self.ratios = RatioCache::default();
+    self.pending_recreate = None;
+    self.batch_kinds.clear();
+    self.prompts.clear();
+    self.prompt_records.clear();
+    self.requested_prompts.clear();
+    self.characters_modal = None;
+    self.characters.clear();
+    self.pending_characters.clear();
+    self.requests.clear();
+    self.credits = None;
+    self.toasts = Toasts::default();
+    self.image.settings.prompt.clear();
+    self.video.settings.prompt.clear();
+    self.audio.settings.prompt.clear();
+    self.audio.settings.style_prompt.clear();
+    self.image = CreateImagePage::new(std::mem::take(&mut self.image.settings));
+    self.video = CreateVideoPage::new(std::mem::take(&mut self.video.settings));
+    self.audio = CreateAudioPage::new(std::mem::take(&mut self.audio.settings));
+  }
+
   // --- Events from the backend -------------------------------------------------------------
 
   fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
     match event {
       Event::Session(user) => {
         let changed = self.user.as_ref().map(|u| &u.username) != user.as_ref().map(|u| &u.username);
+        if changed && self.user.is_some() {
+          self.clear_account();
+        }
         self.user = user;
         self.backend.pod().set_user(self.user.as_ref().map(|u| u.username.as_str()));
         if changed {
@@ -294,7 +325,7 @@ impl ArtcraftApp {
           if common::apply_upload(&mut self.toasts, &mut self.audio.refs, ref_id, result) {
             self.audio.check_durations(&mut self.toasts, ref_id);
           }
-        } else if common::apply_upload(&mut self.toasts, &mut self.video.refs, ref_id, result) {
+        } else if self.video.refs.find_mut(ref_id).is_some() && common::apply_upload(&mut self.toasts, &mut self.video.refs, ref_id, result) {
           let mut env = env!(self, ctx);
           self.video.check_durations(&mut env, ref_id);
         }
@@ -406,7 +437,10 @@ impl ArtcraftApp {
         self.toasts.error(reason);
       },
       Event::ProviderAccountsChanged => {},
-      Event::Deleted(token) => {
+      Event::Deleted { token, epoch } => {
+        if epoch != self.backend.pod().files().epoch() {
+          return;
+        }
         self.backend.pod().deleted(&token);
         for feed in self.feeds_mut() {
           feed.remove_item(&token);

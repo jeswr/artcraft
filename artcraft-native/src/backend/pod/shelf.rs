@@ -141,6 +141,7 @@ impl PodFiles {
       Some(Fetched::Failed(again)) if again.is_none_or(|again| again > Instant::now()) => return LocalFile::Failed,
       _ => {},
     }
+    let epoch = state.epoch;
     state.local.make_room();
     state.local.0.insert(address.to_owned(), Fetched::Coming);
     drop(state);
@@ -158,7 +159,7 @@ impl PodFiles {
           None
         },
       };
-      if let Some(slot) = files.0.lock().local.0.get_mut(&address) {
+      if let Some(slot) = files.0.at(epoch).as_mut().and_then(|state| state.local.0.get_mut(&address)) {
         *slot = stored.map_or(Fetched::Failed(again), |path| Fetched::Here { path, since: Instant::now() });
       }
       files.0.ctx.request_repaint();
