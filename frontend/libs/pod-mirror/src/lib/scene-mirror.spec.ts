@@ -108,6 +108,70 @@ describe('a pod copy that something else changed', () => {
     return { pod, a };
   }
 
+  async function competingCopies() {
+    const { pod, a } = await edited();
+    const laptop = computer(pod);
+    await laptop.start();
+    laptop.save('m_1', 'Harbour', 'on the laptop');
+    await laptop.settle();
+    laptop.mirror.retry('m_1', 'both');
+    await laptop.settle();
+    await laptop.mirror.stop();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    const question = a.mirror.summary().problems;
+    expect(question).toMatchObject([{ reason: 'conflict', podName: expect.stringMatching(/from ArtCraft/) }]);
+    return { pod, a, question };
+  }
+
+  it.each(['a library check', 'a restart'])('keeps the second question open through %s until the person answers', async (when) => {
+    const { pod, a, question } = await competingCopies();
+    const before = await scenesOn(pod);
+    const puts = pod.puts();
+    const desktop = when === 'a restart' ? computer(pod, a.records) : a;
+    desktop.host('m_1', 'Harbour', 'second', 'new revision');
+    if (desktop === a) {
+      await desktop.mirror.checkLibrary();
+      await desktop.settle();
+    } else {
+      await a.mirror.stop();
+      await desktop.start();
+    }
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(desktop.mirror.summary().problems).toEqual(question);
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['edited elsewhere', 'on the laptop', 'second']);
+  });
+
+  it('asks again after keeping the other computer’s copy and editing the scene', async () => {
+    const { pod, a, question } = await competingCopies();
+    const before = await scenesOn(pod);
+    a.mirror.retry('m_1', 'leave');
+    a.save('m_1', 'Harbour', 'second');
+    await a.settle();
+    expect(a.mirror.summary().problems).toEqual([]);
+    a.save('m_1', 'Harbour', 'a new edit');
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(a.mirror.summary().problems).toEqual(question);
+  });
+
+  it('follows the separate copy from a fresh computer even after undoing the external edit', async () => {
+    const { pod, a } = await edited();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'first');
+    const original = await pod.docs.get(await sceneCopyId('m_1'));
+    const fresh = computer(pod);
+    await fresh.start();
+    fresh.save('m_1', 'Harbour', 'next edit');
+    await fresh.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['first', 'next edit']);
+    expect(await pod.docs.get(await sceneCopyId('m_1'))).toEqual(original);
+  });
+
   it('is not overwritten until the person says so', async () => {
     const { pod, a } = await edited();
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);

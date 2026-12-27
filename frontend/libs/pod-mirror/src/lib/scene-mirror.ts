@@ -420,8 +420,11 @@ export class SceneMirror {
         return;
       } else if (outcome.kind === 'problem') {
         const { reason } = outcome;
-        // What only another version of the scene can change is remembered with this version.
-        if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene')) {
+        if (current && reason === 'conflict') {
+          // Store the target, never a permission to replace it. A restart reads both
+          // versions again so that the answer applies to what is actually there.
+          await this.remember(job.token, { state: 'conflict', copyNumber: job.copyNumber }).catch(() => undefined);
+        } else if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene')) {
           await this.remember(job.token, { state: 'left', ...this.records.get(job.token), revision: job.revision, problem: reason }).catch(() => undefined);
         }
         if (current && this.jobs.get(job.token) === job) {
@@ -514,20 +517,24 @@ export class SceneMirror {
     };
     if (!existing && choice) return { kind: 'problem', reason: 'copy-changed' };
     if (existing && choice && (choice.hash !== hash || !sameProjectVersion(choice.version, existing.version))) return conflict(existing);
+    if (existing && !choice) {
+      // An untouched ArtCraft copy can still be the very version the person
+      // protected, or the one they have yet to decide about.
+      const record = this.records.get(job.token);
+      if (record?.kept?.hash === hash && sameProjectVersion(record.kept.version, existing.version)) return { kind: 'kept' };
+      if (record?.kept || record?.state === 'conflict') return conflict(existing);
+    }
     // Another computer can have chosen Keep both for a copy we still remember as
-    // untouched. Follow separate copies to the last one before updating any of them.
+    // untouched. Even the original can look untouched again after an undo.
     let lookups = 0;
     while (existing && choice?.action !== 'replace') {
       const untouched = await isUntouchedScene(existing.content, existing.description, copyId);
-      if (!choice && copyNumber === 0 && untouched) break;
       // An explicit Keep both always steps past the version in the question. If
       // someone filled that next place first, only an identical scene will do.
       if (choice && lookups > 0) {
         if (untouched) break;
         return conflict(existing);
       }
-      const kept = this.records.get(job.token)?.kept;
-      if (!choice && kept && kept.hash === hash && sameProjectVersion(kept.version, existing.version)) return { kind: 'kept' };
       if (lookups >= MAX_COPY_LOOKUPS) return conflict(existing);
       if (signal.aborted || this.pauseReason() !== null) return { kind: 'stopped' };
       const nextId = await sceneCopyId(job.token, copyNumber + 1);

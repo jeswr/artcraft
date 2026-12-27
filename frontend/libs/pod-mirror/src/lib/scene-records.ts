@@ -7,8 +7,8 @@ import { JournalError } from './journal.js';
  * scenes only. A cache: the pod and the hosted library are the truth, and losing it costs requests.
  */
 export interface SceneRecord {
-  /** `left`: made before the first connection and only copied with the library. `copied`: on the pod. */
-  state: 'left' | 'copied';
+  /** A conflict protects the named copy until the person answers, including across restarts. */
+  state: 'left' | 'copied' | 'conflict';
   /** After Keep both, later saves follow the separate copy. Absent for the original. */
   copyNumber?: number;
   /** The hosted time of change that was seen last. */
