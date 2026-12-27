@@ -72,6 +72,7 @@ export const boardUpdatedNotice = (name: string) => ({
   message: `“${plainName(name)}” was changed on another computer. The old version stays here until you decide.`,
   keep: 'Keep the old one too',
   decline: 'Discard old version',
+  reviewNext: 'Review next version',
   notDiscarded: 'ArtCraft could not discard the old version. Try again.',
   kept: (copyName: string) => `The version from this computer is now a board of its own: “${plainName(copyName)}”.`,
   notKept: 'ArtCraft could not save the old version. Make some space on this computer, then press “Keep the old one too” again.',

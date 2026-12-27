@@ -116,6 +116,36 @@ it("keeps the notice for as long as it takes when the old version could not be s
   }
 });
 
+it("a double click on Discard after a reload cannot discard the next version of the same board", async () => {
+  try {
+    const user = userEvent.setup();
+    const keep = vi.fn(() => true);
+    registerMoodboardSeam({ keep } as unknown as MoodboardSeam);
+    const before = {
+      board: { id: "b1", name: "Woods", ownerId: "artist", itemOrder: [], items: {}, sections: [] },
+      canvas: { nodes: {}, rootOrder: [] },
+      copyName: "Woods (from this computer)",
+    };
+    const later = { ...before, canvas: { nodes: { tree: { id: "tree", kind: "line" } }, rootOrder: ["tree"] } };
+    expect(withBoardOffer("Woods", before, () => true)).toBe(true);
+    expect(withBoardOffer("Woods", later, () => true)).toBe(true);
+    render(<Toaster />);
+    const close = resumeBoardOffers("artist");
+    await user.dblClick(await screen.findByRole("button", { name: "Discard old version" }));
+    expect(nextBoardOffer("artist")?.replaced).toEqual(later);
+    await user.click(await screen.findByRole("button", { name: "Review next version" }));
+    expect(await screen.findByRole("button", { name: "Discard old version" })).toBeTruthy();
+    close();
+    const leave = resumeBoardOffers("artist");
+    await user.click(await screen.findByRole("button", { name: "Keep the old one too" }));
+    expect(keep).toHaveBeenCalledWith({ board: later.board, canvas: later.canvas }, expect.anything());
+    expect(nextBoardOffer("artist")).toBeNull();
+    leave();
+  } finally {
+    localStorage.clear();
+  }
+});
+
 it("keeps an unanswered update across time, a window reload and an account change until an explicit answer", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

@@ -10,6 +10,7 @@ import { moodboardSeamNow } from "./board-seams";
 /** Long enough to read it and reach the button. */
 const SHOWN_MS = 12_000;
 const BOARD_NOTICE = "artcraft-board-update";
+const BOARD_OPTIONS = { id: BOARD_NOTICE, duration: Infinity, position: "bottom-left", style: { maxWidth: "min(480px, calc(100vw - 24px))" } } as const;
 const RESULT = { duration: 7_000, position: "bottom-left" } as const;
 
 /** Shows what the copy to the pod has to say, wherever the person is, with a button that goes there. */
@@ -58,7 +59,15 @@ function showOffer(offer: BoardOffer, stored = true): void {
     toast.remove(BOARD_NOTICE);
     if (keep) toast.success(text.kept(copyName), RESULT);
     const next = board.ownerId && nextBoardOffer(board.ownerId);
-    if (next) showOffer(next);
+    // Never put another destructive action under a second click on the same spot.
+    if (next) toast.success(
+      () => (
+        <button type="button" className="rounded-[3px] font-semibold text-blue-700 underline underline-offset-2" onClick={() => showOffer(next)}>
+          {text.reviewNext}
+        </button>
+      ),
+      BOARD_OPTIONS,
+    );
   };
   toast.success(
     () => (
@@ -74,7 +83,7 @@ function showOffer(offer: BoardOffer, stored = true): void {
         </span>
       </span>
     ),
-    { id: BOARD_NOTICE, duration: Infinity, position: "bottom-left", style: { maxWidth: "min(480px, calc(100vw - 24px))" } },
+    BOARD_OPTIONS,
   );
 }
 
