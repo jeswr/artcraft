@@ -138,6 +138,23 @@ test("cancelling a folder saves nothing, and a failed file stays selected while 
   await expect(artcraft.podItem("Earlier picture 2")).toBeInViewport();
   expect(artcraft.shell.singleFileChoices).toBe(1);
   expect(artcraft.shell.savedFiles).toHaveLength(3);
+
+  // With two still ticked, the folder hint, the result and the controls all need room.
+  await artcraft.page.setViewportSize({ width: 1440, height: 900 });
+  await artcraft.tick("Earlier picture 2", "Earlier picture 3", "Earlier picture 4");
+  // The previous keyboard retry scrolled the virtual list partway down.
+  await artcraft.podItem("Earlier picture 4").press("Home");
+  await artcraft.page.setViewportSize({ width: 568, height: 320 });
+  artcraft.shell.failWrites.add("Earlier picture 4.png");
+  artcraft.shell.failWrites.add("Earlier picture 2.png");
+  await artcraft.saveTicked();
+  await expect(artcraft.said(/saved 1 of 3 items.*2 could not be saved/i)).toBeAttached();
+  await expect(artcraft.ticked.getByText("2 items selected")).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.ticked.getByRole("button", { name: /save to computer/i })).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.ticked.getByRole("button", { name: /delete from pod/i })).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.library.getByTestId("pod-job")).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.library.getByRole("button", { name: /^Earlier picture/ }).first()).toBeInViewport({ ratio: 0.99 });
+  await expect(artcraft.page.getByRole("checkbox", { name: "Select Earlier picture 4" })).toBeChecked();
 });
 
 test("My pod opened while the pod is down says so, and fills by itself when it is back", async ({ artcraft, provider }) => {

@@ -69,7 +69,7 @@ export function PodSelectionBar({ ticked, actions, onClear, escape }: { ticked: 
   // Not `disabled`: focus stays on the button that was pressed while it works.
   const off = busy ? { "aria-disabled": true as const } : {};
   return (
-    <div role="group" aria-label="Selected items" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ui-panel-border bg-ui-panel px-4 py-3">
+    <div role="group" aria-label="Selected items" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ui-panel-border bg-ui-panel px-4 py-3 [@media(max-height:420px)]:py-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-sm">
         <span className="font-semibold text-base-fg/80">{countOf(ticked.length, "item")} selected</span>
         <button type="button" onClick={onClear} className="text-base-fg/70 underline hover:text-base-fg">

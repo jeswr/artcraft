@@ -394,9 +394,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const searchable = folder?.kind !== "year" && state.status !== "error";
   const offered = picker?.kinds ?? ALL_KINDS;
   return (
-    <PodPanelFrame sourceSwitch={sourceSwitch} controls={controls} onClose={onClose}>
+    <PodPanelFrame sourceSwitch={sourceSwitch} controls={controls} onClose={onClose} batchResult={!picker && !open && ticking && !!actions.job}>
       {searchable && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2" role="search" aria-label="My pod">
+        <div className="col-span-full flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2 [@media(max-height:420px)]:py-1" role="search" aria-label="My pod">
           {offered.length > 1 && (
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Show">
               {(["all", ...offered] as const).map((one) => (
@@ -412,7 +412,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
               ))}
             </div>
           )}
-          <label className="relative ml-auto w-full sm:w-64">
+          <label className="relative ml-auto w-full sm:w-64 [@media(max-height:420px)]:w-56">
             <span className="sr-only">Search names and prompts</span>
             <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-base-fg/50" aria-hidden="true" />
             <input
@@ -433,7 +433,7 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       )}
       <div
         ref={setScrollNode}
-        className="flex-1 overflow-y-auto bg-ui-panel"
+        className="row-start-3 flex-1 overflow-y-auto bg-ui-panel [@media(max-height:420px)]:min-h-16"
         // Focus can scroll a tile into view before the scroll event. Mount the next row for Tab.
         onFocus={measure}
         onScroll={(event) => {
@@ -579,12 +579,16 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {!picker && !open && actions.job && (
-        <div className="border-t border-ui-panel-border bg-ui-panel px-4 py-3">
-          <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
+      {!picker && (ticking || (!open && actions.job)) && (
+        <div className="row-start-3 overflow-y-auto">
+          {!open && actions.job && (
+            <div className="border-t border-ui-panel-border bg-ui-panel px-4 py-3 [@media(max-height:420px)]:py-1">
+              <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
+            </div>
+          )}
+          {ticking && <PodSelectionBar ticked={ticked} actions={actions} onClear={letGo} escape={!open && !menu} />}
         </div>
       )}
-      {!picker && ticking && <PodSelectionBar ticked={ticked} actions={actions} onClear={letGo} escape={!open && !menu} />}
       {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} setLocked={selection.setLocked} announce={announceImport} />}
       {menu && (
         <PodItemMenu
