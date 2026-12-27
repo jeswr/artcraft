@@ -91,6 +91,9 @@ pub struct Copy {
   /// How often trouble at ArtCraft's media servers put it off. Not a reason to give up on it.
   #[serde(default)]
   pub waits: u8,
+  /// Prompt retries are independent of failures downloading the media itself.
+  #[serde(default)]
+  pub prompt_waits: u8,
   /// Earliest automatic retry after a media server or deletion failure, even after a restart.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub retry_after: Option<DateTime<Utc>>,
@@ -98,7 +101,7 @@ pub struct Copy {
 
 impl Copy {
   pub fn new(storage: &Url, token: &str, state: CopyState) -> Self {
-    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0, waits: 0, retry_after: None }
+    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0, waits: 0, prompt_waits: 0, retry_after: None }
   }
 
   /// Whether it is this ArtCraft account's.

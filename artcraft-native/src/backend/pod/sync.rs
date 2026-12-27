@@ -552,7 +552,8 @@ impl Worker {
         None
       },
       Err(Miss::Prompt) => {
-        defer_media(&mut copy);
+        copy.prompt_waits = copy.prompt_waits.saturating_add(1);
+        copy.retry_after = next_retry(copy.prompt_waits);
         self.resting.remove(token);
         None
       },
@@ -588,7 +589,7 @@ impl Worker {
     let arrived = {
       let mut state = self.inner.lock();
       // What happened in the pod is a fact, also when another account took over meanwhile.
-      if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || state.copies.get(storage, token).is_some() {
+      if halt.is_none() || copy.attempts > 0 || copy.waits > 0 || copy.prompt_waits > 0 || state.copies.get(storage, token).is_some() {
         state.copies.finish(copy);
       }
       if state.epoch == self.epoch {
@@ -654,14 +655,17 @@ impl Worker {
     }
   }
 
-  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &Copy) -> Result<NewFile, Miss> {
+  async fn download_item(&self, api: &Api, connection: &Connection, file: &MediaFile, copy: &mut Copy) -> Result<NewFile, Miss> {
     let patient = copy.attempts < PATIENT_ATTEMPTS;
     let prompt = match &file.maybe_prompt_token {
       Some(token) => match fetch::<PromptResponse>(api, Record::Prompt(token)).await {
-        Ok(Some(response)) if response.success => Some(response.prompt),
+        Ok(Some(response)) if response.success => {
+          copy.prompt_waits = 0;
+          Some(response.prompt)
+        },
         Ok(None) => None,
         Err(Miss::Halt(halt)) => return Err(Miss::Halt(halt)),
-        Err(Miss::Later) if copy.waits < PATIENT_ATTEMPTS => return Err(Miss::Prompt),
+        Err(Miss::Later) if copy.prompt_waits < PATIENT_ATTEMPTS => return Err(Miss::Prompt),
         Err(Miss::Later) => None,
         _ if patient => return Err(Miss::Failed),
         _ => None,

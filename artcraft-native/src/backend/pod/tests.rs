@@ -654,6 +654,17 @@ fn two_prompts_asking_for_the_same_reference_send_it_only_once() {
 }
 
 #[test]
+fn an_unconfirmed_reference_warns_about_duplicates_without_sending_people_to_library() {
+  let rig = Rig::start();
+  let item = rig.put_picture("sunset");
+  rig.sign_in_paused();
+  rig.fail("POST", "/v1/media_files/upload", 503);
+  let message = rig.bring(&item, RefKind::Image).unwrap_err().to_lowercase();
+  assert_eq!(rig.hits("POST /v1/media_files/upload"), 1);
+  assert!(message.contains("duplicate") && !message.contains("library"));
+}
+
+#[test]
 fn a_lost_upload_reply_can_be_retried_from_another_computer() {
   let first = Rig::start();
   let item = first.put_picture("sunset");
@@ -1636,6 +1647,32 @@ fn a_known_hosted_token_cannot_stand_in_for_changed_pod_bytes() {
   assert_ne!(rig.bring(&path, RefKind::Image), Ok("a".into()));
   assert!(rig.hits(&format!("GET /{path}.png")) > 0);
   assert!(rig.world.lock().unwrap().uploads.iter().all(|body| body.windows(9).any(|part| part == b"new bytes")));
+}
+
+#[test]
+fn media_failures_do_not_spend_the_prompts_retries() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.fail("GET", "/cdn/a.png", 503);
+  rig.sign_in("alice");
+  for failures in 1..=4 {
+    rig.until("media still unavailable", |rig| rig.copy("a").is_some_and(|copy| copy.waits == failures) && rig.view().activity == Activity::Idle);
+    if failures < 4 {
+      rig.pod.try_again();
+    }
+  }
+  rig.recover();
+  rig.fail("GET", "/v1/prompts/", 503);
+  let before = rig.hits("/v1/prompts/");
+  rig.pod.try_again();
+  rig.until("checked the prompt", |rig| rig.hits("/v1/prompts/") > before && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.state("a"), Some(CopyState::Failed));
+  assert!(rig.copy("a").unwrap().retry_after.is_some());
+  assert_eq!(rig.pictures(), 0);
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("saved with the recovered prompt", |rig| rig.state("a") == Some(CopyState::Saved));
+  assert!(rig.world.lock().unwrap().files.values().any(|body| String::from_utf8_lossy(body).contains("a prompt")));
 }
 
 #[test]

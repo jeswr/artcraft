@@ -18,7 +18,7 @@ use crate::prompt_box::refs::RefKind;
 
 /// Copying waits for an upload, so one that never ends must not hold it up for good.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const UNCONFIRMED: &str = "ArtCraft didn't confirm the upload. Check your library before trying again";
+const UNCONFIRMED: &str = "ArtCraft didn't confirm the upload. It may have succeeded. Trying again could create a duplicate.";
 const UNAVAILABLE: &str = "ArtCraft didn't answer. Try again in a moment";
 
 impl PodFiles {
@@ -167,8 +167,8 @@ async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, &
 }
 
 /// An interrupted POST may already have stored the file. Use a stable key even on another
-/// computer. If the server hides an upload and loses its reply, only the server can
-/// prevent a duplicate by honoring that key. Never retry an uncertain POST automatically.
+/// computer. If the upload is hidden or its CDN temporarily returns 404, only the server
+/// can prevent a duplicate by honoring that key. Never retry an uncertain POST automatically.
 fn identity(owner: &str, bytes: &[u8], extension: &str) -> (uuid::Uuid, String) {
   let mut hash = Sha256::new();
   hash.update(b"ArtCraft reference\0");
