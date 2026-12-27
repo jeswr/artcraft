@@ -72,8 +72,7 @@ pub struct SaveBatch {
 /// The addresses of the files this app made for one item, as opposed to finding them already there.
 ///
 /// An address is added before its file is sent, because an answer can get lost on the way back, and
-/// taken out again when it turns out that the file wasn't made, or that somebody else made it. When
-/// two computers of the same person write the very same description, both count it as theirs.
+/// taken out again when it turns out that the file wasn't made, or that somebody else made it.
 ///
 /// A description's address comes with the [`fingerprint`] of what it said, so that one that was
 /// changed since can be told apart. A thumbnail's address comes with its own digest for cleanup
@@ -261,12 +260,12 @@ impl Library {
     let print = fingerprint(&rdf::parse(&turtle, &description_url)?);
 
     if let Some((existing, found)) = existing {
-      // Somebody, perhaps this app on another computer, already described this file. It is only this
-      // app's doing when it was about to write exactly this.
-      if found != print {
-        maker.disown(&description_url);
-      } else {
-        maker.confirm(&description_url, print);
+      maker.confirm(&description_url, &found, &print);
+      if let Some((bytes, link, _)) = &small
+        && maker.made.0.get(&link.url).and_then(Option::as_deref).is_some_and(|noted| !is_digest(noted))
+      {
+        let digest = sha256(&self.session.read_bytes(&link.url, MAX_THUMBNAIL).await?);
+        maker.confirm(&link.url, &digest, &sha256(bytes));
       }
       if existing.kind != file_type.kind || !existing.file.url.as_str().starts_with(&format!("{description_url}.")) {
         // It describes some other file, so this one would not be saved.
@@ -283,16 +282,14 @@ impl Library {
     maker.original(&file_url, file_type.mime, &new.bytes).await?;
     if let Some((bytes, link, mime)) = small
       && maker.make(&link.url, mime, bytes.clone(), Some(sha256(bytes))).await? == Making::Found
-      && maker.made.contains(&link.url)
-      && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await.ok().as_deref() != Some(bytes)
+      && self.session.read_bytes(&link.url, MAX_THUMBNAIL).await?.as_slice() != bytes.as_ref()
     {
       maker.disown(&link.url);
+      return Err(PodError::Conflict);
     }
     if maker.make(&description_url, "text/turtle", turtle.into(), Some(print.clone())).await? == Making::Found {
       let (existing, found) = self.existing(&description_url).await?.ok_or(PodError::Conflict)?;
-      if found != print {
-        maker.disown(&description_url);
-      }
+      maker.confirm(&description_url, &found, &print);
       if existing.file.url != file_url || existing.kind != file_type.kind {
         return Err(PodError::Conflict);
       }
@@ -613,14 +610,14 @@ impl Maker<'_> {
       return Ok(Making::Found);
     }
     // From an earlier try that never got an answer, and that can still arrive.
-    let claimed = self.made.0.insert(url.clone(), print).is_some();
+    let previous = self.made.0.insert(url.clone(), print);
     (self.record)(self.made);
     let status = match self.session.put_new(url, mime, bytes).await {
       Ok(status) => status,
       // No answer: the file may be there.
       Err(PodError::Offline) => return Err(PodError::Offline),
       Err(error) => {
-        self.disown_unless(url, claimed);
+        self.restore(url, previous);
         return Err(error);
       },
     };
@@ -628,31 +625,36 @@ impl Maker<'_> {
       return Ok(Making::New);
     }
     let error = http::failure(status);
-    if !http::may_have_happened(status) {
-      self.disown_unless(url, claimed);
-    }
-    // Some servers also say this when they refuse for another reason.
-    if error == PodError::Conflict && self.session.exists(url).await? {
-      return Ok(Making::Found);
+    if error == PodError::Conflict {
+      // A competing create won. Even a retry with the same bytes cannot claim it.
+      self.disown(url);
+      if self.session.exists(url).await? {
+        return Ok(Making::Found);
+      }
+    } else if !http::may_have_happened(status) {
+      self.restore(url, previous);
     }
     Err(error)
   }
 
-  fn disown_unless(&mut self, url: &Url, claimed: bool) {
-    if !claimed {
+  fn restore(&mut self, url: &Url, previous: Option<Option<String>>) {
+    if let Some(noted) = previous {
+      self.made.0.insert(url.clone(), noted);
+      (self.record)(self.made);
+    } else {
       self.disown(url);
     }
   }
 
-  /// The retry may have newer details. Matching those cannot replace an earlier fingerprint.
-  fn confirm(&mut self, url: &Url, print: String) {
+  /// A retry may have newer details. Compare the stored file with the original receipt.
+  fn confirm(&mut self, url: &Url, found: &str, prepared: &str) {
     match self.made.0.get_mut(url) {
       None => {},
-      Some(Some(noted)) if *noted == print => {},
+      Some(Some(noted)) if noted == found => {},
       // Older receipts used another representation. Upgrade one only after the entire
       // description matched the document this app prepared.
-      Some(Some(noted)) if !is_digest(noted) => {
-        *noted = print;
+      Some(Some(noted)) if !is_digest(noted) && found == prepared => {
+        *noted = found.to_owned();
         (self.record)(self.made);
       },
       Some(_) => self.disown(url),

@@ -716,3 +716,60 @@ async fn a_damaged_record_cannot_turn_a_delete_into_an_access_change() {
     assert_eq!(pod.requests.lock().unwrap().len(), before);
   }
 }
+
+#[tokio::test]
+async fn a_competing_description_between_head_and_put_is_never_ours() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_description, false, LOST);
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+
+  let mut retry = picture();
+  retry.details.name = Some("New title".into());
+  let link = |matches: fn(&str) -> bool| made.0.keys().find(|url| matches(url.path())).unwrap().clone();
+  let description = Description { url: link(is_description), kind: Kind::Image, file: FileLink { url: link(is_file), mime: Some("image/png".into()) }, thumbnail: Some(FileLink { url: link(|path| path.contains("-thumb")), mime: Some("image/png".into()) }), details: retry.details.clone() };
+  let files = pod.files.clone();
+  *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| {
+    if method == "PUT" && is_description(path) {
+      files.lock().unwrap().insert(path.into(), description.to_turtle().unwrap());
+    }
+    None
+  }));
+  let saved = library.save(&retry, false, &mut made, &|_| {}).await.unwrap();
+  assert!(!made.contains(&saved.description));
+  assert_eq!(library.delete(&made).await, Ok(Removed::Kept));
+  assert!(pod.has(saved.description.path()) && pod.has(saved.file.path()));
+}
+
+#[tokio::test]
+async fn changing_the_local_title_after_a_lost_reply_preserves_the_receipt() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_description, true, LOST);
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let mut retry = picture();
+  retry.details.name = Some("New title".into());
+  let saved = library.save(&retry, false, &mut made, &|_| {}).await.unwrap();
+  assert!(made.contains(&saved.description));
+  assert_eq!(library.delete(&made).await, Ok(Removed::All));
+  assert!(!pod.has(saved.file.path()));
+}
+
+#[tokio::test]
+async fn a_retry_never_publishes_an_unrelated_thumbnail() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  pod.fail_once(is_description, false, LOST);
+  assert_eq!(save(&library, &mut made).await, Err(PodError::Offline));
+  let thumb = made.0.keys().find(|url| url.path().contains("-thumb")).unwrap().clone();
+  pod.put(thumb.path(), "somebody else's picture");
+  for mut receipt in [made, Made::default()] {
+    assert_eq!(save(&library, &mut receipt).await, Err(PodError::Conflict));
+    assert!(!receipt.contains(&thumb));
+    assert!(!pod.files.lock().unwrap().keys().any(|path| is_description(path)));
+    assert!(pod.has(thumb.path()));
+  }
+}
