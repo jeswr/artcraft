@@ -1134,6 +1134,87 @@ describe('the boundary of a scene write', () => {
     return { pod, laptop, desktop };
   }
 
+  it.each([true, false])('waits when a replacement disappears before the response, disconnected=%s', async (disconnect) => {
+    const { pod, desktop } = await twoComputers();
+    const notices = desktop.told.length;
+    pod.afterPut = async () => {
+      await removeCopy(pod, 0);
+      if (disconnect) desktop.session.set(false);
+    };
+    desktop.mirror.retry('m_1', 'replace');
+    await desktop.settle();
+    expect((await desktop.records.load()).scenes.get('m_1')?.written).toBeDefined();
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, waiting: 1 });
+    desktop.incomplete = true;
+    if (disconnect) desktop.session.set(true);
+    await desktop.settle(2 * LIST_EVERY);
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, waiting: 1 });
+    expect(desktop.told).toHaveLength(notices);
+    desktop.incomplete = false;
+    pod.afterPut = undefined;
+    await desktop.mirror.checkLibrary();
+    await desktop.settle();
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, waiting: 0 });
+    expect(await scenesOn(pod)).toEqual([]);
+  });
+
+  it('waits for the next check when a website edit goes unnoticed during replacement', async () => {
+    const { pod, desktop } = await twoComputers();
+    desktop.host('m_1', 'Harbour', 'B', 'web-B');
+    await desktop.mirror.checkLibrary();
+    await desktop.settle();
+    const notices = desktop.told.length;
+    pod.beforePut = async () => {
+      desktop.host('m_1', 'Harbour', 'C', 'web-C');
+    };
+    await confirmReplacement(desktop);
+    expect(await scenesOn(pod)).toMatchObject([{ prompt: 'B' }]);
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, waiting: 1 });
+    expect(desktop.told).toHaveLength(notices);
+    pod.beforePut = undefined;
+    await desktop.mirror.checkLibrary();
+    await desktop.settle();
+    expect(await scenesOn(pod)).toMatchObject([{ prompt: 'C' }]);
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
+  });
+
+  it('leaves a deleted kept copy absent across restart until the hosted scene changes', async () => {
+    const { pod, desktop } = await twoComputers();
+    desktop.mirror.retry('m_1', 'leave');
+    await desktop.settle();
+    await desktop.mirror.stop();
+    await removeCopy(pod, 0);
+    const again = computer(pod, desktop.records);
+    again.host('m_1', 'Harbour', 'B', 'save-1');
+    await again.start();
+    await again.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toEqual([]);
+    expect(again.mirror.summary()).toMatchObject({ saved: 0, waiting: 0, problems: [] });
+    again.host('m_1', 'Harbour', 'C', 'web-C');
+    await again.mirror.checkLibrary();
+    await again.settle();
+    expect(await scenesOn(pod)).toMatchObject([{ prompt: 'C' }]);
+  });
+
+  it('follows a renamed seventeenth copy from a fresh computer and can keep both again', async () => {
+    const pod = await memoryPod();
+    for (const number of [16, 17]) {
+      const copyId = await sceneCopyId('m_1', number);
+      const name = number === 16 ? 'Harbour (from ArtCraft 16)' : 'In the fog';
+      const scene = JSON.parse(sceneJson(String(number)));
+      await put(pod, copyId, name, JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId, name, scene }), SCENE_POD_FORMAT);
+    }
+    const fresh = computer(pod);
+    await fresh.start();
+    fresh.save('m_1', 'Harbour', 'latest');
+    await fresh.settle();
+    expect(fresh.mirror.summary().problems).toMatchObject([{ reason: 'conflict', podName: 'In the fog' }]);
+    fresh.mirror.retry('m_1', 'both');
+    await fresh.settle();
+    expect(fresh.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect((await scenesOn(pod)).map((s) => s.prompt).sort()).toEqual(['16', '17', 'latest']);
+  });
+
   const phases = (['before', 'during', 'after'] as const).flatMap((moment) =>
     (['replace', 'leave', 'both'] as const).flatMap((action) =>
       (['here', 'elsewhere'] as const).map((where) => ({ action, moment, where }))),
@@ -1630,6 +1711,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     told,
     fetched,
     hold: undefined as Promise<void> | undefined,
+    incomplete: false,
     sameAccount: true,
     /** Scene files hold no scene. */
     broken: false,
@@ -1664,7 +1746,7 @@ function computer(pod: Pod, records = memoryRecords()) {
       async listScenes() {
         const scenes = [...hosted.values()];
         await c.hold;
-        return { scenes, complete: true };
+        return c.incomplete ? { scenes: [], complete: false } : { scenes, complete: true };
       },
       async fetchScene(url): Promise<string> {
         fetched.push(url);

@@ -141,12 +141,14 @@ interface Store {
 
 /** The store's own limit for a document. */
 const MAX_SCENE_BYTES = 2 * 1024 * 1024;
+/** Only a complete library check can resume verification of a completed write. */
+const NEXT_CHECK = Infinity;
 
 const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
 
 type Outcome =
   | { kind: 'done'; name: string; keptBoth?: true }
-  | { kind: 'kept' | 'missing' | 'removed' | 'stopped' }
+  | { kind: 'kept' | 'missing' | 'removed' | 'stopped' | 'waiting' }
   | { kind: 'later'; dueAt?: number }
   | { kind: 'problem'; reason: SceneCopyFailure; pair?: Pair; podName?: string; cannotReplace?: true };
 
@@ -321,7 +323,8 @@ export class SceneMirror {
       if (signal.aborted || !this.sameAccount()) return;
       if (this.savedMeanwhile.has(token)) continue;
       const pending = this.jobs.get(token);
-      if (pending) {
+      if (pending?.dueAt === NEXT_CHECK && !complete) continue;
+      if (pending && pending.dueAt !== NEXT_CHECK) {
         // A check that finishes during a download invalidates that attempt, even on undo.
         if (pending.revision !== revision || pending.title !== title) this.enqueue({ ...pending, title, revision, dueAt: 0 });
         continue;
@@ -425,6 +428,10 @@ export class SceneMirror {
       // Only the newest job can publish a result or retire the question.
       if (this.jobs.get(job.token) !== job) continue;
       if (outcome.kind === 'stopped') return;
+      if (outcome.kind === 'waiting' || (outcome.kind === 'done' && signal.aborted)) {
+        job.dueAt = NEXT_CHECK;
+        continue;
+      }
       if (outcome.kind === 'later') {
         if (signal.aborted) return;
         job.attempts++;
@@ -577,6 +584,7 @@ export class SceneMirror {
     const source = download ?? await this.hosted(job, signal);
     if (source.kind !== 'source') return source;
     if (!existing) {
+      if (record?.kept?.hash === source.hash) return { kind: 'missing' };
       if (choice || (record?.state === 'conflict' && record.revision === job.revision)) return { kind: 'problem', reason: 'copy-changed' };
       return this.write(job, store, source, copyNumber, signal);
     }
@@ -665,6 +673,15 @@ export class SceneMirror {
       }
     }
     await this.remember(job.token, saved);
+    // Keep the receipt even if the pod copy vanished or ArtCraft moved on during the write.
+    if (!this.current(job, signal)) return { kind: 'waiting' };
+    if (!kept) {
+      const copy = await docs.get(copyId, signal).catch(() => null);
+      if (!this.current(job, signal) || !copy?.ok || copy.value.key !== key || !sameProjectVersion(copy.value.version, version)) return { kind: 'waiting' };
+    }
+    const hosted = await this.o.listScenes(signal).catch(() => null);
+    const latest = hosted?.scenes.find((scene) => scene.token === job.token);
+    if (!hosted?.complete || !latest || latest.revision !== saved.revision || latest.title !== job.title) return { kind: 'waiting' };
     return { kind: 'done', name: title, ...(kept?.description.schemaVersion === SCENE_POD_FORMAT && { keptBoth: true }) };
   }
 
@@ -772,22 +789,29 @@ async function matches(job: Job, document: ProjectDocument, copyNumber: number, 
     && (await sceneHash(sceneName(job.title), document.content['scene']).catch(() => null)) === hash;
 }
 
-/** Match opaque project keys against the numbers present in the folder, not a contiguous run.
- * The previous mirror searched up to 16. Include that whole set even for renamed or damaged
- * documents. A title is only a hint: the key derived from the scene id must match too. */
+/** Every matching key extends the search, even if the copy was renamed.
+ * A numbered title is only a hint. The key must belong to this scene. */
 async function latestCopy(token: string, root: string, listed: ProjectListItem[], known: number): Promise<number> {
   const keys = new Set(listed.map((item) => item.key));
-  const numbers = new Set(Array.from({ length: 16 }, (_, index) => index + 1));
+  if (!keys.size) return known;
+  const numbers = new Set<number>();
+  const includeAfter = (n: number) => {
+    for (let offset = 1; offset <= 16; offset++) numbers.add(n + offset);
+  };
+  includeAfter(known);
   for (const item of listed) {
     if (item.state !== 'ok') continue;
     const number = Number(/\(from ArtCraft (\d+)\)$/.exec(item.description.name ?? '')?.[1]);
     if (Number.isSafeInteger(number)) numbers.add(number);
   }
-  for (const number of [...numbers].sort((a, b) => b - a)) {
-    if (number <= known || !keys.size) break;
+  for (const number of numbers) {
+    if (number <= known) continue;
     const id = await sceneCopyId(token, number);
     // ProjectDocumentStore derives keys from [storage root, local id].
-    if (keys.has(await jsonHash(JSON.stringify([root, id])))) return number;
+    if (keys.has(await jsonHash(JSON.stringify([root, id])))) {
+      known = number;
+      includeAfter(number);
+    }
   }
   return known;
 }
