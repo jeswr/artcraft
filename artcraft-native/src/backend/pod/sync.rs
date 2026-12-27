@@ -371,12 +371,9 @@ impl Worker {
       let Some(mut copy) = self.state()?.copies.get(&copy.storage, &copy.token).filter(|now| now.state == CopyState::Deleting).cloned() else {
         continue;
       };
-      let before = copy.made.clone();
-      let result = library.delete_remaining(&mut copy.made).await;
-      if result.is_err() && copy.made != before {
-        // Even if the pod went offline or signed out, keep its confirmed deletions.
-        self.inner.lock().copies.note_made(&copy, &copy.made);
-      }
+      let mut remaining = copy.made.clone();
+      let result = library.delete_recorded(&mut remaining, &|made| self.inner.lock().copies.note_made(&copy, made)).await;
+      copy.made = remaining;
       match result {
         Ok(removed) => {
           match removed {

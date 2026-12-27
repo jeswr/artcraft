@@ -158,10 +158,15 @@ impl Session {
     Ok(self.ask(Ask { method: Method::PUT, url, headers, body: Some(body), limit: MAX_DOCUMENT }).await?.status)
   }
 
-  /// A missing description must be distinguishable from one we just deleted.
-  pub(crate) async fn remove(&self, url: &Url, etag: Option<HeaderValue>) -> Result<()> {
-    let headers = etag.into_iter().map(|tag| (IF_MATCH, tag)).collect();
-    self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?.ok().map(|_| ())
+  /// False only when the precondition failed. A 409 may be transient and needs a retry.
+  pub(crate) async fn remove(&self, url: &Url, etag: HeaderValue) -> Result<bool> {
+    let headers = vec![(IF_MATCH, etag)];
+    let reply = self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?;
+    match reply.status {
+      StatusCode::PRECONDITION_FAILED => Ok(false),
+      status if status.is_success() => Ok(true),
+      status => Err(failure(status)),
+    }
   }
 
   /// Adds statements to a document and leaves everything else in it alone.

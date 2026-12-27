@@ -972,6 +972,11 @@ fn matches(path: &str, part: &str) -> bool {
   }
 }
 
+fn etag(bytes: &[u8]) -> String {
+  let hex: String = sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+  format!(r#""{hex}""#)
+}
+
 fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   let mut reader = BufReader::new(stream.try_clone()?);
   let mut line = String::new();
@@ -979,11 +984,15 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   let mut words = line.split(' ');
   let (method, path) = (words.next().unwrap_or_default().to_owned(), words.next().unwrap_or_default().to_owned());
   let mut length = 0;
+  let mut condition = None;
   loop {
     let mut header = String::new();
     reader.read_line(&mut header)?;
     if header.trim().is_empty() {
       break;
+    }
+    if let Some(value) = header.to_ascii_lowercase().strip_prefix("if-match:") {
+      condition = Some(value.trim().to_owned());
     }
     if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
       length = value.trim().parse().unwrap();
@@ -1002,10 +1011,12 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   let ((status, kind, answer), wait) = {
     let mut world = world.lock().unwrap();
     let wait = world.late.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
-    (world.answer(&method, &path, body), wait)
+    let changed = world.files.get(&path).is_some_and(|bytes| condition.as_deref() != Some(etag(bytes).as_str()));
+    let answer = if method == "DELETE" && changed { (412, "text/plain", Vec::new()) } else { world.answer(&method, &path, body) };
+    (answer, wait)
   };
   std::thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
-  write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len())?;
+  write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nETag: {}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len(), etag(&answer))?;
   if method != "HEAD" {
     stream.write_all(&answer)?;
   }
@@ -1187,4 +1198,64 @@ impl Rig {
       std::thread::sleep(Duration::from_millis(10));
     }
   }
+}
+
+#[test]
+fn restarting_after_a_confirmed_delete_resumes_with_the_media() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  let saved = rig.copy("a").unwrap().saved.unwrap();
+  let head = format!("HEAD {}", saved.description.path().strip_prefix("/alice").unwrap());
+  let before = rig.hits(&head);
+  rig.slow("HEAD", "-description", 1500);
+  rig.delete("a");
+  rig.until("checking for a replacement", |rig| rig.hits(&head) > before && !rig.has(saved.description.path()));
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.recover();
+  rig.sign_in("alice");
+  rig.until("finished deletion", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert!(!rig.has(saved.file.path()));
+}
+
+#[test]
+fn reuse_while_paused_keeps_a_copy_interrupted_before_the_answer() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  let item = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  rig.slow_answer("PUT", "-description", 1500);
+  rig.sign_in("alice");
+  rig.until("description landed", |rig| rig.has(&format!("/alice/{item}")));
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.recover();
+  rig.sign_in_paused();
+  assert_eq!(rig.bring(&item, RefKind::Image), Ok("a".into()));
+  assert_eq!(rig.pod.copy_of("a"), Some(true));
+  rig.delete("a");
+  rig.until("removed", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
+  assert!(!rig.has(&format!("/alice/{item}")));
+}
+
+#[test]
+fn a_conflict_on_delete_stays_in_the_journal_until_retry() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
+  rig.fail("DELETE", "-description", 409);
+  rig.delete("a");
+  rig.until("processed conflict", |rig| rig.view().undeleted == 1 || rig.state("a") == Some(CopyState::Deleted));
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  assert_eq!(rig.state("a"), Some(CopyState::Deleting));
+  assert!(!rig.copy("a").unwrap().made.is_empty());
+  rig.recover();
+  rig.sign_in("alice");
+  rig.pod.try_again();
+  rig.until("retried", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.pictures(), 0);
 }

@@ -30,6 +30,7 @@ struct Pod {
   /// Another client changes a description just before or just after DELETE.
   edit_on_delete: Arc<AtomicBool>,
   replace_after_delete: Arc<AtomicBool>,
+  weak_tags: Arc<AtomicBool>,
   /// Extra parts of the `WAC-Allow` header.
   public: Arc<Mutex<&'static str>>,
   /// Whether answers have a `WAC-Allow` header at all.
@@ -46,7 +47,7 @@ impl Pod {
   async fn start() -> Pod {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), edit_on_delete: Arc::default(), replace_after_delete: Arc::default(), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)), acp: Arc::default(), root: Arc::new(Mutex::new("/")) };
+    let pod = Pod { base, files: Arc::default(), requests: Arc::default(), careless: Arc::default(), fault: Arc::default(), conditional: Arc::new(AtomicBool::new(true)), edit_on_delete: Arc::default(), replace_after_delete: Arc::default(), weak_tags: Arc::default(), public: Arc::default(), says_allow: Arc::new(AtomicBool::new(true)), rules: Arc::new(AtomicBool::new(true)), acp: Arc::default(), root: Arc::new(Mutex::new("/")) };
     pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/>.", pod.base));
     pod.put("/", "");
     pod.put("/.acl", pod.rules_with(""));
@@ -175,7 +176,8 @@ impl Pod {
     let link = if self.rules.load(Ordering::SeqCst) { format!("Link: <{path}.{}>; rel=\"acl\"\r\n{}", if acp.is_some() { "acr" } else { "acl" }, if path == *self.root.lock().unwrap() { "Link: <http://www.w3.org/ns/pim/space#Storage>; rel=\"type\"\r\n" } else { "" }) } else { String::new() };
     let allow = if self.says_allow.load(Ordering::SeqCst) { format!("WAC-Allow: user=\"read write control\",public=\"{}\"\r\n", self.public.lock().unwrap()) } else { String::new() };
     let tag = sha256(&body);
-    let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\nETag: \"{tag}\"\r\n{allow}{link}\r\n", body.len());
+    let strength = if self.weak_tags.load(Ordering::SeqCst) { "W/" } else { "" };
+    let head = format!("{status}\r\nConnection: close\r\nContent-Type: text/turtle\r\nContent-Length: {}\r\nETag: {strength}\"{tag}\"\r\n{allow}{link}\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).await;
     if method != "HEAD" {
       let _ = stream.write_all(&body).await;
@@ -771,5 +773,69 @@ async fn a_retry_never_publishes_an_unrelated_thumbnail() {
     assert!(!receipt.contains(&thumb));
     assert!(!pod.files.lock().unwrap().keys().any(|path| is_description(path)));
     assert!(pod.has(thumb.path()));
+  }
+}
+
+#[tokio::test]
+async fn replacing_only_the_media_keeps_the_whole_item() {
+  for thumb in [false, true] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    let path = if thumb { saved.thumbnail.as_ref().unwrap().path() } else { saved.file.path() };
+    pod.put(path, "replacement");
+    assert_eq!(library.delete(&made).await, Ok(Removed::Kept));
+    assert!(!pod.requests.lock().unwrap().iter().any(|request| request.starts_with("DELETE ")));
+    assert_eq!(pod.files.lock().unwrap()[path], b"replacement");
+  }
+}
+
+#[tokio::test]
+async fn replacing_media_after_the_check_still_prevents_deletion() {
+  for thumb in [false, true] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    let target = if thumb { saved.thumbnail.unwrap() } else { saved.file };
+    let files = pod.files.clone();
+    let changed = target.clone();
+    *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| {
+      if method == "DELETE" && path == changed.path() {
+        files.lock().unwrap().insert(path.into(), b"replacement".to_vec());
+      }
+      None
+    }));
+    assert_eq!(library.delete(&made).await, Ok(Removed::Kept));
+    assert_eq!(pod.files.lock().unwrap()[target.path()], b"replacement");
+  }
+}
+
+#[tokio::test]
+async fn weak_validators_cannot_authorize_a_delete() {
+  let pod = Pod::start().await;
+  let library = pod.library().await;
+  let mut made = Made::default();
+  save(&library, &mut made).await.unwrap();
+  pod.weak_tags.store(true, Ordering::SeqCst);
+  assert_eq!(library.delete(&made).await, Ok(Removed::Kept));
+  assert!(!pod.requests.lock().unwrap().iter().any(|request| request.starts_with("DELETE ")));
+}
+
+#[tokio::test]
+async fn a_delete_conflict_can_be_retried_with_the_same_receipt() {
+  for description in [true, false] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "DELETE" && is_description(path) == description).then_some((false, "HTTP/1.1 409 Conflict"))));
+    assert_eq!(library.delete_remaining(&mut made).await, Err(PodError::Conflict));
+    assert!(made.contains(&saved.file));
+    assert_eq!(made.contains(&saved.description), description);
+    *pod.fault.lock().unwrap() = None;
+    assert_eq!(library.delete_remaining(&mut made).await, Ok(Removed::All));
+    assert!(!pod.has(saved.file.path()));
   }
 }

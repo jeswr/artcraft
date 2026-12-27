@@ -88,10 +88,14 @@ impl PodFiles {
     let saved = Saved { description: description.url.clone(), file: description.file.url.clone(), thumbnail: description.thumbnail.as_ref().map(|thumbnail| thumbnail.url.clone()) };
     let mut state = self.inner().lock();
     // The copier might just have reached this item. Keep its record of what it wrote.
-    if state.copies.get(storage, token).is_some_and(|copy| copy.state == CopyState::Saved) {
+    let previous = state.copies.get(storage, token);
+    if previous.is_some_and(|copy| copy.state == CopyState::Saved || !copy.belongs_to(owner.as_deref())) {
       return;
     }
-    state.copies.finish(Copy { owner, saved: Some(saved), made: Made::default(), ..Copy::new(storage, token, CopyState::Saved) });
+    // A stopped save can already have written this description. Its receipt remains
+    // subject to the same fingerprint and content checks when removing the item.
+    let made = previous.map_or_else(Made::default, |copy| copy.made.clone());
+    state.copies.finish(Copy { owner, saved: Some(saved), made, ..Copy::new(storage, token, CopyState::Saved) });
     state.refresh_view();
   }
 }

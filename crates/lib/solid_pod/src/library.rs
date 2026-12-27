@@ -342,6 +342,12 @@ impl Library {
   /// Keep the updated record even on error. A retry must distinguish our own successful
   /// deletion from a description that disappeared before we could check it.
   pub async fn delete_remaining(&self, made: &mut Made) -> Result<Removed> {
+    self.delete_recorded(made, &|_| {}).await
+  }
+
+  /// As in [`Library::delete_remaining`], recording each confirmation before the next
+  /// request. A caller can be cancelled while that request is in flight.
+  pub async fn delete_recorded(&self, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Removed> {
     let mut parts: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for url in made.0.keys() {
       let hash = recorded_digest(&self.folder, url).ok_or_else(|| PodError::unexpected("an address outside the library"))?;
@@ -355,77 +361,81 @@ impl Library {
     let mut checked = Vec::new();
     let mut media = Vec::new();
     for (description, files) in &parts {
-      let Some(print) = made.0.get(description) else {
-        // An upload stopped before the description, or our previous delete got that far.
-        // A write with a lost reply may never have landed. Check what the address holds now.
-        if self.session.exists(description).await? {
+      if let Some(print) = made.0.get(description) {
+        let Some(print) = print else {
+          return Ok(Removed::Kept);
+        };
+        let Some(tag) = self.description_tag(description, print).await? else {
+          return Ok(Removed::Kept);
+        };
+        checked.push((description, tag));
+      } else if self.session.exists(description).await? {
+        // Interrupted before writing a description, or after deleting ours. A new one
+        // may depend on the remaining files.
+        return Ok(Removed::Kept);
+      }
+      for file in files {
+        let thumbnail = file.as_str().strip_prefix(description.as_str()).is_some_and(|suffix| suffix.starts_with("-thumb."));
+        let (expected, limit) = if thumbnail { (made.0.get(file).and_then(Option::as_deref), MAX_THUMBNAIL) } else { (recorded_digest(&self.folder, file), MAX_FILE) };
+        let reply = match self.session.read_file(file, limit).await {
+          Ok(reply) => reply,
+          Err(PodError::NotFound) => {
+            made.0.remove(file);
+            record(made);
+            continue;
+          },
+          Err(PodError::TooLarge) => return Ok(Removed::Kept),
+          Err(error) => return Err(error),
+        };
+        let Some(tag) = reply.headers.get(ETAG).filter(|tag| strong_etag(tag)) else {
+          return Ok(Removed::Kept);
+        };
+        if expected.is_none_or(|hash| sha256(&reply.body) != hash) {
           return Ok(Removed::Kept);
         }
-        for file in files {
-          let thumbnail = file.as_str().strip_prefix(description.as_str()).is_some_and(|suffix| suffix.starts_with("-thumb."));
-          let (expected, limit) = if thumbnail { (made.0.get(file).and_then(Option::as_deref), MAX_THUMBNAIL) } else { (recorded_digest(&self.folder, file), MAX_FILE) };
-          let reply = match self.session.read_file(file, limit).await {
-            Ok(reply) => reply,
-            Err(PodError::NotFound) => {
-              made.0.remove(file);
-              continue;
-            },
-            Err(PodError::TooLarge) => return Ok(Removed::Kept),
-            Err(error) => return Err(error),
-          };
-          if expected.is_none_or(|hash| sha256(&reply.body) != hash) {
-            return Ok(Removed::Kept);
-          }
-          media.push((description, file, reply.headers.get(ETAG).filter(|tag| strong_etag(tag)).cloned()));
-        }
-        continue;
-      };
-      let Some(print) = print else {
-        return Ok(Removed::Kept);
-      };
-      let (found, headers) = match self.session.read_graph(description).await {
-        Ok(found) => found,
-        Err(PodError::NotFound | PodError::TooLarge) => return Ok(Removed::Kept),
-        // Either it isn't a description any more, or the server has trouble.
-        Err(PodError::Unexpected(_)) => {
-          let reply = self.session.read_file(description, http::MAX_DOCUMENT).await?;
-          let Ok(graph) = rdf::parse(&reply.body, description) else {
-            return Ok(Removed::Kept);
-          };
-          (graph, reply.headers)
-        },
-        Err(error) => return Err(error),
-      };
-      if fingerprint(&found) != *print {
-        return Ok(Removed::Kept);
+        media.push((description, file, tag.clone()));
       }
-      checked.push((description, headers.get(ETAG).filter(|tag| strong_etag(tag)).cloned()));
-      media.extend(files.iter().map(|file| (description, file, None)));
     }
-    // Delete descriptions first. Where a server supplies a strong validator, an intervening
-    // edit must cause a precondition failure, leaving the media intact.
+    // Check the whole item before the first DELETE. The server cannot remove several
+    // resources atomically, so require each representation to be unchanged at deletion.
     for (description, tag) in checked {
-      let conditional = tag.is_some();
       match self.session.remove(description, tag).await {
-        Err(PodError::NotFound) => return Ok(Removed::Kept),
-        Err(PodError::Conflict) if conditional => return Ok(Removed::Kept),
-        result => result?,
+        Ok(true) => {},
+        Ok(false) | Err(PodError::NotFound) => return Ok(Removed::Kept),
+        Err(error) => return Err(error),
       }
       made.0.remove(description);
+      record(made);
     }
     for (description, file, tag) in media {
       if self.session.exists(description).await? {
         return Ok(Removed::Kept);
       }
-      let conditional = tag.is_some();
       match self.session.remove(file, tag).await {
-        Ok(()) | Err(PodError::NotFound) => {},
-        Err(PodError::Conflict) if conditional => return Ok(Removed::Kept),
+        Ok(true) | Err(PodError::NotFound) => {},
+        Ok(false) => return Ok(Removed::Kept),
         Err(error) => return Err(error),
       }
       made.0.remove(file);
+      record(made);
     }
     Ok(Removed::All)
+  }
+
+  async fn description_tag(&self, description: &Url, expected: &str) -> Result<Option<HeaderValue>> {
+    let (found, headers) = match self.session.read_graph(description).await {
+      Ok(found) => found,
+      Err(PodError::NotFound | PodError::TooLarge) => return Ok(None),
+      Err(PodError::Unexpected(_)) => {
+        let reply = self.session.read_file(description, http::MAX_DOCUMENT).await?;
+        let Ok(graph) = rdf::parse(&reply.body, description) else {
+          return Ok(None);
+        };
+        (graph, reply.headers)
+      },
+      Err(error) => return Err(error),
+    };
+    Ok(headers.get(ETAG).filter(|tag| strong_etag(tag) && fingerprint(&found) == expected).cloned())
   }
 
   fn month_folder(&self, created: DateTime<Utc>) -> Result<Url> {
