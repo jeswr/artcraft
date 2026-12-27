@@ -113,6 +113,8 @@ impl Made {
 pub enum Removed {
   /// Everything this app made is gone.
   All,
+  /// Only older thumbnails without a recorded digest remain in the receipt.
+  KeptThumbnail,
   /// Another app or computer described the file, or changed its description, so it stays.
   Kept,
 }
@@ -376,6 +378,15 @@ impl Library {
       for file in files {
         let thumbnail = file.as_str().strip_prefix(description.as_str()).is_some_and(|suffix| suffix.starts_with("-thumb."));
         let (expected, limit) = if thumbnail { (made.0.get(file).and_then(Option::as_deref), MAX_THUMBNAIL) } else { (recorded_digest(&self.folder, file), MAX_FILE) };
+        if thumbnail && expected.is_none() {
+          // Older versions recorded only the thumbnail's address. Its name hashes
+          // the original, so it can never prove which thumbnail we wrote.
+          if matches!(self.session.exists(file).await, Ok(false)) {
+            made.0.remove(file);
+            record(made);
+          }
+          continue;
+        }
         let reply = match self.session.read_file(file, limit).await {
           Ok(reply) => reply,
           Err(PodError::NotFound) => {
@@ -418,7 +429,7 @@ impl Library {
       made.0.remove(file);
       record(made);
     }
-    Ok(Removed::All)
+    Ok(if made.is_empty() { Removed::All } else { Removed::KeptThumbnail })
   }
 
   async fn description_tag(&self, description: &Url, expected: &str) -> Result<Option<HeaderValue>> {

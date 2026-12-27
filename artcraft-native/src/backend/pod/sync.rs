@@ -399,10 +399,16 @@ impl Worker {
       let result = library.delete_recorded(&mut remaining, &|made| self.inner.lock().copies.note_made(&copy, made)).await;
       copy.made = remaining;
       match result {
+        Ok(Removed::KeptThumbnail) => {
+          any = true;
+          copy.state = CopyState::KeptThumbnail;
+          copy.retry_after = None;
+        },
         Ok(removed) => {
-          match removed {
-            Removed::All => any = true,
-            Removed::Kept => info!("Left an item in the pod that another app or computer described"),
+          if removed == Removed::All {
+            any = true;
+          } else {
+            info!("Left an item in the pod that another app or computer described");
           }
           (copy.state, copy.made, copy.retry_after) = (CopyState::Deleted, Made::default(), None);
         },

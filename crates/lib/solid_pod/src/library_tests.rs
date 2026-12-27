@@ -777,6 +777,28 @@ async fn a_retry_never_publishes_an_unrelated_thumbnail() {
 }
 
 #[tokio::test]
+async fn a_pre_upgrade_thumbnail_without_a_hash_does_not_prevent_verified_removals() {
+  for replaced in [false, true] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let mut made = Made::default();
+    let saved = save(&library, &mut made).await.unwrap();
+    let thumbnail = saved.thumbnail.unwrap();
+    // The previous release recorded the address and no thumbnail digest.
+    made.0.insert(thumbnail.clone(), None);
+    if replaced {
+      pod.put(thumbnail.path(), "replacement");
+    }
+    let outcome = library.delete_remaining(&mut made).await.unwrap();
+    assert!(!pod.has(saved.file.path()) && !pod.has(saved.description.path()));
+    assert!(pod.has(thumbnail.path()));
+    assert!(made.contains(&thumbnail) && !made.contains(&saved.file) && !made.contains(&saved.description));
+    assert_eq!(outcome, Removed::KeptThumbnail);
+    assert!(!pod.requests.lock().unwrap().iter().any(|r| r.starts_with("DELETE ") && r.contains("-thumb")));
+  }
+}
+
+#[tokio::test]
 async fn replacing_only_the_media_keeps_the_whole_item() {
   for thumb in [false, true] {
     let pod = Pod::start().await;

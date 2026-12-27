@@ -104,7 +104,7 @@ fn in_bar(ui: &mut Ui, view: &PodView, stacked: bool) -> Option<PodAction> {
 
 /// Whether there is something the person may want to do about the pod.
 pub fn needs_attention(pod: &Connected) -> bool {
-  pod.trouble.is_some() || pod.failed + pod.undeleted > 0
+  pod.trouble.is_some() || pod.failed + pod.undeleted + pod.kept_thumbnails > 0
 }
 
 /// The button that helps with what is wrong, if anything is.
@@ -299,11 +299,17 @@ pub fn status_text(pod: &Connected) -> String {
     (None, false, Activity::Checking) => "Checking your pod\u{2026}",
     (None, false, Activity::Copying { done, total }) => return format!("{}Copying {} of {total}\u{2026}", if pod.saved == 0 { String::new() } else { format!("{} saved. ", items(pod.saved)) }, done + 1),
     (None, false, Activity::Idle) if pod.waiting > 0 => "ArtCraft tries again in a while.",
-    (None, false, Activity::Idle) if pod.failed + pod.undeleted > 0 => "",
+    (None, false, Activity::Idle) if pod.failed + pod.undeleted + pod.kept_thumbnails > 0 => "",
     (None, false, Activity::Idle) if pod.saved == 0 => "New creations will be copied here.",
     (None, false, Activity::Idle) => "Up to date.",
   };
-  format!("{saved}{now}").trim_end().to_owned()
+  let kept = match pod.kept_thumbnails {
+    0 => "",
+    1 => "An older thumbnail stayed in your pod because ArtCraft couldn't verify it.",
+    _ => "Older thumbnails stayed in your pod because ArtCraft couldn't verify them.",
+  };
+  let gap = if now.is_empty() { "" } else { " " };
+  format!("{saved}{now}{gap}{kept}").trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -313,7 +319,7 @@ mod tests {
   use egui_kittest::kittest::Queryable;
 
   fn connected() -> Connected {
-    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
+    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, kept_thumbnails: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
   }
 
   struct Shown {

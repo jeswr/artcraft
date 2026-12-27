@@ -1252,6 +1252,39 @@ impl Rig {
 }
 
 #[test]
+fn a_pre_upgrade_thumbnail_is_kept_and_reported_even_after_restart() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  {
+    let mut world = rig.world.lock().unwrap();
+    world.items[0]["media_links"]["maybe_thumbnail_template"] = json!(format!("http://localhost:{}/cdn/small-{{WIDTH}}.png", world.port));
+    world.cdn.insert("/cdn/small-512.png".into(), b"\x89PNG\r\n\x1a\nsmall".to_vec());
+  }
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let mut copy = rig.copy("a").unwrap();
+  let saved = copy.saved.clone().unwrap();
+  let thumb = saved.thumbnail.as_ref().unwrap();
+  let mut record = serde_json::to_value(&copy.made).unwrap();
+  record[thumb.as_str()] = Value::Null;
+  copy.made = serde_json::from_value(record).unwrap();
+  rig.pod.inner.lock().copies.put(copy);
+  rig.delete("a");
+  rig.until("settled", |rig| rig.state("a") != Some(CopyState::Deleting) && rig.view().activity == Activity::Idle);
+  assert!(status_text(&rig.view()).contains("thumbnail"), "the user must hear which file stayed");
+  assert!(!rig.has(saved.description.path()) && !rig.has(saved.file.path()));
+  assert!(rig.has(thumb.path()));
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.sign_in("alice");
+  rig.pod.try_again();
+  rig.until("checked", |rig| rig.view().activity == Activity::Idle);
+  assert!(status_text(&rig.view()).contains("thumbnail"));
+  assert!(rig.copy("a").unwrap().made.contains(thumb));
+  assert_eq!(rig.hits("DELETE "), 2);
+}
+
+#[test]
 fn restarting_after_a_confirmed_delete_resumes_with_the_media() {
   let rig = Rig::start();
   rig.add("a", "one");

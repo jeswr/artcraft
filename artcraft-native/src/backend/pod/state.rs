@@ -122,6 +122,8 @@ pub enum CopyState {
   Failed,
   /// Deleted in ArtCraft; the pod's copy still has to go.
   Deleting,
+  /// Verified files removed. The old receipt could not identify the thumbnail.
+  KeptThumbnail,
   Deleted,
 }
 
@@ -230,6 +232,9 @@ impl Copies {
   /// file stays for it, and that item becomes the one that may delete it later.
   pub fn deleted(&mut self, storage: &Url, token: &str) {
     let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Deleted));
+    if copy.state == CopyState::KeptThumbnail {
+      return;
+    }
     copy.attempts = 0;
     copy.retry_after = None;
     if let Some(mut twin) = self.twin(&copy).cloned() {

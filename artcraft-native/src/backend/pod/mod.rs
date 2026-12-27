@@ -61,6 +61,8 @@ pub struct Connected {
   pub skipped: usize,
   /// Copies of deleted items that the pod hasn't let go of yet.
   pub undeleted: usize,
+  /// Older items whose thumbnail couldn't be verified for deletion.
+  pub kept_thumbnails: usize,
   pub activity: Activity,
   pub trouble: Option<Trouble>,
   /// Whether the library made before connecting is copied too.
@@ -187,9 +189,10 @@ impl State {
     // An item that was uploaded from the pod, or that is there twice in ArtCraft, is one file.
     let saved = self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(self.username.as_deref())).filter_map(|copy| copy.saved.as_ref()).map(|saved| &saved.description).collect::<HashSet<_>>().len();
     let (skipped, undeleted, failed) = (count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
+    let kept_thumbnails = count(CopyState::KeptThumbnail, 0);
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
-    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
+    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, kept_thumbnails, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
   }
 
   /// Stops this account's work and forgets its session (not its connection).
