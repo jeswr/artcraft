@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { MediaStoreError } from '@jeswr/pod-media-store';
-import type { ProjectDocument, ProjectDocumentStore, ProjectListItem, ProjectVersion } from '@jeswr/pod-media-store/documents';
+import type { ProjectDocument, ProjectDocumentStore, ProjectListItem, ProjectSummary, ProjectVersion, PutProjectDocument } from '@jeswr/pod-media-store/documents';
 import { jsonHash } from './board-content.js';
 import { type OpenDocumentsResult, isOutage, sameProjectVersion, withCopyLock } from './board-mirror.js';
 import { BytesError } from './bytes.js';
@@ -252,21 +252,17 @@ export class SceneMirror {
   summary(): SceneMirrorSummary {
     if (this.cached?.version === this.version) return this.cached;
     const paused = this.pauseReason();
-    let saved = 0;
     let older = 0;
     for (const [token, record] of this.records) {
       if (record.problem || this.problems.has(token) || this.jobs.has(token)) continue;
-      if (record.state === 'copied') {
-        if (this.verified.has(token)) saved++;
-      }
       // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
-      else if (record.state === 'left' && record.revision !== undefined && !record.kept && (this.named?.has(token) ?? true)) older++;
+      if (record.state === 'left' && record.revision !== undefined && !record.kept && (this.named?.has(token) ?? true)) older++;
     }
     this.cached = {
       version: this.version,
       paused,
       recheckable: paused !== null && paused === this.blocked,
-      saved,
+      saved: this.verified.size,
       waiting: [...this.jobs.values()].filter((job) => !this.held(job)).length,
       older,
       problems: [...this.problems.values()].map(({ detail }) => detail),
@@ -327,13 +323,13 @@ export class SceneMirror {
       const pending = this.jobs.get(token);
       if (pending) {
         // A check that finishes during a download invalidates that attempt, even on undo.
-        if (pending.revision !== revision) this.enqueue({ ...pending, title, revision, dueAt: 0 });
+        if (pending.revision !== revision || pending.title !== title) this.enqueue({ ...pending, title, revision, dueAt: 0 });
         continue;
       }
       let record = this.records.get(token);
       if (!record && !this.listed) {
         record = await withCopyLock(await sceneCopyId(token), async () => {
-          const shared = await this.o.records.get(token);
+          const shared = await this.recordFor(token);
           if (shared) return shared;
           const older: SceneRecord = { state: 'left', revision };
           await this.remember(token, older);
@@ -424,12 +420,13 @@ export class SceneMirror {
       const job = this.next();
       if (!signal || !job || this.pauseReason() !== null || !(await this.openStore(signal))) return;
       const outcome = await this.copy(job, signal).catch((): Outcome => ({ kind: 'later' }));
-      if (signal.aborted) return;
+      if (!this.lifecycle || !this.sameAccount()) return;
       // A successful write has already recorded its validators inside the lock.
       // Only the newest job can publish a result or retire the question.
       if (this.jobs.get(job.token) !== job) continue;
       if (outcome.kind === 'stopped') return;
       if (outcome.kind === 'later') {
+        if (signal.aborted) return;
         job.attempts++;
         job.dueAt = outcome.dueAt ?? this.o.now() + backoffDelay(job.attempts, this.o.baseDelayMs, this.o.maxDelayMs, this.o.random);
         continue;
@@ -441,7 +438,7 @@ export class SceneMirror {
       } else if (outcome.kind === 'problem') {
         const { reason, pair, podName, cannotReplace } = outcome;
         const name = sceneName(job.title);
-        const detail: SceneProblem = { token: job.token, name, reason };
+        const detail: SceneProblem = { token: job.token, name, reason: pair ? 'conflict' : reason };
         if (cannotReplace) detail.cannotReplace = true;
         if (podName && podName !== name) detail.podName = podName;
         this.problems.set(job.token, { job, detail, pair });
@@ -478,43 +475,34 @@ export class SceneMirror {
     return true;
   }
 
+  private async recordFor(token: string): Promise<SceneRecord | undefined> {
+    const { records } = this.o;
+    return records.get ? records.get(token) : (await records.load()).scenes.get(token);
+  }
+
   private async copy(job: Job, signal: AbortSignal): Promise<Outcome> {
     const store = this.store;
     if (!store) return { kind: 'later' };
-    // Do not queue a slow or failing file download behind another tab's pod I/O.
     // An unchanged revision can skip the download only after a verified pod read.
     const cached = this.records.get(job.token);
     const checkFirst = !job.live && cached?.state === 'copied' && cached.revision === job.revision;
     const download = checkFirst ? undefined : await this.hosted(job, signal);
-    if (download && download.kind !== 'source' && download.kind !== 'problem' && !cached?.problem) return download;
+    if (download?.kind === 'later' && !cached?.problem) return download;
+
     // All numbered copies, including their local write evidence, share one lock.
     return withCopyLock(await sceneCopyId(job.token), async (): Promise<Outcome> => {
-      const record = await this.o.records.get(job.token);
+      const record = await this.recordFor(job.token);
+      if (!this.current(job, signal)) return { kind: 'stopped' };
       if (record) this.records.set(job.token, record);
       if (record?.problem) {
-        // An explicit retry or a new revision supersedes a cached file error.
+        if (!job.live && record.revision === job.revision) return { kind: 'problem', reason: record.problem };
         await this.remember(job.token, { ...record, revision: undefined, problem: undefined });
       }
-      if (!this.current(job, signal)) return { kind: 'stopped' };
-      if (download && download.kind !== 'source') {
-        if (download.kind === 'problem' && (download.reason === 'too-large' || download.reason === 'unreadable-scene')) {
-          await this.remember(job.token, { state: 'left', ...record, revision: job.revision, problem: download.reason });
-        }
-        return download;
-      }
-      const listed = await store.docs.list(signal);
-      if (!listed.ok) return this.failure(job, listed.error);
-      const copyNumber = await latestCopy(job.token, store.root, listed.value, record?.copyNumber ?? 0);
-      const copyId = await sceneCopyId(job.token, copyNumber);
-      const read = await this.read(job, store.docs, copyId, signal);
-      if (read.kind !== 'read') return read;
-      const result = await this.decide(job, store, record, copyNumber, copyId, read.document, signal, download);
-      if (result.kind === 'problem' && this.current(job, signal)) {
-        if (result.reason === 'conflict') {
-          await this.remember(job.token, { state: 'conflict', copyNumber, written: record?.written });
-        } else if (result.reason === 'too-large' || result.reason === 'unreadable-scene') {
-          await this.remember(job.token, { state: 'left', ...record, revision: job.revision, problem: result.reason });
-        }
+      const result = download && download.kind !== 'source'
+        ? download
+        : await this.decide(job, store, record, signal, download);
+      if (result.kind === 'problem' && (result.reason === 'too-large' || result.reason === 'unreadable-scene') && this.current(job, signal)) {
+        await this.remember(job.token, { state: 'left', ...record, revision: job.revision, problem: result.reason });
       }
       return result;
     });
@@ -540,6 +528,7 @@ export class SceneMirror {
       if (!scene || !readPodScene({ schemaVersion: SCENE_POD_FORMAT, name, scene })) return { kind: 'problem', reason: 'unreadable-scene' };
       return { kind: 'source', scene, hash: await sceneHash(name, scene), createdAt: latest.createdAt };
     } catch (error) {
+      if (!this.current(job, signal)) return { kind: 'stopped' };
       const kind = error instanceof BytesError ? error.kind : 'unavailable';
       if (kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
       if (kind === 'gone' || kind === 'bad-url') return { kind: 'problem', reason: 'missing-file' };
@@ -548,7 +537,7 @@ export class SceneMirror {
   }
 
   /** Revalidate the hosted revision after waiting on the pod. Never replay the old download. */
-  private async beforeWrite(job: Job, signal: AbortSignal): Promise<Outcome | null> {
+  private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: PutProjectDocument): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const { scenes, complete } = await this.o.listScenes(signal);
     if (!this.current(job, signal)) return { kind: 'stopped' };
@@ -556,46 +545,65 @@ export class SceneMirror {
     const latest = scenes.find((scene) => scene.token === job.token);
     if (!latest) return { kind: 'removed' };
     if (latest.revision !== job.revision || latest.title !== job.title) return { kind: 'later', dueAt: this.o.now() };
-    return null;
+    // A save arriving during put cannot inherit the old answer. An outage
+    // can retry it only after rechecking the exact pair in decide().
+    const choice = job.choice;
+    job.choice = undefined;
+    const result = await docs.put({ ...input, signal });
+    if (result.ok) return { kind: 'written', value: result.value };
+    if (result.error.kind === 'offline' || isOutage(result.error)) job.choice = choice;
+    return this.failure(job, result.error);
   }
 
-  private async decide(job: Job, store: Store, record: SceneRecord | undefined, copyNumber: number, copyId: string, existing: ProjectDocument | undefined, signal: AbortSignal, download?: Source): Promise<Outcome> {
+  private async decide(job: Job, store: Store, record: SceneRecord | undefined, signal: AbortSignal, download?: Source): Promise<Outcome> {
     const { choice, token } = job;
+    const listed = await store.docs.list(signal);
+    if (!listed.ok) return this.failure(job, listed.error);
+    const copyNumber = await latestCopy(token, store.root, listed.value, record?.copyNumber ?? 0);
+    const copyId = await sceneCopyId(token, copyNumber);
+    const read = await this.read(job, store.docs, copyId, signal);
+    if (read.kind !== 'read') return read;
+    if (!this.current(job, signal)) return { kind: 'stopped' };
+    const existing = read.document;
     const own = existing && record?.written?.key === existing.key && sameProjectVersion(record.written.version, existing.version)
       && !Object.hasOwn(existing.content, 'artcraftKept') && await isUntouchedScene(existing.content, existing.description, copyId);
     // A fresh pod read and the same hosted revision can spare a download, never authorize a write.
     if (!download && record?.state === 'copied' && job.revision === record.revision) {
       if (!existing) return { kind: 'missing' };
-      if (own && readPodScene(existing.content)) return { kind: 'done', name: sceneName(existing.description.name) };
+      if (own && readPodScene(existing.content) && await matches(job, existing, copyNumber, record.hash)) {
+        return { kind: 'done', name: sceneName(existing.description.name) };
+      }
     }
     const source = download ?? await this.hosted(job, signal);
     if (source.kind !== 'source') return source;
     if (!existing) {
-      if (choice) return { kind: 'problem', reason: 'copy-changed' };
+      if (choice || (record?.state === 'conflict' && record.revision === job.revision)) return { kind: 'problem', reason: 'copy-changed' };
       return this.write(job, store, source, copyNumber, signal);
     }
 
     const { key, description, content, version } = existing;
     const { hash } = source;
     const isScene = description.schemaVersion === SCENE_POD_FORMAT && content['schemaVersion'] === SCENE_POD_FORMAT && content['copyId'] === copyId;
-    if (isScene && !readPodScene(content)) return { kind: 'problem', reason: 'unreadable-copy' };
-    const title = job.title?.trim() ? sceneCopyName(job.title, copyNumber) : sceneName(description.name);
-    if (isScene && description.name === title && content['name'] === title && await sceneHash(sceneName(job.title), content['scene']) === hash) {
+    if (description.schemaVersion === SCENE_POD_FORMAT && (!isScene || !readPodScene(content))) return { kind: 'problem', reason: 'unreadable-copy' };
+    if (isScene && await matches(job, existing, copyNumber, hash)) {
       // A match is evidence of presence only. Preserve the last actual writer's validators.
-      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, written: record?.written });
-      return { kind: 'done', name: title };
+      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written });
+      return { kind: 'done', name: sceneName(description.name) };
     }
 
-    const conflict: Outcome = { kind: 'problem', reason: 'conflict', pair: { key, version, hash },
-      ...(isScene ? { podName: sceneName(description.name) } : { cannotReplace: true }) };
+    const ask = async (): Promise<Outcome> => {
+      await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
+      return { kind: 'problem', reason: 'conflict', pair: { key, version, hash },
+        ...(isScene ? { podName: sceneName(description.name) } : { cannotReplace: true }) };
+    };
     if (!choice) {
       if (record?.copyNumber === copyNumber && record.kept?.hash === hash && sameProjectVersion(record.kept.version, version)) return { kind: 'kept' };
-      if (!own) return conflict;
+      if (!own) return ask();
     } else if (choice.key !== key || choice.hash !== hash || !sameProjectVersion(choice.version, version)) {
-      return conflict;
+      return ask();
     }
     if (!choice || choice.action === 'replace') {
-      if (!isScene) return conflict;
+      if (!isScene) return ask();
       return this.write(job, store, source, copyNumber, signal, existing);
     }
 
@@ -604,21 +612,19 @@ export class SceneMirror {
     let kept = existing;
     if (isScene) {
       const marked = { ...content, artcraftKept: { action: choice.action, id: crypto.randomUUID() } };
-      const stop = await this.beforeWrite(job, signal);
-      if (stop) return stop;
-      const result = await store.docs.put({
-        localId: copyId, ifMatch: version, json: JSON.stringify(marked), signal,
-        name: description.name ?? title, schemaVersion: SCENE_POD_FORMAT, hasPart: description.hasPart ?? [],
+      const result = await this.put(job, store.docs, signal, {
+        localId: copyId, ifMatch: version, json: JSON.stringify(marked),
+        name: description.name ?? sceneName(job.title), schemaVersion: SCENE_POD_FORMAT, hasPart: description.hasPart ?? [],
         dateCreated: description.dateCreated ?? new Date(this.o.now()), dateModified: description.dateModified ?? new Date(this.o.now()),
       });
-      if (!result.ok) return this.failure(job, result.error);
+      if (result.kind !== 'written') return result;
       kept = { ...result.value, content: marked };
       if (choice.action === 'leave') {
         await this.remember(token, { state: 'left', copyNumber, revision: job.revision, kept: { hash, version: kept.version } });
         return { kind: 'kept' };
       }
     }
-    if (choice.action !== 'both') return conflict;
+    if (choice.action !== 'both') return ask();
     return this.write(job, store, source, copyNumber + 1, signal, undefined, kept);
   }
 
@@ -633,24 +639,33 @@ export class SceneMirror {
       createdAt: replace?.description.dateCreated ?? source.createdAt ?? now,
       savedAt: now,
     });
-    const stop = await this.beforeWrite(job, signal);
-    if (stop) return stop;
-    const result = await docs.put({
+    const result = await this.put(job, docs, signal, {
       localId: copyId, name: document.name, hasPart: document.hasPart, dateCreated: document.createdAt,
-      dateModified: document.savedAt, schemaVersion: SCENE_POD_FORMAT, json: document.json, ifMatch: replace?.version, signal,
+      dateModified: document.savedAt, schemaVersion: SCENE_POD_FORMAT, json: document.json, ifMatch: replace?.version,
     });
-    if (!result.ok) return this.failure(job, result.error);
+    if (result.kind !== 'written') return result;
     // Persist a successful response even if a disconnect, newer save or stop raced it.
     const { key, version } = result.value;
-    await this.remember(job.token, { state: 'copied', copyNumber, revision: job.revision, written: { key, version } });
-    if (!kept) return { kind: 'done', name: title };
-
-    const [first, second] = await Promise.all([docs.get({ key: kept.key }, signal), docs.get(copyId, signal)]);
-    if (!first.ok || !second.ok || !sameProjectVersion(first.value.version, kept.version) || !sameProjectVersion(second.value.version, version)
-      || JSON.stringify(first.value.content) !== JSON.stringify(kept.content) || JSON.stringify(second.value.content) !== document.json) {
-      return { kind: 'problem', reason: 'both-unverified' };
+    const saved: SceneRecord = { state: 'copied', copyNumber, revision: job.revision, hash: source.hash, written: { key, version } };
+    if (kept) {
+      // A restart between the two reads must not turn one verified copy into two.
+      await this.remember(job.token, { ...saved, problem: 'both-unverified' });
+      const [first, second] = await Promise.all([docs.get({ key: kept.key }, signal), docs.get(copyId, signal)]);
+      if (!second.ok || !first.ok || first.value.key !== kept.key || second.value.key !== key
+        || !sameProjectVersion(first.value.version, kept.version) || !sameProjectVersion(second.value.version, version)
+        || JSON.stringify(first.value.content) !== JSON.stringify(kept.content) || JSON.stringify(second.value.content) !== document.json) {
+        // Only a readable, different version can be offered as a new choice.
+        if (second.ok && second.value.key === key && second.value.description.schemaVersion === SCENE_POD_FORMAT
+          && second.value.content['copyId'] === copyId && readPodScene(second.value.content)
+          && !(await matches(job, second.value, copyNumber, source.hash))) {
+          await this.remember(job.token, { ...saved, state: 'conflict' });
+          return { kind: 'problem', reason: 'both-unverified', pair: { key, version: second.value.version, hash: source.hash }, podName: sceneName(second.value.description.name) };
+        }
+        return { kind: 'problem', reason: 'both-unverified' };
+      }
     }
-    return { kind: 'done', name: title, ...(kept.description.schemaVersion === SCENE_POD_FORMAT && { keptBoth: true }) };
+    await this.remember(job.token, saved);
+    return { kind: 'done', name: title, ...(kept?.description.schemaVersion === SCENE_POD_FORMAT && { keptBoth: true }) };
   }
 
   private async read(job: Job, docs: ProjectDocumentStore, copyId: string, signal: AbortSignal): Promise<Outcome | { kind: 'read'; document?: ProjectDocument }> {
@@ -668,7 +683,7 @@ export class SceneMirror {
   }
 
   private failure(job: Job, error: MediaStoreError): Outcome {
-    if (error.kind === 'conflict') return { kind: 'later', dueAt: this.o.now() };
+    if (error.kind === 'conflict' && !job.attempts) return { kind: 'later', dueAt: this.o.now() };
     if (error.kind === 'exposed') {
       this.block(error.reason === 'library-exposed' ? 'exposed' : 'exposure-unknown');
       return { kind: 'stopped' };
@@ -748,6 +763,14 @@ export class SceneMirror {
 
 /** The pod holds something at the scene's place that is not a readable document. */
 const UNREADABLE: ReadonlySet<string> = new Set(['description-invalid', 'invalid-input', 'type-mismatch', 'payload-too-large', 'no-validator']);
+
+/** Compare both stored names and the entire readable scene under its hosted name.
+ * A previous match and this computer's last write can refer to different versions. */
+async function matches(job: Job, document: ProjectDocument, copyNumber: number, hash?: string): Promise<boolean> {
+  const title = job.title?.trim() ? sceneCopyName(job.title, copyNumber) : sceneName(document.description.name);
+  return hash !== undefined && document.description.name === title && document.content['name'] === title
+    && (await sceneHash(sceneName(job.title), document.content['scene']).catch(() => null)) === hash;
+}
 
 /** Match opaque project keys against the numbers present in the folder, not a contiguous run.
  * The previous mirror searched up to 16. Include that whole set even for renamed or damaged

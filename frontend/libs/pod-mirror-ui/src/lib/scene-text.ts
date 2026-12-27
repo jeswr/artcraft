@@ -87,7 +87,7 @@ const PROBLEMS: Record<SceneCopyFailure, string> = {
   'unreadable-copy': 'Your pod has something in its place that ArtCraft cannot read',
   'copy-changed': 'The copy in your pod changed. Retry to check again',
   removed: 'This scene is no longer in ArtCraft',
-  'both-unverified': 'ArtCraft could not verify both versions in your pod. Retry to check the copies again',
+  'both-unverified': 'ArtCraft could not verify both versions in your pod. Check the copies in the 3D Stage and choose again in Settings',
   forbidden: 'Your pod refused the write',
   'pod-full': 'Your pod is full. Free some space, then retry',
   'too-large-for-pod': 'Your pod refused it for its size',

@@ -134,6 +134,19 @@ it('points to the separate scene by name only after Keep both succeeds', () => {
   expect(sceneSavedNotice({ name: 'Harbour', problem: 'copy-changed' })).toMatchObject({ level: 'error', message: expect.stringMatching(/changed.*retry/i) });
 });
 
+it('asks the artist to check an unverified pair without claiming either version was lost or saved', () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'both-unverified' as const };
+  const { scenes } = show({ problems: [problem] });
+  const notice = sceneSavedNotice({ name: problem.name, problem: problem.reason });
+  expect(notice.level).toBe('error');
+  for (const message of [notice.message, screen.getByRole('listitem').textContent]) {
+    expect(message).toMatch(/could not verify both versions/i);
+    expect(message).not.toMatch(/saved|lost|both versions are/i);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Retry: Harbour' }));
+  expect(scenes.retry).toHaveBeenCalledWith('m_1', 'retry');
+});
+
 it('does not claim that ArtCraft saved or still lists a removed scene', () => {
   const notice = sceneSavedNotice({ name: 'Harbour', problem: 'removed' });
   expect(notice.level).toBe('error');

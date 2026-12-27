@@ -13,12 +13,12 @@ export interface SceneRecord {
   copyNumber?: number;
   /** The hosted time of change that was seen last. */
   revision?: string;
-  /** Legacy cache entries could record a hash match without checking that the scene opens. */
+  /** The hosted title and scene at revision. Never evidence of a write or of readability. */
   hash?: string;
   /** The document key and both validators returned by this computer's last successful write. */
   written?: { key: string; version: ProjectVersion };
-  /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
-  problem?: 'too-large' | 'unreadable-scene';
+  /** File problems wait for a new revision. An unverified pair needs the person's attention even after a restart. */
+  problem?: 'too-large' | 'unreadable-scene' | 'both-unverified';
   /** The person keeps this version of the pod copy beside this content of the scene (`sceneHash`): not asked about again. */
   kept?: { hash: string; version: ProjectVersion };
 }
@@ -27,7 +27,7 @@ export interface SceneRecords {
   /** The records by hosted token, and whether the library was listed once. */
   load(): Promise<{ listed: boolean; scenes: Map<string, SceneRecord> }>;
   /** Refresh under the scene lock. Another tab may have written since startup. */
-  get(token: string): Promise<SceneRecord | undefined>;
+  get?(token: string): Promise<SceneRecord | undefined>;
   put(token: string, record: SceneRecord): Promise<void>;
   setListed(): Promise<void>;
   clear(): Promise<void>;
