@@ -56,12 +56,17 @@ const BAR_HEIGHT: f32 = 44.0;
 /// The line above what is in the pod: how copying is going, and the way out of any trouble.
 pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
   let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
-  egui::Panel::top("pod-bar").exact_size(BAR_HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view)).inner
+  let stacked = view.connecting.is_some() && ui.available_width() < 760.0;
+  let height = if stacked { 2.0 * BAR_HEIGHT } else { BAR_HEIGHT };
+  egui::Panel::top("pod-bar").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view, stacked)).inner
 }
 
-fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
+fn in_bar(ui: &mut Ui, view: &PodView, stacked: bool) -> Option<PodAction> {
   let pod = view.connected.as_ref()?;
   if let Some(connecting) = &view.connecting {
+    if stacked {
+      return ui.vertical(|ui| waiting(ui, connecting)).inner;
+    }
     return ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner;
   }
   let mut action = None;
@@ -185,12 +190,15 @@ fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   ui.data_mut(|data| data.insert_temp(egui::Id::new(WAITING), ()));
   note(ui, if connecting.page.is_some() { "Sign in on the page that opened in your browser, then come back here." } else { "Finding your pod\u{2026}" });
   ui.add_space(8.0);
-  ui.horizontal(|ui| {
-    if let Some(page) = &connecting.page {
-      if small_button(ui, Some(Icon::ExternalLink), "Open page again", widgets::Kind::Secondary) {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+  ui.horizontal_wrapped(|ui| {
+    // Keep Cancel's id when the browser link becomes available.
+    ui.scope(|ui| {
+      if let Some(page) = &connecting.page {
+        if small_button(ui, Some(Icon::ExternalLink), "Open page again", widgets::Kind::Secondary) {
+          ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+        }
       }
-    }
+    });
     if small_button(ui, None, "Cancel", widgets::Kind::Secondary) {
       action = Some(PodAction::CancelConnect);
     }
@@ -383,6 +391,54 @@ mod tests {
       let place = harness.get_by_label(button).rect();
       assert!(bar.contains(&place.top()) && bar.contains(&place.bottom()), "{button} {place:?}");
     }
+  }
+
+  #[test]
+  fn cancel_keeps_focus_when_the_provider_is_ready() {
+    for width in [960.0, 390.0] {
+      let mut harness = reconnecting(width);
+      harness.get_by_label("Cancel").focus();
+      harness.run();
+      assert!(harness.get_by_label("Cancel").is_focused());
+      harness.state_mut().view.connecting.as_mut().unwrap().page = Some("https://idp.example".into());
+      harness.run();
+      assert!(harness.get_by_label("Cancel").is_focused());
+      harness.key_press(egui::Key::Enter);
+      harness.run();
+      assert_eq!(harness.state().action, Some(PodAction::CancelConnect));
+    }
+  }
+
+  #[test]
+  fn reconnect_actions_fit_on_a_phone() {
+    let mut harness = reconnecting(390.0);
+    harness.state_mut().view.connecting.as_mut().unwrap().page = Some("https://idp.example".into());
+    harness.run();
+    let screen = harness.ctx.content_rect();
+    let open = harness.get_by_label("Open page again").rect();
+    let cancel = harness.get_by_label("Cancel").rect();
+    assert!(screen.contains_rect(open) && screen.contains_rect(cancel), "{open:?}, {cancel:?}");
+    assert!(!open.intersects(cancel));
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(PodAction::CancelConnect));
+  }
+
+  fn reconnecting(width: f32) -> Harness<'static, Shown> {
+    let view = PodView { connected: Some(connected()), connecting: Some(Connecting { page: None }), ..Default::default() };
+    let mut harness = Harness::builder().with_size(vec2(width, 400.0)).build_ui_state(
+      |ui, s: &mut Shown| {
+        if !std::mem::replace(&mut s.fonts_ready, true) {
+          return crate::theme::apply(ui.ctx());
+        }
+        if let Some(action) = pod_bar(ui, &s.view) {
+          s.action = Some(action);
+        }
+      },
+      Shown { view, address: String::new(), action: None, fonts_ready: false },
+    );
+    harness.run();
+    harness
   }
 
   #[test]

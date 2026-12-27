@@ -547,3 +547,50 @@ fn a_pod_start_frame_leaves_with_its_account() {
   person.settle();
   assert!(person.app.state().video.refs.is_empty());
 }
+
+#[test]
+fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().fail("GET", "-stored-description", 503);
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.world.lock().unwrap().recover();
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved. Up to date.");
+  person.sees_pictures(2);
+  person.click("Library");
+  person.click("My pod");
+  person.sees_pictures(2);
+}
+
+#[test]
+fn a_new_arrival_cannot_hide_a_completed_deletion() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.sees_pictures(1);
+  person.world.lock().unwrap().remove_creation("a");
+  person.app.state().backend.pod().deleted("a");
+  let start = Instant::now();
+  while person.world.lock().unwrap().has_picture() {
+    assert!(start.elapsed() < Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  person.settle();
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.settle();
+  person.click("Library");
+  person.click("My pod");
+  person.sees_pictures(1);
+  person.click(PICTURE);
+  person.sees("Title of b");
+}

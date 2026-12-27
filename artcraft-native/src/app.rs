@@ -699,11 +699,16 @@ impl ArtcraftApp {
     if arrived.is_empty() {
       return;
     }
-    if let (Some((_, count)), Some(pod)) = (&mut self.pod_page.shows, connected) {
-      // Two ArtCraft items can share one pod description.
-      *count = pod.saved;
-    }
+    let before = self.pod_page.feed.items.len();
     self.add_pod_items(arrived);
+    if let (Some((_, count)), Some(pod)) = (&mut self.pod_page.shows, connected) {
+      // Count only cards that actually arrived. A shared description adds no second
+      // card, and a later arrival must not hide a failed read or an earlier deletion.
+      *count += self.pod_page.feed.items.len() - before;
+      if looking && *count != pod.saved && self.pod_page.error.is_none() {
+        self.pod_page.reset(Some((pod.address, pod.saved)));
+      }
+    }
   }
 
   /// Reads the pod again if it is another one, holds more by now, or couldn't be read.

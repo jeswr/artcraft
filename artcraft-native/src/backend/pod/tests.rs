@@ -883,6 +883,14 @@ impl World {
     self.items.push(item);
   }
 
+  pub(crate) fn remove_creation(&mut self, token: &str) {
+    self.items.retain(|item| item["token"] != token);
+  }
+
+  pub(crate) fn has_picture(&self) -> bool {
+    self.files.keys().any(|path| path.ends_with(".png"))
+  }
+
   pub(crate) fn delay(&mut self, method: &str, part: &str, millis: u64) {
     self.slow.push((method.into(), part.into(), millis));
   }
@@ -899,7 +907,11 @@ impl World {
   fn answer(&mut self, method: &str, path: &str, body: Vec<u8>) -> (u16, &'static str, Vec<u8>) {
     const TURTLE: &str = "text/turtle";
     let json = |value: Value| (200, "application/json", value.to_string().into_bytes());
-    if let Some((_, _, status)) = self.failing.iter().find(|(on, part, _)| (on.is_empty() || on == method) && matches(path, part)) {
+    let failed = |part: &str| match part {
+      "-stored-description" => matches(path, "-description") && self.files.contains_key(path),
+      _ => matches(path, part),
+    };
+    if let Some((_, _, status)) = self.failing.iter().find(|(on, part, _)| (on.is_empty() || on == method) && failed(part)) {
       return (*status, "text/plain", Vec::new());
     }
     if path == "/v1/session" {
@@ -1111,7 +1123,7 @@ impl Rig {
 
   /// Deletes an item in ArtCraft, as the Library page does.
   fn delete(&self, token: &str) {
-    self.world.lock().unwrap().items.retain(|item| item["token"] != token);
+    self.world.lock().unwrap().remove_creation(token);
     self.pod.deleted(token);
   }
 
