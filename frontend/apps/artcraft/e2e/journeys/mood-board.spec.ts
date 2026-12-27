@@ -60,18 +60,40 @@ test("a version from another computer that took the place of the one here can be
   test.setTimeout(240_000);
   await first.connect();
   await first.openMoodBoards();
-  await first.writeNote("Harbour at dusk");
-  await expect.poll(() => provider.mentions(account, "Harbour at dusk"), { timeout: 40_000 }).toBe(true);
+  await first.writeNote("Sketch of the quay");
+  await expect.poll(() => provider.mentions(account, "Sketch of the quay"), { timeout: 40_000 }).toBe(true);
   const second = await newComputer();
   await second.connect();
   await second.openMoodBoards();
   await second.openBoardFromPod();
   await second.expectBoardSaved();
 
+  await first.writeNote("Harbour at dusk");
+  await expect.poll(() => provider.mentions(account, "Harbour at dusk"), { timeout: 40_000 }).toBe(true);
+  await second.comeBackToBoard();
+  await expect(second.page.getByText("Harbour at dusk")).toBeVisible();
+  await second.expectBoardUpdated();
   await first.writeNote("Lamps along the quay");
   await expect.poll(() => provider.mentions(account, "Lamps along the quay"), { timeout: 40_000 }).toBe(true);
   await second.comeBackToBoard();
+  await expect(second.page.getByText("Lamps along the quay")).toBeVisible();
   await second.expectBoardUpdated();
+  await second.page.setViewportSize({ width: 320, height: 700 });
+  await second.shell.launch();
+  await second.openMoodBoards();
+  await second.page.getByRole("button", { name: "Discard old version" }).click();
+  const review = second.page.getByRole("button", { name: "Review next version" });
+  // The second press lands at the same point even if the notice changed under the pointer.
+  await review.hover();
+  const box = await review.boundingBox();
+  if (!box) throw new Error("The next board offer is outside the window");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await second.page.mouse.click(x, y);
+  await expect(second.page.getByRole("button", { name: "Discard old version" })).toBeVisible();
+  await second.page.mouse.click(x, y, { clickCount: 2 });
+  await expect(second.page.getByRole("button", { name: "Keep the old one too" })).toBeVisible();
+  await second.page.setViewportSize({ width: 1440, height: 900 });
   // The previous grid and canvas are still available after closing this window.
   await second.shell.launch();
   await second.openMoodBoards();

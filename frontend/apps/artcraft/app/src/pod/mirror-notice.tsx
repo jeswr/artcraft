@@ -81,6 +81,8 @@ function showOffer(offer: BoardOffer, stored = true): void {
             {text.decline}
           </button>
         </span>
+        {/* The bottom line occupies the previous “Review next version” hit area, even when the buttons wrap. */}
+        <span>{text.reminder}</span>
       </span>
     ),
     BOARD_OPTIONS,

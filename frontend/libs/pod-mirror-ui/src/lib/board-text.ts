@@ -69,7 +69,8 @@ export function plainName(name: string): string {
 
 /** The notice when a board that was not edited here got the pod's newer version. */
 export const boardUpdatedNotice = (name: string) => ({
-  message: `“${plainName(name)}” was changed on another computer. The old version stays here until you decide.`,
+  message: `“${plainName(name)}” was changed on another computer.`,
+  reminder: 'The old version stays here until you decide.',
   keep: 'Keep the old one too',
   decline: 'Discard old version',
   reviewNext: 'Review next version',
