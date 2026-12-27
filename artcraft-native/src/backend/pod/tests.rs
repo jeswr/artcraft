@@ -1476,3 +1476,51 @@ fn a_known_hosted_token_cannot_stand_in_for_changed_pod_bytes() {
   assert!(rig.hits(&format!("GET /{path}.png")) > 0);
   assert!(rig.world.lock().unwrap().uploads.iter().all(|body| body.windows(9).any(|part| part == b"new bytes")));
 }
+
+#[test]
+fn a_prompt_returning_server_errors_waits_without_blocking_newer_creations() {
+  let rig = Rig::start();
+  rig.add("old", "one");
+  rig.world.lock().unwrap().items[0]["maybe_prompt_token"] = json!("unavailable");
+  rig.add("next", "two");
+  rig.fail("GET", "/v1/prompts/unavailable", 503);
+  rig.sign_in("alice");
+  rig.until("completed a pass", |rig| rig.hits("/v1/prompts/unavailable") > 0 && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.state("next"), Some(CopyState::Saved));
+  let first = rig.copy("old").unwrap();
+  assert!(first.retry_after.is_some());
+  assert_eq!((first.attempts, rig.view().waiting), (0, 1));
+  let requests = rig.hits("/v1/prompts/unavailable");
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  rig.add("later", "three");
+  rig.sign_in("alice");
+  rig.until("another item", |rig| rig.state("later") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("/v1/prompts/unavailable"), requests);
+  rig.pod.try_again();
+  rig.until("longer delay", |rig| rig.copy("old").unwrap().retry_after > first.retry_after);
+  rig.recover();
+  rig.pod.try_again();
+  rig.until("caught up", |rig| rig.state("old") == Some(CopyState::Saved));
+  assert_eq!(rig.pictures(), 3);
+}
+
+#[test]
+fn a_permanently_unavailable_prompt_eventually_leaves_the_file_without_it() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.fail("GET", "/v1/prompts/", 502);
+  rig.sign_in("alice");
+  for _ in 0..8 {
+    rig.until("saved or waiting", |rig| rig.copy("a").is_some_and(|copy| copy.state == CopyState::Saved || copy.retry_after.is_some()) && rig.view().activity == Activity::Idle);
+    if rig.state("a") == Some(CopyState::Saved) {
+      break;
+    }
+    let tries = rig.hits("/v1/prompts/");
+    rig.pod.try_again();
+    rig.until("checked the prompt again", |rig| rig.hits("/v1/prompts/") > tries);
+  }
+  assert_eq!(rig.state("a"), Some(CopyState::Saved));
+  assert_eq!(rig.hits("/cdn/a.png"), 1);
+  assert_eq!(rig.pictures(), 1);
+}

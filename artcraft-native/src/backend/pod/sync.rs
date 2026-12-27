@@ -55,6 +55,8 @@ enum Miss {
   Failed,
   /// Its server has trouble, which says nothing about the item: it keeps all its tries.
   Later,
+  /// The prompt endpoint failed for this item.
+  Prompt,
   /// The folder itself can't be used. Nothing in it should cost a try.
   Folder(Trouble),
   /// A previous copy elsewhere may have different access rules.
@@ -267,9 +269,12 @@ impl Worker {
     let total = found.waiting.len();
     let mut batch = SaveBatch::default();
     self.troubles = 0;
+    let mut missed_prompts = 0;
     for (done, file) in found.waiting.iter().enumerate() {
       self.inner.update_connected(self.epoch, |connected| (connected.activity, connected.trouble, connected.waiting) = (Activity::Copying { done, total }, None, total - done));
-      self.copy(&api, &library, &connection, file, &mut batch).await?;
+      if self.copy(&api, &library, &connection, file, &mut batch).await? {
+        missed_prompts += 1;
+      }
       // A sign-in that failed earlier no longer says what is going on.
       self.state()?.view.error = None;
       // The person can change their mind halfway through.
@@ -284,6 +289,19 @@ impl Worker {
     self.held = None;
     self.folders.retain(|_, hold| hold.until > Instant::now());
     let mut state = self.state()?;
+    if missed_prompts == total && total >= usize::from(MANY_TROUBLES) {
+      // Every prompt failed. Let the usual service outage retry handle this batch,
+      // so a recovery wakes it at once. Keep each item's wait count for the fallback.
+      for file in &found.waiting {
+        if let Some(copy) = state.copies.get(&connection.storage, &file.token).filter(|copy| copy.state == CopyState::Failed).cloned() {
+          state.copies.put(Copy { retry_after: None, ..copy });
+        }
+      }
+      if let Some(connected) = &mut state.view.connected {
+        connected.waiting = total;
+      }
+      return Err(Halt::ArtCraft);
+    }
     if found.complete {
       // Everything listed has an entry of its own now, even if it failed.
       state.update_connection(|now| {
@@ -451,11 +469,11 @@ impl Worker {
     Ok(Found { waiting: found, newest, complete })
   }
 
-  /// Copies one item and records what became of it.
-  async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, batch: &mut SaveBatch) -> Result<(), Halt> {
+  /// Records what became of the item. Returns whether it is waiting for a prompt.
+  async fn copy(&mut self, api: &Api, library: &Library, connection: &Connection, file: &MediaFile, batch: &mut SaveBatch) -> Result<bool, Halt> {
     let (storage, token) = (&connection.storage, &file.token);
     let mut copy = match self.state()?.copies.get(storage, token) {
-      Some(known) if known.state != CopyState::Failed => return Ok(()),
+      Some(known) if known.state != CopyState::Failed => return Ok(false),
       Some(known) => known.clone(),
       None => Copy::new(storage, token, CopyState::Failed),
     };
@@ -470,7 +488,7 @@ impl Worker {
       if state.copies.get(storage, token).is_none() {
         state.copies.put(copy);
       }
-      return Ok(());
+      return Ok(false);
     }
     let result = if !mapping::is_media(file) {
       Err(Miss::Skip)
@@ -496,6 +514,7 @@ impl Worker {
     if !matches!(result, Err(Miss::Later)) {
       self.troubles = 0;
     }
+    let missed_prompt = matches!(result, Err(Miss::Prompt));
     let halt = match result {
       Ok(saved) => {
         self.block_for = RECHECK;
@@ -513,6 +532,11 @@ impl Worker {
       Err(Miss::Failed) => {
         copy.attempts += 1;
         self.rest(token);
+        None
+      },
+      Err(Miss::Prompt) => {
+        defer_media(&mut copy);
+        self.resting.remove(token);
         None
       },
       Err(Miss::Later) => {
@@ -559,7 +583,7 @@ impl Worker {
       self.show(library, &description).await;
     }
     self.inner.ctx.request_repaint();
-    halt.map_or(Ok(()), Err)
+    halt.map_or(Ok(missed_prompt), Err)
   }
 
   fn hold(&mut self, month: YearMonth, trouble: Trouble, token: &str) {
@@ -618,6 +642,8 @@ impl Worker {
         Ok(Some(response)) if response.success => Some(response.prompt),
         Ok(None) => None,
         Err(Miss::Halt(halt)) => return Err(Miss::Halt(halt)),
+        Err(Miss::Later) if copy.waits < PATIENT_ATTEMPTS => return Err(Miss::Prompt),
+        Err(Miss::Later) => None,
         _ if patient => return Err(Miss::Failed),
         _ => None,
       },
@@ -719,8 +745,8 @@ async fn fetch<T: DeserializeOwned>(api: &Api, record: Record<'_>) -> Result<Opt
   let (status, body) = api.request_text(Method::GET, &path, None).await.map_err(|_| Miss::Halt(Halt::ArtCraft))?;
   match status {
     StatusCode::NOT_FOUND | StatusCode::GONE => Ok(None),
-    status if matches!(record, Record::File(_)) && status.is_server_error() => Err(Miss::Later),
-    StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => Err(Miss::Halt(Halt::ArtCraft)),
+    status if status.is_server_error() => Err(Miss::Later),
+    StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS => Err(Miss::Halt(Halt::ArtCraft)),
     status if status.is_success() => serde_json::from_str(&body).map(Some).map_err(|_| Miss::Failed),
     _ => Err(Miss::Failed),
   }
