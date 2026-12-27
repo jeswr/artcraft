@@ -168,3 +168,15 @@ it('tries again soon when the person was in the middle of something', async () =
   await tick(4000);
   expect(s.checker.stateOf('b1')).toBe('current');
 });
+
+it('distinguishes a refused local replacement from an unreachable pod and lets the person retry', async () => {
+  const s = setup();
+  s.world.answer = { ok: false, reason: 'local' };
+  s.checker.show('b1');
+  await tick();
+  expect(s.checker.stateOf('b1')).toBe('local');
+  s.world.answer = same;
+  s.checker.again();
+  await tick();
+  expect(s.checker.stateOf('b1')).toBe('current');
+});

@@ -3,7 +3,7 @@ import { podAssetKey, type PodAsset } from "@storyteller/pod-gallery";
 import { isActionReminderOpen } from "@storyteller/ui-action-reminder-modal";
 import { Button } from "@storyteller/ui-button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ASKS_EACH_TEXT, countOf, DELETE_LABEL, SAVE_LABEL } from "./podMessages";
+import { SAVE_FOLDER_HINT, countOf, DELETE_LABEL, SAVE_LABEL } from "./podMessages";
 import type { PodActions } from "./usePodActions";
 
 /**
@@ -69,15 +69,15 @@ export function PodSelectionBar({ ticked, actions, onClear, escape }: { ticked: 
   // Not `disabled`: focus stays on the button that was pressed while it works.
   const off = busy ? { "aria-disabled": true as const } : {};
   return (
-    <div role="group" aria-label="Selected items" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ui-panel-border bg-ui-panel px-4 py-3">
+    <div role="group" aria-label="Selected items" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ui-panel-border bg-ui-panel px-4 py-3 [@media(max-height:420px)]:py-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-sm">
         <span className="font-semibold text-base-fg/80">{countOf(ticked.length, "item")} selected</span>
         <button type="button" onClick={onClear} className="text-base-fg/70 underline hover:text-base-fg">
           Deselect all
         </button>
-        {actions.saveMany && ticked.length > 1 && <span className="text-xs text-base-fg/60">{ASKS_EACH_TEXT}</span>}
+        {actions.saveMany && ticked.length > 1 && <span className="text-xs text-base-fg/60">{SAVE_FOLDER_HINT}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {actions.saveMany && (
           <Button variant="secondary" {...off} className={busy ? "opacity-50" : ""} onClick={() => !busy && actions.saveMany?.(ticked)}>
             {SAVE_LABEL}

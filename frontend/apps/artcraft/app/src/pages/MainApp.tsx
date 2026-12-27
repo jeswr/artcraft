@@ -207,7 +207,8 @@ export const MainApp = ({ sceneToken }: Props) => {
 
       <GalleryDragComponent />
       <ErrorDialog />
-      <Toaster offsetTop={70} offsetRight={12} zIndex={9999} />
+      {/* A notice can arrive while a confirmation is open. Keep its buttons behind the dialog. */}
+      <Toaster offsetTop={70} offsetRight={12} zIndex={isActionReminderOpen.value ? undefined : 9999} />
       {currentReminderModalProps && (
         <ActionReminderModal
           isOpen={isActionReminderOpen.value}

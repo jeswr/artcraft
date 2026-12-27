@@ -1,4 +1,4 @@
-import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, NotCopiedItem, SceneMirrorSummary } from '@storyteller/pod-mirror';
+import type { BoardCopyState, BoardMirrorSummary, BoardRetryResult, ItemState, MirrorSummary, NotCopiedItem, SceneMirrorSummary, SceneRetryAction } from '@storyteller/pod-mirror';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 
 /** Why copying to the pod cannot run on this computer. */
@@ -36,7 +36,7 @@ export interface SceneCopyView {
   summary(): SceneMirrorSummary;
   subscribe(listener: () => void): () => void;
   /** Only `replace` authorizes overwriting a pod copy that something else changed; `leave` keeps that copy. */
-  retry(token: string, action: 'retry' | 'replace' | 'leave'): void;
+  retry(token: string, action: SceneRetryAction): void;
   /** Asks the pod again whether the library is private. */
   recheck(): void;
 }

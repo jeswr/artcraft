@@ -31,7 +31,7 @@ const spin = async () => {
   for (let i = 0; i < 30; i++) await vi.advanceTimersByTimeAsync(0);
 };
 
-async function world() {
+async function world(followUp?: 'unchanged' | 'replaced') {
   const storage = createMemoryStorage({ protocol: 'solid', root: ROOT });
   await storage.write(`${ROOT}profile/card`, `<${WEB_ID}> a <http://xmlns.com/foaf/0.1/Person>.`, { contentType: 'text/turtle', ifMatch: '*' });
   const journal = createMemoryMirrorJournal();
@@ -39,7 +39,7 @@ async function world() {
   const bytes = fakeBytes(hosted);
   bytes.bodies.set(hostedFile(2).media_links.cdn_url, png(1));
   // What the next DELETEs do: 'pass', or fail the n-th with a network error; `hold` parks the first.
-  const plan: { failFrom: number | null; deletes: number; hold: Promise<void> | null; deleteJournal: ((real: DeleteJournal) => DeleteJournal) | null } = {
+  const plan: { failFrom: number | null; deletes: number; hold: Promise<void> | null; beforeDelete?: (url: string) => Promise<void>; deleteJournal: ((real: DeleteJournal) => DeleteJournal) | null } = {
     failFrom: null,
     deletes: 0,
     hold: null,
@@ -47,11 +47,20 @@ async function world() {
   };
   const flaky = new Proxy(storage, {
     get(target, prop, receiver) {
+      if (prop === 'create' && followUp) return async (...args: Parameters<typeof target.create>) => {
+        const result = await target.create(...args);
+        if (args[2]?.kind === 'container') return result;
+        if (followUp === 'replaced' && result.url.endsWith('.png')) {
+          await target.write(result.url, png(77), { ifMatch: '*', contentType: 'image/png' });
+        }
+        return { ...result, etag: (await target.head(result.url)).etag, etagSource: 'follow-up' };
+      };
       if (prop !== 'delete') return Reflect.get(target, prop, receiver);
       return async (url: string, options: unknown) => {
         const real = () => (target as unknown as { delete: (u: string, o: unknown) => Promise<unknown> }).delete(url, options);
         plan.deletes++;
         if (plan.hold && plan.deletes === 1) await plan.hold;
+        await plan.beforeDelete?.(url);
         if (plan.failFrom !== null && plan.deletes >= plan.failFrom) throw new StorageError('network', { url, method: 'DELETE' });
         return real();
       };
@@ -94,6 +103,99 @@ async function world() {
 }
 
 const urlOf = (mirror: PodMirror, n: number) => (mirror.stateOf(hostedFile(n).token) as { descriptionUrl: string }).descriptionUrl;
+
+describe('a different editor replaced the bytes of a copy', () => {
+  async function saved(followUp?: 'unchanged' | 'replaced') {
+    const w = await world(followUp);
+    const a = w.open();
+    await a.mirror.start();
+    await a.mirror.enqueue(hostedFile(1).token);
+    await settle(a.mirror);
+    const url = urlOf(a.mirror, 1);
+    const binary = await w.binaryOf(url);
+    if (!binary) throw new Error('missing picture');
+    const replace = (target: string) => w.storage.write(target, png(77), { ifMatch: '*', contentType: 'image/png' });
+    const removeHosted = async () => {
+      w.hosted.files.delete(hostedFile(1).token);
+      a.events.emit({ type: 'deleted', token: hostedFile(1).token });
+      await settle(a.mirror);
+    };
+    return { ...w, ...a, url, binary, replace, removeHosted };
+  }
+
+  it('checks hashes when a validator came from a later request, which may already see a replacement', async () => {
+    const changed = await saved('replaced');
+    await changed.removeHosted();
+    expect(changed.plan.deletes).toBe(0);
+    expect(await changed.exists(changed.binary)).toBe(true);
+    const same = await saved('unchanged');
+    await same.removeHosted();
+    expect(await same.exists(same.url)).toBe(false);
+    expect(await same.exists(same.binary)).toBe(false);
+  });
+
+  it.each(['My pod', 'hosted library'] as const)('keeps the replacement and its description when deleting from %s', async (source) => {
+    const w = await saved();
+    await w.replace(w.binary);
+    if (source === 'My pod') {
+      expect(await w.mirror.deleteFromPod(w.url, { onlyCopies: true })).not.toBe('deleted');
+      expect(w.mirror.stateOf(hostedFile(1).token)?.kind).toBe('saved');
+    } else {
+      await w.removeHosted();
+    }
+    expect(w.plan.deletes).toBe(0);
+    expect(await w.exists(w.url)).toBe(true);
+    expect(await (await w.storage.read(w.binary)).bytes()).toEqual(png(77));
+  });
+
+  it('does not retry the delete against the new version when an editor wins a race', async () => {
+    const w = await saved();
+    w.plan.beforeDelete = async (target) => {
+      if (target === w.binary) {
+        delete w.plan.beforeDelete;
+        await w.replace(target);
+      }
+    };
+    await w.removeHosted();
+    await w.mirror.stop();
+    const next = w.open();
+    await next.mirror.start();
+    await settle(next.mirror);
+    expect(await w.exists(w.binary)).toBe(true);
+    expect(await (await w.storage.read(w.binary)).bytes()).toEqual(png(77));
+  });
+
+  it('checks the actual bytes again before resuming an interrupted delete', async () => {
+    const w = await saved();
+    w.plan.failFrom = 1;
+    await w.removeHosted();
+    expect(await w.deletes()).toHaveLength(1);
+    await w.mirror.stop();
+    await w.replace(w.binary);
+    w.plan.failFrom = null;
+    const next = w.open();
+    await next.mirror.start();
+    await settle(next.mirror);
+    expect(await w.exists(w.url)).toBe(true);
+    expect(await w.exists(w.binary)).toBe(true);
+  });
+
+  it.each(['description', 'thumbnail'])('leaves a replaced %s in place', async (part) => {
+    const w = await saved();
+    if (part === 'description') {
+      const original = await (await w.storage.read(w.url)).text();
+      await w.storage.write(w.url, original + '\n# local notes\n', { ifMatch: '*', contentType: 'text/turtle' });
+    } else {
+      const thumbnail = w.url + '-thumb.png';
+      expect(await w.exists(thumbnail)).toBe(true);
+      await w.replace(thumbnail);
+    }
+    await w.removeHosted();
+    expect(w.plan.deletes).toBe(0);
+    expect(await w.exists(w.url)).toBe(true);
+    expect(await w.exists(w.binary)).toBe(true);
+  });
+});
 
 describe('a delete the store has pending for a copy that another record now pairs with', () => {
   it('is not carried out by the next start (an interrupted delete, then the same bytes under another token)', async () => {

@@ -83,6 +83,14 @@ export function describeBoardCopy(state: BoardCopyState, paused: PauseReason | n
         return { short: 'Not in your pod any more', sentence: 'This board is still on this computer, but its copy is gone from your pod. It may have been deleted on another computer.', tone: 'problem', action: 'save-again' };
       }
       if (check === 'checking') return { short: 'Checking your pod', sentence: 'ArtCraft is looking whether this board was changed on another computer.', tone: 'busy', action: null };
+      if (check === 'local') {
+        return {
+          short: 'Board update waiting',
+          sentence: 'The update could not be saved on this computer. Your board is unchanged. Free some space and check again.',
+          tone: 'problem',
+          action: 'check',
+        };
+      }
       if (check === 'unreached') {
         const signedOut = paused === 'session';
         return {

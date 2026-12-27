@@ -33,6 +33,14 @@ export type PodDiskSaveAnswer = 'saved' | 'cancelled' | 'too-large' | 'failed' |
  */
 export interface PodDiskSaver {
   save(file: PodSaveFile): Promise<PodDiskSaveAnswer>;
+  /** Choose once for a selection. Absent in hosts that only support individual saves. */
+  chooseFolder?(count: number): Promise<PodSaveFolder | 'cancelled' | 'failed'>;
+}
+
+/** A folder chosen by the person. Saving never prompts again and never overwrites an existing name. */
+export interface PodSaveFolder {
+  save(file: PodSaveFile): Promise<PodDiskSaveAnswer>;
+  close(): Promise<void>;
 }
 
 /**

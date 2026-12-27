@@ -41,7 +41,7 @@ export interface BoardRestoreRuntimeDeps {
   insert(parts: LocalBoardParts): boolean;
   /** A local board and its canvas as they are now, and the swap of its content (moodboard seam). */
   local: TakePodVersionDeps["local"];
-  replace(parts: LocalBoardParts): boolean;
+  replace: TakePodVersionDeps["replace"];
   copy: KeepBothDeps["copy"];
   discard: KeepBothDeps["discard"];
   /** The person is in the middle of something the library does not hold yet. */

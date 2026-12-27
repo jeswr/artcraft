@@ -1,8 +1,9 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SCENE_VERSIONS_TEXT } from './scene-text.js';
+import { SCENE_VERSIONS_TEXT, sceneSavedNotice } from './scene-text.js';
 import { ScenePodStatus } from './ScenePodStatus.js';
 
 afterEach(cleanup);
@@ -29,7 +30,7 @@ it('names the scenes that only copying the library brings', () => {
 it('changes nothing about two versions of a scene until its question is answered', () => {
   const { scenes } = show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }, { token: 'm_2', name: 'Big', reason: 'too-large' }, { token: 'm_3', name: 'Refused', reason: 'forbidden' }] });
   // A retry changes nothing for a scene that is too large.
-  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([`${SCENE_VERSIONS_TEXT.replace}: Harbour`, `${SCENE_VERSIONS_TEXT.leave}: Harbour`, 'Retry: Refused']);
+  expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Keep both: Harbour', `${SCENE_VERSIONS_TEXT.replace}: Harbour`, `${SCENE_VERSIONS_TEXT.leave}: Harbour`, 'Retry: Refused']);
   fireEvent.click(screen.getByRole('button', { name: 'Retry: Refused' }));
   expect(scenes.retry).toHaveBeenLastCalledWith('m_3', 'retry');
   scenes.retry.mockClear();
@@ -48,6 +49,75 @@ it('changes nothing about two versions of a scene until its question is answered
   }
 });
 
+it('offers a separate scene without asking to replace the pod version or another kind of document', () => {
+  const { scenes } = show({ problems: [
+    { token: 'm_1', name: 'Harbour', reason: 'conflict' },
+    { token: 'm_2', name: 'Studio', reason: 'conflict', cannotReplace: true },
+  ] });
+  expect(screen.queryByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Studio` })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep both: Harbour' }));
+  expect(scenes.retry.mock.calls).toEqual([['m_1', 'both']]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps keyboard focus on the result when Keep both removes its button', () => {
+  let summary: SceneMirrorSummary = { ...SUMMARY, problems: [{ token: 'm_1', name: 'Harbour', reason: 'conflict' }] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  const button = screen.getByRole('button', { name: 'Keep both: Harbour' });
+  button.focus();
+  fireEvent.click(button);
+  summary = { ...SUMMARY, version: 2, waiting: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('status'));
+  summary = { ...SUMMARY, version: 3, saved: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement?.textContent).toMatch(/saved to your pod/);
+});
+
+it.each([
+  ['pod-full', 'Retry: Harbour'],
+  ['conflict', 'Keep both: Harbour'],
+] as const)('returns focus to the next choice after Keep both ends with %s', async (reason, next) => {
+  const user = userEvent.setup();
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const };
+  let summary: SceneMirrorSummary = { ...SUMMARY, problems: [problem] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  screen.getByRole('button', { name: 'Keep both: Harbour' }).focus();
+  await user.keyboard('{Enter}');
+  expect(scenes.retry).toHaveBeenCalledWith('m_1', 'both');
+  summary = { ...SUMMARY, version: 2, waiting: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('status'));
+  summary = { ...SUMMARY, version: 3, problems: [{ ...problem, reason }] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: next }));
+});
+
+it('withdraws an old replacement question when a newer conflict has the same scene name', async () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const };
+  let summary = { ...SUMMARY, problems: [problem] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  fireEvent.click(screen.getByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Harbour` }));
+  summary = { ...summary, version: 2, saved: 1 };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  summary = { ...summary, version: 3, problems: [{ ...problem }] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(scenes.retry).not.toHaveBeenCalled();
+});
+
+it('names the exact copy that a replacement would remove', () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'conflict' as const, podName: 'Harbour (from ArtCraft)' };
+  show({ problems: [problem] });
+  expect(screen.getByRole('listitem').textContent).toContain(problem.podName);
+  fireEvent.click(screen.getByRole('button', { name: `${SCENE_VERSIONS_TEXT.replace}: Harbour` }));
+  expect(screen.getByRole('dialog').textContent).toContain(problem.podName);
+});
+
 it('offers to check again only for a pause of its own', () => {
   const { scenes } = show({ paused: 'exposed', recheckable: true, waiting: 1 });
   expect(screen.getByTestId('pod-scene-status').textContent).toMatch(/Other people may be able to see/);
@@ -56,4 +126,36 @@ it('offers to check again only for a pause of its own', () => {
   cleanup();
   show({ paused: 'exposed', recheckable: false, waiting: 1 });
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('points to the separate scene by name only after Keep both succeeds', () => {
+  const saved = sceneSavedNotice({ name: 'Harbour (from ArtCraft)', keptBoth: true, problem: null });
+  expect(saved).toMatchObject({ level: 'success', message: expect.stringMatching(/both.*Harbour \(from ArtCraft\).*3D Stage/i) });
+  expect(sceneSavedNotice({ name: 'Harbour', problem: 'copy-changed' })).toMatchObject({ level: 'error', message: expect.stringMatching(/changed.*retry/i) });
+});
+
+it('names the list as needing attention when both copies may already be on the pod', () => {
+  show({ problems: [{ token: 'm_1', name: 'Harbour', reason: 'both-unverified' }] });
+  const list = screen.getByRole('list', { name: /3D scenes.*attention/i });
+  expect(within(list).getByRole('listitem').textContent).toMatch(/could not verify both versions/i);
+});
+
+it('asks the artist to check an unverified pair without claiming either version was lost or saved', () => {
+  const problem = { token: 'm_1', name: 'Harbour', reason: 'both-unverified' as const };
+  const { scenes } = show({ problems: [problem] });
+  const notice = sceneSavedNotice({ name: problem.name, problem: problem.reason });
+  expect(notice.level).toBe('error');
+  for (const message of [notice.message, screen.getByRole('listitem').textContent]) {
+    expect(message).toMatch(/could not verify both versions/i);
+    expect(message).not.toMatch(/saved|lost|both versions are/i);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Retry: Harbour' }));
+  expect(scenes.retry).toHaveBeenCalledWith('m_1', 'retry');
+});
+
+it('does not claim that ArtCraft saved or still lists a removed scene', () => {
+  const notice = sceneSavedNotice({ name: 'Harbour', problem: 'removed' });
+  expect(notice.level).toBe('error');
+  expect(notice.message).toMatch(/Harbour.*no longer/i);
+  expect(notice.message).not.toMatch(/saved in ArtCraft|ArtCraft lists|keeps checking/i);
 });

@@ -5,8 +5,8 @@ import { usePodMirrorView } from './view.js';
 const none = () => () => undefined;
 
 /**
- * What a delete in ArtCraft does to the pod: `going` of the `total` items have a copy there that goes too,
- * and `kept` more have one that stays for another account. `kept` is null when that could not be told.
+ * The local record identifies candidates. Only the version check at deletion can confirm a match.
+ * `kept` counts copies shared with another account, or is null when that could not be told.
  */
 export function describeCopiesGoing(going: number, total: number, kept: number | null = 0): string | null {
   const parts = [goingText(going, total), kept ? keptText(kept, total) : null].filter((part) => part !== null);
@@ -16,9 +16,12 @@ export function describeCopiesGoing(going: number, total: number, kept: number |
 
 function goingText(going: number, total: number): string | null {
   if (going === 0) return null;
-  if (total === 1) return 'Its copy in your pod is deleted too.';
-  if (going === total) return 'Their copies in your pod are deleted too.';
-  return going === 1 ? '1 of them has a copy in your pod. That copy is deleted too.' : `${going} of them have a copy in your pod. Those copies are deleted too.`;
+  if (going === 1) {
+    const copy = total === 1 ? 'Its copy in your pod' : '1 of them has a copy in your pod. It';
+    return `${copy} stays if it has changed or ArtCraft can’t verify it. Otherwise it’s deleted too.`;
+  }
+  const copies = going === total ? 'Their copies in your pod' : `${going} of them have copies in your pod. Those copies`;
+  return `${copies} stay if they have changed or ArtCraft can’t verify them. The rest are deleted too.`;
 }
 
 function keptText(kept: number, total: number): string {
@@ -28,7 +31,7 @@ function keptText(kept: number, total: number): string {
 
 /**
  * The line a delete question of the ArtCraft library adds about the pod copies of the items. It follows the
- * mirror while the question is open. Nothing without a connected pod, or when there is no copy.
+ * mirror while the question is open. Scene documents are separate from the media they use.
  */
 export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
   const view = usePodMirrorView();
@@ -36,6 +39,19 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
     view ? view.subscribe : none,
     () => view?.copiesDeletedWith?.(tokens) ?? 0,
     () => 0,
+  );
+  // The scene copier has its own records. A media lookup cannot rule out a scene,
+  // especially on a computer that has only just connected.
+  const scenesStay = useSyncExternalStore(
+    view ? view.subscribe : none,
+    () => {
+      if (!view || !tokens.length) return false;
+      return Boolean(view.scenes) || tokens.some((token) => {
+        const state = view.stateOf(token);
+        return state?.kind === 'skipped' && state.reason === 'scene';
+      });
+    },
+    () => false,
   );
   const asked = JSON.stringify([going, ...tokens]);
   const [answer, setAnswer] = useState<{ asked: string; kept: number | null } | null>(null);
@@ -50,9 +66,17 @@ export function PodCopyGoesToo({ tokens }: { tokens: readonly string[] }) {
     };
     // `asked` stands for the tokens, which are a new array at every render.
   }, [view, asked, askOthers]);
-  // A look in this computer's own record: nothing is claimed for the moment it takes.
-  if (askOthers && answer?.asked !== asked) return null;
+  // Wait for the local check before saying which media copies will be removed.
+  const checking = askOthers && answer?.asked !== asked;
   const kept = askOthers ? (answer?.kept ?? null) : 0;
-  const text = describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
-  return text ? <p className="text-sm font-medium text-base-fg">{text}</p> : null;
+  const text = checking
+    ? 'Copies in your pod stay if they have changed, ArtCraft can’t verify them or another account on this computer uses them.'
+    : describeCopiesGoing(going - (kept ?? 0), tokens.length, kept);
+  if (!text && !scenesStay) return null;
+  return (
+    <p role="status" className="text-sm font-medium text-base-fg">
+      {text}
+      {scenesStay && ' Any 3D scene copies stay in your pod.'}
+    </p>
+  );
 }

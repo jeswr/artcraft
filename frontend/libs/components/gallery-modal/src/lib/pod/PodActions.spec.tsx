@@ -209,6 +209,8 @@ describe("deleting a pod item", () => {
     const deleter = await start("deleted");
     const question = await screen.findByRole("dialog", { name: 'Delete "Item 2" from your pod?' });
     expect(within(question).getByText(/You cannot undo this\. If it is also in your ArtCraft library, it stays there\./)).toBeTruthy();
+    expect(question.textContent).toMatch(/only .*copied from this computer/i);
+    expect(question.textContent).toMatch(/3D scene copies stay in your pod/i);
     // The rare case is there for who looks for it, and out of the way of everyone else.
     expect(within(question).getByText(/may copy it to your pod again/).closest("details")?.open).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

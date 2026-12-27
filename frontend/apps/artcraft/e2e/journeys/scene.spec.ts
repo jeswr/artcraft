@@ -10,6 +10,12 @@ test("a 3D scene is saved to the pod and opened from it on another computer", as
   await artcraft.dragOntoStage("Cube");
   await artcraft.saveScene("Harbour set");
 
+  // An untouched copy written here follows the next save without a trip to Settings.
+  await artcraft.openStage();
+  await expect(artcraft.onStage("Cube")).toBeVisible();
+  await artcraft.dragOntoStage("Sphere");
+  await artcraft.saveScene("Harbour set", "update");
+
   const second = await newComputer();
   await second.connect();
   await second.expectReady();
@@ -19,4 +25,5 @@ test("a 3D scene is saved to the pod and opened from it on another computer", as
   await expect(second.onStage("Cube")).toHaveCount(0);
   await second.openSceneFromPod("Harbour set");
   await expect(second.onStage("Cube")).toBeVisible();
+  await expect(second.onStage("Sphere")).toBeVisible();
 });

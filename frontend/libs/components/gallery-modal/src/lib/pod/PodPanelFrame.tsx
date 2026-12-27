@@ -8,10 +8,14 @@ import { NOT_CONNECTED_DETAIL, NOT_CONNECTED_TITLE, SETTINGS_LABEL, SIGN_IN_STEP
  * gallery draws it itself while the panel's code is loading or has failed to load, so that the
  * switch never disappears from under the person and the hosted view does not show through.
  */
-export function PodPanelFrame({ sourceSwitch, controls, onClose, children }: { sourceSwitch: ReactNode; controls?: ReactNode; onClose: () => void; children: ReactNode }) {
+export function PodPanelFrame({ sourceSwitch, controls, onClose, children, batchResult }: { sourceSwitch: ReactNode; controls?: ReactNode; onClose: () => void; children: ReactNode; batchResult?: boolean }) {
+  // In a short landscape window put the result and selection beside the pictures.
+  const layout = batchResult
+    ? "[@media(min-width:560px)_and_(max-height:420px)]:grid grid-cols-[minmax(0,1fr)_23.5rem] grid-rows-[auto_auto_minmax(0,1fr)]"
+    : "";
   return (
-    <div className="relative flex h-full flex-col" data-pod-gallery>
-      <div className="border-b border-ui-panel-border bg-ui-panel p-4 py-3">
+    <div className={`relative flex h-full flex-col ${layout}`} data-pod-gallery>
+      <div className="col-span-full border-b border-ui-panel-border bg-ui-panel p-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-y-2">
           <div className="flex flex-wrap items-center gap-3 gap-y-1">
             {sourceSwitch}

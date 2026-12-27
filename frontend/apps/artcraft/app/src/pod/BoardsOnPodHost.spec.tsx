@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { BoardChecker } from "@storyteller/pod-mirror";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextBoardOffer } from "./board-offers";
 import { registerMoodboardSeam } from "./board-seams";
 import { BoardsOnPodHost, useBoardsOnPodOffered, useBoardOnScreen } from "./BoardsOnPodHost";
 import { PodGalleryHost } from "./PodGalleryHost";
@@ -24,7 +25,7 @@ vi.mock("~/signals", () => ({ authentication: { userInfo: world.user } }));
 vi.mock("@preact/signals-react/runtime", () => ({ useSignals: () => undefined }));
 vi.mock("./pod-session", () => ({ podSession: { getBackgroundFetch: () => null } }));
 vi.mock("@storyteller/ui-moodboard", () => ({ EXTERNAL_MEDIA_SRC: "data:image/svg+xml,placeholder" }));
-vi.mock("./mirror-notice", () => ({ showBoardUpdated: (name: string, replaced: { copyName: string }) => world.notices.push({ message: `“${name}” ${replaced.copyName}` }) }));
+vi.mock("./mirror-notice", () => ({ resumeBoardOffers: vi.fn(), showBoardUpdated: (name: string, replaced: { copyName: string }) => world.notices.push({ message: `“${name}” ${replaced.copyName}` }) }));
 const runtimes = () => ({
   BoardChecker,
   openBoardRestore: async (deps: Record<string, unknown>) => {
@@ -159,10 +160,15 @@ describe("BoardsOnPodHost", () => {
     view.rerender(at({ ...access }));
     fireEvent.click(screen.getByRole("button", { name: "take" }));
     await waitFor(() => expect(world.taken).toEqual([{ boardId: "b1" }]));
-    const deps = world.opened[0]!.deps as { local(id: string): unknown; replace(parts: unknown): boolean };
+    const deps = world.opened[0]!.deps as { local(id: string): unknown; replace(parts: unknown, previous?: unknown): boolean };
     expect(deps.local("b1")).toEqual({ board, canvas: null });
     expect(deps.replace({ board })).toBe(true);
     expect(replace).toHaveBeenCalledWith({ board });
+    expect(nextBoardOffer(board.ownerId)).toBeNull();
+    const previous = { board: { ...board, name: "Before" }, canvas: null, copyName: "Before (from this computer)" };
+    expect(deps.replace({ board: { ...board, name: "After" } }, previous)).toBe(true);
+    expect(nextBoardOffer(board.ownerId)).toMatchObject({ name: "After", replaced: previous });
+    localStorage.clear();
   });
 
   it("asks the pod once about the board that comes on screen, and says so when the newer version took its place", async () => {

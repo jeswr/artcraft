@@ -38,14 +38,18 @@ export function createPodReader(session: PodSession, webId: string) {
     return response;
   };
 
-  let opened: Promise<OpenedPod> | null = null;
+  let opened: { signal: AbortSignal | undefined; pending: Promise<OpenedPod> } | null = null;
   return {
     /** Call before each read: what an earlier one ran into does not count. */
     begin: () => void (rejected = false),
     /** The pod refused the session, or there is none. */
     rejected: () => rejected,
     open(signal?: AbortSignal): Promise<OpenedPod> {
-      opened ??= (async () => {
+      // Closing a picker cancels its discovery. A new picker must not inherit that
+      // cancellation, even when the old request is still settling.
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      if (opened && !opened.signal?.aborted) return opened.pending;
+      const pending: Promise<OpenedPod> = (async () => {
         const { storage, features } = await createPodClient({ fetch: podFetch, storage: profileDocumentOf(webId), ...(signal ? { signal } : {}) });
         const typeIndex = createTypeIndex({ storage, features, profile: webId, fetch: podFetch });
         const unknown = async () => "unknown" as const;
@@ -60,15 +64,16 @@ export function createPodReader(session: PodSession, webId: string) {
       })().then(
         (pod) => {
           // The library may be made a moment later: a pod without one is opened afresh next time.
-          if (pod.store === null) opened = null;
+          if (pod.store === null && opened?.pending === pending) opened = null;
           return pod;
         },
         (error: unknown) => {
-          opened = null; // a failed open is not remembered
+          if (opened?.pending === pending) opened = null;
           throw error;
         },
       );
-      return opened;
+      opened = { signal, pending };
+      return pending;
     },
     failure(error: unknown): PodOpenFailure {
       if (rejected) return "sign-in";

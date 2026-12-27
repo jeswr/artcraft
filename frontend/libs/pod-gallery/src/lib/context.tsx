@@ -113,9 +113,10 @@ export function usePodDiskSaver(): PodDiskSaver | null {
 /**
  * What came of deleting an item from the pod. `deleted`: it is gone from the pod. `finishing`: the
  * deletion was started and is completed later. `shared`: another ArtCraft account on this computer uses
- * the same file, so it was kept. `busy`: ArtCraft is working on the item. `failed`: nothing was deleted.
+ * the same file, so it was kept. `busy`: ArtCraft is working on the item. `unverified`: no record of
+ * having created the copy. `failed`: nothing was deleted.
  */
-export type PodDeleteOutcome = 'deleted' | 'finishing' | 'shared' | 'busy' | 'failed';
+export type PodDeleteOutcome = 'deleted' | 'finishing' | 'shared' | 'busy' | 'unverified' | 'failed';
 
 /** Deletes one item from the pod. Called only after the person confirmed it. */
 export interface PodDeleter {

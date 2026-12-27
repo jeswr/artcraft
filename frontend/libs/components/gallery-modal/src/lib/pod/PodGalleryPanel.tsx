@@ -251,18 +251,30 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   if (open) lastOpen.current = open;
   const orderedRef = useRef(ordered);
   orderedRef.current = ordered;
-  // The tile that had focus is gone with its item: focus goes to its neighbour, unless it is somewhere else.
+  // After a deletion, or a save that removes the selection bar, return lost focus to a tile.
   const refocus = useRef<{ to: PodAsset | null } | null>(null);
   useEffect(() => {
     if (!refocus.current) return;
     const { to } = refocus.current;
     refocus.current = null;
-    // The viewer is on top and has moved on by itself.
-    if (open) return;
-    if (!document.activeElement || document.activeElement === document.body) focusTile(to);
-    // `open` is the one of this same update.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordered, focusTile]);
+    if (open || (document.activeElement && document.activeElement !== document.body)) return;
+    // A resize or scroll during the save may have unmounted the picture. Bring its row back
+    // before looking for the button, or focus would jump to an unrelated picture.
+    const root = scrollRef.current;
+    if (to && root) {
+      const key = podAssetKey(to.ref);
+      const row = layout.rows.find((entry) => entry.kind === "tiles" && entry.assets.some((asset) => podAssetKey(asset.ref) === key));
+      if (row && !rows.includes(row)) {
+        root.scrollTop = row.top;
+        if (root.scrollTop !== view.scrollTop) {
+          refocus.current = { to };
+          measure();
+          return;
+        }
+      }
+    }
+    focusTile(to);
+  }, [open, ticked, layout, rows, view.scrollTop, measure, focusTile]);
   const deleted = useCallback(
     (asset: PodAsset) => {
       const key = podAssetKey(asset.ref);
@@ -277,7 +289,11 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
     },
     [remove, untick],
   );
-  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, onSaved: untick, announce: announceImport });
+  const saved = (asset: PodAsset) => {
+    if (document.activeElement?.closest('[role="group"][aria-label="Selected items"]')) refocus.current = { to: asset };
+    untick(asset);
+  };
+  const actions = usePodActions({ library: ready?.library ?? null, handlers, onImported, onDeleted: deleted, onSaved: saved, ticked, announce: announceImport });
   // Closing the gallery frees every picture: the library outlives this panel, so releasing the holds
   // would leave the pictures cached as live blob URLs. Purging revokes them; resuming lets the next
   // open load again.
@@ -378,25 +394,25 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
   const searchable = folder?.kind !== "year" && state.status !== "error";
   const offered = picker?.kinds ?? ALL_KINDS;
   return (
-    <PodPanelFrame sourceSwitch={sourceSwitch} controls={controls} onClose={onClose}>
+    <PodPanelFrame sourceSwitch={sourceSwitch} controls={controls} onClose={onClose} batchResult={!picker && !open && ticking && !!actions.job}>
       {searchable && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2" role="search" aria-label="My pod">
+        <div className="col-span-full flex flex-wrap items-center gap-2 border-b border-ui-panel-border bg-ui-panel px-4 py-2 [@media(max-height:420px)]:py-1" role="search" aria-label="My pod">
           {offered.length > 1 && (
-            <div className="flex items-center gap-1" role="group" aria-label="Show">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Show">
               {(["all", ...offered] as const).map((one) => (
                 <button
                   key={one}
                   type="button"
                   aria-pressed={kind === one}
                   onClick={() => setKind(one)}
-                  className={`rounded-[3px] px-3 py-1 text-sm font-medium transition-colors ${kind === one ? "bg-ui-controls text-base-fg" : "text-base-fg/60 hover:text-base-fg"}`}
+                  className={`rounded-[3px] px-2 py-1 text-sm font-medium transition-colors sm:px-3 ${kind === one ? "bg-ui-controls text-base-fg" : "text-base-fg/60 hover:text-base-fg"}`}
                 >
                   {KIND_LABELS[one]}
                 </button>
               ))}
             </div>
           )}
-          <label className="relative ml-auto w-full sm:w-64">
+          <label className="relative ml-auto w-full sm:w-64 [@media(max-height:420px)]:w-56">
             <span className="sr-only">Search names and prompts</span>
             <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-base-fg/50" aria-hidden="true" />
             <input
@@ -417,7 +433,9 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
       )}
       <div
         ref={setScrollNode}
-        className="flex-1 overflow-y-auto bg-ui-panel"
+        className="row-start-3 flex-1 overflow-y-auto bg-ui-panel [@media(max-height:420px)]:min-h-16"
+        // Focus can scroll a tile into view before the scroll event. Mount the next row for Tab.
+        onFocus={measure}
         onScroll={(event) => {
           const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
           setView((current) => (current.scrollTop === scrollTop ? current : { ...current, scrollTop }));
@@ -561,12 +579,16 @@ export default function PodGalleryPanel({ access, sourceSwitch, onClose, sliderV
         )}
       </div>
 
-      {!picker && !open && actions.job && (
-        <div className="border-t border-ui-panel-border bg-ui-panel px-4 py-3">
-          <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
+      {!picker && (ticking || (!open && actions.job)) && (
+        <div className="row-start-3 overflow-y-auto">
+          {!open && actions.job && (
+            <div className="border-t border-ui-panel-border bg-ui-panel px-4 py-3 [@media(max-height:420px)]:py-1">
+              <PodJobLine job={actions.job} onCancel={actions.cancel} onDismiss={actions.dismiss} />
+            </div>
+          )}
+          {ticking && <PodSelectionBar ticked={ticked} actions={actions} onClear={letGo} escape={!open && !menu} />}
         </div>
       )}
-      {!picker && ticking && <PodSelectionBar ticked={ticked} actions={actions} onClear={letGo} escape={!open && !menu} />}
       {picker && <PodPickerFooter picker={picker} picked={selection.picked} clear={selection.clear} setLocked={selection.setLocked} announce={announceImport} />}
       {menu && (
         <PodItemMenu

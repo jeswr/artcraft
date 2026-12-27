@@ -1130,6 +1130,8 @@ export const Modal = ({
                           <Dialog.Title
                             className={twMerge(
                               "mb-4 flex justify-between pb-0 text-xl font-bold text-base-fg",
+                              // Leave room for the buttons positioned over this corner.
+                              showClose && expandable ? "pr-20" : (showClose || expandable) && "pr-9",
                             )}
                           >
                             <>

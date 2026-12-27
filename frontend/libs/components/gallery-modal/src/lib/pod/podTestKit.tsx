@@ -4,6 +4,7 @@ import { mintPodAssetRef, type PodAsset, type PodLibrary, type PodListPage, type
 import { mintPodMediaAddress } from "@storyteller/pod-gallery/media";
 import type { MirrorSummary } from "@storyteller/pod-mirror";
 import type { PodMirrorView } from "@storyteller/pod-mirror-ui";
+import { Blob as NodeBlob } from "node:buffer";
 import { vi } from "vitest";
 
 /** A pod for tests: files by URL, the real media loader over them, and a count of every read. */
@@ -145,14 +146,14 @@ export function testPod(pages: PodSourceResult<PodListPage>[], options: TestPodO
   const fetchSavedBlob = async (url: string) => {
     const blob = savedBlobs.get(url);
     if (!blob) throw new TypeError("not a live blob URL");
-    // As bytes, through FileReader: the test environment's Blob is not one `Response` can read.
+    // Read jsdom's Blob through FileReader, then supply a Blob with the webview's arrayBuffer() API.
     const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as ArrayBuffer);
       reader.onerror = () => reject(reader.error);
       reader.readAsArrayBuffer(blob);
     });
-    return new Response(new Uint8Array(buffer));
+    return { blob: async () => new NodeBlob([buffer]) };
   };
   const tileCounts = counted(tileLoader);
   const viewerCounts = counted(viewerLoader);

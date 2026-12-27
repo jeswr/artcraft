@@ -4,17 +4,21 @@ import { JournalError } from './journal.js';
 
 /**
  * What this computer remembers of an account's scenes, so a check of the library asks for changed
- * scenes only. A cache: the pod and the hosted library are the truth, and losing it costs requests.
+ * scenes only. Without proof of a local write, replacing a different pod copy needs confirmation.
  */
 export interface SceneRecord {
-  /** `left`: made before the first connection and only copied with the library. `copied`: on the pod. */
-  state: 'left' | 'copied';
+  /** A conflict must be rechecked after restart. Only written records a local write. */
+  state: 'left' | 'copied' | 'conflict';
+  /** After Keep both, later saves follow the separate copy. Absent for the original. */
+  copyNumber?: number;
   /** The hosted time of change that was seen last. */
   revision?: string;
-  /** `sceneHash` of what the pod holds. */
+  /** The hosted title and scene at revision. Never evidence of a write or of readability. */
   hash?: string;
-  /** Why the scene, as it was at `revision`, cannot be copied: it is not downloaded again to find that out. */
-  problem?: 'too-large' | 'unreadable-scene';
+  /** The document key and both validators returned by this computer's last successful write. */
+  written?: { key: string; version: ProjectVersion };
+  /** File problems wait for a new revision. An unverified pair needs the person's attention even after a restart. */
+  problem?: 'too-large' | 'unreadable-scene' | 'both-unverified';
   /** The person keeps this version of the pod copy beside this content of the scene (`sceneHash`): not asked about again. */
   kept?: { hash: string; version: ProjectVersion };
 }
@@ -22,6 +26,8 @@ export interface SceneRecord {
 export interface SceneRecords {
   /** The records by hosted token, and whether the library was listed once. */
   load(): Promise<{ listed: boolean; scenes: Map<string, SceneRecord> }>;
+  /** Refresh under the scene lock. Another tab may have written since startup. */
+  get?(token: string): Promise<SceneRecord | undefined>;
   put(token: string, record: SceneRecord): Promise<void>;
   setListed(): Promise<void>;
   clear(): Promise<void>;
@@ -65,6 +71,7 @@ export async function openSceneRecords(account: { webId: string; ownerId: string
       keys.result.forEach((key, index) => scenes.set((key as string[])[2] as string, values.result[index] as SceneRecord));
       return { listed: scenes.delete(LISTED), scenes };
     },
+    get: async (token) => (await run('readonly', (store) => store.get([webId, ownerId, token]))).result as SceneRecord | undefined,
     put: (token, record) => run('readwrite', (store) => void store.put(record, [webId, ownerId, token])),
     setListed: () => run('readwrite', (store) => void store.put({}, [webId, ownerId, LISTED])),
     clear: () => run('readwrite', (store) => void store.delete(range)),

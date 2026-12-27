@@ -80,7 +80,7 @@ export async function startPodMirror({ session, webId, username, currentUsername
   return {
     mirror,
     documentsOpener: stores.documentsOpener,
-    deleteItem: Object.assign((asset: PodAsset) => mirror.deleteFromPod(podAssetDescriptionUrl(asset.ref)), {
+    deleteItem: Object.assign((asset: PodAsset) => mirror.deleteFromPod(podAssetDescriptionUrl(asset.ref), { onlyCopies: true }), {
       boardsShowing: async (asset: PodAsset) => (boards ? boardsShowing(await boards(), (token) => mirror.stateOf(token), podAssetDescriptionUrl(asset.ref)) : []),
     }),
     async dispose() {

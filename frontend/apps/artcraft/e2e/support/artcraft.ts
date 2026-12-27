@@ -45,6 +45,7 @@ const WORDS = {
   deleteFromPod: /delete from pod/i,
   deleteQuestion: /^delete .*from your pod/i,
   podCopyGoesToo: /cop(y|ies) in your pod/i,
+  sceneCopiesStay: /3D scene copies stay in your pod/i,
   saveToComputer: /save to computer/i,
   selectedItems: /selected/i,
   podNotAnswering: /pod is not answering/i,
@@ -389,6 +390,7 @@ export class ArtCraft {
     return this.page.getByRole("dialog", { name: WORDS.deleteQuestion });
   }
   async meanIt(): Promise<void> {
+    await expect(this.deleteQuestion).toContainText(WORDS.sceneCopiesStay);
     await this.deleteQuestion.getByRole("button", { name: /^delete/i }).click();
   }
 
@@ -399,8 +401,12 @@ export class ArtCraft {
   get ticked(): Locator {
     return this.page.getByRole("group", { name: WORDS.selectedItems });
   }
-  async saveTicked(): Promise<void> {
+  async saveTicked(acceptFolder = true): Promise<void> {
+    await expect(this.ticked.getByText(/one folder.*same name/i)).toBeVisible();
     await this.ticked.getByRole("button", { name: WORDS.saveToComputer }).click();
+    const folder = await this.shell.dialog();
+    expect(folder.title).toMatch(/choose a folder/i);
+    await folder.answer(acceptFolder);
   }
   async deleteTicked(): Promise<void> {
     await this.ticked.getByRole("button", { name: WORDS.deleteFromPod }).click();
@@ -420,6 +426,8 @@ export class ArtCraft {
     await this.library.getByRole("button", { name: /^delete/i }).click();
     const question = this.page.getByRole("dialog", { name: /^delete \d+ items?/i });
     await expect(question).toContainText(WORDS.podCopyGoesToo);
+    await expect(question).toContainText(/copies in your pod stay if they have changed or ArtCraft can’t verify them.*the rest are deleted too/i);
+    await expect(question).toContainText(WORDS.sceneCopiesStay);
     await question.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(question).toBeHidden();
   }
@@ -577,18 +585,22 @@ export class ArtCraft {
     await this.closeEverything();
     await expect(this.onStage(name)).toBeVisible();
   }
-  async saveScene(name: string): Promise<void> {
+  async saveScene(name: string, mode: "new" | "update" = "new"): Promise<void> {
+    const saved = this.page.getByText(WORDS.sceneSaved(name));
+    if (mode === "update") await expect(saved).toBeHidden();
     await this.sceneMenu.click();
     await this.page.getByRole("menuitem", { name: /^save scene ctrl/i }).click();
-    const dialog = this.page.getByRole("dialog", { name: /save scene/i });
-    await dialog.getByRole("textbox").fill(name);
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(dialog).toBeHidden();
+    if (mode === "new") {
+      const dialog = this.page.getByRole("dialog", { name: /save scene/i });
+      await dialog.getByRole("textbox").fill(name);
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(dialog).toBeHidden();
+    }
     // The scene takes its new name when ArtCraft has it.
     await expect(this.page.getByRole("navigation").getByRole("button", { name })).toBeVisible();
     // Drawn without a graphics card, the open stage slows every request; the artist goes on elsewhere.
     await this.goHome();
-    await expect(this.page.getByText(WORDS.sceneSaved(name))).toBeVisible();
+    await expect(saved).toBeVisible();
   }
   async openSceneFromPod(name: string): Promise<void> {
     await this.sceneMenu.click();

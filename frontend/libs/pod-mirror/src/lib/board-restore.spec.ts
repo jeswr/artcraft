@@ -3,7 +3,7 @@ import type { ExposureCheck } from '@jeswr/pod-media-store';
 import { openProjectDocumentStore, type ProjectDocumentStore, type ProjectListItem } from '@jeswr/pod-media-store/documents';
 import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCreativeAssetStore } from './assets-store.js';
 import type { BoardSnapshot, CanvasSnapshot } from './board-content.js';
 import { type BoardJournal, createMemoryBoardJournal } from './board-journal.js';
@@ -428,6 +428,36 @@ describe('a board that comes on screen is checked against its pod copy (checkPod
     await a.settle(DEBOUNCE);
     expect(a.mirror!.stateOf('b1')).toEqual({ kind: 'saved' });
     expect(pod.puts()).toBe(puts);
+  });
+
+  it('delays the swap while a picture depends on an upload that cannot survive a reload', async () => {
+    const { a } = await changedElsewhere();
+    const before = a.boards.get('b1');
+    assert.exists(before);
+    assert.exists(before.items['i2']);
+    const uploading = { ...before.items['i2'], src: 'blob:pending-upload' };
+    a.boards.set('b1', { ...before, items: { ...before.items, i2: uploading } });
+    expect(await checkPodVersion(a.takeDeps(), 'b1')).toEqual({ ok: true, outcome: 'later' });
+    expect(a.boards.get('b1')?.items['i2']).toEqual(uploading);
+  });
+
+  it('lets this computer save the grid and canvas before an automatic replacement, or refuse the swap', async () => {
+    const { a } = await changedElsewhere();
+    const deps = a.takeDeps();
+    const { board, canvas } = a.here('b1');
+    const before = { board, canvas };
+    const seen: unknown[] = [];
+    const check = () => checkPodVersion({
+      ...deps,
+      replace(parts, was) {
+        seen.push({ name: parts.board.name, was, here: deps.local('b1') });
+        return seen.length > 1 && deps.replace(parts);
+      },
+    }, 'b1');
+    expect(await check()).toEqual({ ok: false, reason: 'local' });
+    expect(a.here('b1')).toMatchObject(before);
+    expect(seen).toMatchObject([{ name: 'From the other computer', here: before, was: before }]);
+    expect(await check()).toMatchObject({ outcome: 'updated', replaced: before });
   });
 
   it('costs one read of the pod when nothing changed there, and none when there is something to save or ask first', async () => {

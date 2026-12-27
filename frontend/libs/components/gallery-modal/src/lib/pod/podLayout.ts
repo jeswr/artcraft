@@ -5,6 +5,8 @@ import { dayHeading, dayKey } from "./podMessages";
 export const GRID_PADDING = 16;
 export const HEADING_HEIGHT = 32;
 export const GROUP_GAP = 24;
+/** PodTile places a 36px checkbox target on the left and a 28px menu 8px from the right. */
+const MIN_TILE_WIDTH = 36 + 28 + 8;
 
 export interface DayGroup {
   key: string;
@@ -41,9 +43,12 @@ export function gapFor(columns: number): number {
   return columns <= 4 ? 6 : columns <= 7 ? 4 : 2;
 }
 
-export function layoutGrid(groups: readonly DayGroup[], columns: number, width: number): Layout {
-  const gap = gapFor(columns);
+export function layoutGrid(groups: readonly DayGroup[], requestedColumns: number, width: number): Layout {
   const inner = Math.max(0, width - GRID_PADDING * 2);
+  // The results panel can leave much less room than the window width suggests.
+  let columns = requestedColumns;
+  while (columns > 1 && columns * MIN_TILE_WIDTH + (columns - 1) * gapFor(columns) > inner) columns--;
+  const gap = gapFor(columns);
   const tileSize = Math.max(1, (inner - gap * (columns - 1)) / columns);
   const rows: GridRow[] = [];
   let top = GRID_PADDING;

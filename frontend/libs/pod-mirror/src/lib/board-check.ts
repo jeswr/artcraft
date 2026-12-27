@@ -12,6 +12,8 @@ export type BoardCheckState =
   | 'current'
   /** The pod could not be asked, or did not answer; it is asked again. */
   | 'unreached'
+  /** The pod answered, but this computer could not safely store the update. */
+  | 'local'
   /** The copy is no longer on the pod. */
   | 'gone';
 
@@ -143,7 +145,7 @@ export class BoardChecker {
       this.due = false;
       this.tries = 0;
     } else {
-      this.known.set(boardId, { state: 'unreached', at: this.now() });
+      this.known.set(boardId, { state: result.reason === 'local' ? 'local' : 'unreached', at: this.now() });
       this.wait(backoffDelay(++this.tries, RETRY_MS, MAX_RETRY_MS, this.o.random ?? Math.random));
     }
     this.changed();

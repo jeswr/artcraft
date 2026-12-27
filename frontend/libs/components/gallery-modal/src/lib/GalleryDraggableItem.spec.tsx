@@ -80,7 +80,7 @@ describe('deleting from the ArtCraft library', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^delete/i }));
     // The app's root draws the question, inside the same provider.
     render(<PodMirrorViewProvider view={view}><ActionReminderModal isOpen {...actionReminderProps.value!} /></PodMirrorViewProvider>);
-    expect(screen.getByRole('dialog').textContent).toMatch(/copy in your pod is deleted too/);
+    expect(screen.getByRole('dialog').textContent).toMatch(/copy in your pod stays if it has changed or ArtCraft can’t verify it.*deleted too/);
     isActionReminderOpen.value = false;
   });
 });

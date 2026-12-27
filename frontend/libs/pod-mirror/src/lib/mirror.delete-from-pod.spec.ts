@@ -99,6 +99,21 @@ describe('a copy that another account on this computer uses', () => {
 });
 
 describe('deleting a pod item', () => {
+  it('in the desktop gallery only removes copies this account created here', async () => {
+    const w = setup();
+    const url = await copied(w);
+    const scope = { onlyCopies: true };
+    expect(await w.mirror.deleteFromPod(TWIN_ITEM, scope)).toBe('unverified');
+    const imp = { ...JOURNAL_ACCOUNT, sha256: 'cd'.repeat(32), descriptionUrl: TWIN_ITEM };
+    await w.journal.putImport({ ...imp, state: 'uploading', createdAt: 1, updatedAt: 1 });
+    await recordImportTwin(w.journal, JOURNAL_ACCOUNT, { ...imp, token: 'm_imported' }, 1);
+    expect(await w.mirror.deleteFromPod(TWIN_ITEM, scope)).toBe('unverified');
+    expect(await w.journal.get(JOURNAL_ACCOUNT, 'm_imported')).toMatchObject({ state: 'saved', twin: true });
+    expect(w.store.removed).toEqual([]);
+    expect(await w.mirror.deleteFromPod(url, scope)).toBe('deleted');
+    expect(w.store.removed).toEqual([url]);
+  });
+
   it('deletes through the store, and nothing copies the item again or calls it missing', async () => {
     const w = setup();
     const url = await copied(w);

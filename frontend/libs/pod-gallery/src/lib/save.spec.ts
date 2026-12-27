@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaLoader } from '@jeswr/pod-media-loader';
+import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as pkg from '../index.js';
 import * as media from '../media.js';
@@ -140,6 +141,34 @@ describe('saving a pod item to the computer', () => {
     expect(finished.save).not.toHaveBeenCalled();
   });
 
+  it('does not start reading when the session ended during the folder choice, or write after a late sign-out', async () => {
+    const gone = setup(PNG, 'saved', true);
+    expect(await savePodOriginal(gone.library, asset(1), gone.saver)).toEqual({ ok: false, error: 'sign-in' });
+    expect(gone.loader.acquire).not.toHaveBeenCalled();
+
+    const late = setup(PNG);
+    let ended = false;
+    vi.stubGlobal('fetch', async () => ({
+      blob: async () => ({
+        size: PNG.length,
+        arrayBuffer: async () => {
+          ended = true;
+          return PNG.buffer;
+        },
+      }),
+    }));
+    const library = { ...late.library, sessionEnded: () => ended };
+    expect(await savePodOriginal(library, asset(1), late.saver)).toEqual({ ok: false, error: 'sign-in' });
+    expect(late.save).not.toHaveBeenCalled();
+  });
+
+  it('reports an unexpected read failure so the next file can still be saved', async () => {
+    const t = setup(PNG);
+    t.loader.acquire.mockRejectedValueOnce(new Error('read failed'));
+    expect(await savePodOriginal(t.library, asset(1), t.saver)).toEqual({ ok: false, error: 'failed' });
+    expect(t.save).not.toHaveBeenCalled();
+  });
+
   it('reports a failed write as such, and offers nothing for a library without a save loader', async () => {
     const t = setup(PNG);
     t.save.mockResolvedValueOnce('failed');
@@ -175,10 +204,11 @@ describe('saving a pod item to the computer', () => {
   });
 });
 
-function setup(bytes: Uint8Array, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
-  vi.stubGlobal('fetch', async () => new Response(bytes));
+function setup(bytes: Uint8Array<ArrayBuffer>, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
+  // jsdom's Blob lacks arrayBuffer(), which the saver uses to read the original.
+  vi.stubGlobal('fetch', async () => ({ blob: async () => new NodeBlob([bytes]) }));
   const loader = fakeLoader();
-  const save = vi.fn(async (_file: Parameters<PodDiskSaver['save']>[0]) => answer);
+  const save = vi.fn<PodDiskSaver['save']>(async () => answer);
   const library: PodLibrary = { source: fakeSource([]), tileLoader: fakeLoader(), viewerLoader: fakeLoader(), saveLoader: loader as MediaLoader, sessionEnded: () => ended };
   return { loader, save, saver: { save } as PodDiskSaver, library };
 }

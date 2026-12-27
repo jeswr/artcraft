@@ -7,8 +7,8 @@ import { toast } from "@storyteller/ui-toaster";
  */
 const SHOWN_FOR_MS = 7_000;
 
-/** Shows a session notice as a toast, wherever the person is in the app. */
-export function notifyPodNotice(notice: Notice): void {
-  if (notice.level === "success") toast.success(notice.message, { duration: SHOWN_FOR_MS });
-  else toast.error(notice.message, { duration: SHOWN_FOR_MS });
+/** Pass the returned id to replace an earlier notice about the same action. */
+export function notifyPodNotice(notice: Notice, id?: string): string {
+  const options = { duration: SHOWN_FOR_MS, position: "bottom-left", ...(id && { id }) } as const;
+  return notice.level === "success" ? toast.success(notice.message, options) : toast.error(notice.message, options);
 }

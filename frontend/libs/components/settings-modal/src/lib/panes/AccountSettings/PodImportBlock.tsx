@@ -9,7 +9,7 @@ import { ConfirmAction } from "./ConfirmAction";
  * Offers to copy what is already in ArtCraft to the pod. Nothing begins without the person
  * confirming it.
  */
-export const CopyLibraryAction = ({ controls, again = false, startOpen = false }: { controls: PodImportControls; again?: boolean; startOpen?: boolean }) => {
+export const CopyLibraryAction = ({ controls, again = false }: { controls: PodImportControls; again?: boolean }) => {
   const [total, setTotal] = useState<number | null>(null);
   return (
     <ConfirmAction
@@ -18,7 +18,7 @@ export const CopyLibraryAction = ({ controls, again = false, startOpen = false }
       cancel="Not now"
       title="Confirm copying your existing library"
       primary={!again}
-      startOpen={startOpen}
+      takeOpenRequest={again ? undefined : takeCopyLibraryRequest}
       onOpen={() =>
         void controls.estimate().then(
           (found) => setTotal(found.total),
@@ -38,23 +38,21 @@ export const CopyLibraryAction = ({ controls, again = false, startOpen = false }
 /** The copy of the existing library: the offer, then pause and stop. `PodCopyStatus` shows its progress. */
 export const PodImportBlock = ({ controls, status }: { controls: PodImportControls; status: ImportStatus }) => {
   const [busy, setBusy] = useState(false);
-  // "Copy my library to my pod" in the library leads here: not asked to press the same button twice.
-  const [asked, setAsked] = useState(takeCopyLibraryRequest);
   const active = status.state === "running" || status.state === "paused";
+  const offered = !active && status.state !== "done";
   // A copy that finished before Settings was opened is not news.
   const [watched, setWatched] = useState(active);
   const line = useRef<HTMLDivElement>(null);
   const wasActive = useRef(active);
 
   useEffect(() => {
-    if (active) {
-      setWatched(true);
-      setAsked(false);
-    }
+    // An inapplicable request must not reopen the question after a stop.
+    if (!offered) takeCopyLibraryRequest();
+    if (active) setWatched(true);
     // It started here and the question that had focus is gone: keep the person's place.
     if (active && !wasActive.current && document.activeElement === document.body) line.current?.focus();
     wasActive.current = active;
-  }, [active]);
+  }, [active, offered]);
 
   const press = (action: () => Promise<unknown>) => async () => {
     setBusy(true);
@@ -88,7 +86,7 @@ export const PodImportBlock = ({ controls, status }: { controls: PodImportContro
           </Button>
         </div>
       )}
-      {!active && status.state !== "done" && <CopyLibraryAction controls={controls} startOpen={asked} />}
+      {offered && <CopyLibraryAction controls={controls} />}
     </div>
   );
 };

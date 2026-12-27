@@ -32,15 +32,23 @@ cannot decode the file, the item stays saved without one and is not tried again.
 
 ## 3D scenes
 
-`SceneMirror` copies the account's 3D Stage scenes, one project document each, next to the mood boards
-(`schemaVersion` tells them apart: `artcraft-scene/1` and `artcraft-mood-board/1`; a document with
-neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the hosted lists are read at
-start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
-library". The document id is a hash of the hosted token, so every computer writes the same document, and
-a digest in it lets any of them recognise ArtCraft's own untouched copy and replace it on the validators
-just read. A copy that something else changed waits for the person. A scene that cannot be copied as it is
-(too large, unreadable, no file) is remembered with its version, named in Settings and not downloaded again
-until it changes; a full pod or a refused write is named with a Retry button, and only an outage is waited out. Nothing deletes a scene from the pod.
+`SceneMirror` follows accepted saves and checks the hosted library at startup and every ten minutes.
+Older scenes wait for “Copy my library”. For one scene, list the pod documents and follow the highest
+numbered copy, even across gaps. Only `artcraft-scene/1` documents for this scene can be changed.
+
+| State or event                              | Action                                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Hosted scene removed                        | Retire the question and saved count. Leave the pod alone.                                  |
+| Either version unreadable or unknown        | Report the problem. Never replace an unreadable copy or count it as saved.                 |
+| Valid title and scene match, even on undo   | Count the match. Preserve local write evidence without acquiring it from a read.           |
+| Pod copy missing                            | Create on a new or changed save. Leave a deletion alone until the next change.             |
+| Different, still this computer’s last write | Update automatically, including website edits. An unanswered question elsewhere is local.  |
+| Different, foreign or kept version          | Ask. A decision applies only to the two versions shown.                                    |
+| Keep the one from ArtCraft                  | Replace conditionally on both current strong ETags.                                        |
+| Keep the one in my pod                      | Mark the kept document conditionally. Remember this pair here. Other computers must ask.   |
+| Keep both                                   | Mark first, then create separately. Read back and verify both before claiming success.     |
+| Before, during and after a write            | Use current hosted data. Save returned ETags even if offline. Recheck races and ask again. |
+| Restart or library check                    | Verify pod presence and versions before counting. Never delete a pod scene.                |
 
 `listPodScenes` and `openPodScene` read them back. `readPodScene` is the only way from pod JSON to the
 scene loader: it builds a new scene from allowed fields, because the loader follows any address it finds.
@@ -111,8 +119,10 @@ A copy deleted elsewhere is found at the next pass, not at once.
 
 ### Deleting a pod item from "My pod"
 
-`deleteFromPod(descriptionUrl)` is the person's own delete, made only after they confirmed it. The
-ArtCraft item stays. In order, under the copy's lock:
+`deleteFromPod(descriptionUrl, { onlyCopies: true })` is the desktop gallery's delete, made only
+after the person confirmed it. Under the copy's lock, the gallery requires a record that this
+account created the copy at this address. Without it, the item stays and the answer is
+`unverified`. The ArtCraft item stays. In order, still under the lock:
 
 1. This account's records of the copy (saved, a twin, or queued to be copied again) become `skipped` /
    `removed-by-person` with no pod address. From then on no walk, event, import run or pod check copies
@@ -468,6 +478,11 @@ created.
   links equal to the ones here, stay as they are here (`keepLocalMedia`). The board becomes
   `origin: "pod"` (below). The library and the canvas are two storage keys: a crash exactly between
   them can leave the old grid with the new canvas, with the pod copy intact and the question open.
+- **Automatic updates.** Before an automatic swap, the desktop app stores this computer's grid and
+  canvas together, outside the board library. If storage refuses, the board stays as it was. A photo
+  still uploading delays the swap. The offer to keep the old version returns when this ArtCraft account
+  opens Mood Boards again, including after a reload. Only saving a separate board or explicitly
+  discarding the old version clears that offer. Multiple updates wait in order.
 - **Stopping.** The signal is honoured up to the journal write: closing the dialog before it stops
   the restore (`cancelled`) and nothing changes. After it, the restore completes; the dialog's
   component keeps the result and, when the dialog has closed, shows it as a notice with

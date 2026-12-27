@@ -39,8 +39,18 @@ export interface PodSceneDocument {
  * The document id of a hosted scene. Derived from its token (which is random, and cannot be read
  * back from the hash), so every computer that saves the scene writes the same document.
  */
-export function sceneCopyId(token: string): Promise<string> {
-  return jsonHash(JSON.stringify(['artcraft-scene', token]));
+export function sceneCopyId(token: string, copyNumber = 0): Promise<string> {
+  // Keep the original id for existing scenes. The next id can be found from
+  // another computer too, without a token or a pointer in either document.
+  return jsonHash(JSON.stringify(copyNumber === 0 ? ['artcraft-scene', token] : ['artcraft-scene', token, copyNumber]));
+}
+
+/** Keep the distinguishing suffix even when the scene already has a long name. */
+export function sceneCopyName(title: string | null, copyNumber: number): string {
+  const name = sceneName(title);
+  if (!copyNumber) return name;
+  const suffix = copyNumber === 1 ? ' (from ArtCraft)' : ` (from ArtCraft ${copyNumber})`;
+  return Array.from(name).slice(0, MAX_SCENE_NAME - suffix.length).join('').trimEnd() + suffix;
 }
 
 /** A scene's name as one plain line, never empty. */
@@ -66,9 +76,9 @@ export async function buildPodScene(input: PodSceneInput): Promise<PodSceneDocum
 }
 
 /**
- * Whether a pod document is a scene copy as some ArtCraft wrote it, on this or another computer: the
- * digest covers the JSON, and the description must still say the same. Only such a copy is replaced
- * without asking. It is a check against edits by other apps, not a signature. Statements outside the
+ * Whether a pod document is a scene copy as some ArtCraft wrote it, on this or another computer. The
+ * digest covers the JSON, and the description must still say the same. Even an untouched copy can
+ * be protected by a choice on another computer. Statements outside the
  * store's model are not reported by it, so a change made only to those is not seen (as for boards).
  */
 export async function isUntouchedScene(content: Json, description: ProjectDescription, copyId: string): Promise<boolean> {

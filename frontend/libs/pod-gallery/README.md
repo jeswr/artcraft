@@ -51,6 +51,11 @@ renders or loads.
   type's. The app cleans the name again and keeps only an extension the sniffer can name. Closing the dialog is a cancel, not an error. A read that fails or ends
   with the session ended hands nothing over and says "Sign in to your pod again". It takes a
   `PodAsset`, never a string (`save.spec.ts` pins this with `@ts-expect-error`).
+- For a selection, `chooseFolder` opens one native folder dialog before reading the first original.
+  The page gets an opaque id valid for this batch only. Rust exclusively creates each cleaned name
+  in the chosen folder, trying ` (2)`, ` (3)` and so on before the extension on collision.
+  The gallery reads one file at a time, unchecks confirmed saves and reports failures and uncertain
+  writes separately. Finishing or cancelling releases the folder. A stale id cannot start a save.
 - `createPodLibraryController`: owns the one open library and purges both loaders when the pod is
   disconnected, when the WebID changes and on dispose. The loaders also take `getSessionKey` (the
   WebID) and purge themselves when it changes; the controller does not rely on that alone.
