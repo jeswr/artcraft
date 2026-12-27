@@ -36,11 +36,11 @@ cannot decode the file, the item stays saved without one and is not tried again.
 (`schemaVersion` tells them apart: `artcraft-scene/1` and `artcraft-mood-board/1`; a document with
 neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the hosted lists are read at
 start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
-library". The document id is a hash of the hosted token, so every computer writes the same document, and
-a digest in it lets any of them recognise ArtCraft's own untouched copy and replace it on the validators
-just read. A copy that something else changed waits for the person. In Settings, “Keep both” leaves that
-document in place and writes a separate scene labelled “(from ArtCraft)”. Later saves follow the separate
-scene. Its id is derived from the same token and a copy number so another computer can find it too.
+library". The document id is a hash of the hosted token. When the title and scene already match, no write
+is needed. A different version always needs the artist’s answer in Settings, even if ArtCraft wrote it.
+That answer can replace only the exact versions compared. “Keep both” leaves the pod version in place and
+writes a separate scene labelled “(from ArtCraft)”. Later saves follow separate copies by number.
+If a number is missing, ArtCraft asks before replacing the copy it found.
 A scene that cannot be copied as it is
 (too large, unreadable, no file) is remembered with its version, named in Settings and not downloaded again
 until it changes; a full pod or a refused write is named with a Retry button, and only an outage is waited out. Nothing deletes a scene from the pod.

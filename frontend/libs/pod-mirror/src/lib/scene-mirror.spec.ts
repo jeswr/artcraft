@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('saving a scene', () => {
-  it('puts it on the pod, and a later save replaces the same document', async () => {
+  it('puts it on the pod, and a confirmed later save replaces the same document', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
     await a.start();
@@ -39,6 +39,8 @@ describe('saving a scene', () => {
     expect(a.told).toEqual([{ name: 'Harbour', problem: null }]);
     a.save('m_1', 'Harbour at dusk', 'second');
     await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour at dusk', prompt: 'second' }]);
     expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
   });
@@ -66,10 +68,12 @@ describe('saving a scene', () => {
     };
     a.save('m_1', 'Harbour', 'older');
     await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'older' }]);
+    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'newer' }]);
   });
 
-  it('from another computer replaces ArtCraft’s own copy without asking', async () => {
+  it('from another computer replaces ArtCraft’s own copy only after asking', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
     const b = computer(pod);
@@ -79,6 +83,8 @@ describe('saving a scene', () => {
     await a.settle();
     b.save('m_1', 'Harbour', 'from b');
     await b.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'from a' }]);
+    await confirmReplacement(b);
     expect(b.mirror.summary().problems).toEqual([]);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'from b' }]);
   });
@@ -124,6 +130,100 @@ describe('a pod copy that something else changed', () => {
     return { pod, a, question };
   }
 
+  it.each(['unanswered', 'kept'])('the laptop cannot replace a copy that is %s on the desktop', async (decision) => {
+    const pod = await memoryPod();
+    const laptop = computer(pod);
+    const desktop = computer(pod);
+    await laptop.start();
+    await desktop.start();
+    laptop.save('m_1', 'Harbour', 'first');
+    await laptop.settle();
+    await editOnPod(pod, 'm_1', 'edited elsewhere');
+    laptop.save('m_1', 'Harbour', 'A');
+    await laptop.settle();
+    desktop.save('m_1', 'Harbour', 'B');
+    await desktop.settle();
+    laptop.mirror.retry('m_1', 'both');
+    await laptop.settle();
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    const question = desktop.mirror.summary().problems;
+    expect(question).toMatchObject([{ reason: 'conflict', podName: expect.stringMatching(/from ArtCraft/) }]);
+    if (decision === 'kept') desktop.mirror.retry('m_1', 'leave');
+    const before = await scenesOn(pod);
+    const puts = pod.puts();
+    // Both computers see B in the same hosted library. The laptop wrote A itself.
+    const checking = decision === 'kept' ? computer(pod, laptop.records) : laptop;
+    checking.host('m_1', 'Harbour', 'B', 'latest');
+    if (checking === laptop) {
+      await checking.mirror.checkLibrary();
+      await checking.settle();
+    } else {
+      await laptop.mirror.stop();
+      await checking.start();
+    }
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(checking.mirror.summary().problems).toEqual(question);
+  });
+
+  it('asks before changing a restored original when a separate copy is missing in the middle', async () => {
+    const { pod, a } = await edited();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'edited separately', 1);
+    a.save('m_1', 'Harbour', 'third');
+    await a.settle();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    // Simulate moving the intermediate pair out of this in-memory project store.
+    const middle = await sceneCopyId('m_1', 1);
+    const moved = await pod.docs.get(middle);
+    assert.isTrue(moved.ok);
+    expect((await pod.docs.delete(middle, { ifMatch: moved.value.version })).ok).toBe(true);
+    await editOnPod(pod, 'm_1', 'first');
+    const before = await scenesOn(pod);
+    expect(before.map((item) => item.prompt)).toEqual(['first', 'third']);
+    const puts = pod.puts();
+    const fresh = computer(pod);
+    await fresh.start();
+    fresh.save('m_1', 'Harbour', 'fourth');
+    await fresh.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(fresh.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    fresh.mirror.retry('m_1', 'both');
+    await fresh.settle();
+    expect((await scenesOn(pod)).map((item) => item.prompt).sort()).toEqual(['first', 'fourth', 'third']);
+  });
+
+  it('clears an old question when both edits were undone before the restart', async () => {
+    const { pod, a } = await edited();
+    await a.mirror.stop();
+    await editOnPod(pod, 'm_1', 'first');
+    const again = computer(pod, a.records);
+    again.host('m_1', 'Harbour', 'first', 'undone');
+    const puts = pod.puts();
+    await again.start();
+    expect(again.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    again.mirror.retry('m_1', 'both');
+    await again.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+  });
+
+  it('recognizes a matching title and scene that arrived before Keep both was pressed', async () => {
+    const { pod, a } = await edited();
+    await editOnPod(pod, 'm_1', 'second');
+    const puts = pod.puts();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
+    expect(a.told.at(-1)).not.toMatchObject({ keptBoth: true });
+  });
+
   it.each(['a library check', 'a restart'])('keeps the second question open through %s until the person answers', async (when) => {
     const { pod, a, question } = await competingCopies();
     const before = await scenesOn(pod);
@@ -168,6 +268,8 @@ describe('a pod copy that something else changed', () => {
     await fresh.start();
     fresh.save('m_1', 'Harbour', 'next edit');
     await fresh.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['first', 'second']);
+    await confirmReplacement(fresh);
     expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['first', 'next edit']);
     expect(await pod.docs.get(await sceneCopyId('m_1'))).toEqual(original);
   });
@@ -211,6 +313,8 @@ describe('a pod copy that something else changed', () => {
     expect(pod.puts()).toBe(puts);
     again.save('m_1', 'Harbour', 'third');
     await again.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: copy.name, prompt: 'second' }]);
+    await confirmReplacement(again);
     expect(await pod.docs.get(id)).toEqual(original);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: copy.name, prompt: 'third' }]);
   });
@@ -223,6 +327,8 @@ describe('a pod copy that something else changed', () => {
     await b.start();
     b.save('m_1', 'New set', 'next edit');
     await b.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['edited elsewhere', 'second']);
+    await confirmReplacement(b);
     expect(b.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }, { name: expect.stringMatching(/New set/), prompt: 'next edit' }]);
   });
@@ -241,6 +347,8 @@ describe('a pod copy that something else changed', () => {
     await b.start();
     b.save('m_1', 'Harbour', 'fourth');
     await b.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['another edit', 'edited elsewhere', 'third']);
+    await confirmReplacement(b);
     const scenes = await scenesOn(pod);
     expect(new Set(scenes.map(({ name }) => name)).size).toBe(3);
     expect(scenes.map(({ prompt }) => prompt).sort()).toEqual(['another edit', 'edited elsewhere', 'fourth']);
@@ -285,6 +393,8 @@ describe('a pod copy that something else changed', () => {
     // A computer that remembers the earlier copy must leave it alone on the next save.
     b.save('m_1', 'Harbour', 'next edit');
     await b.settle();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['edited elsewhere', 'on the laptop', 'second']);
+    await confirmReplacement(b);
     expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['edited elsewhere', 'next edit', 'on the laptop']);
   });
 
@@ -349,6 +459,7 @@ describe('a pod copy that something else changed', () => {
     };
     a.save('m_1', 'Harbour', 'second');
     await a.settle();
+    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
     expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
   });
@@ -392,6 +503,8 @@ describe('when nothing may be written', () => {
     expect(a.mirror.summary().paused).toBe('session');
     a.session.set(true);
     await a.settle();
+    expect(pod.puts()).toBe(1);
+    await confirmReplacement(a);
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'two' }]);
   });
 });
@@ -435,6 +548,8 @@ describe('scenes found in the hosted library', () => {
     expect(await scenesOn(pod)).toEqual([{ name: 'New', prompt: 'new' }, { name: 'Old', prompt: 'old' }]);
     a.host('m_old', 'Old', 'edited on the website', 'r2');
     await a.settle(LIST_EVERY);
+    expect(await scenesOn(pod)).toContainEqual({ name: 'Old', prompt: 'old' });
+    await confirmReplacement(a, 'm_old');
     expect(await scenesOn(pod)).toContainEqual({ name: 'Old', prompt: 'edited on the website' });
   });
 
@@ -741,7 +856,7 @@ describe('another ArtCraft account', () => {
   });
 });
 
-it('an older version that another computer left on the pod is replaced when the scene is next looked at', async () => {
+it('an older version left by another computer is replaced only after confirmation at the next check', async () => {
   const pod = await memoryPod();
   const a = computer(pod);
   const b = computer(pod);
@@ -751,11 +866,20 @@ it('an older version that another computer left on the pod is replaced when the 
   await a.settle();
   b.save('m_1', 'Harbour', 'stale');
   await b.settle();
+  await confirmReplacement(b);
   await b.mirror.stop();
   a.host('m_1', 'Harbour', 'new', 'r2');
   await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'stale' }]);
+  await confirmReplacement(a);
   expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'new' }]);
 });
+
+async function confirmReplacement(c: ReturnType<typeof computer>, token = 'm_1') {
+  expect(c.mirror.summary().problems).toMatchObject([{ token, reason: 'conflict' }]);
+  c.mirror.retry(token, 'replace');
+  await c.settle();
+}
 
 async function put(pod: Pod, localId: string, name: string, json: string, schemaVersion?: string) {
   const now = new Date();

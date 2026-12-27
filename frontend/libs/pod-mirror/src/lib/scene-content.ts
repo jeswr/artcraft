@@ -76,9 +76,9 @@ export async function buildPodScene(input: PodSceneInput): Promise<PodSceneDocum
 }
 
 /**
- * Whether a pod document is a scene copy as some ArtCraft wrote it, on this or another computer: the
- * digest covers the JSON, and the description must still say the same. Only such a copy is replaced
- * without asking. It is a check against edits by other apps, not a signature. Statements outside the
+ * Whether a pod document is a scene copy as some ArtCraft wrote it, on this or another computer. The
+ * digest covers the JSON, and the description must still say the same. Even an untouched copy can
+ * be protected by a choice on another computer. Statements outside the
  * store's model are not reported by it, so a change made only to those is not seen (as for boards).
  */
 export async function isUntouchedScene(content: Json, description: ProjectDescription, copyId: string): Promise<boolean> {
