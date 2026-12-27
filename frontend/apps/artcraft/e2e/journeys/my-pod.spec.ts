@@ -57,16 +57,41 @@ test("a computer with no record of copying a file leaves it in the pod", async (
 });
 
 test("deleting in ArtCraft says that the copies in the pod go too, and they go", async ({ artcraft, hosted, provider, account }) => {
-  hosted.seedLibrary(3);
+  hosted.seedLibrary(4);
   await artcraft.connect();
   await artcraft.copyLibrary();
   await artcraft.expectLibraryCopied();
 
-  await artcraft.deleteFromLibrary(["Earlier picture 1", "Earlier picture 3"]);
+  const names = ["Earlier picture 1", "Earlier picture 3", "Earlier picture 4"];
+  await artcraft.openLibrary();
+  for (const name of names) await artcraft.library.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
+  await expect(artcraft.libraryCopiedNotice(4)).toHaveCount(1);
+  await artcraft.library.getByRole("button", { name: /^delete/i }).click();
+  const question = artcraft.page.getByRole("dialog", { name: /^delete 3 items/i });
+  const cancel = question.getByRole("button", { name: "Cancel", exact: true });
+  await expect(question).toContainText(/the rest are deleted too/i);
+  // A locator click would wait out a notice that intercepted the click.
+  for (const [width, height] of [[600, 375], [568, 320]]) {
+    await artcraft.page.setViewportSize({ width, height });
+    await expect(cancel).toBeInViewport({ ratio: 0.99 });
+    expect(await cancel.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+  }
+  const box = await cancel.boundingBox();
+  if (!box) throw new Error("Cancel is missing");
+  await artcraft.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(question).toBeHidden();
+  await expect(artcraft.library.getByRole("checkbox", { name: "Select Earlier picture 1" })).toBeVisible();
+  expect(hosted.tokens()).toHaveLength(4);
+
+  await artcraft.page.setViewportSize({ width: 1440, height: 900 });
+  await artcraft.deleteFromLibrary(names);
   expect(hosted.tokens()).toHaveLength(1);
   await artcraft.openMyPod();
   await expect(artcraft.podItem("Earlier picture 2")).toBeVisible();
-  await expect.poll(() => provider.contents(account).filter((url) => /picture-?.?1|picture-?.?3/i.test(decodeURIComponent(url)))).toHaveLength(0);
+  await expect.poll(() => provider.contents(account).filter((url) => /picture-?.?[134]/i.test(decodeURIComponent(url)))).toHaveLength(0);
 });
 
 test("several things of the pod are saved to the computer, then deleted, in one go", async ({ artcraft, hosted }) => {
