@@ -839,3 +839,28 @@ async fn a_delete_conflict_can_be_retried_with_the_same_receipt() {
     assert!(!pod.has(saved.file.path()));
   }
 }
+
+#[tokio::test]
+async fn sharing_during_a_save_stops_the_next_write() {
+  for (method, thumbnail, expected) in [("PUT", false, 1), ("PUT", true, 2), ("HEAD", false, 0)] {
+    let pod = Pod::start().await;
+    let library = pod.library().await;
+    let before = pod.puts();
+    let sharing = pod.clone();
+    *pod.fault.lock().unwrap() = Some(Box::new(move |request, path| {
+      if request == method && if thumbnail { path.contains("-thumb") } else { is_file(path) } {
+        sharing.share("/creative-assets/2026/12/");
+      }
+      None
+    }));
+    let mut new = picture();
+    new.details.name = Some("Private title".into());
+    let mut made = Made::default();
+    let result = library.save(&new, true, &mut made, &|_| {}).await;
+    *pod.fault.lock().unwrap() = None;
+    assert_eq!(result, Err(PodError::Shared));
+    assert_eq!(pod.puts() - before, expected);
+    assert_eq!(made.0.len(), expected);
+    assert!(!pod.files.lock().unwrap().keys().any(|path| is_description(path)));
+  }
+}

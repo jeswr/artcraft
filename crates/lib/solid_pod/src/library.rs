@@ -244,7 +244,7 @@ impl Library {
     // fresh answer for the actual destination counts when it is time to write.
     self.require_private(&month, accept_unknown, Check::Saving).await?;
     let (description_url, file_url) = (place(&month, &hash)?, place(&month, &filename)?);
-    let mut maker = Maker { session: &self.session, made, record };
+    let mut maker = Maker { library: self, month: &month, accept_unknown, made, record };
 
     let small = new.thumbnail.as_ref().filter(|bytes| bytes.len() <= MAX_THUMBNAIL).and_then(|bytes| Some((bytes, filetype::identify(bytes, None).filter(|found| found.kind == Kind::Image)?)));
     let small = match small {
@@ -598,7 +598,9 @@ enum Making {
 
 /// Makes an item's files and keeps its [`Made`] list true.
 struct Maker<'a> {
-  session: &'a Session,
+  library: &'a Library,
+  month: &'a Url,
+  accept_unknown: bool,
   made: &'a mut Made,
   record: &'a (dyn Fn(&Made) + Send + Sync),
 }
@@ -607,7 +609,7 @@ impl Maker<'_> {
   /// A digest in the name is a hint, not proof. A competing write or interrupted transfer
   /// must not turn the wrong content into a successful save.
   async fn original(&mut self, url: &Url, mime: &'static str, bytes: &Bytes) -> Result<()> {
-    if self.make(url, mime, bytes.clone(), None).await? == Making::Found && self.session.read_bytes(url, MAX_FILE).await?.as_slice() != bytes.as_ref() {
+    if self.make(url, mime, bytes.clone(), None).await? == Making::Found && self.library.session.read_bytes(url, MAX_FILE).await?.as_slice() != bytes.as_ref() {
       self.disown(url);
       return Err(PodError::Conflict);
     }
@@ -616,13 +618,16 @@ impl Maker<'_> {
 
   async fn make(&mut self, url: &Url, mime: &'static str, bytes: Bytes, print: Option<String>) -> Result<Making> {
     // Asked first because some servers ignore the condition that keeps `create` from replacing.
-    if self.session.exists(url).await? {
+    if self.library.session.exists(url).await? {
       return Ok(Making::Found);
     }
+    // Sharing may change during HEAD or a previous PUT. Solid cannot condition a PUT
+    // on a separate access document, so check afresh at the last possible point.
+    self.library.require_private(self.month, self.accept_unknown, Check::Saving).await?;
     // From an earlier try that never got an answer, and that can still arrive.
     let previous = self.made.0.insert(url.clone(), print);
     (self.record)(self.made);
-    let status = match self.session.put_new(url, mime, bytes).await {
+    let status = match self.library.session.put_new(url, mime, bytes).await {
       Ok(status) => status,
       // No answer: the file may be there.
       Err(PodError::Offline) => return Err(PodError::Offline),
@@ -638,7 +643,7 @@ impl Maker<'_> {
     if error == PodError::Conflict {
       // A competing create won. Even a retry with the same bytes cannot claim it.
       self.disown(url);
-      if self.session.exists(url).await? {
+      if self.library.session.exists(url).await? {
         return Ok(Making::Found);
       }
     } else if !http::may_have_happened(status) {
