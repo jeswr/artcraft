@@ -909,7 +909,7 @@ impl World {
       return json(json!({ "access_token": "a", "expires_in": 3600 }));
     }
     if path.starts_with("/v1/media_files/list") {
-      let listed: Vec<_> = self.items.iter().filter(|item| !self.hide_uploads || item["origin_category"] != "upload").collect();
+      let listed: Vec<_> = self.items.iter().filter(|item| item["is_intermediate_system_file"] != true && (!self.hide_uploads || item["origin_category"] != "upload")).collect();
       return json(json!({ "success": true, "results": listed, "pagination": { "current": 0, "total_page_count": 1 } }));
     }
     if path.starts_with("/v1/media_files/upload/") {
@@ -920,12 +920,16 @@ impl World {
         }
         self.upload_keys.insert(key.to_owned(), token.clone());
       }
-      let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-      bytes.extend(b"uploaded");
-      let filename = String::from_utf8_lossy(&body).split_once("filename=\"").and_then(|(_, rest)| rest.split_once('"')).map(|(name, _)| name.to_owned());
+      // As on the API bench, intermediate images never appear in library listings.
+      let fields = String::from_utf8_lossy(&body);
+      let intermediate = fields.contains("name=\"is_intermediate_system_file\"\r\n\r\ntrue");
+      let filename = fields.split_once("filename=\"").and_then(|(_, rest)| rest.split_once('"')).map(|(name, _)| name.to_owned());
+      let part = &body[fields.find("filename=").unwrap()..];
+      let file = &part[part.windows(4).position(|window| window == b"\r\n\r\n").unwrap() + 4..];
+      let bytes = file[..file.windows(4).position(|window| window == b"\r\n--").unwrap()].to_vec();
       self.cdn.insert(format!("/cdn/{token}.png"), bytes);
       self.uploads.push(body);
-      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "origin_category": "upload", "maybe_original_filename": filename, "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
+      self.items.push(json!({ "token": token, "media_class": "image", "media_type": "png", "origin_category": "upload", "is_intermediate_system_file": intermediate, "maybe_original_filename": filename, "created_at": "2027-01-05T00:00:00Z", "media_links": { "cdn_url": format!("http://localhost:{}/cdn/{token}.png", self.port) } }));
       return json(json!({ "success": true, "media_file_token": token }));
     }
     if path.starts_with("/v1/prompts/") {
@@ -1405,4 +1409,70 @@ fn a_duplicate_in_a_shared_month_never_blocks_its_new_private_month() {
   assert_eq!(rig.hits("/cdn/next.png"), 1);
   assert_eq!(rig.pictures(), 3);
   assert_eq!(rig.view().waiting, 1);
+}
+
+#[test]
+fn a_later_renamed_upload_can_be_used_before_sync() {
+  let first = Rig::start();
+  first.add("original", "sky");
+  first.sign_in("alice");
+  first.until("copied", |rig| rig.state("original") == Some(CopyState::Saved));
+  let path = format!("creative-assets/2026/12/{}", first.digest("original"));
+  first.pod.set_user(None);
+  first.world.lock().unwrap().items.clear();
+  first.add("later", "sky");
+  {
+    let mut world = first.world.lock().unwrap();
+    world.items[0]["origin_category"] = json!("upload");
+    world.items[0]["maybe_original_filename"] = json!("sunset.png");
+    world.items[0]["created_at"] = json!("2027-01-04T06:45:34Z");
+  }
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  second.sign_in_paused();
+  assert_eq!(second.bring(&path, RefKind::Image), Ok("later".to_owned()));
+  assert_eq!(second.hits("/v1/media_files/upload"), 0);
+}
+
+#[test]
+fn a_private_reference_is_findable_after_a_lost_reply_without_request_ids() {
+  let first = Rig::start();
+  let path = first.put_picture("sunset");
+  first.sign_in_paused();
+  first.interrupt_upload(&path);
+  first.pod.set_user(None);
+  {
+    let mut world = first.world.lock().unwrap();
+    world.upload_keys.clear();
+    world.late.clear();
+  }
+  let second = Rig::with_world(first.world.clone(), Duration::ZERO);
+  second.sign_in_paused();
+  assert_eq!(second.bring(&path, RefKind::Image), Ok("upload0".into()));
+  assert_eq!(second.hits("/v1/media_files/upload"), 1);
+  let world = second.world.lock().unwrap();
+  assert!(String::from_utf8_lossy(&world.uploads[0]).contains("name=\"maybe_visibility\"\r\n\r\nprivate"));
+}
+
+#[test]
+fn a_known_pod_item_must_still_have_the_requested_kind() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let path = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  assert!(rig.bring(&path, RefKind::Video).unwrap_err().contains("isn't a video"));
+  assert_eq!(rig.hits("/v1/media_files/upload"), 0);
+}
+
+#[test]
+fn a_known_hosted_token_cannot_stand_in_for_changed_pod_bytes() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  let path = format!("creative-assets/2026/12/{}", rig.digest("a"));
+  rig.put(&format!("/alice/{path}.png"), b"\x89PNG\r\n\x1a\nnew bytes");
+  assert_ne!(rig.bring(&path, RefKind::Image), Ok("a".into()));
+  assert!(rig.hits(&format!("GET /{path}.png")) > 0);
+  assert!(rig.world.lock().unwrap().uploads.iter().all(|body| body.windows(9).any(|part| part == b"new bytes")));
 }

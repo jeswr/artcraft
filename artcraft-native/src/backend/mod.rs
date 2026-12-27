@@ -944,11 +944,11 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    self.find_upload(&token).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
+    self.find_upload(&token, None).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
   }
 
   /// The same for a file that may be gone, which is `None`.
-  async fn find_upload(&self, token: &str) -> Result<Option<UploadedMedia>, String> {
+  async fn find_upload(&self, token: &str, kind: Option<RefKind>) -> Result<Option<UploadedMedia>, String> {
     let (status, body) = self.request_text(reqwest::Method::GET, &format!("/v1/media_files/file/{token}"), None).await?;
     if matches!(status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
       return Ok(None);
@@ -957,7 +957,7 @@ impl Api {
       return Err(format!("HTTP {status}"));
     }
     let file = serde_json::from_str::<MediaFileResponse>(&body).map_err(|e| e.to_string())?.media_file;
-    if file.token != token {
+    if file.token != token || kind.is_some_and(|kind| file.media_class.as_deref() != Some(kind.noun())) {
       return Ok(None);
     }
     Ok(Some(UploadedMedia { token: token.to_owned(), duration_secs: file.maybe_duration_millis.map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.thumbnail(256), full_url: Some(file.media_links.cdn_url).filter(|url| !url.is_empty()) }))

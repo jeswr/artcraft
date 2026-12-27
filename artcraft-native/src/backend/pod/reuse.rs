@@ -18,6 +18,7 @@ use crate::prompt_box::refs::RefKind;
 
 /// Copying waits for an upload, so one that never ends must not hold it up for good.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const UNCONFIRMED: &str = "ArtCraft didn't confirm the upload. Check your library before trying again";
 const UNAVAILABLE: &str = "ArtCraft didn't answer. Try again in a moment";
 
 impl PodFiles {
@@ -36,15 +37,6 @@ impl PodFiles {
       let tokens: Vec<String> = state.copies.of(storage).filter(is_this).map(|copy| copy.token.clone()).collect();
       (storage.clone(), state.username.clone().ok_or("you're signed out")?, tokens)
     };
-    for token in tokens {
-      // It can have been deleted on another computer.
-      if let Some(media) = api.find_upload(&token).await.map_err(|_| UNAVAILABLE)? {
-        if self.epoch() != epoch {
-          return Err("your pod changed".to_owned());
-        }
-        return Ok(media);
-      }
-    }
     let library = self.inner().library(epoch).await.map_err(|halt| trouble_text(&halt))?;
     let description = library.read(&url).await.map_err(|err| plain(&err))?;
     if ref_kind(description.kind) != Some(kind) {
@@ -56,6 +48,26 @@ impl PodFiles {
     if kind == RefKind::Video && found.extension != ".mp4" {
       return Err("ArtCraft only takes MP4 videos".to_owned());
     }
+    // A description can still be at the same address after its file was replaced.
+    // Check both sides before using even a locally known token.
+    for token in tokens {
+      let media = api.find_upload(&token, Some(kind)).await.map_err(|_| UNAVAILABLE)?;
+      if self.epoch() != epoch {
+        return Err("your pod changed".to_owned());
+      }
+      let Some(media) = media else {
+        continue;
+      };
+      let Some(url) = &media.full_url else {
+        continue;
+      };
+      if same_bytes(api, url, &bytes).await? {
+        if self.epoch() != epoch {
+          return Err("your pod changed".to_owned());
+        }
+        return Ok(media);
+      }
+    }
     let (owner, bytes, id, name) = tokio::task::spawn_blocking(move || {
       let (id, name) = identity(&owner, &bytes, found.extension);
       (owner, bytes, id, name)
@@ -63,7 +75,7 @@ impl PodFiles {
     .await
     .map_err(|_| "the file couldn't be prepared")?;
     let send = async {
-      let earlier = listed(api, &owner, &description, kind, &name, &bytes).await?;
+      let earlier = listed(api, &owner, &description, kind, &bytes).await?;
       if self.epoch() != epoch {
         return Err("your pod changed".to_owned());
       }
@@ -75,9 +87,9 @@ impl PodFiles {
         RefKind::Video => "new_video",
         RefKind::Audio => "audio",
       };
-      api.post_upload(route, reference(kind, bytes, id, name)).await.map_err(|_| "ArtCraft couldn't accept the file. Try again in a moment".to_owned())
+      api.post_upload(route, reference(kind, bytes, id, name)).await.map_err(|_| UNCONFIRMED.to_owned())
     };
-    let token = tokio::time::timeout(UPLOAD_TIMEOUT, send).await.map_err(|_| "it took too long")??;
+    let token = tokio::time::timeout(UPLOAD_TIMEOUT, send).await.map_err(|_| UNCONFIRMED)??;
     self.note_upload(&storage, Some(owner), &description, &token);
     drop(using);
     self.inner().wake.notify_one();
@@ -104,8 +116,8 @@ impl PodFiles {
 }
 
 /// Before a first sync (or while paused) this computer doesn't know the token. Look for an
-/// original created at the same time or an upload made by this app. Neither hint is proof.
-async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, name: &str, bytes: &[u8]) -> Result<Option<String>, &'static str> {
+/// original created at the same time or any upload, even one that was renamed.
+async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, bytes: &[u8]) -> Result<Option<String>, &'static str> {
   // The pod stores milliseconds. The hosted listing can carry more fractional digits.
   let created = description.details.created.map(|time| time.timestamp_millis());
   let mut page = 0;
@@ -117,7 +129,7 @@ async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind
         continue;
       }
       let original = created.is_some() && mapping::created_at(&file).map(|time| time.timestamp_millis()) == created;
-      let upload = file.origin_category == "upload" && file.maybe_original_filename.as_deref() == Some(name);
+      let upload = file.origin_category == "upload";
       if (original || upload) && same_bytes(api, &file.media_links.cdn_url, bytes).await? {
         return Ok(Some(file.token));
       }
@@ -151,7 +163,8 @@ async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, &
 }
 
 /// An interrupted POST may already have stored the file. Use a stable key even on another
-/// computer. A separate part of the digest identifies visible uploads in a listing.
+/// computer. If the server hides an upload and loses its reply, only the server can
+/// prevent a duplicate by honoring that key. Never retry an uncertain POST automatically.
 fn identity(owner: &str, bytes: &[u8], extension: &str) -> (uuid::Uuid, String) {
   let mut hash = Sha256::new();
   hash.update(b"ArtCraft reference\0");
@@ -168,11 +181,12 @@ fn identity(owner: &str, bytes: &[u8], extension: &str) -> (uuid::Uuid, String) 
 }
 
 fn reference(kind: RefKind, bytes: Vec<u8>, id: uuid::Uuid, name: String) -> Form {
-  let form = Form::new().text("uuid_idempotency_token", id.to_string()).part("file", Part::bytes(bytes).file_name(name));
+  // Request a private library upload. Intermediate images disappear from even the
+  // owner's listing and cannot be found after a lost reply on another computer.
+  let form = Form::new().text("uuid_idempotency_token", id.to_string()).text("maybe_visibility", "private").part("file", Part::bytes(bytes).file_name(name));
   match kind {
-    RefKind::Image => form.text("is_intermediate_system_file", "true"),
-    RefKind::Video => form,
-    RefKind::Audio => form.text("maybe_visibility", "private"),
+    RefKind::Image => form.text("is_intermediate_system_file", "false"),
+    RefKind::Video | RefKind::Audio => form,
   }
 }
 
