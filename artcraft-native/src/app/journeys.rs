@@ -645,6 +645,57 @@ fn pending_work_leaves_with_its_account() {
 }
 
 #[test]
+fn make_video_does_not_upload_a_replacement_the_person_has_never_seen() {
+  use crate::backend::media_cache::Lookup;
+  use image::ImageEncoder;
+
+  let png = |rgb: [u8; 3]| {
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes).write_image(&rgb, 1, 1, image::ExtendedColorType::Rgb8).unwrap();
+    bytes
+  };
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("original", "image", "png", &png([255, 0, 0]));
+  person.app.state().backend.pod().nudge();
+  person.app.state_mut().catalog.set_video(vec![crate::models::ModelInfo { id: "frames".into(), name: "Frames".into(), start_frame: true, ..Default::default() }]);
+  let open = |person: &mut Person| {
+    person.click("My pod");
+    person.click(PICTURE);
+    let ctx = person.app.ctx.clone();
+    let url = person.app.state().pod_page.feed.items[0].full_url.clone();
+    let start = Instant::now();
+    loop {
+      person.app.step();
+      if let Lookup::Ready(texture) = person.app.state_mut().cache.get(&ctx, &url) {
+        return texture.id();
+      }
+      assert!(start.elapsed() < Duration::from_secs(10));
+    }
+  };
+  let make_video = |person: &mut Person| {
+    person.click("Make Video");
+    let start = Instant::now();
+    while person.app.state().video.refs.any_uploading() {
+      assert!(start.elapsed() < Duration::from_secs(10));
+      person.app.step();
+    }
+  };
+  let red = open(&mut person);
+  person.world.lock().unwrap().replace_picture(png([0, 0, 255]));
+  make_video(&mut person);
+  assert_eq!(person.world.lock().unwrap().upload_count(), 0, "the user chose red, not blue");
+  assert!(person.app.state().video.refs.is_empty());
+  person.sees("picture changed");
+  let blue = open(&mut person);
+  assert_ne!(blue, red);
+  make_video(&mut person);
+  assert_eq!(person.world.lock().unwrap().upload_count(), 1);
+  let frame = person.app.state().video.refs.first_frame.as_ref().unwrap();
+  assert!(frame.token.is_some() && frame.preview.is_some());
+  assert_eq!(frame.preview, frame.full_url);
+}
+
+#[test]
 fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
   let mut person = Person::with_pod();
   person.click("My pod");

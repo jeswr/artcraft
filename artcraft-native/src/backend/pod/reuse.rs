@@ -24,7 +24,7 @@ const UNAVAILABLE: &str = "ArtCraft didn't answer. Try again in a moment";
 impl PodFiles {
   /// Makes the pod item at `address` (its token in the feed) something ArtCraft can use. The error
   /// is fit to show.
-  pub(in crate::backend) async fn bring(&self, api: &Api, address: &str, kind: RefKind) -> Result<UploadedMedia, String> {
+  pub(in crate::backend) async fn bring(&self, api: &Api, address: &str, kind: RefKind, seen: Option<[u8; 32]>) -> Result<UploadedMedia, String> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or("it isn't in your pod")?;
     // Look up earlier uses under the same lock as the upload. Two prompts can pick a reference
     // before either of them has a token for it.
@@ -43,6 +43,10 @@ impl PodFiles {
       return Err(format!("it isn't {}, so add it from My pod yourself", if kind == RefKind::Video { "a video".to_owned() } else { format!("an {}", noun(kind)) }));
     }
     let bytes = library.open_file(&description.file.url).await.map_err(|err| plain(&err))?;
+    let bytes = match seen {
+      Some(digest) => tokio::task::spawn_blocking(move || (Sha256::digest(&bytes)[..] == digest).then_some(bytes)).await.map_err(|_| "the picture couldn't be checked")?.ok_or("this picture changed in your pod. Open it again before using it.")?,
+      None => bytes,
+    };
     // Any app can write to a pod, so what a file is comes from its bytes.
     let found = solid_pod::identify(&bytes, None).filter(|found| ref_kind(found.kind) == Some(kind)).ok_or("it isn't what your pod says it is")?;
     if kind == RefKind::Video && found.extension != ".mp4" {

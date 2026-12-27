@@ -901,6 +901,14 @@ impl World {
     self.files.keys().any(|path| path.ends_with(".png"))
   }
 
+  pub(crate) fn replace_picture(&mut self, picture: Vec<u8>) {
+    *self.files.iter_mut().find(|(path, _)| path.ends_with(".png")).unwrap().1 = picture;
+  }
+
+  pub(crate) fn upload_count(&self) -> usize {
+    self.uploads.len()
+  }
+
   pub(crate) fn delay(&mut self, method: &str, part: &str, millis: u64) {
     self.slow.push((method.into(), part.into(), millis));
   }
@@ -1152,7 +1160,7 @@ impl Rig {
   /// Uses the item described at `path` in Alice's pod as a reference of `kind`.
   fn bring(&self, path: &str, kind: RefKind) -> Result<String, String> {
     let address = format!("pod:{}{path}", self.storage("alice"));
-    self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind)).map(|media| media.token)
+    self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind, None)).map(|media| media.token)
   }
 
   /// A server stores the whole upload, but the app never receives its reply.
@@ -1161,7 +1169,7 @@ impl Rig {
     let files = self.pod.files();
     let api = self.pod.inner.api();
     let address = format!("pod:{}{path}", self.storage("alice"));
-    let sending = self.rt.spawn(async move { files.bring(&api, &address, RefKind::Image).await });
+    let sending = self.rt.spawn(async move { files.bring(&api, &address, RefKind::Image, None).await });
     self.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
     sending.abort();
     assert!(self.rt.block_on(sending).is_err());

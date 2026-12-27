@@ -583,14 +583,14 @@ impl Backend {
   }
 
   /// Makes a pod item (its feed token) a reference ArtCraft can use, uploading it if need be.
-  pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String) {
+  pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String, seen: Option<[u8; 32]>) {
     let (api, files) = (self.api(), self.pod.files());
     let epoch = files.epoch();
     self.spawn(move |tx| async move {
       if files.epoch() != epoch {
         return;
       }
-      let result = files.bring(&api, &item, kind).await;
+      let result = files.bring(&api, &item, kind, seen).await;
       if files.epoch() == epoch {
         let _ = tx.send(Event::Uploaded { ref_id, result });
       }

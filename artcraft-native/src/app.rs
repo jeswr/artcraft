@@ -586,7 +586,10 @@ impl ArtcraftApp {
       MediaKind::Model => return,
     };
     let backend = &self.backend;
-    common::bring_pod_items(refs, |id, kind, item| backend.use_pod_item(id, kind, item));
+    common::bring_pod_items(refs, |reference, item| {
+      let seen = reference.full_url.as_deref().and_then(|url| self.cache.take_pod_digest(url));
+      backend.use_pod_item(reference.id, reference.kind, item, seen);
+    });
   }
 
   fn download(&mut self, tokens: &[String]) {

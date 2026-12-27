@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use craft_image_codecs::{ChannelLayout, DecodeOptions, Format, Image, Limits, SampleType};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use log::warn;
+use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
@@ -77,6 +78,7 @@ enum Entry {
   },
   Ready {
     texture: TextureHandle,
+    pod_digest: Option<[u8; 32]>,
     last_used: u64,
   },
   /// Frames with how long each shows (seconds), and their total.
@@ -99,7 +101,7 @@ struct Loaded {
 }
 
 enum Decoded {
-  Still(ColorImage),
+  Still(ColorImage, Option<[u8; 32]>),
   Frames(Vec<(ColorImage, f32)>),
 }
 
@@ -120,6 +122,16 @@ impl MediaCache {
   /// The texture for `url`, starting its download the first time it's asked for.
   pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Lookup {
     self.lookup(ctx, url, url, false)
+  }
+
+  /// Bind a choice to the bytes that were shown. Reopening the picture after
+  /// a change must fetch the new version, even at the same address.
+  pub fn take_pod_digest(&mut self, url: &str) -> Option<[u8; 32]> {
+    let Entry::Ready { pod_digest: Some(digest), .. } = *self.entries.get(url)? else {
+      return None;
+    };
+    self.entries.remove(url);
+    Some(digest)
   }
 
   /// Only a visible pod card can ask to have its model downloaded automatically.
@@ -149,7 +161,7 @@ impl MediaCache {
     self.entries.insert(key.to_owned(), Entry::Loading { last_used: self.frame });
     let (tx, ctx, key) = (self.tx.clone(), ctx.clone(), key.to_owned());
     self.rt.spawn_blocking(move || {
-      let decoded = decode(&bytes).map(Decoded::Still);
+      let decoded = decode(&bytes).map(|image| Decoded::Still(image, None));
       let _ = tx.send(Loaded { key, decoded, retry: false });
       ctx.request_repaint();
     });
@@ -171,7 +183,7 @@ impl MediaCache {
         continue;
       };
       *entry = match decoded {
-        Some(Decoded::Still(image)) => Entry::Ready { texture: ctx.load_texture(&key, image, TextureOptions::LINEAR), last_used: self.frame },
+        Some(Decoded::Still(image, pod_digest)) => Entry::Ready { texture: ctx.load_texture(&key, image, TextureOptions::LINEAR), pod_digest, last_used: self.frame },
         Some(Decoded::Frames(frames)) => {
           let total = frames.iter().map(|(_, d)| d).sum();
           let frames = frames.into_iter().enumerate().map(|(i, (img, d))| (ctx.load_texture(format!("{key}#{i}"), img, TextureOptions::LINEAR), d)).collect();
@@ -198,7 +210,7 @@ impl MediaCache {
   fn lookup(&mut self, ctx: &egui::Context, key: &str, url: &str, animated: bool) -> Lookup {
     let frame = self.frame;
     match self.entries.get_mut(key) {
-      Some(Entry::Ready { texture, last_used }) => {
+      Some(Entry::Ready { texture, last_used, .. }) => {
         *last_used = frame;
         Lookup::Ready(texture.clone())
       },
@@ -235,7 +247,17 @@ impl MediaCache {
       let mut retry = false;
       let decoded = match limiter.acquire_owned().await {
         Ok(_permit) => match download(&http, pod.as_ref(), &url, &mut retry).await {
-          Some(bytes) => tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten(),
+          Some(bytes) => tokio::task::spawn_blocking(move || {
+            if animated {
+              if let Some(frames) = decode_frames(&bytes) {
+                return Some(Decoded::Frames(frames));
+              }
+            }
+            decode(&bytes).map(|image| Decoded::Still(image, is_pod(&url).then(|| Sha256::digest(&bytes).into())))
+          })
+          .await
+          .ok()
+          .flatten(),
           None => None,
         },
         Err(_) => None,
