@@ -52,6 +52,9 @@ export interface PodJob {
   readonly cancellable: boolean;
 }
 
+/** A batch result can still be on screen after its selection changes. */
+type JobState = Omit<PodJob, "text"> & { text: string | ((selected: readonly PodAsset[]) => string) };
+
 /**
  * What can be done with a pod item, for the viewer and the tiles alike: only what works for its kind
  * and in this window is listed. One thing runs at a time; it belongs to the gallery, not to the viewer,
@@ -79,9 +82,7 @@ export function usePodActions({
   ticked: readonly PodAsset[];
   announce: (text: string) => void;
 }) {
-  const [job, setJob] = useState<PodJob | null>(null);
-  const selection = useRef(ticked);
-  selection.current = ticked;
+  const [job, setJob] = useState<JobState | null>(null);
   const busy = useRef(false);
   const saver = usePodDiskSaver();
   const deleter = usePodDeleter();
@@ -101,7 +102,11 @@ export function usePodActions({
     if (outcome.sent > 0) onImported?.();
   });
   const { progress } = uploads;
-  const shown = useMemo<PodJob | null>(() => (job?.status === "working" && progress ? { ...job, text: describeProgress(progress) } : job), [job, progress]);
+  const shown = useMemo<PodJob | null>(() => {
+    if (!job) return null;
+    if (job.status === "working" && progress) return { ...job, text: describeProgress(progress) };
+    return { ...job, text: typeof job.text === "function" ? job.text(ticked) : job.text };
+  }, [job, progress, ticked]);
   const spoken = shown?.text ?? "";
   // Also when there is nothing left to say: what the list says is heard again then.
   useEffect(() => announce(spoken), [spoken, announce]);
@@ -113,7 +118,7 @@ export function usePodActions({
     setJob({ key, status: "working", text, cancellable });
     return key;
   };
-  const end = (key: string, status: "done" | "error", text: string) => {
+  const end = (key: string, status: "done" | "error", text: JobState["text"]) => {
     busy.current = false;
     setJob(text ? { key, status, text, cancellable: false } : null);
   };
@@ -199,18 +204,20 @@ export function usePodActions({
       savingFrom.current = null;
     }
     const saved = assets.length - remaining.size;
-    // Escape, a filter or a refresh may have cleared the ticks while the save was running.
-    const stillSelected = signal.reason !== CLOSED && signal.reason !== ANOTHER_LIBRARY && selection.current.filter((asset) => remaining.has(asset)).length === remaining.size;
-    const text = saved === 0 && errors.length === 0 ? "" : describeSaveMany({ total: assets.length, saved, stopped, errors, stillSelected });
+    const report = (selected: readonly PodAsset[]) => describeSaveMany({
+      total: assets.length, saved, stopped, errors,
+      stillSelected: selected.filter((asset) => remaining.has(asset)).length === remaining.size,
+    });
+    const empty = saved === 0 && errors.length === 0;
     if (signal.reason === CLOSED) {
-      if (text) {
+      if (!empty) {
         const notify = saved === assets.length ? toast.success : toast.error;
-        notify(text, { duration: 12_000, position: "bottom-left" });
+        notify(report([]), { duration: 12_000, position: "bottom-left" });
       }
       return;
     }
-    if (signal.reason === ANOTHER_LIBRARY) return end(SEVERAL, "error", [SAVE_STOPPED, text].filter(Boolean).join(" "));
-    end(SEVERAL, errors.length > 0 ? "error" : "done", text);
+    if (signal.reason === ANOTHER_LIBRARY) return end(SEVERAL, "error", empty ? SAVE_STOPPED : `${SAVE_STOPPED} ${report([])}`);
+    end(SEVERAL, errors.length > 0 ? "error" : "done", empty ? "" : report);
   };
 
   /** One after another; Cancel lets the one under way finish and leaves the rest. */

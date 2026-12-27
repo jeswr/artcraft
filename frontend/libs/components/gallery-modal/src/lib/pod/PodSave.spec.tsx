@@ -244,6 +244,18 @@ describe("saving several pod items", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Item 2" }));
   });
 
+  it("keeps the save counts but stops announcing a selection after Deselect all", async () => {
+    await start(["saved", "failed", "saved"]);
+    const announced = () => screen.getByTestId("pod-announcement").textContent;
+    await waitFor(() => expect(announced()).toMatch(/still selected/));
+    fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
+    expect(screen.queryByRole("group", { name: "Selected items" })).toBeNull();
+    for (const message of [result(), announced()]) {
+      expect(message).toMatch(/Saved 2 of 3 items.*1 could not be saved/);
+      expect(message).not.toMatch(/still selected/);
+    }
+  });
+
   it("does not promise a selection the artist has already cleared while the folder was open", async () => {
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => (finish = resolve));
