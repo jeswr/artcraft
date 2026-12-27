@@ -3,7 +3,7 @@ import type { ExposureCheck, MediaStoreError } from '@jeswr/pod-media-store';
 import { openProjectDocumentStore, type ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
 import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCreativeAssetStore } from './assets-store.js';
 import { BOARD_POD_FORMAT } from './board-content.js';
 import { createMemoryBoardJournal } from './board-journal.js';
@@ -134,7 +134,8 @@ describe('a pod copy that something else changed', () => {
     expect(new Set(list.rows.map((row) => row.name)).size).toBe(2);
     const opened = await Promise.all(list.rows.map((row) => openPodScene(pod.docs, row.handle)));
     expect(opened.map((read) => read.ok && JSON.parse(read.json).positivePrompt).sort()).toEqual(['edited elsewhere', 'second']);
-    const copy = list.rows.find((row) => row.name !== 'Harbour')!;
+    const copy = list.rows.find((row) => row.name !== 'Harbour');
+    assert.exists(copy);
     expect(copy.name).toMatch(/Harbour.*ArtCraft/);
     expect(a.told.at(-1)).toMatchObject({ problem: null, name: copy.name, keptBoth: true });
     await a.mirror.stop();
@@ -210,7 +211,8 @@ describe('a pod copy that something else changed', () => {
     await a.settle();
     expect(await scenesOn(pod)).toEqual(before);
     expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
-    expect(a.mirror.summary().problems[0]).toMatchObject({ podName: before[1]!.name });
+    assert.exists(before[1]);
+    expect(a.mirror.summary().problems[0]).toMatchObject({ podName: before[1].name });
     a.mirror.retry('m_1', 'both');
     await a.settle();
     expect(a.mirror.summary().problems).toEqual([]);

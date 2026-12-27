@@ -163,7 +163,7 @@ export function usePodActions({
 
   /** Ask before reading any originals. Each file is read and released before the next one. */
   const saveMany = async (assets: readonly PodAsset[]) => {
-    if (assets.length === 1) return save(assets[0]!, true);
+    if (assets.length === 1) return save(assets[0], true);
     if (!library || !saver?.chooseFolder || assets.length === 0 || busy.current) return;
     busy.current = true;
     const abort = new AbortController();

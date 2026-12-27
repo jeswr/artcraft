@@ -1,7 +1,7 @@
 import type { PodAsset, PodFolderRef } from "@storyteller/pod-gallery";
 import { setPodSettingsOpener } from "@storyteller/pod-session";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { MAX_MOUNTED_TILES, podAssetKey, PodLibraryOpenError } from "@storyteller/pod-gallery";
 import { asset, contentUrl, fakeMirror, loopingGif, page, png, pngFiles, reducedMotion, serveBlobs, stillPng, stubDrawing, testPod, thumbUrl } from "./podTestKit";
 import { mount } from "./podMount";
@@ -306,14 +306,18 @@ describe("the My pod panel: tiles that fail", () => {
     const { container } = mount(pod, { gridColumns: 1 });
     const grid = await screen.findByTestId("pod-grid");
     const tiles = grid.querySelectorAll<HTMLElement>("[data-pod-tile]");
-    const last = tiles[tiles.length - 1]!;
-    const next = items[tiles.length]!.name!;
+    const last = tiles[tiles.length - 1];
+    const next = items[tiles.length]?.name;
+    assert.exists(last);
+    assert.exists(next);
     expect(screen.queryByRole("button", { name: next })).toBeNull();
 
     // The browser scrolls before focusin, but may not dispatch scroll until after the next Tab.
-    const scroller = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    const scroller = container.querySelector<HTMLElement>(".overflow-y-auto");
+    assert.exists(scroller);
     scroller.scrollTop = parseFloat(last.style.top);
-    const button = last.querySelector("button")!;
+    const button = last.querySelector("button");
+    assert.exists(button);
     act(() => button.focus());
     expect(document.activeElement).toBe(button);
     expect(screen.getByRole("button", { name: next })).toBeTruthy();

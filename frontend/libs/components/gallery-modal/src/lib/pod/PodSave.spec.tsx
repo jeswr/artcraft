@@ -2,7 +2,7 @@
 import { POD_SAVE_MAX_BYTES, type PodDiskSaver } from "@storyteller/pod-gallery";
 import { toast } from "@storyteller/ui-toaster";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { describeSaveError } from "./podMessages";
 import { mount } from "./podMount";
 import { asset, contentUrl, page, png, pngFiles, testPod } from "./podTestKit";
@@ -223,7 +223,9 @@ describe("saving several pod items", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(save).toHaveBeenCalledTimes(2);
     expect(notice).toHaveBeenCalledWith(expect.stringMatching(/Saved 1 of 3 items.*1 could not be saved/), expect.objectContaining({ position: "bottom-left" }));
-    expect(notice.mock.calls[0]![0]).not.toMatch(/selected/);
+    const message = notice.mock.calls[0]?.[0];
+    assert.isString(message);
+    expect(message).not.toMatch(/selected/);
   });
 
   it("continues after a write failure, leaves just that item selected and unticks it when retried", async () => {
