@@ -972,6 +972,7 @@ impl World {
 fn matches(path: &str, part: &str) -> bool {
   match part {
     "-description" => path.rsplit('/').next().is_some_and(|name| name.len() == 64),
+    "-december-listing" => path == "/alice/creative-assets/2026/12/",
     _ => path.contains(part),
   }
 }
@@ -1365,4 +1366,43 @@ fn a_late_video_download_cannot_fill_a_new_accounts_slot() {
   rig.until("refused", |_| files.local(rig.rt.handle(), &address) == LocalFile::Failed);
   std::thread::sleep(Duration::from_millis(550));
   assert_eq!(files.local(rig.rt.handle(), &address), LocalFile::Failed);
+}
+
+#[test]
+fn a_failed_listing_does_not_count_the_same_content_twice() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("a") == Some(CopyState::Saved));
+  rig.fail("GET", "-december-listing", 503);
+  rig.add("b", "one");
+  rig.world.lock().unwrap().items[1]["created_at"] = json!("2027-01-01T00:00:00Z");
+  rig.pod.nudge();
+  rig.until("found both", |rig| rig.state("b") == Some(CopyState::Saved));
+  assert_eq!((rig.view().saved, rig.pictures()), (1, 1));
+  assert_eq!(rig.copy("a").unwrap().saved, rig.copy("b").unwrap().saved);
+}
+
+#[test]
+fn a_duplicate_in_a_shared_month_never_blocks_its_new_private_month() {
+  let rig = Rig::start();
+  rig.world.lock().unwrap().add_earlier("old");
+  rig.sign_in("alice");
+  rig.until("saved", |rig| rig.state("old") == Some(CopyState::Saved));
+  rig.pod.set_user(None);
+  rig.put("/alice/creative-assets/2026/11/.acl", b"@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#o> a acl:Authorization; acl:agent </alice/card#me>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read, acl:Write. <#p> a acl:Authorization; acl:agentClass <http://xmlns.com/foaf/0.1/Agent>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read.");
+  rig.add("again", "old");
+  rig.add("next", "other");
+  rig.add("later", "later");
+  rig.world.lock().unwrap().items[3]["created_at"] = json!("2027-01-01T00:00:00Z");
+  rig.sign_in("alice");
+  rig.until("checked other months", |rig| rig.state("later") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.state("again"), Some(CopyState::Failed));
+  let attempts = rig.hits("/cdn/again.png");
+  rig.pod.try_again();
+  rig.until("checked again", |rig| rig.hits("/cdn/again.png") > attempts && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.state("next"), Some(CopyState::Saved));
+  assert_eq!(rig.hits("/cdn/next.png"), 1);
+  assert_eq!(rig.pictures(), 3);
+  assert_eq!(rig.view().waiting, 1);
 }

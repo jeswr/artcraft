@@ -57,6 +57,8 @@ enum Miss {
   Later,
   /// The folder itself can't be used. Nothing in it should cost a try.
   Folder(Trouble),
+  /// A previous copy elsewhere may have different access rules.
+  Blocked(Trouble),
   /// A single file was turned away while the pod answered.
   Refused(Trouble),
   Halt(Halt),
@@ -161,6 +163,7 @@ struct Hold {
 
 struct Rest {
   until: Instant,
+  privacy: Option<Trouble>,
   /// How many rests in a row this is.
   count: u8,
 }
@@ -329,12 +332,13 @@ impl Worker {
     if waiting == 0 {
       return None;
     }
-    let hold = self.folders.values().min_by_key(|hold| match hold.trouble {
+    let blocked = self.resting.values().filter(|rest| rest.until > Instant::now()).filter_map(|rest| rest.privacy);
+    let trouble = self.folders.values().map(|hold| hold.trouble).chain(blocked).min_by_key(|trouble| match trouble {
       Trouble::Shared => 0,
       Trouble::MaybeShared => 1,
       _ => 2,
     })?;
-    Some(match hold.trouble {
+    Some(match trouble {
       Trouble::Refused | Trouble::Failing if saved > 0 => Trouble::Month,
       other => other,
     })
@@ -355,7 +359,7 @@ impl Worker {
   fn rest(&mut self, token: &str) {
     let count = self.resting.get(token).map_or(0, |rest| rest.count).saturating_add(1);
     let rest = retry::ordinary(count);
-    self.resting.insert(token.to_owned(), Rest { until: Instant::now() + rest, count });
+    self.resting.insert(token.to_owned(), Rest { until: Instant::now() + rest, count, privacy: None });
   }
 
   /// Returns whether anything went.
@@ -461,7 +465,7 @@ impl Worker {
     let month = (created.year(), created.month());
     if let Some(hold) = self.folders.get(&month).filter(|hold| hold.until > Instant::now()) {
       // Even items we didn't download need a record before the listing's cutoff moves on.
-      self.resting.insert(token.to_owned(), Rest { until: hold.until, count: 0 });
+      self.resting.insert(token.to_owned(), Rest { until: hold.until, count: 0, privacy: None });
       let mut state = self.state()?;
       if state.copies.get(storage, token).is_none() {
         state.copies.put(copy);
@@ -521,6 +525,12 @@ impl Worker {
         self.hold(month, trouble, token);
         None
       },
+      Err(Miss::Blocked(trouble)) => {
+        // The requested month passed preflight. A match in another month must
+        // never put the requested month on hold. Recheck it for the next item.
+        self.resting.insert(token.to_owned(), Rest { until: Instant::now() + RECHECK, count: 0, privacy: Some(trouble) });
+        None
+      },
       Err(Miss::Refused(trouble)) => {
         self.turned_away.insert(token.to_owned());
         copy.attempts += 1;
@@ -556,7 +566,7 @@ impl Worker {
     let delay = self.folders.get(&month).map_or(RECHECK, |hold| (hold.delay * 2).min(RECHECK_MOST));
     let until = Instant::now() + delay;
     self.folders.insert(month, Hold { trouble, until, delay });
-    self.resting.insert(token.to_owned(), Rest { until, count: 0 });
+    self.resting.insert(token.to_owned(), Rest { until, count: 0, privacy: None });
   }
 
   /// Hands a copied item to whoever is looking at the pod.
@@ -584,8 +594,8 @@ impl Worker {
         self.held = Some((file.token.clone(), new));
         Err(Miss::Halt(err.into()))
       },
-      Err(PodError::Shared) => Err(Miss::Folder(Trouble::Shared)),
-      Err(PodError::MaybeShared) => Err(Miss::Folder(Trouble::MaybeShared)),
+      Err(PodError::Shared) => Err(Miss::Blocked(Trouble::Shared)),
+      Err(PodError::MaybeShared) => Err(Miss::Blocked(Trouble::MaybeShared)),
       Err(PodError::Forbidden) => Err(Miss::Refused(Trouble::Refused)),
       Err(PodError::Offline) => match library.ping().await {
         Ok(()) => Err(Miss::Refused(Trouble::Failing)),

@@ -61,8 +61,8 @@ pub struct NewFile {
   pub details: Details,
 }
 
-/// The folders already searched during one pass over a collection of files. Only names are
-/// indexed. The contents and access rules of a match are checked again before using it.
+/// Hints for finding a previous copy. A hit must still be verified and a miss always
+/// needs a fresh search, since another computer can write during this batch.
 #[derive(Default)]
 pub struct SaveBatch {
   library: Option<Url>,
@@ -226,8 +226,7 @@ impl Library {
     self.save_next(&mut SaveBatch::default(), new, accept_unknown, made, record).await
   }
 
-  /// As in [`Library::save`], sharing a search for earlier copies across a batch. Start a new
-  /// batch each time the source is listed, to see what other computers have added.
+  /// As in [`Library::save`], remembering where earlier copies were found in this batch.
   pub async fn save_next(&self, batch: &mut SaveBatch, new: &NewFile, accept_unknown: bool, made: &mut Made, record: &(dyn Fn(&Made) + Send + Sync)) -> Result<Saved> {
     if new.bytes.len() > MAX_FILE {
       return Err(PodError::TooLarge);
@@ -504,61 +503,59 @@ impl SaveBatch {
     if let Some(existing) = library.existing(&place(&month, hash)?).await? {
       return Ok((month, Some(existing)));
     }
-    self.search(library).await?;
-    // A write noted locally may never have landed. Prefer the pod's listing, but still
-    // check the local note if the listing was incomplete or has gone stale.
-    let listed = self.folders.get(hash).map(|folder| folder.as_ref().clone());
-    let noted = made.folder_of(&library.folder, hash).filter(|folder| Some(folder) != listed.as_ref());
-    for previous in [listed, noted].into_iter().flatten().filter(|folder| folder != &month) {
-      library.require_private(&previous, accept_unknown, Check::Preflight).await?;
-      let description = library.existing(&place(&previous, hash)?).await?;
-      if description.is_some() || library.session.exists(&place(&previous, filename)?).await? {
-        return Ok((previous, description));
-      }
+    if self.library.as_ref() == Some(library.folder())
+      && let Some(previous) = self.folders.get(hash).filter(|folder| folder.as_ref() != &month)
+      && let Some(existing) = library.existing(&place(previous, hash)?).await?
+    {
+      return Ok((previous.as_ref().clone(), Some(existing)));
     }
-    self.folders.insert(hash.to_owned(), Arc::new(month.clone()));
-    Ok((month, None))
-  }
 
-  /// One listing per folder for the whole batch. A month can contain a file on its own when
-  /// the previous writer stopped before making the description.
-  async fn search(&mut self, library: &Library) -> Result<()> {
-    if self.library.as_ref() == Some(library.folder()) {
-      return Ok(());
-    }
+    // A positive match can save a search. Never cache absence, including a listing
+    // failure. A local receipt may also outlive a directory listing.
+    let mut orphan = None;
+    self.library = Some(library.folder().clone());
     self.folders.clear();
-    for (year, _) in library.numbered(library.folder(), 4).await? {
-      for (folder, month) in listing(library.numbered(&year, 2).await)? {
-        if !(1..=12).contains(&month) {
-          continue;
-        }
-        let folder = Arc::new(folder);
-        for (url, name) in listing(library.children(&folder).await)? {
-          if !name.contains("-thumb")
-            && let Some(digest) = recorded_digest(library.folder(), &url)
-          {
-            // A complete item takes precedence over an orphan, in either listing order.
-            if name == digest {
-              self.folders.insert(digest.to_owned(), folder.clone());
-            } else {
-              self.folders.entry(digest.to_owned()).or_insert_with(|| folder.clone());
+    for prior in library.months().await? {
+      if prior.folder == month {
+        continue;
+      }
+      let folder = Arc::new(prior.folder);
+      match library.children(&folder).await {
+        Ok(children) => {
+          for (_, name) in children {
+            if is_digest(&name) {
+              self.folders.insert(name, folder.clone());
+            } else if name == filename {
+              orphan = Some(folder.as_ref().clone());
             }
           }
-        }
+        },
+        Err(err @ (PodError::SignedOut | PodError::Full)) => return Err(err),
+        Err(_) => {
+          // Even when a container can't be listed, its children may be readable.
+          if library.session.exists(&place(&folder, hash)?).await? {
+            self.folders.insert(hash.to_owned(), folder.clone());
+          } else if library.session.exists(&place(&folder, filename)?).await? {
+            orphan = Some(folder.as_ref().clone());
+          }
+        },
       }
     }
-    self.library = Some(library.folder().clone());
-    Ok(())
-  }
-}
-
-/// A broken listing elsewhere is no reason to stop copying to a working month. A match
-/// and the actual destination still have to pass every check.
-fn listing<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
-  match result {
-    Ok(items) => Ok(items),
-    Err(err @ (PodError::SignedOut | PodError::Full)) => Err(err),
-    Err(_) => Ok(Vec::new()),
+    let listed = self.folders.get(hash).map(|folder| folder.as_ref().clone());
+    let noted = made.folder_of(&library.folder, hash);
+    let mut partial = None;
+    for previous in [listed, noted, orphan].into_iter().flatten().filter(|folder| folder != &month) {
+      library.require_private(&previous, accept_unknown, Check::Preflight).await?;
+      if let Some(description) = library.existing(&place(&previous, hash)?).await? {
+        return Ok((previous, Some(description)));
+      }
+      if partial.is_none() && library.session.exists(&place(&previous, filename)?).await? {
+        partial = Some(previous);
+      }
+    }
+    let destination = partial.unwrap_or(month);
+    self.folders.insert(hash.to_owned(), Arc::new(destination.clone()));
+    Ok((destination, None))
   }
 }
 

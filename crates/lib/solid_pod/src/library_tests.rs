@@ -864,3 +864,42 @@ async fn sharing_during_a_save_stops_the_next_write() {
     assert!(!pod.files.lock().unwrap().keys().any(|path| is_description(path)));
   }
 }
+
+#[tokio::test]
+async fn a_failed_month_listing_cannot_hide_an_original_or_an_interrupted_save() {
+  for interrupted in [false, true] {
+    let pod = Pod::start().await;
+    let first = pod.library().await;
+    if interrupted {
+      pod.fail_once(is_description, false, LOST);
+    }
+    assert_eq!(save(&first, &mut Made::default()).await.is_err(), interrupted);
+    *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (method == "GET" && path == "/creative-assets/2026/12/").then_some((false, "HTTP/1.1 503 Busy"))));
+    let mut upload = picture();
+    upload.details.created = Some("2027-01-01T00:00:00Z".parse().unwrap());
+    let mut made = Made::default();
+    let saved = pod.library().await.save(&upload, false, &mut made, &|_| {}).await.unwrap();
+    assert!(saved.file.path().contains("/2026/12/"));
+    assert!(!made.contains(&saved.file));
+    assert_eq!(made.contains(&saved.description), interrupted);
+    assert_eq!(pod.files.lock().unwrap().keys().filter(|name| is_file(name)).count(), 1);
+  }
+}
+
+#[tokio::test]
+async fn a_batch_sees_another_computers_completed_write_before_the_next_item() {
+  let pod = Pod::start().await;
+  let a = pod.library().await;
+  let b = pod.library().await;
+  let mut batch = SaveBatch::default();
+  let mut new = picture();
+  new.details.created = Some("2027-01-01T00:00:00Z".parse().unwrap());
+  let unrelated = NewFile { bytes: Bytes::from_static(b"\x89PNG\r\n\x1a\nother"), ..picture() };
+  a.save_next(&mut batch, &unrelated, false, &mut Made::default(), &|_| {}).await.unwrap();
+  let saved = save(&b, &mut Made::default()).await.unwrap();
+  let before = pod.puts();
+  let mut made = Made::default();
+  assert_eq!(a.save_next(&mut batch, &new, false, &mut made, &|_| {}).await.unwrap(), saved);
+  assert!(made.is_empty());
+  assert_eq!(pod.puts(), before);
+}
