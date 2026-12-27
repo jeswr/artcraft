@@ -3,6 +3,12 @@ import type { FailureReason, ImportState, MirrorAccount, SkipReason } from './ty
 
 export type RecordState = 'pending' | 'saved' | 'failed' | 'skipped' | 'removing' | 'remove-failed';
 
+/** One strong response ETag or locally computed SHA-256 per resource this computer wrote. */
+export interface CopyJournal extends DeleteJournal {
+  writtenVersion(url: string): Promise<string | undefined>;
+  recordWrite(url: string, version: string | undefined): Promise<void>;
+}
+
 /**
  * One item's pairing between the hosted library and the pod. The hosted token lives here and
  * nowhere on the pod. Keyed by (WebID, hosted username, hosted token).
@@ -242,7 +248,7 @@ export interface MirrorJournal {
    * The pod-media-store's durable delete journal for one WebID and storage. Views of other
    * WebIDs or storages never see or drop these entries.
    */
-  deletesFor(webId: string, storage: string): DeleteJournal;
+  deletesFor(webId: string, storage: string): CopyJournal;
   /** Purges this account's records and state, and the delete entries of its WebID only. */
   forgetAccount(account: MirrorAccount): Promise<void>;
   close(): void;
@@ -391,9 +397,23 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
     for (const listener of [...closeListeners]) listener();
   };
 
-  const deletesFor = (webId: string, storage: string): DeleteJournal => {
+  const deletesFor = (webId: string, storage: string): CopyJournal => {
     const scope = scopeOf(webId, storage);
+    // A separate key range keeps write evidence out of the store's pending deletes,
+    // including for older readers. Both ranges are purged together by forgetAccount.
+    const writes = JSON.stringify([webId, storage, 'writes']);
     return {
+      async writtenVersion(url) {
+        const store = db.transaction(DELETES).objectStore(DELETES);
+        return (await request(store.get([writes, url])))?.version;
+      },
+      async recordWrite(url, version) {
+        const tx = db.transaction(DELETES, 'readwrite');
+        const store = tx.objectStore(DELETES);
+        if (version === undefined) store.delete([writes, url]);
+        else store.put({ scope: writes, webId, descriptionUrl: url, version });
+        await done(tx);
+      },
       async put(entry: DeleteJournalEntry) {
         const tx = db.transaction(DELETES, 'readwrite');
         tx.objectStore(DELETES).put({ ...entry, scope, webId } satisfies StoredDelete);
@@ -406,8 +426,9 @@ export async function openMirrorJournal(options: OpenJournalOptions = {}): Promi
       },
       async list() {
         const tx = db.transaction(DELETES, 'readonly');
-        const all = (await request(tx.objectStore(DELETES).getAll())) as StoredDelete[];
-        return all.filter((entry) => entry.scope === scope).map(({ scope: _scope, webId: _webId, ...entry }) => entry);
+        const range = KR.bound([scope], [scope, []]);
+        const all = (await request(tx.objectStore(DELETES).getAll(range))) as StoredDelete[];
+        return all.map(({ scope: _scope, webId: _webId, ...entry }) => entry);
       },
     };
   };
@@ -545,6 +566,7 @@ export function createMemoryMirrorJournal(): MirrorJournal {
   const items = new Map<string, JournalRecord>();
   const states = new Map<string, AccountState>();
   const pending = new Map<string, StoredDelete>();
+  const writes = new Map<string, { webId: string; version: string }>();
   const imports = new Map<string, ImportTwin>();
   const importKey = (a: MirrorAccount, sha: string) => JSON.stringify([a.webId, a.username, sha]);
   const key = (a: MirrorAccount, token: string) => JSON.stringify([a.webId, a.username, token]);
@@ -554,6 +576,13 @@ export function createMemoryMirrorJournal(): MirrorJournal {
       const scope = scopeOf(webId, storage);
       const at = (url: string) => JSON.stringify([scope, url]);
       return {
+        async writtenVersion(url) {
+          return writes.get(at(url))?.version;
+        },
+        async recordWrite(url, version) {
+          if (version === undefined) writes.delete(at(url));
+          else writes.set(at(url), { webId, version });
+        },
         async put(entry) {
           pending.set(at(entry.descriptionUrl), { ...entry, scope, webId });
         },
@@ -630,6 +659,7 @@ export function createMemoryMirrorJournal(): MirrorJournal {
       states.delete(accountKey(a));
       for (const [k, t] of [...imports]) if (t.webId === a.webId && t.username === a.username) imports.delete(k);
       for (const [k, entry] of [...pending]) if (entry.webId === a.webId) pending.delete(k);
+      for (const [k, entry] of writes) if (entry.webId === a.webId) writes.delete(k);
     },
     close() {},
   };

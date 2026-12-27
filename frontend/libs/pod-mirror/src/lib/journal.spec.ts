@@ -33,6 +33,18 @@ describe.each([
     return journal;
   };
 
+  it('keeps write versions out of pending deletes and scopes them to the pod until forgotten', async () => {
+    const journal = await fresh();
+    const here = journal.deletesFor(ACCOUNT.webId, 'https://p/');
+    const other = journal.deletesFor(OTHER_POD.webId, 'https://p/');
+    await here.recordWrite('picture', '"v1"');
+    expect(await here.list()).toEqual([]);
+    expect(await other.writtenVersion('picture')).toBeUndefined();
+    expect(await journal.deletesFor(ACCOUNT.webId, 'https://p/').writtenVersion('picture')).toBe('"v1"');
+    await journal.forgetAccount(ACCOUNT);
+    expect(await here.writtenVersion('picture')).toBeUndefined();
+  });
+
   it('keys records by web id, hosted username and token', async () => {
     const journal = await fresh();
     await journal.create(record(ACCOUNT, 'm_1', { attempts: 1 }));
