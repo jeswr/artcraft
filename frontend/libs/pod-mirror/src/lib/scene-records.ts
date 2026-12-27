@@ -13,7 +13,7 @@ export interface SceneRecord {
   copyNumber?: number;
   /** The hosted time of change that was seen last. */
   revision?: string;
-  /** `sceneHash` of what the pod holds. */
+  /** Legacy cache entries could record a hash match without checking that the scene opens. */
   hash?: string;
   /** The document key and both validators returned by this computer's last successful write. */
   written?: { key: string; version: ProjectVersion };

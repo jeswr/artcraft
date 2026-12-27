@@ -10,7 +10,7 @@ import { createMemoryBoardJournal } from './board-journal.js';
 import { type BoardRestoreDeps, listPodBoards } from './board-restore.js';
 import { BytesError } from './bytes.js';
 import { createMemoryMirrorJournal } from './journal.js';
-import { readPodScene, SCENE_POD_FORMAT, sceneCopyId } from './scene-content.js';
+import { readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneHash } from './scene-content.js';
 import { type HostedScene, type SceneCopyFailure, SceneMirror } from './scene-mirror.js';
 import { listPodScenes, openPodScene } from './scene-open.js';
 import type { SceneRecord, SceneRecords } from './scene-records.js';
@@ -216,6 +216,25 @@ describe('a pod copy that something else changed', () => {
     expect(pod.puts()).toBe(puts);
     expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
     expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+  });
+
+  it('does not undo a freshly confirmed replacement with an older library listing', async () => {
+    const { pod, a } = await edited();
+    a.host('m_1', 'Harbour', 'discarded', 'older');
+    let release = () => {};
+    a.hold = new Promise<void>((resolve) => (release = resolve));
+    const checking = a.mirror.checkLibrary();
+    a.hold = undefined;
+    a.host('m_1', 'Harbour', 'second', 'current');
+    const puts = pod.puts();
+    a.mirror.retry('m_1', 'replace');
+    await vi.waitFor(() => expect(a.mirror.summary().saved).toBe(1));
+    release();
+    await checking;
+    await a.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'second' }]);
+    expect(pod.puts()).toBe(puts + 1);
+    expect(a.mirror.summary().problems).toEqual([]);
   });
 
   it.each([
@@ -568,6 +587,24 @@ describe('a pod copy that something else changed', () => {
 });
 
 describe('when nothing may be written', () => {
+  it('refreshes the first attempt when ArtCraft changed while the pod was disconnected', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    const puts = pod.puts();
+    a.session.set(false);
+    a.save('m_1', 'Harbour', 'discarded');
+    await a.settle();
+    a.host('m_1', 'Harbour', 'first', 'restored');
+    a.session.set(true);
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'first' }]);
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+  });
+
   it('stops at a library that others can read, and goes on once the person asks again and it is private', async () => {
     let exposure: 'private' | 'exposed' = 'private';
     const pod = await memoryPod(async () => exposure);
@@ -610,7 +647,7 @@ describe('when nothing may be written', () => {
 });
 
 describe('scenes found in the hosted library', () => {
-  it('refuses a matching hosted and pod scene that Open from my pod cannot read', async () => {
+  it.each(['a changed revision', 'a cached match from an older app'])('refuses matching unreadable scenes after restarting with %s', async (when) => {
     const pod = await memoryPod();
     const a = computer(pod);
     await a.start();
@@ -619,6 +656,9 @@ describe('scenes found in the hosted library', () => {
     await a.mirror.stop();
     const invalid = { version: 1, scene: 'not a list' };
     await changePodScene(pod, 'm_1', invalid, 0);
+    if (when === 'a cached match from an older app') {
+      await a.records.put('m_1', { state: 'copied', copyNumber: 0, revision: 'r2', hash: await sceneHash('Harbour', invalid) });
+    }
     const again = computer(pod, a.records);
     again.hostJson('m_1', 'Harbour', JSON.stringify(invalid), 'r2');
     const puts = pod.puts();
@@ -1112,7 +1152,9 @@ interface Computer {
 }
 
 function computer(pod: Pod, records = memoryRecords()) {
-  const hosted = new Map<string, { scene: HostedScene; json: string }>();
+  const hosted = new Map<string, HostedScene>();
+  // A URL from an old list can still return that revision's file.
+  const files = new Map<string, string>();
   let saves = 0;
   const listeners = new Set<() => void>();
   let state: { paused: PauseReason | null; importState: ImportState } = { paused: null, importState: 'idle' };
@@ -1138,7 +1180,11 @@ function computer(pod: Pod, records = memoryRecords()) {
     /** What reading a scene file fails with. */
     unreadable: undefined as BytesError | undefined,
     unhost: (token: string) => hosted.delete(token),
-    hostJson: (token: string, title: string, json: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json }),
+    hostJson(token: string, title: string, json: string, revision: string) {
+      const url = `https://cdn.example/${token}/${revision}`;
+      hosted.set(token, { token, title, revision, url });
+      files.set(url, json);
+    },
     host(token: string, title: string, prompt: string, revision: string) {
       c.hostJson(token, title, sceneJson(prompt), revision);
     },
@@ -1160,16 +1206,16 @@ function computer(pod: Pod, records = memoryRecords()) {
     mirror: new SceneMirror({
       records,
       async listScenes() {
-        const scenes = [...hosted.values()].map(({ scene }) => scene);
+        const scenes = [...hosted.values()];
         await c.hold;
         return { scenes, complete: true };
       },
       async fetchScene(url): Promise<string> {
         fetched.push(url);
         if (c.unreadable) throw c.unreadable;
-        const found = [...hosted.values()].find(({ scene }) => scene.url === url);
-        if (!found) throw new BytesError('gone');
-        return c.broken ? '{"scene":' : found.json;
+        const json = files.get(url);
+        if (json === undefined) throw new BytesError('gone');
+        return c.broken ? '{"scene":' : json;
       },
       openDocuments: async () => ({ ok: true, store: pod.store, storageRoot: ROOT }),
       assets: {

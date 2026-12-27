@@ -134,7 +134,7 @@ const MAX_COPY_LOOKUPS = 16;
 const DEFAULTS = { listIntervalMs: 10 * 60_000, baseDelayMs: 5000, maxDelayMs: 5 * 60_000, maxAttempts: 6, recoverAfterMs: 20_000 };
 
 type Outcome =
-  | { kind: 'done'; hash: string; copyNumber: number; name: string; written?: SceneRecord['written'] }
+  | { kind: 'done'; copyNumber: number; name: string; written?: SceneRecord['written'] }
   | { kind: 'kept' }
   | { kind: 'stopped' }
   | { kind: 'later'; dueAt?: number }
@@ -160,7 +160,7 @@ export class SceneMirror {
   private storeDueAt = 0;
   private working: Promise<void> | null = null;
   private walking: Promise<void> | null = null;
-  /** Scenes saved here while the hosted lists are being read: what the lists say of them is older. */
+  /** A pending library check must not undo a more recent save or decision. */
   private savedMeanwhile = new Set<string>();
   private wake: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
@@ -179,6 +179,12 @@ export class SceneMirror {
     const { listed, scenes } = await this.o.records.load();
     this.listed = listed;
     this.records = scenes;
+    // Recheck legacy hash-only matches once, even when the hosted revision is unchanged.
+    for (const [token, record] of scenes) {
+      if (record.state === 'copied' && record.hash && !record.written && !record.problem) {
+        this.records.set(token, { state: 'left', copyNumber: record.copyNumber });
+      }
+    }
     this.lifecycle = new AbortController();
     this.lastPause = this.o.assets.paused();
     this.lastImport = this.o.assets.importState();
@@ -219,6 +225,7 @@ export class SceneMirror {
     const problem = this.problems.get(token);
     if (action !== 'retry' && (problem?.detail.reason !== 'conflict' || !problem.version || !problem.job.hash)) return;
     if (action === 'replace' && problem?.detail.cannotReplace) return;
+    if (problem) this.savedMeanwhile.add(token);
     if (action === 'leave') {
       const { job, version } = problem ?? {};
       if (!version || !job?.hash) return;
@@ -303,11 +310,11 @@ export class SceneMirror {
   private async walk(): Promise<void> {
     const signal = this.lifecycle?.signal;
     if (!signal || !this.sameAccount() || !this.o.session.isConnected() || !(this.o.network?.isOnline() ?? true)) return;
-    this.savedMeanwhile = new Set();
+    this.savedMeanwhile = new Set([...this.jobs.values()].filter((job) => job.live || job.choice).map((job) => job.token));
     const { scenes, complete } = await this.o.listScenes(signal);
     for (const scene of scenes) {
       if (signal.aborted || !this.sameAccount()) return;
-      if (this.savedMeanwhile.has(scene.token) || this.jobs.get(scene.token)?.live) continue;
+      if (this.savedMeanwhile.has(scene.token)) continue;
       let record = this.records.get(scene.token);
       if (!record && !this.listed) {
         record = { state: 'left', revision: scene.revision };
@@ -372,6 +379,8 @@ export class SceneMirror {
     this.working = this.work()
       .catch(() => undefined)
       .finally(() => {
+        // Even a first attempt can have waited through a pause or a disconnected session.
+        for (const pending of this.jobs.values()) pending.source = undefined;
         this.working = null;
         this.changed();
         this.wakeForNext();
@@ -408,7 +417,7 @@ export class SceneMirror {
         if (current) this.jobs.delete(job.token);
         // Unknown for a save made here: the next check of the library reads it once and finds it equal.
         await this.remember(job.token, {
-          state: 'copied', hash: outcome.hash, copyNumber: outcome.copyNumber, revision: job.revision, written: outcome.written,
+          state: 'copied', copyNumber: outcome.copyNumber, revision: job.revision, written: outcome.written,
         }).catch(() => undefined);
         if (current) this.tell(job, null, outcome.name, outcome.copyNumber);
       } else if (outcome.kind === 'kept') {
@@ -538,7 +547,7 @@ export class SceneMirror {
       if (!job.title?.trim()) title = sceneName(description.name);
       if (isScene && description.name === title && content['name'] === title &&
           (await sceneHash(sceneName(job.title), content['scene']).catch(() => null)) === hash) {
-        return { kind: 'done', hash, copyNumber, name: title, written };
+        return { kind: 'done', copyNumber, name: title, written };
       }
 
       if (choice) {
@@ -593,7 +602,7 @@ export class SceneMirror {
     });
     if (!written.ok) return this.failure(job, written.error);
     const { key, version } = written.value;
-    return { kind: 'done', hash, copyNumber, name: title, written: { key, version } };
+    return { kind: 'done', copyNumber, name: title, written: { key, version } };
   }
 
   private async read(job: Job, docs: ProjectDocumentStore, copyId: string, signal: AbortSignal): Promise<Outcome | { kind: 'read'; document?: ProjectDocument }> {
