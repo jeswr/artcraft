@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.5
 import type { MediaLoader } from '@jeswr/pod-media-loader';
+import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as pkg from '../index.js';
 import * as media from '../media.js';
@@ -204,7 +205,8 @@ describe('saving a pod item to the computer', () => {
 });
 
 function setup(bytes: Uint8Array<ArrayBuffer>, answer: Awaited<ReturnType<PodDiskSaver['save']>> = 'saved', ended = false) {
-  vi.stubGlobal('fetch', async () => new Response(bytes));
+  // jsdom's Blob lacks arrayBuffer(), which the saver uses to read the original.
+  vi.stubGlobal('fetch', async () => ({ blob: async () => new NodeBlob([bytes]) }));
   const loader = fakeLoader();
   const save = vi.fn<PodDiskSaver['save']>(async () => answer);
   const library: PodLibrary = { source: fakeSource([]), tileLoader: fakeLoader(), viewerLoader: fakeLoader(), saveLoader: loader as MediaLoader, sessionEnded: () => ended };
