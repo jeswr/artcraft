@@ -155,6 +155,15 @@ test("cancelling a folder saves nothing, and a failed file stays selected while 
   await expect(artcraft.library.getByTestId("pod-job")).toBeInViewport({ ratio: 0.99 });
   await expect(artcraft.library.getByRole("button", { name: /^Earlier picture/ }).first()).toBeInViewport({ ratio: 0.99 });
   await expect(artcraft.page.getByRole("checkbox", { name: "Select Earlier picture 4" })).toBeChecked();
+
+  // At the wider landscape size the gallery normally offers five columns.
+  await artcraft.page.setViewportSize({ width: 667, height: 375 });
+  const check = artcraft.page.getByRole("checkbox", { name: "Select Earlier picture 4" });
+  await expect(check).toBeInViewport({ ratio: 0.99 });
+  await check.click();
+  await expect(check).not.toBeChecked();
+  await expect(artcraft.ticked.getByText("1 item selected")).toBeVisible();
+  await expect(artcraft.page.getByRole("menu")).toBeHidden();
 });
 
 test("My pod opened while the pod is down says so, and fills by itself when it is back", async ({ artcraft, provider }) => {
