@@ -397,6 +397,9 @@ impl Worker {
       };
       let mut remaining = copy.made.clone();
       let result = library.delete_recorded(&mut remaining, &|made| self.inner.lock().copies.note_made(&copy, made)).await;
+      if remaining != copy.made {
+        self.state()?.removed = true;
+      }
       copy.made = remaining;
       match result {
         Ok(Removed::KeptThumbnail) => {
@@ -456,7 +459,7 @@ impl Worker {
       match fetch::<MediaFileResponse>(api, Record::File(&token)).await {
         Ok(Some(response)) if response.media_file.token == token => found.push(response.media_file),
         // Deleted somewhere else before it was copied.
-        Ok(None) => self.state()?.copies.deleted(&connection.storage, &token),
+        Ok(None) => self.state()?.copies.deleted(&connection.storage, &token, Some(&username)),
         Err(Miss::Later) => {
           // A previous upload or deletion may have settled this file during the request.
           let mut state = self.state()?;

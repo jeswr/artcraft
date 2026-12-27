@@ -35,13 +35,13 @@ fn an_open_page_gets_items_as_they_are_copied() {
   let rig = Rig::start();
   rig.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
   rig.sign_in("alice");
-  assert!(rig.pod.arrivals(true).is_empty());
+  assert!(rig.pod.arrivals(true).unwrap().is_empty());
   rig.until("copied", |rig| rig.view().saved == 1);
   let mut shown = Vec::new();
   let shown_too = Mutex::new(&mut shown);
   rig.until("shown", |rig| {
     let mut shown = shown_too.lock().unwrap();
-    shown.extend(rig.pod.arrivals(true));
+    shown.extend(rig.pod.arrivals(true).unwrap());
     !shown.is_empty()
   });
   let (item, _) = &shown[0];
@@ -50,11 +50,11 @@ fn an_open_page_gets_items_as_they_are_copied() {
   assert_eq!(extension, "obj", "it can be downloaded as what it is");
 
   // Nobody is looking any more.
-  rig.pod.arrivals(false);
+  rig.pod.arrivals(false).unwrap();
   rig.add("a", "one");
   rig.pod.nudge();
   rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
-  assert!(rig.pod.arrivals(false).is_empty());
+  assert!(rig.pod.arrivals(false).unwrap().is_empty());
 }
 
 /// It stayed in the bar for good, over what was going on by then.
@@ -86,7 +86,7 @@ fn an_item_that_arrives_late_is_not_shown_to_the_next_account() {
   rig.add("a", "one");
   rig.slow("GET", "-description", 400);
   rig.sign_in("alice");
-  rig.pod.arrivals(true);
+  rig.pod.arrivals(true).unwrap();
   let description = format!("/creative-assets/2026/12/{}", rig.digest("a"));
   rig.until("being read", |rig| {
     let requests = &rig.world.lock().unwrap().requests;
@@ -94,9 +94,9 @@ fn an_item_that_arrives_late_is_not_shown_to_the_next_account() {
     written.is_some_and(|at| requests[at..].contains(&format!("GET {description}")))
   });
   rig.sign_in("bob");
-  rig.pod.arrivals(true);
+  rig.pod.arrivals(true).unwrap();
   std::thread::sleep(Duration::from_millis(700));
-  assert!(rig.pod.arrivals(true).iter().all(|(item, _)| !item.full_url.contains("/alice/")));
+  assert!(rig.pod.arrivals(true).unwrap().iter().all(|(item, _)| !item.full_url.contains("/alice/")));
 }
 
 /// The answer that others can see the folder was relied on for a minute, so that "Try again" did
@@ -824,17 +824,25 @@ pub(crate) struct World {
   slow: Vec<(String, String, u64)>,
   /// The same for answers that take long after the work is done.
   late: Vec<(String, String, u64)>,
-  held: Option<HeldReply>,
+  held: Option<Pause>,
   /// Whether anybody can read the pods.
   pub(crate) open: bool,
 }
 
-/// Pause exactly one reply after the server acted, until the client changes state.
-struct HeldReply {
+/// Pause one request or reply until the client changes state.
+struct Pause {
+  before: bool,
   method: String,
   part: String,
   ready: Sender<()>,
   resume: Receiver<()>,
+}
+
+impl Pause {
+  fn wait(self) {
+    let _ = self.ready.send(());
+    let _ = self.resume.recv_timeout(Duration::from_secs(30));
+  }
 }
 
 impl World {
@@ -914,9 +922,17 @@ impl World {
   }
 
   pub(crate) fn hold_reply(&mut self, method: &str, part: &str) -> (Receiver<()>, Sender<()>) {
+    self.pause(method, part, false)
+  }
+
+  pub(crate) fn hold_request(&mut self, method: &str, part: &str) -> (Receiver<()>, Sender<()>) {
+    self.pause(method, part, true)
+  }
+
+  fn pause(&mut self, method: &str, part: &str, before: bool) -> (Receiver<()>, Sender<()>) {
     let (ready, waiting) = channel();
     let (release, resume) = channel();
-    self.held = Some(HeldReply { method: method.into(), part: part.into(), ready, resume });
+    self.held = Some(Pause { before, method: method.into(), part: part.into(), ready, resume });
     (waiting, release)
   }
 
@@ -973,6 +989,11 @@ impl World {
       return json(json!({ "success": true, "prompt": { "token": "p", "maybe_positive_prompt": "a prompt" } }));
     }
     if let Some(token) = path.strip_prefix("/v1/media_files/file/") {
+      if method == "DELETE" {
+        let before = self.items.len();
+        self.remove_creation(token);
+        return json(json!({ "success": self.items.len() < before }));
+      }
       let item = self.items.iter().find(|item| item["token"] == token);
       return item.map_or((404, "text/plain", Vec::new()), |item| json(json!({ "success": true, "media_file": item })));
     }
@@ -1046,25 +1067,27 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   }
   let mut body = vec![0; length];
   reader.read_exact(&mut body)?;
-  let wait = {
+  let (wait, mut held) = {
     let mut world = world.lock().unwrap();
     world.requests.push(format!("{method} {}", path.replace("/alice/creative-assets", "/creative-assets")));
-    world.slow.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis)
+    let wait = world.slow.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
+    (wait, world.held.take_if(|held| held.method == method && matches(&path, &held.part)))
   };
+  if let Some(pause) = held.take_if(|pause| pause.before) {
+    pause.wait();
+  }
   if let Some(millis) = wait {
     std::thread::sleep(Duration::from_millis(millis));
   }
-  let ((status, kind, answer), wait, held) = {
+  let ((status, kind, answer), wait) = {
     let mut world = world.lock().unwrap();
     let wait = world.late.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
     let changed = world.files.get(&path).is_some_and(|bytes| condition.as_deref() != Some(etag(bytes).as_str()));
     let answer = if method == "DELETE" && changed { (412, "text/plain", Vec::new()) } else { world.answer(&method, &path, body) };
-    let held = world.held.take_if(|held| held.method == method && matches(&path, &held.part));
-    (answer, wait, held)
+    (answer, wait)
   };
   if let Some(held) = held {
-    let _ = held.ready.send(());
-    let _ = held.resume.recv_timeout(Duration::from_secs(30));
+    held.wait();
   }
   std::thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
   write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nETag: {}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len(), etag(&answer))?;
@@ -1282,6 +1305,35 @@ fn a_pre_upgrade_thumbnail_is_kept_and_reported_even_after_restart() {
   assert!(status_text(&rig.view()).contains("thumbnail"));
   assert!(rig.copy("a").unwrap().made.contains(thumb));
   assert_eq!(rig.hits("DELETE "), 2);
+}
+
+#[test]
+fn deleting_during_the_first_download_keeps_the_owner_through_an_interrupted_save() {
+  let rig = Rig::start();
+  rig.add("a", "one");
+  let (downloading, release) = rig.world.lock().unwrap().hold_reply("GET", "/cdn/a.png");
+  rig.sign_in("alice");
+  downloading.recv_timeout(Duration::from_secs(10)).unwrap();
+  rig.delete("a");
+  let (stored, reply) = rig.world.lock().unwrap().hold_reply("PUT", "-description");
+  release.send(()).unwrap();
+  stored.recv_timeout(Duration::from_secs(10)).unwrap();
+  rig.pod.set_user(None);
+  reply.send(()).unwrap();
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  let pending = rig.copy("a").unwrap();
+  assert_eq!(pending.state, CopyState::Deleting);
+  assert_eq!(pending.owner.as_deref(), Some("alice"));
+  let connection = rig.pod.inner.lock().connections.get("alice").cloned();
+  rig.pod.inner.lock().connections.set("bob", connection);
+  rig.sign_in("bob");
+  rig.until("other account idle", |rig| rig.view().activity == Activity::Idle);
+  assert_eq!(rig.hits("DELETE "), 0);
+  rig.sign_in("alice");
+  rig.pod.try_again();
+  rig.until("removed", |rig| rig.state("a") == Some(CopyState::Deleted));
+  assert_eq!(rig.hits("DELETE "), 2);
+  assert_eq!(rig.pictures(), 0);
 }
 
 #[test]

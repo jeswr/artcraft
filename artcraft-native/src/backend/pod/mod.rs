@@ -159,6 +159,8 @@ struct State {
   local: shelf::LocalFiles,
   /// What was copied since it was last asked for, while somebody is looking.
   arrived: Option<shelf::ShelfItems>,
+  /// A page read while a DELETE was in flight may still contain the removed card.
+  removed: bool,
   signing_in: Option<AbortHandle>,
   syncing: Option<AbortHandle>,
 }
@@ -208,6 +210,7 @@ impl State {
     self.announced = false;
     self.local = shelf::LocalFiles::default();
     self.arrived = None;
+    self.removed = false;
     self.view = PodView::default();
   }
 }
@@ -219,7 +222,7 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, epoch: 0, retry: None, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, signing_in: None, syncing: None };
+    let state = State { username: None, epoch: 0, retry: None, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, removed: false, signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
     Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
@@ -334,12 +337,13 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// What was copied to the pod since the last call. Only kept while somebody is `looking`.
-  pub fn arrivals(&self, looking: bool) -> shelf::ShelfItems {
+  /// New cards while someone is looking. After a removal return None to reload the
+  /// shelf, even when a new arrival has already brought the count back up.
+  pub fn arrivals(&self, looking: bool) -> Option<shelf::ShelfItems> {
     let mut state = self.inner.lock();
     let arrived = state.arrived.take().unwrap_or_default();
     state.arrived = looking.then(shelf::ShelfItems::new);
-    arrived
+    (!std::mem::take(&mut state.removed)).then_some(arrived)
   }
 
   /// Something new may be in the library.
@@ -347,19 +351,31 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// An item was deleted in ArtCraft: its copy goes too, if this app made it.
-  pub fn deleted(&self, token: &str) {
-    let mut state = self.inner.lock();
-    let Some(storage) = state.connection().map(|connection| connection.storage.clone()) else {
-      return;
+  /// Capture the requesting account and pod before the hosted DELETE. Its confirmation
+  /// belongs in that account's journal even when its UI has already gone away.
+  pub(super) fn on_deletion(&self) -> impl FnOnce(&str) + Send + 'static {
+    let inner = self.inner.clone();
+    let target = {
+      let state = inner.lock();
+      state.username.clone().zip(state.connection().map(|c| c.storage.clone()))
     };
-    if state.copies.get(&storage, token).is_some_and(|copy| copy.owner != state.username) {
-      return;
+    move |token| {
+      let Some((owner, storage)) = target else {
+        return;
+      };
+      let mut state = inner.lock();
+      state.copies.deleted(&storage, token, Some(&owner));
+      if state.username.as_ref() == Some(&owner) && state.connection().is_some_and(|c| c.storage == storage) {
+        state.refresh_view();
+        drop(state);
+        inner.wake.notify_one();
+      }
     }
-    state.copies.deleted(&storage, token);
-    state.refresh_view();
-    drop(state);
-    self.inner.wake.notify_one();
+  }
+
+  #[cfg(test)]
+  pub fn deleted(&self, token: &str) {
+    self.on_deletion()(token);
   }
 
   /// Whether an item has a copy in the pod and, if so, whether deleting the item deletes it.

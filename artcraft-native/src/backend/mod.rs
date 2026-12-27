@@ -172,10 +172,7 @@ pub enum Event {
   },
   /// A provider account was connected or disconnected.
   ProviderAccountsChanged,
-  Deleted {
-    token: String,
-    epoch: u64,
-  },
+  Deleted(String),
   Saved(PathBuf),
   Toast {
     error: bool,
@@ -761,12 +758,16 @@ impl Backend {
 
   pub fn delete_media(&self, token: String) {
     let api = self.api();
-    let epoch = self.pod.files().epoch();
+    let confirm = self.pod.on_deletion();
     self.spawn(move |tx| async move {
       match delete_media_file(&api.host, api.creds.as_ref(), &MediaFileToken::new(token.clone())).await {
-        Ok(_) => {
-          let _ = tx.send(Event::Deleted { token, epoch });
+        Ok(reply) if reply.success => {
+          confirm(&token);
+          let _ = tx.send(Event::Deleted(token));
           let _ = tx.send(Event::Toast { error: false, message: "File deleted.".to_owned() });
+        },
+        Ok(_) => {
+          let _ = tx.send(Event::Toast { error: true, message: "Couldn't delete the file from ArtCraft.".to_owned() });
         },
         Err(err) => {
           let _ = tx.send(Event::Toast { error: true, message: format!("Couldn't delete: {}", api_message(&err)) });

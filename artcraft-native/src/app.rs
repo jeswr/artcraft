@@ -438,11 +438,7 @@ impl ArtcraftApp {
         self.toasts.error(reason);
       },
       Event::ProviderAccountsChanged => {},
-      Event::Deleted { token, epoch } => {
-        if epoch != self.backend.pod().files().epoch() {
-          return;
-        }
-        self.backend.pod().deleted(&token);
+      Event::Deleted(token) => {
         for feed in self.feeds_mut() {
           feed.remove_item(&token);
         }
@@ -688,6 +684,11 @@ impl ArtcraftApp {
     let looking = self.page == Page::Pod || self.picker.is_some();
     let arrived = self.backend.pod().arrivals(looking);
     let connected = self.backend.pod().view().connected;
+    let Some(arrived) = arrived else {
+      // Also invalidate any old page still on its way from the pod.
+      self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
+      return;
+    };
     let readable = connected.as_ref().is_some_and(|pod| !pod.trouble.is_some_and(Trouble::hides_the_pod) && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
     let was_readable = std::mem::replace(&mut self.pod_page.readable, readable);
     let recovered = readable && !was_readable;

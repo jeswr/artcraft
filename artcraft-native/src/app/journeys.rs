@@ -696,6 +696,55 @@ fn make_video_does_not_upload_a_replacement_the_person_has_never_seen() {
 }
 
 #[test]
+fn a_late_hosted_deletion_is_remembered_only_for_the_requesting_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("Library");
+  person.sees("Your pod: 1 item saved. Up to date.");
+  let (deleted, reply) = person.world.lock().unwrap().hold_reply("DELETE", "/v1/media_files/file/old");
+  person.app.state().backend.delete_media("old".into());
+  deleted.recv_timeout(Duration::from_secs(10)).unwrap();
+  person.app.state().backend.logout();
+  person.app.step();
+  person.sign_in_as("bob");
+  reply.send(()).unwrap();
+  person.settle();
+  assert!(!person.shows("File deleted."));
+  assert!(person.world.lock().unwrap().has_picture());
+  person.sign_in_as("alice");
+  person.app.state().backend.pod().try_again();
+  person.click("My pod");
+  let start = Instant::now();
+  while person.app.state().backend.pod().view().connected.unwrap().activity != crate::backend::pod::Activity::Idle {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(!person.world.lock().unwrap().has_picture(), "the owner lost the successful delete on sign-out");
+  person.sees("Nothing here yet");
+}
+
+#[test]
+fn a_negative_hosted_deletion_reply_never_authorizes_a_pod_delete() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  // The server reports success=false for a file that disappeared elsewhere.
+  person.world.lock().unwrap().remove_creation("old");
+  person.app.state().backend.delete_media("old".into());
+  let start = Instant::now();
+  while !person.shows("File deleted.") && !person.shows("Couldn't delete") {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(person.shows("Couldn't delete"));
+  assert_eq!(person.app.state().backend.pod().copy_of("old"), Some(true));
+  assert!(person.world.lock().unwrap().has_picture());
+}
+
+#[test]
 fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
   let mut person = Person::with_pod();
   person.click("My pod");
@@ -712,6 +761,42 @@ fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
   person.click("Library");
   person.click("My pod");
   person.sees_pictures(2);
+}
+
+#[test]
+fn opening_my_pod_during_a_delete_cannot_keep_the_old_card() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("Library");
+  person.sees("Your pod: 1 item saved. Up to date.");
+  let (removing, release) = person.world.lock().unwrap().hold_request("DELETE", "-description");
+  person.app.state().backend.delete_media("old".into());
+  // Pump the app as well, since the original implementation queued the pod
+  // removal when it received the hosted deletion event.
+  let start = Instant::now();
+  while removing.try_recv().is_err() {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  person.click("My pod");
+  person.sees_pictures(1);
+  release.send(()).unwrap();
+  let start = Instant::now();
+  while person.world.lock().unwrap().has_picture() {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  person.world.lock().unwrap().add("new", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.settle();
+  person.click("Library");
+  person.click("My pod");
+  person.sees(PICTURE);
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 1);
+  person.click(PICTURE);
+  person.sees("Title of new");
 }
 
 #[test]
