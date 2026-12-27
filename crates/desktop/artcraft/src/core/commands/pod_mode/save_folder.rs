@@ -5,6 +5,8 @@ use std::io;
 use std::io::Write;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
@@ -19,6 +21,9 @@ use tempfile::NamedTempFile;
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// Bound work even in a directory deliberately filled with the same name.
 const MAX_NAMES: u32 = 10_000;
+/// Linux O_PATH pins the directory for metadata and /proc/self/fd without opening it for listing.
+#[cfg(target_os = "linux")]
+const O_PATH: i32 = 0o10000000;
 
 /// Only the native chooser supplies a path. The main window gets a random id scoped to this batch.
 #[derive(Default)]
@@ -84,6 +89,8 @@ impl Destination {
     let path = path.canonicalize()?;
     let mut options = fs::File::options();
     options.read(true);
+    #[cfg(target_os = "linux")]
+    options.custom_flags(O_PATH);
     // Open the directory itself and keep Windows from renaming or removing it while in use.
     #[cfg(windows)]
     options.custom_flags(0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS */).share_mode(1 | 2);
@@ -254,6 +261,24 @@ mod tests {
 
   mod selection {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_batch_can_save_without_permission_to_list_the_folder() {
+      use std::os::unix::fs::PermissionsExt;
+
+      let chosen = TestFolder::new();
+      let folders = SaveFolder::default();
+      fs::set_permissions(&chosen.0, fs::Permissions::from_mode(0o300)).unwrap();
+      let result = folders.begin("batch".into(), chosen.0.clone(), 2).and_then(|()| {
+        write_unique(&folders.destination("batch").unwrap(), "Sky.png", b"first")?;
+        write_unique(&folders.destination("batch").unwrap(), "Sky.png", b"second")
+      });
+      fs::set_permissions(&chosen.0, fs::Permissions::from_mode(0o700)).unwrap();
+      result.unwrap();
+      assert_eq!(fs::read(chosen.0.join("Sky.png")).unwrap(), b"first");
+      assert_eq!(fs::read(chosen.0.join("Sky (2).png")).unwrap(), b"second");
+    }
 
     #[cfg(unix)]
     #[test]
