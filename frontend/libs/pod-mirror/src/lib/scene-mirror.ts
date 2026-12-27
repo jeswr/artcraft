@@ -253,10 +253,10 @@ export class SceneMirror {
     let saved = 0;
     let older = 0;
     for (const [token, record] of this.records) {
-      if (this.problems.has(token) || this.jobs.has(token)) continue;
+      if (record.problem || this.problems.has(token) || this.jobs.has(token)) continue;
       if (record.state === 'copied') saved++;
       // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
-      else if (record.revision !== undefined && !record.problem && !record.kept && (this.named?.has(token) ?? true)) older++;
+      else if (record.revision !== undefined && !record.kept && (this.named?.has(token) ?? true)) older++;
     }
     this.cached = {
       version: this.version,
@@ -424,7 +424,7 @@ export class SceneMirror {
           // Store the target, never a permission to replace it. A restart reads both
           // versions again so that the answer applies to what is actually there.
           await this.remember(job.token, { state: 'conflict', copyNumber: job.copyNumber }).catch(() => undefined);
-        } else if (job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene')) {
+        } else if (current && job.revision !== undefined && (reason === 'too-large' || reason === 'unreadable-scene')) {
           await this.remember(job.token, { state: 'left', ...this.records.get(job.token), revision: job.revision, problem: reason }).catch(() => undefined);
         }
         if (current && this.jobs.get(job.token) === job) {
@@ -489,8 +489,10 @@ export class SceneMirror {
       }
     }
     const scene = parseObject(job.json);
-    if (!scene) return { kind: 'problem', reason: 'unreadable-scene' };
-    const hash = await sceneHash(sceneName(job.title), scene);
+    const name = sceneName(job.title);
+    // Even an exact match on the pod must be a scene that Open from my pod can read.
+    if (!scene || !readPodScene({ schemaVersion: SCENE_POD_FORMAT, name, scene })) return { kind: 'problem', reason: 'unreadable-scene' };
+    const hash = await sceneHash(name, scene);
     const record = this.records.get(job.token);
     // Only for a save made here. A scene that changed in the list is compared with the pod itself: another
     // computer may have written an older version there since.
@@ -561,8 +563,6 @@ export class SceneMirror {
       createdAt: existing?.description.dateCreated ?? job.createdAt ?? now,
       savedAt: now,
     });
-    // What "Open from my pod" would refuse is not written as if it could come back.
-    if (!readPodScene(JSON.parse(document.json))) return { kind: 'problem', reason: 'unreadable-scene' };
     // A sign-out, or a pause of the asset mirror, may have come meanwhile.
     if (signal.aborted || this.pauseReason() !== null) return { kind: 'stopped' };
     if (this.jobs.get(job.token) !== job) return { kind: 'later' };

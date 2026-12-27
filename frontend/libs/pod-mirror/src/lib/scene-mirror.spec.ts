@@ -510,6 +510,23 @@ describe('when nothing may be written', () => {
 });
 
 describe('scenes found in the hosted library', () => {
+  it('refuses a matching hosted and pod scene that Open from my pod cannot read', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.host('m_1', 'Harbour', 'first', 'r1');
+    await a.settle(LIST_EVERY);
+    await a.mirror.stop();
+    const invalid = { version: 1, scene: 'not a list' };
+    await changePodScene(pod, 'm_1', invalid, 0);
+    const again = computer(pod, a.records);
+    again.hostJson('m_1', 'Harbour', JSON.stringify(invalid), 'r2');
+    const puts = pod.puts();
+    await again.start();
+    expect(again.mirror.summary()).toMatchObject({ saved: 0, problems: [{ reason: 'unreadable-scene' }] });
+    expect(pod.puts()).toBe(puts);
+  });
+
   it('are not counted as waiting for the library copy once deleted in ArtCraft', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -908,6 +925,10 @@ async function scenesOn(pod: Pod) {
 
 /** Another app's edit: the document stays valid, but is not what ArtCraft wrote. */
 async function editOnPod(pod: Pod, token: string, prompt: string, copyNumber = 0) {
+  await changePodScene(pod, token, JSON.parse(sceneJson(prompt)), copyNumber);
+}
+
+async function changePodScene(pod: Pod, token: string, scene: unknown, copyNumber: number) {
   const id = await sceneCopyId(token, copyNumber);
   const got = await pod.docs.get(id);
   if (!got.ok) throw new Error(got.error.reason);
@@ -919,7 +940,7 @@ async function editOnPod(pod: Pod, token: string, prompt: string, copyNumber = 0
     hasPart: description.hasPart ?? [],
     dateCreated: description.dateCreated ?? new Date(),
     dateModified: description.dateModified ?? new Date(),
-    json: JSON.stringify({ ...content, scene: JSON.parse(sceneJson(prompt)) }),
+    json: JSON.stringify({ ...content, scene }),
     ifMatch: version,
   });
   if (!written.ok) throw new Error(written.error.reason);
@@ -1018,7 +1039,10 @@ function computer(pod: Pod, records = memoryRecords()) {
     /** What reading a scene file fails with. */
     unreadable: undefined as BytesError | undefined,
     unhost: (token: string) => hosted.delete(token),
-    host: (token: string, title: string, prompt: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json: sceneJson(prompt) }),
+    hostJson: (token: string, title: string, json: string, revision: string) => hosted.set(token, { scene: { token, title, revision, url: `https://cdn.example/${token}/${revision}` }, json }),
+    host(token: string, title: string, prompt: string, revision: string) {
+      c.hostJson(token, title, sceneJson(prompt), revision);
+    },
     save: (token: string, title: string, prompt: string) => c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) }),
     async settle(ms = 1000) {
       await vi.advanceTimersByTimeAsync(ms);
