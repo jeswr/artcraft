@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { ExposureCheck, MediaStoreError } from '@jeswr/pod-media-store';
-import { openProjectDocumentStore, type ProjectDocumentStore } from '@jeswr/pod-media-store/documents';
+import { openProjectDocumentStore, type ProjectDocumentStore, type PutProjectDocument } from '@jeswr/pod-media-store/documents';
 import { createTypeIndex } from '@jeswr/pod-type-index';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -122,6 +122,7 @@ describe('saving a scene', () => {
     const a = computer(pod);
     await a.start();
     a.save('m_big', 'Big', 'x'.repeat(2 * 1024 * 1024));
+    a.hostJson('m_bad', 'Bad', '{"scene":', 'bad');
     a.mirror.sceneSaved({ token: 'm_bad', title: 'Bad', json: '{"scene":' });
     await a.settle();
     expect(a.mirror.summary().problems.map(({ name, reason }) => [name, reason])).toEqual([['Big', 'too-large'], ['Bad', 'unreadable-scene']]);
@@ -197,7 +198,8 @@ describe('a pod copy that something else changed', () => {
     a.mirror.retry('m_1', 'both');
     await a.settle();
     expect(pod.puts()).toBe(puts);
-    expect(a.mirror.summary()).toMatchObject({ saved: 0, problems: [{ reason: 'missing-file' }] });
+    expect(a.mirror.summary()).toMatchObject({ saved: 0, problems: [] });
+    expect(a.told.at(-1)).toMatchObject({ problem: 'removed' });
   });
 
   it('rechecks a decision after an outage instead of replaying the previous download', async () => {
@@ -266,7 +268,10 @@ describe('a pod copy that something else changed', () => {
     await desktop.settle();
     const question = desktop.mirror.summary().problems;
     expect(question).toMatchObject([{ reason: 'conflict', podName: expect.stringMatching(/from ArtCraft/) }]);
-    if (decision === 'kept') desktop.mirror.retry('m_1', 'leave');
+    if (decision === 'kept') {
+      desktop.mirror.retry('m_1', 'leave');
+      await desktop.settle();
+    }
     const before = await scenesOn(pod);
     const puts = pod.puts();
     // Both computers see B in the same hosted library. The laptop wrote A itself.
@@ -279,8 +284,8 @@ describe('a pod copy that something else changed', () => {
       await laptop.mirror.stop();
       await checking.start();
     }
-    if (version === 'unchanged') {
-      // Decisions are local. Only the laptop still has proof that it wrote this version.
+    if (version === 'unchanged' && decision === 'unanswered') {
+      // Only an unanswered question leaves the laptop's last write untouched.
       expect(pod.puts()).toBe(puts + 1);
       expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['edited elsewhere', 'B']);
       expect(checking.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
@@ -414,11 +419,16 @@ describe('a pod copy that something else changed', () => {
   it('keeps both as separately openable scenes and follows only ArtCraft’s copy after a restart', async () => {
     const { pod, a } = await edited();
     const id = await sceneCopyId('m_1');
-    const original = await pod.docs.get(id);
+    const before = await pod.docs.get(id);
+    assert.isTrue(before.ok);
     a.mirror.retry('m_1', 'both');
     await a.settle();
     expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 0, problems: [] });
-    expect(await pod.docs.get(id)).toEqual(original);
+    const original = await pod.docs.get(id);
+    assert.isTrue(original.ok);
+    expect(original.value.version.contentEtag).not.toBe(before.value.version.contentEtag);
+    expect(original.value.description).toEqual(before.value.description);
+    expect(original.value.content).toEqual({ ...before.value.content, artcraftKept: { action: 'both', id: expect.any(String) } });
     const list = await listPodScenes(pod.docs);
     if (!list.ok) throw new Error(list.reason);
     expect(new Set(list.rows.map((row) => row.name)).size).toBe(2);
@@ -530,6 +540,9 @@ describe('a pod copy that something else changed', () => {
     pod.refuse = undefined;
     a.mirror.retry('m_1');
     await a.settle();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
     expect((await scenesOn(pod)).map((item) => item.prompt)).toEqual(['edited elsewhere', 'second']);
     expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
   });
@@ -537,6 +550,7 @@ describe('a pod copy that something else changed', () => {
   it('stays when the person keeps it, without asking again, until the scene is changed', async () => {
     const { pod, a } = await edited();
     a.mirror.retry('m_1', 'leave');
+    await a.settle();
     expect(a.mirror.summary()).toMatchObject({ problems: [], saved: 0, older: 0 });
     // The next looks through the library, and the same save once more, ask nothing.
     a.host('m_1', 'Harbour', 'second', 'r9');
@@ -1011,6 +1025,269 @@ describe('another ArtCraft account', () => {
   });
 });
 
+// The laptop wrote A. The desktop may have seen a different hosted version B and answered there.
+// Each row observes the actual conditional writes and reopens the laptop's local records.
+describe('scene decisions across computers', () => {
+  const copies = ['local', 'foreign', 'missing', 'unreadable'] as const;
+  const questions = ['none', 'open', 'leave', 'both', 'replace'] as const;
+  const changes = ['unchanged', 'here', 'elsewhere', 'reverted', 'removed'] as const;
+  const rows = copies.flatMap((copy) => questions.flatMap((question) => changes.map((change) => ({ copy, question, change }))));
+
+  it.each(rows)('$copy copy, $question question, ArtCraft $change', async ({ copy, question, change }) => {
+    const pod = await memoryPod();
+    const laptop = computer(pod);
+    const desktop = computer(pod);
+    await laptop.start();
+    await desktop.start();
+    laptop.host('m_1', 'Harbour', 'A', 'r1');
+    await laptop.mirror.checkLibrary();
+    await laptop.settle();
+    const id = await sceneCopyId('m_1');
+    if (copy === 'foreign') {
+      await editOnPod(pod, 'm_1', 'another edit');
+      await editOnPod(pod, 'm_1', 'A');
+    }
+    if (question !== 'none') {
+      desktop.save('m_1', 'Harbour', 'B');
+      await desktop.settle();
+      expect(desktop.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    }
+    if (copy === 'missing') await removeCopy(pod, 0);
+    if (copy === 'unreadable') await changePodScene(pod, 'm_1', { version: 1, scene: 'broken' }, 0);
+
+    const during: string[] = [];
+    const after: string[] = [];
+    pod.beforePut = async (input) => {
+      const before = await pod.docs.get(input.localId);
+      const conditional = before.ok ? JSON.stringify(before.value.version) === JSON.stringify(input.ifMatch) : !input.ifMatch;
+      during.push(conditional ? JSON.parse(input.json).scene.positivePrompt : 'wrong precondition');
+    };
+    pod.afterPut = async ({ localId }) => {
+      const read = await pod.docs.get(localId);
+      after.push(read.ok ? String(read.value.content['scene'] && readPodScene(read.value.content)?.scene['positivePrompt']) : 'missing');
+    };
+
+    if (question !== 'none' && question !== 'open') {
+      desktop.mirror.retry('m_1', question);
+      await desktop.settle();
+    }
+    const readable = copy === 'local' || copy === 'foreign';
+    const answers = readable ? { none: [], open: [], leave: ['A'], both: ['A', 'B'], replace: ['B'] }[question] : [];
+    expect(during).toEqual(answers);
+    expect(after).toEqual(answers);
+    await desktop.mirror.stop();
+    during.length = after.length = 0;
+
+    const current = question === 'none' ? 'A' : 'B';
+    const hosted = { unchanged: current, here: 'C', elsewhere: 'C', reverted: 'A', removed: null }[change];
+    const revision = change === 'unchanged' && current === 'A' ? 'r1' : change === 'here' ? 'save-1' : 'r2';
+    if (change === 'here') laptop.save('m_1', 'Harbour', 'C');
+    else if (hosted === null) laptop.unhost('m_1');
+    else laptop.host('m_1', 'Harbour', hosted, revision);
+    await laptop.mirror.checkLibrary();
+    await laptop.settle();
+
+    const latest = question === 'replace' || question === 'both' ? 'B' : 'A';
+    const owns = copy === 'local' && (question === 'none' || question === 'open');
+    const create = copy === 'missing' && revision !== 'r1';
+    const writes = hosted && (create || (owns && hosted !== latest)) ? [hosted] : [];
+    expect(during).toEqual(writes);
+    expect(after).toEqual(writes);
+    const matches = Boolean(hosted && (writes.length || (readable && hosted === latest)));
+    const issue = !hosted || matches || copy === 'missing' ? [] : [readable ? 'conflict' : 'unreadable-copy'];
+    const check = (c: typeof laptop) => {
+      expect(c.mirror.summary().saved).toBe(matches ? 1 : 0);
+      expect(c.mirror.summary().problems.map((p) => p.reason)).toEqual(issue);
+    };
+    check(laptop);
+    const preserved = await pod.docs.get(id);
+    await laptop.mirror.stop();
+    const again = computer(pod, laptop.records);
+    if (hosted) again.host('m_1', 'Harbour', hosted, revision);
+    await again.start();
+    check(again);
+    expect(await pod.docs.get(id)).toEqual(preserved);
+    expect(during).toEqual(writes);
+  });
+});
+
+async function removeCopy(pod: Pod, number: number) {
+  const id = await sceneCopyId('m_1', number);
+  const got = await pod.docs.get(id);
+  assert.isTrue(got.ok);
+  expect((await pod.docs.delete(id, { ifMatch: got.value.version })).ok).toBe(true);
+}
+
+describe('the boundary of a scene write', () => {
+  async function twoComputers() {
+    const pod = await memoryPod();
+    const laptop = computer(pod);
+    const desktop = computer(pod);
+    await laptop.start();
+    await desktop.start();
+    laptop.save('m_1', 'Harbour', 'A');
+    await laptop.settle();
+    desktop.save('m_1', 'Harbour', 'B');
+    await desktop.settle();
+    expect(desktop.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    return { pod, laptop, desktop };
+  }
+
+  it.each(['leave', 'both'] as const)('asks again when another writer wins the conditional %s', async (action) => {
+    const { pod, desktop } = await twoComputers();
+    pod.beforePut = async () => {
+      pod.beforePut = undefined;
+      await editOnPod(pod, 'm_1', 'newest');
+    };
+    desktop.mirror.retry('m_1', action);
+    await desktop.settle();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'newest' }]);
+    expect(desktop.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    expect(desktop.told.at(-1)).not.toMatchObject({ keptBoth: true });
+  });
+
+  it('protects A before starting the separate B even if the old writer returns during creation', async () => {
+    const { pod, laptop, desktop } = await twoComputers();
+    const original = await sceneCopyId('m_1');
+    const before = await pod.docs.get(original);
+    assert.isTrue(before.ok);
+    await laptop.mirror.stop();
+    let checked = false;
+    pod.beforePut = async ({ localId }) => {
+      if (localId === original) return;
+      // A separate computer does not share this window's Web Lock. It still has the old validators.
+      const now = await pod.docs.get(original);
+      checked = true;
+      if (now.ok && now.value.version.contentEtag === before.value.version.contentEtag) await editOnPod(pod, 'm_1', 'B');
+    };
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    expect(checked).toBe(true);
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['A', 'B']);
+    expect(desktop.told.at(-1)).toMatchObject({ problem: null, keptBoth: true });
+  });
+
+  it.each([0, 1])('does not claim both when copy %i changes before readback', async (number) => {
+    const { pod, desktop } = await twoComputers();
+    const separate = await sceneCopyId('m_1', 1);
+    pod.afterPut = async ({ localId }) => {
+      if (localId === separate) await editOnPod(pod, 'm_1', 'newest', number);
+    };
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    expect(desktop.told.at(-1)?.problem).toBeTruthy();
+    expect(desktop.told.at(-1)).not.toMatchObject({ keptBoth: true });
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, problems: [expect.objectContaining({ token: 'm_1' })] });
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)[number]).toBe('newest');
+  });
+
+  it('finds copy two after the middle pair is moved, including on the computer that wrote zero', async () => {
+    const { pod, laptop, desktop } = await twoComputers();
+    await laptop.mirror.stop();
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    await editOnPod(pod, 'm_1', 'changed', 1);
+    desktop.save('m_1', 'Harbour', 'C');
+    await desktop.settle();
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    await removeCopy(pod, 1);
+    const puts = pod.puts();
+    const again = computer(pod, laptop.records);
+    again.host('m_1', 'Harbour', 'C', 'latest');
+    await again.start();
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(['A', 'C']);
+    expect(pod.puts()).toBe(puts);
+    expect(again.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+  });
+
+  it.each(['waiting', 'reading the pod'])('uses the latest hosted version while %s', async (moment) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'A');
+    await a.settle();
+    const writes: string[] = [];
+    const revert = async () => {
+      a.host('m_1', 'Harbour', 'A', 'restored');
+      await a.mirror.checkLibrary();
+    };
+    if (moment === 'waiting') {
+      pod.beforePut = async (input) => {
+        writes.push(JSON.parse(input.json).scene.positivePrompt);
+        if (writes.length !== 1) return;
+        a.save('m_1', 'Harbour', 'B');
+        await revert();
+      };
+      a.save('m_block', 'Other', 'block');
+    } else {
+      pod.beforePut = async (input) => { writes.push(JSON.parse(input.json).scene.positivePrompt); };
+      pod.store.get = async (...args) => {
+        pod.store.get = pod.docs.get;
+        await revert();
+        return pod.docs.get(...args);
+      };
+      a.save('m_1', 'Harbour', 'B');
+    }
+    await a.settle();
+    expect(writes).not.toContain('B');
+    expect(await scenesOn(pod)).toContainEqual({ name: 'Harbour', prompt: 'A' });
+  });
+
+  it.each(['disconnect', 'matching tab'])('preserves the last local write across a %s and restart', async (event) => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    const b = computer(pod, a.records);
+    await a.start();
+    await b.start();
+    if (event === 'disconnect') {
+      a.save('m_1', 'Harbour', 'A');
+      await a.settle();
+      pod.afterPut = async () => { a.session.set(false); };
+    }
+    a.save('m_1', 'Harbour', 'B');
+    await a.settle();
+    pod.afterPut = undefined;
+    if (event === 'disconnect') a.session.set(true);
+    const checking = event === 'disconnect' ? a : b;
+    checking.host('m_1', 'Harbour', 'B', 'r2');
+    await checking.mirror.checkLibrary();
+    await checking.settle();
+    await a.mirror.stop();
+    await b.mirror.stop();
+    const again = computer(pod, a.records);
+    again.host('m_1', 'Harbour', 'C', 'r3');
+    await again.start();
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'C' }]);
+    expect(again.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+  });
+
+  it('no longer counts a confirmed replacement removed on the pod before restart', async () => {
+    const { pod, desktop } = await twoComputers();
+    await confirmReplacement(desktop);
+    await desktop.mirror.stop();
+    await removeCopy(pod, 0);
+    const again = computer(pod, desktop.records);
+    again.host('m_1', 'Harbour', 'B', 'save-1');
+    await again.start();
+    await again.settle(LIST_EVERY * 2);
+    expect(again.mirror.summary().saved).toBe(0);
+    expect(await scenesOn(pod)).toEqual([]);
+  });
+
+  it.each(['both', 'replace', 'leave'] as const)('retires a removed hosted scene instead of applying %s', async (action) => {
+    const { pod, desktop } = await twoComputers();
+    const puts = pod.puts();
+    desktop.unhost('m_1');
+    desktop.mirror.retry('m_1', action);
+    await desktop.settle();
+    expect(desktop.told.at(-1)).toMatchObject({ problem: 'removed' });
+    await desktop.settle(LIST_EVERY);
+    expect(desktop.mirror.summary()).toMatchObject({ saved: 0, waiting: 0, problems: [] });
+    expect(pod.puts()).toBe(puts);
+  });
+});
+
 it('an older version left by another computer is replaced only after confirmation at the next check', async () => {
   const pod = await memoryPod();
   const a = computer(pod);
@@ -1112,7 +1389,8 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
     docs,
     /** Answers every write with this error, as the store reports it. */
     refuse: undefined as MediaStoreError | undefined,
-    beforePut: undefined as (() => Promise<void>) | undefined,
+    beforePut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
+    afterPut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
     puts: () => puts,
     /** Storage writes since the pod was set up. */
     writes: () => writes - before,
@@ -1120,9 +1398,11 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
       ...docs,
       async put(input): ReturnType<ProjectDocumentStore['put']> {
         puts++;
-        await pod.beforePut?.();
+        await pod.beforePut?.(input);
         if (pod.refuse) return { ok: false, error: pod.refuse };
-        return docs.put(input);
+        const result = await docs.put(input);
+        if (result.ok) await pod.afterPut?.(input);
+        return result;
       },
     } as ProjectDocumentStore,
   };
@@ -1136,6 +1416,7 @@ function memoryRecords(): SceneRecords {
   let listed = false;
   return {
     load: async () => ({ listed, scenes: new Map(scenes) }),
+    get: async (token) => scenes.get(token),
     put: async (token, record) => void scenes.set(token, record),
     setListed: async () => void (listed = true),
     clear: async () => {

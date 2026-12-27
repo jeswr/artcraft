@@ -7,7 +7,7 @@ import { JournalError } from './journal.js';
  * scenes only. Without proof of a local write, replacing a different pod copy needs confirmation.
  */
 export interface SceneRecord {
-  /** A conflict protects the named copy until the person answers, including across restarts. */
+  /** A conflict must be rechecked after restart. Only written records a local write. */
   state: 'left' | 'copied' | 'conflict';
   /** After Keep both, later saves follow the separate copy. Absent for the original. */
   copyNumber?: number;
@@ -26,6 +26,8 @@ export interface SceneRecord {
 export interface SceneRecords {
   /** The records by hosted token, and whether the library was listed once. */
   load(): Promise<{ listed: boolean; scenes: Map<string, SceneRecord> }>;
+  /** Refresh under the scene lock. Another tab may have written since startup. */
+  get(token: string): Promise<SceneRecord | undefined>;
   put(token: string, record: SceneRecord): Promise<void>;
   setListed(): Promise<void>;
   clear(): Promise<void>;
@@ -69,6 +71,7 @@ export async function openSceneRecords(account: { webId: string; ownerId: string
       keys.result.forEach((key, index) => scenes.set((key as string[])[2] as string, values.result[index] as SceneRecord));
       return { listed: scenes.delete(LISTED), scenes };
     },
+    get: async (token) => (await run('readonly', (store) => store.get([webId, ownerId, token]))).result as SceneRecord | undefined,
     put: (token, record) => run('readwrite', (store) => void store.put(record, [webId, ownerId, token])),
     setListed: () => run('readwrite', (store) => void store.put({}, [webId, ownerId, LISTED])),
     clear: () => run('readwrite', (store) => void store.delete(range)),

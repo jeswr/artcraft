@@ -133,3 +133,10 @@ it('points to the separate scene by name only after Keep both succeeds', () => {
   expect(saved).toMatchObject({ level: 'success', message: expect.stringMatching(/both.*Harbour \(from ArtCraft\).*3D Stage/i) });
   expect(sceneSavedNotice({ name: 'Harbour', problem: 'copy-changed' })).toMatchObject({ level: 'error', message: expect.stringMatching(/changed.*retry/i) });
 });
+
+it('does not claim that ArtCraft saved or still lists a removed scene', () => {
+  const notice = sceneSavedNotice({ name: 'Harbour', problem: 'removed' });
+  expect(notice.level).toBe('error');
+  expect(notice.message).toMatch(/Harbour.*no longer/i);
+  expect(notice.message).not.toMatch(/saved in ArtCraft|ArtCraft lists|keeps checking/i);
+});

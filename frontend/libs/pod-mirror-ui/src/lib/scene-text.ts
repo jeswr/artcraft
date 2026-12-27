@@ -86,6 +86,8 @@ const PROBLEMS: Record<SceneCopyFailure, string> = {
   'file-unreachable': 'Its file could not be downloaded from ArtCraft. ArtCraft keeps trying',
   'unreadable-copy': 'Your pod has something in its place that ArtCraft cannot read',
   'copy-changed': 'The copy in your pod changed. Retry to check again',
+  removed: 'This scene is no longer in ArtCraft',
+  'both-unverified': 'ArtCraft could not verify both versions in your pod. Retry to check the copies again',
   forbidden: 'Your pod refused the write',
   'pod-full': 'Your pod is full. Free some space, then retry',
   'too-large-for-pod': 'Your pod refused it for its size',
@@ -96,11 +98,12 @@ const PROBLEMS: Record<SceneCopyFailure, string> = {
 export const sceneProblemText = (reason: SceneCopyFailure): string => PROBLEMS[reason];
 
 /** The notice after a save: what happened on the pod. The hosted save has its own. */
-export function sceneSavedNotice({ name, problem, keptBoth }: { name: string; problem: SceneCopyFailure | null; keptBoth?: true }): { level: 'success' | 'error'; message: string } {
-  if (keptBoth && problem === null) return { level: 'success', message: `Both versions are in your pod. Open “${name}” from the 3D Stage.` };
-  return problem === null
-    ? { level: 'success', message: `“${name}” is also on your pod.` }
-    : { level: 'error', message: `“${name}” is saved in ArtCraft. The pod copy couldn’t be saved. ${sceneProblemText(problem)}.` };
+export function sceneSavedNotice({ name, problem, keptBoth, keptPod }: { name: string; problem: SceneCopyFailure | null; keptBoth?: true; keptPod?: true }): { level: 'success' | 'error'; message: string } {
+  if (problem === 'removed') return { level: 'error', message: `“${name}” is no longer in ArtCraft.` };
+  if (problem) return { level: 'error', message: `“${name}” — ${sceneProblemText(problem)}.` };
+  if (keptBoth) return { level: 'success', message: `Both versions are in your pod. Open “${name}” from the 3D Stage.` };
+  if (keptPod) return { level: 'success', message: `You kept the pod version of “${name}”.` };
+  return { level: 'success', message: `“${name}” is also on your pod.` };
 }
 
 /** How copying scenes is going, or null when there is nothing to say. */

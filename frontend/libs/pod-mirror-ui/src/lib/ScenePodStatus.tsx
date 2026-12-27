@@ -70,7 +70,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
                 <p className="min-w-0 text-status-warning [overflow-wrap:anywhere]">
                   {reason === 'conflict'
                     ? (cannotReplace ? VERSIONS.occupied(name) : VERSIONS.question(name, podName))
-                    : `“${name}” is not saved to your pod. ${sceneProblemText(reason)}.`}
+                    : `“${name}” — ${sceneProblemText(reason)}.`}
                 </p>
                 {reason === 'conflict' ? (
                   <div className="flex flex-wrap gap-2">
