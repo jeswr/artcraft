@@ -32,18 +32,23 @@ cannot decode the file, the item stays saved without one and is not tried again.
 
 ## 3D scenes
 
-`SceneMirror` copies the account's 3D Stage scenes, one project document each, next to the mood boards
-(`schemaVersion` tells them apart: `artcraft-scene/1` and `artcraft-mood-board/1`; a document with
-neither is never touched). `sceneSaved` takes a save ArtCraft has accepted; the hosted lists are read at
-start and every ten minutes for the rest. Scenes older than the connection are copied with "Copy my
-library". The document id is a hash of the hosted token. When the title and scene already match, no write
-is needed. A different version always needs the artist’s answer in Settings, even if ArtCraft wrote it.
-That answer can replace only the exact versions compared. “Keep both” leaves the pod version in place and
-writes a separate scene labelled “(from ArtCraft)”. Later saves follow separate copies by number.
-If a number is missing, ArtCraft asks before replacing the copy it found.
-A scene that cannot be copied as it is
-(too large, unreadable, no file) is remembered with its version, named in Settings and not downloaded again
-until it changes; a full pod or a refused write is named with a Retry button, and only an outage is waited out. Nothing deletes a scene from the pod.
+`SceneMirror` follows accepted saves and checks the hosted library at startup and every ten minutes.
+Older scenes wait for “Copy my library”. For one scene, list the pod documents and follow the highest
+numbered copy, even across gaps. Only `artcraft-scene/1` documents for this scene can be changed.
+
+| State or event                              | Action                                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Hosted scene removed                        | Retire the question and saved count. Leave the pod alone.                                  |
+| Either version unreadable or unknown        | Report the problem. Never replace an unreadable copy or count it as saved.                 |
+| Valid title and scene match, even on undo   | Count the match. Preserve local write evidence without acquiring it from a read.           |
+| Pod copy missing                            | Create on a new or changed save. Leave a deletion alone until the next change.             |
+| Different, still this computer’s last write | Update automatically, including website edits. An unanswered question elsewhere is local.  |
+| Different, foreign or kept version          | Ask. A decision applies only to the two versions shown.                                    |
+| Keep the one from ArtCraft                  | Replace conditionally on both current strong ETags.                                        |
+| Keep the one in my pod                      | Mark the kept document conditionally. Remember this pair here. Other computers must ask.   |
+| Keep both                                   | Mark first, then create separately. Read back and verify both before claiming success.     |
+| Before, during and after a write            | Use current hosted data. Save returned ETags even if offline. Recheck races and ask again. |
+| Restart or library check                    | Verify pod presence and versions before counting. Never delete a pod scene.                |
 
 `listPodScenes` and `openPodScene` read them back. `readPodScene` is the only way from pod JSON to the
 scene loader: it builds a new scene from allowed fields, because the loader follows any address it finds.
