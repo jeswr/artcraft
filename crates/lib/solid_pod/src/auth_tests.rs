@@ -39,7 +39,9 @@ async fn server(answer: impl Fn(&Seen, &str) -> (String, String) + Send + Sync +
         let read = stream.read(&mut buffer).await.unwrap();
         bytes.extend_from_slice(&buffer[..read]);
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+          continue;
+        };
         let request = Seen { line: head.lines().next().unwrap().to_string(), head: head.to_string(), body: body.to_string() };
         if body.len() >= request.header("content-length").map_or(0, |length| length.parse().unwrap()) {
           break request;

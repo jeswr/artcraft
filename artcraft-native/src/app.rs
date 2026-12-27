@@ -24,7 +24,7 @@ use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, setting
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction, PodShelf};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
-use crate::overlays::pod::{PodAction, forget_typing, needs_attention, status_line};
+use crate::overlays::pod::{PodAction, needs_attention, status_line};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
@@ -144,8 +144,48 @@ impl ArtcraftApp {
       backend.load_models(modality);
     }
     backend.refresh_session();
-    let mut app = Self { cache, player, toasts: Toasts::default(), catalog: Catalog::default(), user: None, credits: None, page: saved.page, enter_to_generate: saved.enter_to_generate, view_mode: saved.view_mode, autoplay: saved.autoplay, sidebar_open: saved.sidebar_open, image: CreateImagePage::new(saved.image), video: CreateVideoPage::new(saved.video), audio: CreateAudioPage::new(saved.audio), library: FeedStore::default(), pod_page: PodPage::default(), ratios: RatioCache::default(), prompts: HashMap::new(), prompt_records: HashMap::new(), requested_prompts: HashSet::new(), pending_recreate: None, batch_kinds: HashMap::new(), lightbox: None, picker: None, login: None, characters_modal: None, characters: Vec::new(), pending_characters: Vec::new(), settings_open: false, provider_setup: None, midjourney_login: None, fal_key_input: String::new(), pod_address: String::new(), preview: None, requests: Vec::new(), screenshot: ScreenshotRequest::from_env(), next_poll: 0.0, next_credits: CREDITS_INTERVAL, models_retry_at: None, backend };
-    app.restore_provider_jobs();
+    let mut app = Self {
+      cache,
+      player,
+      toasts: Toasts::default(),
+      catalog: Catalog::default(),
+      user: None,
+      credits: None,
+      page: saved.page,
+      enter_to_generate: saved.enter_to_generate,
+      view_mode: saved.view_mode,
+      autoplay: saved.autoplay,
+      sidebar_open: saved.sidebar_open,
+      image: CreateImagePage::new(saved.image),
+      video: CreateVideoPage::new(saved.video),
+      audio: CreateAudioPage::new(saved.audio),
+      library: FeedStore::default(),
+      pod_page: PodPage::default(),
+      ratios: RatioCache::default(),
+      prompts: HashMap::new(),
+      prompt_records: HashMap::new(),
+      requested_prompts: HashSet::new(),
+      pending_recreate: None,
+      batch_kinds: HashMap::new(),
+      lightbox: None,
+      picker: None,
+      login: None,
+      characters_modal: None,
+      characters: Vec::new(),
+      pending_characters: Vec::new(),
+      settings_open: false,
+      provider_setup: None,
+      midjourney_login: None,
+      fal_key_input: String::new(),
+      pod_address: String::new(),
+      preview: None,
+      requests: Vec::new(),
+      screenshot: ScreenshotRequest::from_env(),
+      next_poll: 0.0,
+      next_credits: CREDITS_INTERVAL,
+      models_retry_at: None,
+      backend,
+    };
     // Diagnostics: `ARTCRAFT_OPEN=settings` or `midjourney-login` opens that dialog at launch.
     match std::env::var("ARTCRAFT_OPEN").as_deref() {
       Ok("settings") => app.settings_open = true,
@@ -155,9 +195,53 @@ impl ArtcraftApp {
     app
   }
 
-  /// Pending cards for the Midjourney and fal jobs still running.
-  fn restore_provider_jobs(&mut self) {
-    self.image.feed.restore_local(&self.backend.provider_jobs(), &self.catalog);
+  /// Change the reply channel and discard the previous account's pages and widget
+  /// state together. egui holds its own undo stacks, including in closed dialogs.
+  fn change_account(&mut self, ctx: &egui::Context, username: Option<&str>) {
+    self.backend.change_account(username);
+    self.library = FeedStore::default();
+    self.pod_page = PodPage::default();
+    self.pod_address.clear();
+    self.next_poll = 0.0;
+    if self.user.is_some() {
+      ctx.memory_mut(|memory| {
+        memory.stop_text_input();
+        memory.data.clear();
+      });
+      ctx.forget_all_images();
+      self.login = None;
+      self.settings_open = false;
+      self.provider_setup = None;
+      self.midjourney_login = None;
+      self.fal_key_input.clear();
+      self.lightbox = None;
+      self.picker = None;
+      self.preview = None;
+      self.player = AudioPlayer::new(self.backend.runtime(), self.backend.http()).with_pod(self.backend.pod().files());
+      self.ratios = RatioCache::default();
+      self.pending_recreate = None;
+      self.batch_kinds.clear();
+      self.prompts.clear();
+      self.prompt_records.clear();
+      self.requested_prompts.clear();
+      self.characters_modal = None;
+      self.characters.clear();
+      self.pending_characters.clear();
+      self.requests.clear();
+      self.credits = None;
+      self.toasts = Toasts::default();
+      self.image.settings.prompt.clear();
+      self.video.settings.prompt.clear();
+      self.audio.settings.prompt.clear();
+      self.audio.settings.style_prompt.clear();
+      self.image = CreateImagePage::new(std::mem::take(&mut self.image.settings));
+      self.video = CreateVideoPage::new(std::mem::take(&mut self.video.settings));
+      self.audio = CreateAudioPage::new(std::mem::take(&mut self.audio.settings));
+    }
+    if username.is_some() {
+      self.image.feed.restore_local(&self.backend.provider_jobs(), &self.catalog);
+      self.backend.load_characters();
+    }
   }
 
   // --- Events from the backend -------------------------------------------------------------
@@ -165,24 +249,13 @@ impl ArtcraftApp {
   fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
     match event {
       Event::Session(user) => {
-        let changed = self.user.as_ref().map(|u| &u.username) != user.as_ref().map(|u| &u.username);
-        self.user = user;
-        self.backend.pod().set_user(self.user.as_ref().map(|u| u.username.as_str()));
-        if changed {
-          for feed in self.feeds_mut() {
-            feed.reset();
-          }
-          self.pod_page.reset(None);
-          self.pod_address.clear();
-          forget_typing(ctx);
-          self.restore_provider_jobs();
-          self.next_poll = 0.0;
+        let username = user.as_ref().map(|u| u.username.as_str());
+        if self.user.as_ref().map(|u| u.username.as_str()) != username {
+          self.change_account(ctx, username);
         }
+        self.user = user;
         if self.user.is_some() {
           self.login = None;
-          if changed {
-            self.backend.load_characters();
-          }
         } else {
           self.credits = None;
           if let Some(login) = &mut self.login {
@@ -253,7 +326,7 @@ impl ArtcraftApp {
           if common::apply_upload(&mut self.toasts, &mut self.audio.refs, ref_id, result) {
             self.audio.check_durations(&mut self.toasts, ref_id);
           }
-        } else if common::apply_upload(&mut self.toasts, &mut self.video.refs, ref_id, result) {
+        } else if self.video.refs.find_mut(ref_id).is_some() && common::apply_upload(&mut self.toasts, &mut self.video.refs, ref_id, result) {
           let mut env = env!(self, ctx);
           self.video.check_durations(&mut env, ref_id);
         }
@@ -366,7 +439,6 @@ impl ArtcraftApp {
       },
       Event::ProviderAccountsChanged => {},
       Event::Deleted(token) => {
-        self.backend.pod().deleted(&token);
         for feed in self.feeds_mut() {
           feed.remove_item(&token);
         }
@@ -510,7 +582,10 @@ impl ArtcraftApp {
       MediaKind::Model => return,
     };
     let backend = &self.backend;
-    common::bring_pod_items(refs, |id, kind, item| backend.use_pod_item(id, kind, item));
+    common::bring_pod_items(refs, |reference, item| {
+      let seen = reference.full_url.as_deref().and_then(|url| self.cache.take_pod_digest(url));
+      backend.use_pod_item(reference.id, reference.kind, item, seen);
+    });
   }
 
   fn download(&mut self, tokens: &[String]) {
@@ -609,6 +684,11 @@ impl ArtcraftApp {
     let looking = self.page == Page::Pod || self.picker.is_some();
     let arrived = self.backend.pod().arrivals(looking);
     let connected = self.backend.pod().view().connected;
+    let Some(arrived) = arrived else {
+      // Also invalidate any old page still on its way from the pod.
+      self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
+      return;
+    };
     let readable = connected.as_ref().is_some_and(|pod| !pod.trouble.is_some_and(Trouble::hides_the_pod) && matches!(pod.activity, Activity::Idle | Activity::Copying { .. }));
     let was_readable = std::mem::replace(&mut self.pod_page.readable, readable);
     let recovered = readable && !was_readable;
@@ -624,10 +704,16 @@ impl ArtcraftApp {
     if arrived.is_empty() {
       return;
     }
-    if let Some((_, count)) = &mut self.pod_page.shows {
-      *count += arrived.len();
-    }
+    let before = self.pod_page.feed.items.len();
     self.add_pod_items(arrived);
+    if let (Some((_, count)), Some(pod)) = (&mut self.pod_page.shows, connected) {
+      // Count only cards that actually arrived. A shared description adds no second
+      // card, and a later arrival must not hide a failed read or an earlier deletion.
+      *count += self.pod_page.feed.items.len() - before;
+      if looking && *count != pod.saved && self.pod_page.error.is_none() {
+        self.pod_page.reset(Some((pod.address, pod.saved)));
+      }
+    }
   }
 
   /// Reads the pod again if it is another one, holds more by now, or couldn't be read.
@@ -1020,7 +1106,7 @@ impl ArtcraftApp {
 
 impl eframe::App for ArtcraftApp {
   fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-    for event in self.backend.drain() {
+    while let Some(event) = self.backend.next_event() {
       self.handle_event(ctx, event);
     }
     self.follow_pod();
@@ -1041,6 +1127,7 @@ impl eframe::App for ArtcraftApp {
       self.handle_request(&ctx, request);
     }
     self.overlays(&ctx, frame);
+    self.cache.finish_previews(&ctx, self.lightbox.is_none());
     self.toasts.show(&ctx);
     widgets::focus_ring(&ctx);
     window::window_edges(&ctx);

@@ -264,7 +264,7 @@ impl VideoPlayer {
     std::thread::spawn(move || {
       let mut buf = vec![0u8; 8192];
       while let Ok(n) = stdout.read(&mut buf) {
-        if n == 0 || tx.send(buf[..n - n % 2].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()).is_err() {
+        if n == 0 || tx.send(buf[..n].as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect()).is_err() {
           break;
         }
       }

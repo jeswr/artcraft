@@ -15,12 +15,7 @@ fn described(name: &str) -> Description {
   let text = |value: &Value| value.as_str().map(str::to_string);
   let link = |value: &Value| FileLink { url: Url::parse(value["contentUrl"].as_str().unwrap()).unwrap(), mime: text(&value["encodingFormat"]) };
   let (given, asset) = (&json["description"], &json["description"]["asset"]);
-  let generation = given.get("generation").map(|generation| Generation {
-    prompt: text(&generation["prompt"]),
-    model: generation.get("model").map(|model| Model { name: text(&model["name"]), identifier: text(&model["identifier"]), provider: text(&model["provider"]) }),
-    settings: generation["settings"].as_array().into_iter().flatten().map(|setting| (text(&setting["propertyID"]).unwrap(), text(&setting["value"]).unwrap())).collect(),
-    sources: generation["usedAssets"].as_array().into_iter().flatten().filter_map(text).collect(),
-  });
+  let generation = given.get("generation").map(|generation| Generation { prompt: text(&generation["prompt"]), model: generation.get("model").map(|model| Model { name: text(&model["name"]), identifier: text(&model["identifier"]), provider: text(&model["provider"]) }), settings: generation["settings"].as_array().into_iter().flatten().map(|setting| (text(&setting["propertyID"]).unwrap(), text(&setting["value"]).unwrap())).collect(), sources: generation["usedAssets"].as_array().into_iter().flatten().filter_map(text).collect() });
   Description {
     url: Url::parse(json["url"].as_str().unwrap()).unwrap(),
     kind: match given["kind"].as_str().unwrap() {

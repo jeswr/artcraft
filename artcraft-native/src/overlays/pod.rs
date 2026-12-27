@@ -56,12 +56,17 @@ const BAR_HEIGHT: f32 = 44.0;
 /// The line above what is in the pod: how copying is going, and the way out of any trouble.
 pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
   let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
-  egui::Panel::top("pod-bar").exact_size(BAR_HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view)).inner
+  let stacked = view.connecting.is_some() && ui.available_width() < 760.0;
+  let height = if stacked { 2.0 * BAR_HEIGHT } else { BAR_HEIGHT };
+  egui::Panel::top("pod-bar").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view, stacked)).inner
 }
 
-fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
+fn in_bar(ui: &mut Ui, view: &PodView, stacked: bool) -> Option<PodAction> {
   let pod = view.connected.as_ref()?;
   if let Some(connecting) = &view.connecting {
+    if stacked {
+      return ui.vertical(|ui| waiting(ui, connecting)).inner;
+    }
     return ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner;
   }
   let mut action = None;
@@ -80,13 +85,16 @@ fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
       }
     });
     ui.add_space(8.0);
-    if let Some((icon, text, wanted)) = way_out(pod) {
-      if small_button(ui, icon, text, widgets::Kind::Primary) {
-        action = Some(wanted);
+    // Keep the settings button's id when a retry appears or goes away.
+    ui.scope(|ui| {
+      if let Some((icon, text, wanted)) = way_out(pod) {
+        if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
+          action = Some(wanted);
+        }
+      } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
+        action = Some(PodAction::SetPaused(false));
       }
-    } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
-      action = Some(PodAction::SetPaused(false));
-    }
+    });
     if widgets::ghost(ui, Icon::Settings, None, "Pod settings", false).clicked() {
       action = Some(PodAction::OpenSettings);
     }
@@ -96,7 +104,7 @@ fn in_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
 
 /// Whether there is something the person may want to do about the pod.
 pub fn needs_attention(pod: &Connected) -> bool {
-  pod.trouble.is_some() || pod.failed + pod.undeleted > 0
+  pod.trouble.is_some() || pod.failed + pod.undeleted + pod.kept_thumbnails > 0
 }
 
 /// The button that helps with what is wrong, if anything is.
@@ -104,8 +112,8 @@ fn way_out(pod: &Connected) -> Option<(Option<Icon>, &'static str, PodAction)> {
   Some(match pod.trouble {
     Some(Trouble::SignedOut | Trouble::Refused) => (Some(Icon::LogIn), "Sign in again", PodAction::Reconnect(pod.address.clone())),
     Some(Trouble::MaybeShared) => (None, "Copy anyway", PodAction::AcceptUnknown),
-    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
-    None if pod.failed + pod.undeleted > 0 => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::Month | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    None if pod.failed + pod.undeleted > 0 || (pod.waiting > 0 && pod.activity == Activity::Idle && !pod.paused) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None => return None,
   })
 }
@@ -168,26 +176,21 @@ fn mistyped(address: &str) -> Option<&'static str> {
   (address.contains(char::is_whitespace) || !(known_here || address.contains(['.', ':']))).then_some("That isn't an address. Type your pod provider's, like solidcommunity.net.")
 }
 
-/// Drops what is remembered about an address that was typed.
-pub fn forget_typing(ctx: &egui::Context) {
-  ctx.data_mut(|data| {
-    data.remove_temp::<String>(egui::Id::new(COMPLAINT));
-    data.remove_temp::<()>(egui::Id::new(WAITING));
-  });
-}
-
 /// In a row where the layout is one.
 fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   let mut action = None;
   ui.data_mut(|data| data.insert_temp(egui::Id::new(WAITING), ()));
   note(ui, if connecting.page.is_some() { "Sign in on the page that opened in your browser, then come back here." } else { "Finding your pod\u{2026}" });
   ui.add_space(8.0);
-  ui.horizontal(|ui| {
-    if let Some(page) = &connecting.page {
-      if small_button(ui, Some(Icon::ExternalLink), "Open page again", widgets::Kind::Secondary) {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+  ui.horizontal_wrapped(|ui| {
+    // Keep Cancel's id when the browser link becomes available.
+    ui.scope(|ui| {
+      if let Some(page) = &connecting.page {
+        if small_button(ui, Some(Icon::ExternalLink), "Open page again", widgets::Kind::Secondary) {
+          ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+        }
       }
-    }
+    });
     if small_button(ui, None, "Cancel", widgets::Kind::Secondary) {
       action = Some(PodAction::CancelConnect);
     }
@@ -197,6 +200,44 @@ fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
 
 fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
   let mut action = None;
+  // New lines of progress must not change which action has the keyboard.
+  ui.scope(|ui| status_details(ui, pod));
+  ui.add_space(8.0);
+  ui.horizontal_wrapped(|ui| {
+    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    // Give each optional button one ID even when absent. Distinguish "Copy anyway"
+    // from the other remedies so it can never inherit focus from "Try again".
+    if let Some((icon, text, wanted)) = way_out(pod) {
+      if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
+        action = Some(wanted);
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    let can_copy = !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused));
+    if can_copy && !pod.whole_library {
+      if small_button(ui, Some(Icon::Library), "Copy older items too", widgets::Kind::Secondary) {
+        action = Some(PodAction::CopyWholeLibrary);
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    if can_copy {
+      let (icon, label) = if pod.paused { (Icon::Play, "Resume") } else { (Icon::Pause, "Pause") };
+      if small_button(ui, Some(icon), label, widgets::Kind::Secondary) {
+        action = Some(PodAction::SetPaused(!pod.paused));
+      }
+    } else {
+      ui.skip_ahead_auto_ids(1);
+    }
+    if small_button(ui, Some(Icon::LogOut), "Disconnect", widgets::Kind::Secondary) {
+      action = Some(PodAction::Disconnect);
+    }
+  });
+  action
+}
+
+fn status_details(ui: &mut Ui, pod: &Connected) {
   ui.label(egui::RichText::new(format!("Connected to {}", pod.label)).size(14.0));
   let color = if pod.trouble.is_some() { theme::BADGE_BETA } else { theme::MUTED };
   ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color));
@@ -216,30 +257,6 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
   if !pod.lasting && pod.trouble != Some(Trouble::SignedOut) {
     note(ui, "This sign-in ends when you close ArtCraft, so you'll need to connect again next time.");
   }
-  ui.add_space(8.0);
-  ui.horizontal_wrapped(|ui| {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-    let mut offer = |ui: &mut Ui, icon, text, kind, wanted: PodAction| {
-      if small_button(ui, icon, text, kind) {
-        action = Some(wanted);
-      }
-    };
-    use widgets::Kind::{Primary, Secondary};
-    if let Some((icon, text, wanted)) = way_out(pod) {
-      offer(ui, icon, text, Primary, wanted);
-    }
-    if !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused)) {
-      if !pod.whole_library {
-        offer(ui, Some(Icon::Library), "Copy older items too", Secondary, PodAction::CopyWholeLibrary);
-      }
-      match pod.paused {
-        true => offer(ui, Some(Icon::Play), "Resume", Secondary, PodAction::SetPaused(false)),
-        false => offer(ui, Some(Icon::Pause), "Pause", Secondary, PodAction::SetPaused(true)),
-      }
-    }
-    offer(ui, Some(Icon::LogOut), "Disconnect", Secondary, PodAction::Disconnect);
-  });
-  action
 }
 
 fn items(count: usize) -> String {
@@ -272,8 +289,9 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::SignedOut), ..) => "Sign in to your pod again to carry on copying.",
     (Some(Trouble::Full), ..) => "Your pod is full. Make some room and copying carries on.",
     (Some(Trouble::Refused), ..) => "Your pod won't let ArtCraft save there.",
-    (Some(Trouble::Shared), ..) => "Other people can see the creative-assets folder in your pod, so copying is on hold. Make the folder private to carry on.",
-    (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see the creative-assets folder in your pod. Copy only if you know it's private.",
+    (Some(Trouble::Shared), ..) => "Other people can see a folder in your pod. Make it private to copy there.",
+    (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see a folder in your pod. Copy only if you know it's private.",
+    (Some(Trouble::Month), ..) => "A month folder isn't accepting files. Copying continues for other months.",
     (Some(Trouble::Failing), ..) => "Your pod answers but isn't storing anything right now. Copying carries on when it does.",
     (Some(Trouble::ArtCraft), ..) => "ArtCraft can't be reached right now. Copying carries on when it's back.",
     (None, true, _) => "Copying is paused.",
@@ -281,11 +299,17 @@ pub fn status_text(pod: &Connected) -> String {
     (None, false, Activity::Checking) => "Checking your pod\u{2026}",
     (None, false, Activity::Copying { done, total }) => return format!("{}Copying {} of {total}\u{2026}", if pod.saved == 0 { String::new() } else { format!("{} saved. ", items(pod.saved)) }, done + 1),
     (None, false, Activity::Idle) if pod.waiting > 0 => "ArtCraft tries again in a while.",
-    (None, false, Activity::Idle) if pod.failed + pod.undeleted > 0 => "",
+    (None, false, Activity::Idle) if pod.failed + pod.undeleted + pod.kept_thumbnails > 0 => "",
     (None, false, Activity::Idle) if pod.saved == 0 => "New creations will be copied here.",
     (None, false, Activity::Idle) => "Up to date.",
   };
-  format!("{saved}{now}").trim_end().to_owned()
+  let kept = match pod.kept_thumbnails {
+    0 => "",
+    1 => "An older thumbnail stayed in your pod because ArtCraft couldn't verify it.",
+    _ => "Older thumbnails stayed in your pod because ArtCraft couldn't verify them.",
+  };
+  let gap = if now.is_empty() { "" } else { " " };
+  format!("{saved}{now}{gap}{kept}").trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -295,7 +319,7 @@ mod tests {
   use egui_kittest::kittest::Queryable;
 
   fn connected() -> Connected {
-    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
+    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, kept_thumbnails: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
   }
 
   struct Shown {
@@ -368,6 +392,54 @@ mod tests {
   }
 
   #[test]
+  fn cancel_keeps_focus_when_the_provider_is_ready() {
+    for width in [960.0, 390.0] {
+      let mut harness = reconnecting(width);
+      harness.get_by_label("Cancel").focus();
+      harness.run();
+      assert!(harness.get_by_label("Cancel").is_focused());
+      harness.state_mut().view.connecting.as_mut().unwrap().page = Some("https://idp.example".into());
+      harness.run();
+      assert!(harness.get_by_label("Cancel").is_focused());
+      harness.key_press(egui::Key::Enter);
+      harness.run();
+      assert_eq!(harness.state().action, Some(PodAction::CancelConnect));
+    }
+  }
+
+  #[test]
+  fn reconnect_actions_fit_on_a_phone() {
+    let mut harness = reconnecting(390.0);
+    harness.state_mut().view.connecting.as_mut().unwrap().page = Some("https://idp.example".into());
+    harness.run();
+    let screen = harness.ctx.content_rect();
+    let open = harness.get_by_label("Open page again").rect();
+    let cancel = harness.get_by_label("Cancel").rect();
+    assert!(screen.contains_rect(open) && screen.contains_rect(cancel), "{open:?}, {cancel:?}");
+    assert!(!open.intersects(cancel));
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(PodAction::CancelConnect));
+  }
+
+  fn reconnecting(width: f32) -> Harness<'static, Shown> {
+    let view = PodView { connected: Some(connected()), connecting: Some(Connecting { page: None }), ..Default::default() };
+    let mut harness = Harness::builder().with_size(vec2(width, 400.0)).build_ui_state(
+      |ui, s: &mut Shown| {
+        if !std::mem::replace(&mut s.fonts_ready, true) {
+          return crate::theme::apply(ui.ctx());
+        }
+        if let Some(action) = pod_bar(ui, &s.view) {
+          s.action = Some(action);
+        }
+      },
+      Shown { view, address: String::new(), action: None, fonts_ready: false },
+    );
+    harness.run();
+    harness
+  }
+
+  #[test]
   fn only_what_cannot_be_an_address_is_turned_down() {
     for address in ["solidcommunity.net", "https://alice.example/profile/card#me", "localhost:3000", "http://localhost/", "pod:8443", "https://pod.example/@alice/card#me"] {
       assert_eq!(mistyped(address), None, "{address}");
@@ -384,6 +456,8 @@ mod tests {
     assert_eq!(click(trouble(Trouble::MaybeShared), "", "Copy anyway"), Some(PodAction::AcceptUnknown));
     assert_eq!(click(trouble(Trouble::Shared), "", "Try again"), Some(PodAction::TryAgain));
     assert!(show(trouble(Trouble::Shared), "").query_by_label("Copy anyway").is_none(), "a shared folder can't be waved through");
+    let waiting = PodView { connected: Some(Connected { waiting: 1, ..connected() }), ..Default::default() };
+    assert_eq!(click(waiting, "", "Try again"), Some(PodAction::TryAgain));
   }
 
   #[test]
@@ -395,6 +469,36 @@ mod tests {
     let whole = PodView { connected: Some(Connected { whole_library: true, paused: true, ..connected() }), ..Default::default() };
     assert!(show(whole.clone(), "").query_by_label("Copy older items too").is_none());
     assert_eq!(click(whole, "", "Resume"), Some(PodAction::SetPaused(false)));
+  }
+
+  #[test]
+  fn a_retry_appearing_or_clearing_keeps_focus_on_the_chosen_setting() {
+    let mut harness = show(PodView { connected: Some(connected()), ..Default::default() }, "");
+    harness.get_by_label("Pause").focus();
+    harness.run();
+    for change in [Connected { waiting: 1, ..connected() }, Connected { activity: Activity::Copying { done: 0, total: 1 }, ..connected() }, Connected { trouble: Some(Trouble::Month), whole_library: true, ..connected() }, connected()] {
+      harness.state_mut().view.connected = Some(change);
+      harness.run();
+      assert!(harness.get_by_label("Pause").is_focused());
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().action, Some(PodAction::SetPaused(true)));
+  }
+
+  #[test]
+  fn retry_focus_is_never_consent_to_copy_to_an_unverified_folder() {
+    let view = PodView { connected: Some(Connected { waiting: 1, ..connected() }), ..Default::default() };
+    let mut harness = show(view, "");
+    harness.get_by_label("Try again").focus();
+    harness.run();
+    assert!(harness.get_by_label("Try again").is_focused());
+    harness.state_mut().view.connected.as_mut().unwrap().trouble = Some(Trouble::MaybeShared);
+    harness.run();
+    assert!(!harness.get_by_label("Copy anyway").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().action, None);
   }
 
   #[test]

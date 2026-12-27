@@ -40,7 +40,9 @@ impl Session {
           None => {},
         }
       }
-      let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next() else { return Ok(Visibility::Unknown) };
+      let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next() else {
+        return Ok(Visibility::Unknown);
+      };
       if acp::is_rules(&rules) {
         return if at == *folder { self.acp_visibility(folder).await } else { Ok(Visibility::Unknown) };
       }
@@ -55,7 +57,9 @@ impl Session {
         Err(PodError::NotFound) => {},
         Err(error) => return unreadable(error),
       }
-      let Ok(parent) = at.join("..") else { return Ok(Visibility::Unknown) };
+      let Ok(parent) = at.join("..") else {
+        return Ok(Visibility::Unknown);
+      };
       if parent == at {
         return Ok(Visibility::Unknown);
       }

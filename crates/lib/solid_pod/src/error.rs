@@ -8,6 +8,9 @@ pub enum PodError {
   /// The pod or the sign-in provider can't be reached, or says it is overloaded. Worth retrying.
   #[error("the pod can't be reached right now")]
   Offline,
+  /// Only a matching copy in a different month is unavailable.
+  #[error("a previous copy can't be checked right now")]
+  PreviousUnavailable,
   /// The session has ended. Only signing in again helps.
   #[error("the pod session has ended")]
   SignedOut,
@@ -20,6 +23,9 @@ pub enum PodError {
   /// The pod refuses this account.
   #[error("the pod refused access")]
   Forbidden,
+  /// Access to the library worked, but a particular file could not be created.
+  #[error("the pod refused to create a file here")]
+  WriteRefused,
   #[error("not found in the pod")]
   NotFound,
   /// Something else is already stored there, or it changed meanwhile.

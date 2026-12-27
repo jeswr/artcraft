@@ -6,6 +6,7 @@
 
 mod keychain;
 mod mapping;
+mod retry;
 mod reuse;
 pub mod shelf;
 mod state;
@@ -60,6 +61,8 @@ pub struct Connected {
   pub skipped: usize,
   /// Copies of deleted items that the pod hasn't let go of yet.
   pub undeleted: usize,
+  /// Older items whose thumbnail couldn't be verified for deletion.
+  pub kept_thumbnails: usize,
   pub activity: Activity,
   pub trouble: Option<Trouble>,
   /// Whether the library made before connecting is copied too.
@@ -96,6 +99,8 @@ pub enum Trouble {
   MaybeShared,
   /// The pod answers, but nothing can be stored in it.
   Failing,
+  /// A month folder can't be used. Other folders can still be read and written.
+  Month,
   /// ArtCraft's own servers can't be reached.
   ArtCraft,
 }
@@ -124,10 +129,14 @@ struct Inner {
   wake: Notify,
   /// Rings when [`State::resuming`] ends.
   resumed: Notify,
-  /// Read while a pod item is being uploaded to ArtCraft. New items are looked for afterwards, or
-  /// the upload could be copied back before anyone knows what it is; so are deletes.
-  uploading: tokio::sync::RwLock<()>,
+  /// A second use of the item, a fresh listing and deletes must see the result of the upload.
+  uploading: tokio::sync::Mutex<()>,
   state: Mutex<State>,
+}
+
+enum Retry {
+  Folders,
+  All,
 }
 
 struct State {
@@ -136,8 +145,8 @@ struct State {
   /// Counts the times the account or its pod changed. Work that started in an earlier epoch must
   /// not touch this state any more, or one account's items could end up in another's pod.
   epoch: u64,
-  /// Counts the presses of "Try again".
-  asked: u64,
+  /// Applied by the worker after any requests already in flight finish.
+  retry: Option<Retry>,
   /// The stored session is still being read from the keychain.
   resuming: bool,
   connections: Connections,
@@ -150,6 +159,8 @@ struct State {
   local: shelf::LocalFiles,
   /// What was copied since it was last asked for, while somebody is looking.
   arrived: Option<shelf::ShelfItems>,
+  /// A page read while a DELETE was in flight may still contain the removed card.
+  removed: bool,
   signing_in: Option<AbortHandle>,
   syncing: Option<AbortHandle>,
 }
@@ -180,27 +191,16 @@ impl State {
     // An item that was uploaded from the pod, or that is there twice in ArtCraft, is one file.
     let saved = self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(self.username.as_deref())).filter_map(|copy| copy.saved.as_ref()).map(|saved| &saved.description).collect::<HashSet<_>>().len();
     let (skipped, undeleted, failed) = (count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
+    let kept_thumbnails = count(CopyState::KeptThumbnail, 0);
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
-    self.view.connected = Some(Connected {
-      label,
-      address: connection.account.web_id,
-      saved,
-      waiting: old.as_ref().map_or(0, |old| old.waiting),
-      failed,
-      skipped,
-      undeleted,
-      activity: old.as_ref().map(|old| old.activity).unwrap_or_default(),
-      trouble: old.as_ref().and_then(|old| old.trouble),
-      whole_library: connection.start.is_none(),
-      paused: connection.paused,
-      lasting: old.is_none_or(|old| old.lasting),
-    });
+    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, kept_thumbnails, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
   }
 
   /// Stops this account's work and forgets its session (not its connection).
   fn stop(&mut self) {
     self.epoch += 1;
+    self.retry = None;
     self.resuming = false;
     for task in [self.signing_in.take(), self.syncing.take()].into_iter().flatten() {
       task.abort();
@@ -210,6 +210,7 @@ impl State {
     self.announced = false;
     self.local = shelf::LocalFiles::default();
     self.arrived = None;
+    self.removed = false;
     self.view = PodView::default();
   }
 }
@@ -221,7 +222,7 @@ impl Pod {
 
   fn with_secrets(rt: Handle, ctx: egui::Context, host: ApiHost, creds: Arc<RwLock<Option<Credentials>>>, http: reqwest::Client, data_root: &Path, secrets: Arc<dyn SecretStore>) -> Self {
     let app = App { name: "ArtCraft".to_owned(), user_agent: format!("artcraft-native/{}", env!("CARGO_PKG_VERSION")) };
-    let state = State { username: None, epoch: 0, asked: 0, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, signing_in: None, syncing: None };
+    let state = State { username: None, epoch: 0, retry: None, resuming: false, connections: Connections::load(data_root), copies: Copies::load(data_root), view: PodView::default(), session: None, library: None, announced: false, local: shelf::LocalFiles::default(), arrived: None, removed: false, signing_in: None, syncing: None };
     rt.spawn_blocking(shelf::clean_up);
     Self { inner: Arc::new(Inner { app, ctx, host, creds, http, secrets, wake: Notify::new(), resumed: Notify::new(), uploading: Default::default(), state: Mutex::new(state) }), rt }
   }
@@ -292,8 +293,8 @@ impl Pod {
     drop(state);
     let inner = self.inner.clone();
     self.rt.spawn_blocking(move || {
-      if let Err(err) = inner.secrets.remove(&handle(&username, &connection.account)) {
-        warn!("Couldn't remove the pod session from the keychain: {err}");
+      if inner.secrets.remove(&handle(&username, &connection.account)).is_err() {
+        warn!("Couldn't remove the pod session from the keychain");
       }
     });
     if let Some(session) = session {
@@ -314,20 +315,18 @@ impl Pod {
 
   /// Goes on although the pod's access rules can't be read.
   pub fn accept_unknown(&self) {
-    self.inner.lock().update_connection(|connection| connection.accept_unknown = true);
+    let mut state = self.inner.lock();
+    state.update_connection(|connection| connection.accept_unknown = true);
+    state.retry.get_or_insert(Retry::Folders);
+    drop(state);
     self.inner.wake.notify_one();
   }
 
   /// Gives items that didn't copy, and copies that didn't go, another chance, and checks the pod now rather than later.
   pub fn try_again(&self) {
     let mut state = self.inner.lock();
-    state.asked += 1;
-    if let Some(storage) = state.connection().map(|connection| connection.storage.clone()) {
-      let failed: Vec<_> = state.copies.of(&storage).filter(|copy| matches!(copy.state, CopyState::Failed | CopyState::Deleting)).cloned().collect();
-      for copy in failed {
-        state.copies.put(state::Copy { attempts: 0, ..copy });
-      }
-      state.refresh_view();
+    if state.connection().is_some() {
+      state.retry = Some(Retry::All);
       state.view.error = None;
       let runs = state.session.is_some() && state.syncing.as_ref().is_some_and(|worker| !worker.is_finished());
       if let Some(connected) = state.view.connected.as_mut().filter(|_| runs) {
@@ -338,12 +337,13 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// What was copied to the pod since the last call. Only kept while somebody is `looking`.
-  pub fn arrivals(&self, looking: bool) -> shelf::ShelfItems {
+  /// New cards while someone is looking. After a removal return None to reload the
+  /// shelf, even when a new arrival has already brought the count back up.
+  pub fn arrivals(&self, looking: bool) -> Option<shelf::ShelfItems> {
     let mut state = self.inner.lock();
     let arrived = state.arrived.take().unwrap_or_default();
     state.arrived = looking.then(shelf::ShelfItems::new);
-    arrived
+    (!std::mem::take(&mut state.removed)).then_some(arrived)
   }
 
   /// Something new may be in the library.
@@ -351,23 +351,38 @@ impl Pod {
     self.inner.wake.notify_one();
   }
 
-  /// An item was deleted in ArtCraft: its copy goes too, if this app made it.
-  pub fn deleted(&self, token: &str) {
-    let mut state = self.inner.lock();
-    let Some(storage) = state.connection().map(|connection| connection.storage.clone()) else {
-      return;
+  /// Capture the requesting account and pod before the hosted DELETE. Its confirmation
+  /// belongs in that account's journal even when its UI has already gone away.
+  pub(super) fn on_deletion(&self) -> impl FnOnce(&str) + Send + 'static {
+    let inner = self.inner.clone();
+    let target = {
+      let state = inner.lock();
+      state.username.clone().zip(state.connection().map(|c| c.storage.clone()))
     };
-    state.copies.deleted(&storage, token);
-    state.refresh_view();
-    drop(state);
-    self.inner.wake.notify_one();
+    move |token| {
+      let Some((owner, storage)) = target else {
+        return;
+      };
+      let mut state = inner.lock();
+      state.copies.deleted(&storage, token, Some(&owner));
+      if state.username.as_ref() == Some(&owner) && state.connection().is_some_and(|c| c.storage == storage) {
+        state.refresh_view();
+        drop(state);
+        inner.wake.notify_one();
+      }
+    }
+  }
+
+  #[cfg(test)]
+  pub fn deleted(&self, token: &str) {
+    self.on_deletion()(token);
   }
 
   /// Whether an item has a copy in the pod and, if so, whether deleting the item deletes it.
   pub fn copy_of(&self, token: &str) -> Option<bool> {
     let state = self.inner.lock();
     let storage = &state.connection()?.storage;
-    let copy = state.copies.get(storage, token).filter(|copy| copy.state == CopyState::Saved)?;
+    let copy = state.copies.get(storage, token).filter(|copy| copy.owner == state.username && copy.state == CopyState::Saved)?;
     Some(copy.saved.as_ref().is_some_and(|saved| copy.made.contains(&saved.file) && copy.made.contains(&saved.description)) && !state.copies.has_twin(copy))
   }
 }
@@ -426,8 +441,8 @@ impl Inner {
     let session = match stored {
       Ok(Some(secrets)) => Session::restore(&self.app, connection.account.clone(), secrets, keep).ok(),
       Ok(None) => None,
-      Err(err) => {
-        warn!("Couldn't read the pod session from the keychain: {err}");
+      Err(_) => {
+        warn!("Couldn't read the pod session from the keychain");
         None
       },
     };
@@ -483,12 +498,12 @@ impl Inner {
     let old_handle = replaced.map(|old| handle(username, &old.account));
     let handle = handle(username, session.account());
     let (secrets, store, name) = (session.secrets().await, self.secrets.clone(), handle.clone());
-    let stored = tokio::task::spawn_blocking(move || store.put(&name, &secrets)).await.map_err(|err| err.to_string()).and_then(|stored| stored);
-    if let Err(err) = &stored {
-      warn!("Couldn't store the pod session in the keychain: {err}");
+    let stored = matches!(tokio::task::spawn_blocking(move || store.put(&name, &secrets)).await, Ok(Ok(())));
+    if !stored {
+      warn!("Couldn't store the pod session in the keychain");
     }
-    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.is_ok().then(|| handle.clone());
-    let lasting = stored.is_ok() && session.is_lasting().await;
+    *account_handle.lock().unwrap_or_else(PoisonError::into_inner) = stored.then(|| handle.clone());
+    let lasting = stored && session.is_lasting().await;
 
     let connection = match previous.filter(|old| old.storage == *library.storage()) {
       // Signing in again picks up where it left off.

@@ -43,9 +43,37 @@ fn my_pod_fills_while_it_is_open() {
   person.sees("3D model: a prompt");
   person.sees("2 items saved. Up to date.");
 
-  person.click("3D model: a prompt");
+  person.click("Title of cube, 3D model: a prompt");
   person.sees("Title of cube");
   person.sees("Download");
+}
+
+/// The same card stays reachable while the picture is drawn, then uses it in both layouts.
+#[test]
+fn a_model_gets_a_picture_on_its_card() {
+  let mut person = Person::with_pod();
+  let turn = person.app.state().cache.files().reading.try_acquire_owned().unwrap();
+  person.world.lock().unwrap().add_file("wedge", "dimensional", "obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  let name = "Title of wedge, 3D model: a prompt";
+  person.sees(name);
+  person.app.get_by_label(name).focus();
+  person.settle();
+  assert!(person.card_picture(name).is_none(), "the reader is busy");
+  drop(turn);
+  let start = Instant::now();
+  let picture = loop {
+    person.app.step();
+    if let Some(picture) = person.card_picture(name) {
+      break picture;
+    }
+    assert!(start.elapsed() < Duration::from_secs(20), "no preview on the card");
+    std::thread::sleep(Duration::from_millis(5));
+  };
+  assert!(person.app.get_by_label(name).is_focused());
+  person.click("List view");
+  assert_eq!(person.card_picture(name), Some(picture), "the row uses the same picture");
 }
 
 /// Models could only be downloaded.
@@ -58,7 +86,10 @@ fn a_3d_model_opens_and_turns() {
   person.click("My pod");
   person.sees("2 items saved. Up to date.");
   let slab = "Title of slab. 3D model";
-  person.open("3D model: a prompt", 1);
+  let label = "Title of slab, 3D model: a prompt";
+  person.sees(label);
+  assert_eq!(person.app.query_all_by_label_contains("3D model: a prompt").nth(1).unwrap().accesskit_node().label().as_deref(), Some(label));
+  person.click(label);
   person.sees(slab);
   person.model_stands_still();
   let first = person.model_view();
@@ -113,7 +144,7 @@ fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
   person.click("My pod");
   person.sees("3D model: a prompt");
   person.world.lock().unwrap().fail("GET", ".obj", 503);
-  person.click("3D model: a prompt");
+  person.click("Title of cube, 3D model: a prompt");
   person.sees("Your pod can't be reached right now.");
   person.world.lock().unwrap().recover();
   person.click("Try again");
@@ -158,6 +189,66 @@ fn things_in_the_pod_are_found_by_name_and_kind() {
   person.click("Show everything");
   person.sees("3D model: a prompt");
   assert_eq!(pictures(&person), 3);
+}
+
+#[test]
+fn an_unavailable_month_keeps_its_place_while_other_creations_arrive() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add_earlier("older");
+    world.fail("HEAD", "/2026/11/", 503);
+    world.add("current", "current");
+  }
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved, 1 waiting.");
+  person.sees(PICTURE);
+  person.app.get_by_label("Search my pod").focus();
+  person.settle();
+  person.world.lock().unwrap().add("later", "later");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved, 1 waiting.");
+  assert!(person.app.get_by_label("Search my pod").is_focused());
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("3 items saved. Up to date.");
+  person.sees_pictures(3);
+}
+
+#[test]
+fn a_message_leaves_the_pod_controls_free_at_both_widths() {
+  const NOTICE: &str = "The download finished and the file is ready to open.";
+  let mut person = Person::with_pod();
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add("pending", "first");
+    world.fail("GET", "/cdn/pending.png", 503);
+    world.add("other", "second");
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved, 1 waiting.");
+  person.sees("Search my pod");
+  for width in [960.0, 390.0] {
+    let size = egui::vec2(width, 740.0);
+    person.app.state_mut().sidebar_open = width > 600.0;
+    person.app.set_size(size);
+    person.app.state_mut().toasts.success(NOTICE);
+    person.settle();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let message = person.app.get_by_label(NOTICE).rect();
+    assert!(screen.contains_rect(message));
+    for name in ["Try again", "Pod settings", "Search my pod", "Images", "3D models"] {
+      let control = person.app.get_by_label(name).rect();
+      assert!(screen.contains_rect(control), "{name} must stay on screen at {width}");
+      assert!(control.bottom() <= message.top(), "{name} must stay clear of messages at {width}");
+    }
+  }
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
 }
 
 #[test]
@@ -288,7 +379,9 @@ fn the_keyboard_is_enough_to_look_through_a_pod() {
     for _ in 0..80 {
       person.press(egui::Key::Tab);
       let focused = person.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect());
-      let Some(rect) = focused else { continue };
+      let Some(rect) = focused else {
+        continue;
+      };
       met += 1;
       if met == wanted {
         return rect;
@@ -357,6 +450,20 @@ impl Person {
     self.app.state().lightbox.as_ref().and_then(|lightbox| lightbox.model_picture())
   }
 
+  /// A picture large enough to fill the card or the row's thumbnail, rather than its small icon.
+  fn card_picture(&self, name: &str) -> Option<egui::TextureId> {
+    let card = self.app.get_by_label(name).rect();
+    let output = self.app.output();
+    let shapes = self.app.ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+    shapes.into_iter().find_map(|shape| {
+      let egui::epaint::Primitive::Mesh(mesh) = shape.primitive else {
+        return None;
+      };
+      let bounds = mesh.calc_bounds();
+      (mesh.texture_id != egui::TextureId::default() && card.contains(bounds.center()) && bounds.height() > card.height() * 0.7).then_some(mesh.texture_id)
+    })
+  }
+
   /// Until the last, smooth picture of the model is there.
   #[track_caller]
   fn model_stands_still(&mut self) {
@@ -379,6 +486,13 @@ impl Person {
     for _ in 0..10 {
       self.app.step();
     }
+  }
+
+  fn sign_in_as(&mut self, username: &str) {
+    let ctx = self.app.ctx.clone();
+    let user = crate::backend::wire::SessionUser { username: username.into(), display_name: username.into(), ..Default::default() };
+    self.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(Some(user)));
+    self.settle();
   }
 
   fn shows(&self, text: &str) -> bool {
@@ -421,5 +535,338 @@ impl Person {
 
   fn focused_item(&self) -> Option<egui::Rect> {
     self.app.query_all_by_label(PICTURE).find(|item| item.is_focused()).map(|item| item.rect())
+  }
+}
+
+#[test]
+fn a_pod_start_frame_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.app.state_mut().catalog.set_video(vec![crate::models::ModelInfo { id: "frames".into(), name: "Frames".into(), start_frame: true, ..Default::default() }]);
+  person.click("My pod");
+  person.click(PICTURE);
+  person.click("Make Video");
+  assert!(!person.app.state().video.refs.is_empty());
+  let ctx = person.app.ctx.clone();
+  person.world.lock().unwrap().delay("POST", "/v1/logout", 1200);
+  person.app.state().backend.logout();
+  person.app.step();
+  assert!(person.app.state().video.refs.is_empty(), "signing out takes effect locally while the server is still answering");
+  person.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(Some(crate::backend::wire::SessionUser { username: "bob".into(), display_name: "Bob".into(), ..Default::default() })));
+  person.settle();
+  assert!(person.app.state().video.refs.is_empty());
+}
+
+#[test]
+fn a_late_library_page_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("private", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  let (listed, release) = person.world.lock().unwrap().hold_reply("GET", "/user/alice?filter_media_classes=");
+  person.click("Library");
+  listed.recv_timeout(Duration::from_secs(10)).unwrap();
+  person.click("My pod");
+  person.app.state().backend.logout();
+  person.app.step();
+  person.world.lock().unwrap().remove_creation("private");
+  person.sign_in_as("bob");
+  release.send(()).unwrap();
+  person.settle();
+  person.click("Library");
+  let start = Instant::now();
+  while person.app.state().library.loading {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(person.app.state().library.items.is_empty(), "a reply from the previous account filled the new library");
+  assert!(!person.shows("Title of private"));
+}
+
+#[test]
+fn the_prompt_undo_history_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("private", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.click(PICTURE);
+  person.click("Recreate");
+  let prompt = person.app.get_by_role(Role::MultilineTextInput);
+  assert_eq!(prompt.value().as_deref(), Some("a prompt"));
+  prompt.focus();
+  // Leave the editor focused long enough for egui to save an undo point.
+  for _ in 0..75 {
+    person.app.step();
+  }
+  person.app.state().backend.logout();
+  person.app.step();
+  person.world.lock().unwrap().remove_creation("private");
+  person.sign_in_as("bob");
+  let prompt = person.app.get_by_role(Role::MultilineTextInput);
+  assert!(prompt.value().unwrap_or_default().is_empty());
+  prompt.focus();
+  person.settle();
+  person.app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+  person.settle();
+  assert!(person.app.state().image.settings.prompt.is_empty(), "undo restored a signed-out user's prompt");
+  assert!(person.app.get_by_role(Role::MultilineTextInput).value().unwrap_or_default().is_empty());
+}
+
+#[test]
+fn a_queued_reply_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  let (sender, _) = person.app.state().backend.pending_work();
+  person.app.state().backend.logout();
+  // A reply already queued behind the sign-out must disappear in the same frame.
+  sender.send(crate::backend::Event::Credits(17)).unwrap();
+  person.app.step();
+  assert!(person.app.state().credits.is_none());
+}
+
+#[test]
+fn pending_work_leaves_with_its_account() {
+  use crate::backend::providers::Provider;
+  use crate::backend::providers::jobs::ProviderJob;
+
+  let mut person = Person::with_pod();
+  let (_, jobs) = person.app.state().backend.pending_work();
+  person.app.state().backend.logout();
+  person.app.step();
+  person.sign_in_as("bob");
+  // A generation may have been accepted after the account switched.
+  jobs.put(ProviderJob { id: "pending".into(), provider: Provider::Fal, model_id: "model".into(), prompt: "private".into(), created_at: 1, batch_count: 1, provider_job_id: "job".into(), maybe_status_url: None, maybe_response_url: None, maybe_prompt_token: None, batch_token: "batch".into(), upload_tokens: Vec::new(), uploaded: Vec::new() });
+  assert!(person.app.state().backend.provider_jobs().is_empty());
+  person.sign_in_as("alice");
+  assert!(person.app.state().image.feed.pending.iter().any(|job| job.prompt == "private"));
+  person.sign_in_as("bob");
+  assert!(person.app.state().image.feed.pending.is_empty());
+}
+
+#[test]
+fn make_video_does_not_upload_a_replacement_the_person_has_never_seen() {
+  use crate::backend::media_cache::Lookup;
+  use image::ImageEncoder;
+
+  let png = |rgb: [u8; 3]| {
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes).write_image(&rgb, 1, 1, image::ExtendedColorType::Rgb8).unwrap();
+    bytes
+  };
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("original", "image", "png", &png([255, 0, 0]));
+  person.app.state().backend.pod().nudge();
+  person.app.state_mut().catalog.set_video(vec![crate::models::ModelInfo { id: "frames".into(), name: "Frames".into(), start_frame: true, ..Default::default() }]);
+  let open = |person: &mut Person| {
+    person.click("My pod");
+    person.click(PICTURE);
+    let ctx = person.app.ctx.clone();
+    let url = person.app.state().pod_page.feed.items[0].full_url.clone();
+    let start = Instant::now();
+    loop {
+      person.app.step();
+      if let Lookup::Ready(texture) = person.app.state_mut().cache.get(&ctx, &url) {
+        return texture.id();
+      }
+      assert!(start.elapsed() < Duration::from_secs(10));
+    }
+  };
+  let make_video = |person: &mut Person| {
+    person.click("Make Video");
+    let start = Instant::now();
+    while person.app.state().video.refs.any_uploading() {
+      assert!(start.elapsed() < Duration::from_secs(10));
+      person.app.step();
+    }
+  };
+  let red = open(&mut person);
+  person.world.lock().unwrap().replace_picture(png([0, 0, 255]));
+  make_video(&mut person);
+  assert_eq!(person.world.lock().unwrap().upload_count(), 0, "the user chose red, not blue");
+  assert!(person.app.state().video.refs.is_empty());
+  person.sees("picture changed");
+  let blue = open(&mut person);
+  assert_ne!(blue, red);
+  make_video(&mut person);
+  assert_eq!(person.world.lock().unwrap().upload_count(), 1);
+  let frame = person.app.state().video.refs.first_frame.as_ref().unwrap();
+  assert!(frame.token.is_some() && frame.preview.is_some());
+  assert_eq!(frame.preview, frame.full_url);
+}
+
+#[test]
+fn a_late_hosted_deletion_is_remembered_only_for_the_requesting_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("Library");
+  person.sees("Your pod: 1 item saved. Up to date.");
+  let (deleted, reply) = person.world.lock().unwrap().hold_reply("DELETE", "/v1/media_files/file/old");
+  person.app.state().backend.delete_media("old".into());
+  deleted.recv_timeout(Duration::from_secs(10)).unwrap();
+  person.app.state().backend.logout();
+  person.app.step();
+  person.sign_in_as("bob");
+  reply.send(()).unwrap();
+  person.settle();
+  assert!(!person.shows("File deleted."));
+  assert!(person.world.lock().unwrap().has_picture());
+  person.sign_in_as("alice");
+  person.app.state().backend.pod().try_again();
+  person.click("My pod");
+  let start = Instant::now();
+  while person.app.state().backend.pod().view().connected.unwrap().activity != crate::backend::pod::Activity::Idle {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(!person.world.lock().unwrap().has_picture(), "the owner lost the successful delete on sign-out");
+  person.sees("Nothing here yet");
+}
+
+#[test]
+fn a_negative_hosted_deletion_reply_never_authorizes_a_pod_delete() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  // The server reports success=false for a file that disappeared elsewhere.
+  person.world.lock().unwrap().remove_creation("old");
+  person.app.state().backend.delete_media("old".into());
+  let start = Instant::now();
+  while !person.shows("File deleted.") && !person.shows("Couldn't delete") {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(person.shows("Couldn't delete"));
+  assert_eq!(person.app.state().backend.pod().copy_of("old"), Some(true));
+  assert!(person.world.lock().unwrap().has_picture());
+}
+
+#[test]
+fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().fail("GET", "-stored-description", 503);
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.world.lock().unwrap().recover();
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved. Up to date.");
+  person.sees_pictures(2);
+  person.click("Library");
+  person.click("My pod");
+  person.sees_pictures(2);
+}
+
+#[test]
+fn opening_my_pod_during_a_delete_cannot_keep_the_old_card() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("old", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("Library");
+  person.sees("Your pod: 1 item saved. Up to date.");
+  let (removing, release) = person.world.lock().unwrap().hold_request("DELETE", "-description");
+  person.app.state().backend.delete_media("old".into());
+  // Pump the app as well, since the original implementation queued the pod
+  // removal when it received the hosted deletion event.
+  let start = Instant::now();
+  while removing.try_recv().is_err() {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  person.click("My pod");
+  person.sees_pictures(1);
+  release.send(()).unwrap();
+  let start = Instant::now();
+  while person.world.lock().unwrap().has_picture() {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  person.world.lock().unwrap().add("new", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.settle();
+  person.click("Library");
+  person.click("My pod");
+  person.sees(PICTURE);
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 1);
+  person.click(PICTURE);
+  person.sees("Title of new");
+}
+
+#[test]
+fn a_new_arrival_cannot_hide_a_completed_deletion() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().add("a", "one");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.sees_pictures(1);
+  person.world.lock().unwrap().remove_creation("a");
+  person.app.state().backend.pod().deleted("a");
+  let start = Instant::now();
+  while person.world.lock().unwrap().has_picture() {
+    assert!(start.elapsed() < Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  person.settle();
+  person.world.lock().unwrap().add("b", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.settle();
+  person.click("Library");
+  person.click("My pod");
+  person.sees_pictures(1);
+  person.click(PICTURE);
+  person.sees("Title of b");
+}
+
+#[test]
+fn the_first_month_refused_by_the_pod_offers_a_retry() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  {
+    let mut world = person.world.lock().unwrap();
+    world.add_earlier("a");
+    world.add_earlier("b");
+    world.fail("PUT", "/2026/11/", 403);
+  }
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items waiting.");
+  assert!(person.shows("Try again") && !person.shows("Sign in again"));
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
+  person.sees_pictures(2);
+}
+
+#[test]
+fn two_models_with_the_same_prompt_are_named_by_their_visible_titles() {
+  let mut person = Person::with_pod();
+  for name in ["sail", "wing"] {
+    let model = format!("o {name}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    person.world.lock().unwrap().add_file(name, "dimensional", "obj", model.as_bytes());
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("2 items saved. Up to date.");
+  person.sees("3D model: a prompt");
+  person.settle();
+  for layout in ["grid", "list"] {
+    if layout == "list" {
+      person.click("List view");
+    }
+    let names: Vec<_> = person.app.query_all_by_label_contains("3D model: a prompt").filter(|node| node.accesskit_node().role() == Role::Button).filter_map(|node| node.accesskit_node().label()).collect();
+    assert_eq!(names.len(), 2);
+    for title in ["Title of sail", "Title of wing"] {
+      assert!(names.iter().any(|name| name.starts_with(title)), "{layout} did not name {title}");
+    }
   }
 }

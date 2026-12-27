@@ -76,7 +76,10 @@ pub(super) struct LocalFiles(HashMap<String, Fetched>);
 enum Fetched {
   Coming,
   /// Deleted from disk when dropped.
-  Here { path: TempPath, since: Instant },
+  Here {
+    path: TempPath,
+    since: Instant,
+  },
   /// When to ask again, if that can help.
   Failed(Option<Instant>),
 }
@@ -94,6 +97,11 @@ impl LocalFiles {
 }
 
 impl PodFiles {
+  /// Identifies this connection, including a disconnect and sign-in at the same address.
+  pub(crate) fn epoch(&self) -> u64 {
+    self.0.lock().epoch
+  }
+
   /// The bytes at a `pod:` address.
   pub async fn read(&self, address: &str) -> Result<Vec<u8>, ReadError> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or(ReadError::new("not a pod file", false))?;
@@ -121,8 +129,7 @@ impl PodFiles {
 
   /// The pod's library, as long as the same pod is connected.
   async fn library(&self) -> Result<Library, Halt> {
-    let epoch = self.0.lock().epoch;
-    self.0.library(epoch).await
+    self.0.library(self.epoch()).await
   }
 
   /// The video at a `pod:` address as a file on this computer, fetching it the first time.
@@ -134,6 +141,7 @@ impl PodFiles {
       Some(Fetched::Failed(again)) if again.is_none_or(|again| again > Instant::now()) => return LocalFile::Failed,
       _ => {},
     }
+    let epoch = state.epoch;
     state.local.make_room();
     state.local.0.insert(address.to_owned(), Fetched::Coming);
     drop(state);
@@ -151,7 +159,7 @@ impl PodFiles {
           None
         },
       };
-      if let Some(slot) = files.0.lock().local.0.get_mut(&address) {
+      if let Some(slot) = files.0.at(epoch).as_mut().and_then(|state| state.local.0.get_mut(&address)) {
         *slot = stored.map_or(Fetched::Failed(again), |path| Fetched::Here { path, since: Instant::now() });
       }
       files.0.ctx.request_repaint();
@@ -163,7 +171,7 @@ impl PodFiles {
   }
 }
 
-pub(super) fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
+fn write_temp(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
   let mut file = tempfile::Builder::new().prefix(LOCAL_PREFIX).suffix(suffix).tempfile()?;
   file.write_all(bytes)?;
   Ok(file.into_temp_path())
@@ -253,18 +261,7 @@ pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>
   let model = details.generation.as_ref().and_then(|generation| generation.model.as_ref()).and_then(|model| mapping::short_text(model.identifier.as_deref().or(model.name.as_deref())));
   let prompt = details.generation.as_ref().map(|generation| {
     let setting = |name: &str| generation.settings.iter().find(|(key, _)| key == name).and_then(|(_, value)| mapping::short_text(Some(value)));
-    Prompt {
-      token: token.clone(),
-      maybe_positive_prompt: mapping::prompt_text(generation.prompt.as_deref()),
-      maybe_negative_prompt: setting("negative_prompt"),
-      maybe_model_type: model.clone(),
-      maybe_aspect_ratio: setting("aspect_ratio"),
-      maybe_resolution: setting("resolution"),
-      maybe_duration_seconds: setting("duration_seconds").and_then(|value| value.parse().ok()),
-      maybe_generate_audio: setting("generate_audio").and_then(|value| value.parse().ok()),
-      maybe_batch_count: setting("batch_count").and_then(|value| value.parse().ok()),
-      ..Default::default()
-    }
+    Prompt { token: token.clone(), maybe_positive_prompt: mapping::prompt_text(generation.prompt.as_deref()), maybe_negative_prompt: setting("negative_prompt"), maybe_model_type: model.clone(), maybe_aspect_ratio: setting("aspect_ratio"), maybe_resolution: setting("resolution"), maybe_duration_seconds: setting("duration_seconds").and_then(|value| value.parse().ok()), maybe_generate_audio: setting("generate_audio").and_then(|value| value.parse().ok()), maybe_batch_count: setting("batch_count").and_then(|value| value.parse().ok()), ..Default::default() }
   });
   let mut prompt = prompt.filter(|prompt| prompt.maybe_positive_prompt.is_some());
   if let (Some(prompt), Some(generation)) = (&mut prompt, &details.generation) {
@@ -275,19 +272,7 @@ pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>
     });
     prompt.maybe_context_images = Some(sources.collect::<Vec<_>>()).filter(|sources| !sources.is_empty());
   }
-  let item = FeedItem {
-    kind,
-    title: mapping::short_text(details.name.as_deref()),
-    thumbnail: thumbnail.map(address),
-    full_url: address(&description.file.url),
-    created_at: details.created.map_or(0, |created| created.timestamp()),
-    model_id: model,
-    prompt_token: prompt.is_some().then(|| token.clone()),
-    batch_token: None,
-    duration_secs: details.duration.as_deref().and_then(seconds),
-    animated: None,
-    token,
-  };
+  let item = FeedItem { kind, title: mapping::short_text(details.name.as_deref()), thumbnail: thumbnail.map(address), full_url: address(&description.file.url), created_at: details.created.map_or(0, |created| created.timestamp()), model_id: model, prompt_token: prompt.is_some().then(|| token.clone()), batch_token: None, duration_secs: details.duration.as_deref().and_then(seconds), animated: None, token };
   (item, prompt)
 }
 

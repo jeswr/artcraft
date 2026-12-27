@@ -48,7 +48,8 @@ pub struct Connections {
 impl Connections {
   pub fn load(data_root: &Path) -> Self {
     let path = data_root.join("state").join(CONNECTIONS);
-    let loaded = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Self>(&text).map_err(|err| warn!("Ignoring unreadable {}: {err}", path.display())).ok());
+    // The parser's error can quote the connection data.
+    let loaded = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Self>(&text).map_err(|err| warn!("Ignoring unreadable {} at line {}, column {}", path.display(), err.line(), err.column())).ok());
     Self { path, ..loaded.unwrap_or_default() }
   }
 
@@ -90,11 +91,17 @@ pub struct Copy {
   /// How often trouble at ArtCraft's media servers put it off. Not a reason to give up on it.
   #[serde(default)]
   pub waits: u8,
+  /// Prompt retries are independent of failures downloading the media itself.
+  #[serde(default)]
+  pub prompt_waits: u8,
+  /// Earliest automatic retry after a media server or deletion failure, even after a restart.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub retry_after: Option<DateTime<Utc>>,
 }
 
 impl Copy {
   pub fn new(storage: &Url, token: &str, state: CopyState) -> Self {
-    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0, waits: 0 }
+    Self { storage: storage.clone(), token: token.to_owned(), owner: None, state, saved: None, made: Made::default(), attempts: 0, waits: 0, prompt_waits: 0, retry_after: None }
   }
 
   /// Whether it is this ArtCraft account's.
@@ -118,6 +125,8 @@ pub enum CopyState {
   Failed,
   /// Deleted in ArtCraft; the pod's copy still has to go.
   Deleting,
+  /// Verified files removed. The old receipt could not identify the thumbnail.
+  KeptThumbnail,
   Deleted,
 }
 
@@ -167,10 +176,6 @@ impl Copies {
     self.copies.values().filter(move |copy| copy.storage == *storage)
   }
 
-  pub fn count(&self, storage: &Url, state: CopyState) -> usize {
-    self.of(storage).filter(|copy| copy.state == state).count()
-  }
-
   /// Records a change, on disk first.
   pub fn put(&mut self, copy: Copy) {
     if let Err(err) = append(&self.path, &copy) {
@@ -191,6 +196,9 @@ impl Copies {
   /// Notes what this app has made for `item` so far.
   pub fn note_made(&mut self, item: &Copy, made: &Made) {
     let mut copy = self.get(&item.storage, &item.token).unwrap_or(item).clone();
+    if copy.owner != item.owner {
+      return;
+    }
     if copy.state == CopyState::Deleted {
       // Deleted while it was being copied, so this has to go again.
       copy.state = CopyState::Deleting;
@@ -202,11 +210,15 @@ impl Copies {
   /// Records how copying an item ended. An item that was deleted in ArtCraft meanwhile stays
   /// deleted, along with what was made for it.
   pub fn finish(&mut self, copy: Copy) {
-    let (storage, token) = (copy.storage.clone(), copy.token.clone());
-    let deleted_meanwhile = self.get(&storage, &token).is_some_and(|old| matches!(old.state, CopyState::Deleting | CopyState::Deleted));
+    let (storage, token, owner) = (copy.storage.clone(), copy.token.clone(), copy.owner.clone());
+    let previous = self.get(&storage, &token);
+    if previous.is_some_and(|old| !old.belongs_to(owner.as_deref())) {
+      return;
+    }
+    let deleted_meanwhile = previous.is_some_and(|old| matches!(old.state, CopyState::Deleting | CopyState::Deleted));
     self.adopt(copy);
     if deleted_meanwhile {
-      self.deleted(&storage, &token);
+      self.deleted(&storage, &token, owner.as_deref());
     }
   }
 
@@ -215,7 +227,11 @@ impl Copies {
     if copy.state == CopyState::Saved {
       let leaving: Vec<Copy> = self.of(&copy.storage).filter(|other| other.token != copy.token && other.state == CopyState::Deleting && copy.needs(&other.made)).cloned().collect();
       for mut other in leaving {
-        copy.made.absorb(std::mem::take(&mut other.made));
+        // A second account using the same pod can keep a file in use, but cannot
+        // acquire the first account's permission to remove it.
+        if copy.owner == other.owner {
+          copy.made.absorb(std::mem::take(&mut other.made));
+        }
         self.put(Copy { state: CopyState::Deleted, ..other });
       }
     }
@@ -224,14 +240,28 @@ impl Copies {
 
   /// Records that `token` was deleted in ArtCraft. When another item has the same content, the
   /// file stays for it, and that item becomes the one that may delete it later.
-  pub fn deleted(&mut self, storage: &Url, token: &str) {
-    let mut copy = self.get(storage, token).cloned().unwrap_or_else(|| Copy::new(storage, token, CopyState::Deleted));
-    if let Some(mut twin) = self.twin(&copy).cloned() {
-      twin.made.absorb(std::mem::take(&mut copy.made));
-      self.put(twin);
+  pub fn deleted(&mut self, storage: &Url, token: &str, owner: Option<&str>) {
+    // Even before the first PUT the deletion needs an owner. A cancelled save may
+    // leave this entry as the only record of who can finish removing the files.
+    let mut copy = match self.get(storage, token) {
+      Some(copy) if copy.owner.as_deref() != owner => return,
+      Some(copy) => copy.clone(),
+      None => Copy { owner: owner.map(str::to_owned), ..Copy::new(storage, token, CopyState::Deleted) },
+    };
+    if copy.state == CopyState::KeptThumbnail {
+      return;
     }
     copy.attempts = 0;
-    copy.state = if copy.made.is_empty() { CopyState::Deleted } else { CopyState::Deleting };
+    copy.retry_after = None;
+    if let Some(mut twin) = self.twin(&copy).cloned() {
+      if copy.owner == twin.owner {
+        twin.made.absorb(std::mem::take(&mut copy.made));
+        self.put(twin);
+      }
+      copy.state = CopyState::Deleted;
+    } else if copy.state != CopyState::Deleted {
+      copy.state = if copy.made.is_empty() { CopyState::Deleted } else { CopyState::Deleting };
+    }
     self.put(copy);
   }
 }
@@ -261,7 +291,7 @@ mod tests {
 
   fn copy(token: &str, content: &str, ours: bool) -> Copy {
     let at = |suffix: &str| Url::parse(&format!("https://pod.example/creative-assets/2026/12/{content}{suffix}")).unwrap();
-let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
+    let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
     let made = if ours { serde_json::from_value(serde_json::json!({ saved.description.as_str(): null, saved.file.as_str(): null })).unwrap() } else { Made::default() };
     Copy { saved: Some(saved), made, ..Copy::new(&storage(), token, CopyState::Saved) }
   }
@@ -282,7 +312,7 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
 
     let reloaded = Copies::load(dir.path());
     assert_eq!(reloaded.get(&storage(), "m1"), Some(&copy("m1", "a", true)));
-    assert_eq!(reloaded.count(&storage(), CopyState::Saved), 2);
+    assert_eq!(reloaded.of(&storage()).filter(|copy| copy.state == CopyState::Saved).count(), 2);
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2, "replaced and torn lines are gone");
   }
 
@@ -293,7 +323,7 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
     copies.put(copy("mine", "a", true));
     copies.put(copy("theirs", "b", false));
     for token in ["mine", "theirs", "never-copied"] {
-      copies.deleted(&storage(), token);
+      copies.deleted(&storage(), token, None);
     }
     let state = |token: &str| copies.get(&storage(), token).unwrap().state;
     assert_eq!((state("mine"), state("theirs"), state("never-copied")), (CopyState::Deleting, CopyState::Deleted, CopyState::Deleted));
@@ -305,10 +335,10 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
     let mut copies = Copies::load(dir.path());
     copies.put(copy("one", "same", true));
     copies.put(copy("two", "same", false));
-    copies.deleted(&storage(), "one");
+    copies.deleted(&storage(), "one", None);
     assert_eq!(copies.get(&storage(), "one").unwrap().state, CopyState::Deleted);
     assert!(copies.get(&storage(), "two").unwrap().made.contains(&copy("", "same", false).saved.unwrap().file), "the other item takes over");
-    copies.deleted(&storage(), "two");
+    copies.deleted(&storage(), "two", None);
     assert_eq!(copies.get(&storage(), "two").unwrap().state, CopyState::Deleting);
   }
 
@@ -317,7 +347,7 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
     let dir = tempfile::tempdir().unwrap();
     let mut copies = Copies::load(dir.path());
     copies.put(copy("one", "same", true));
-    copies.deleted(&storage(), "one");
+    copies.deleted(&storage(), "one", None);
     copies.finish(copy("two", "same", false));
     let get = |token: &str| copies.get(&storage(), token).unwrap();
     assert_eq!((get("one").state, get("one").made.is_empty()), (CopyState::Deleted, true));
@@ -325,11 +355,33 @@ let saved = Saved { description: at(""), file: at(".png"), thumbnail: None };
   }
 
   #[test]
+  fn a_shared_file_never_transfers_deletion_rights_between_accounts() {
+    for late in [false, true] {
+      let dir = tempfile::tempdir().unwrap();
+      let mut copies = Copies::load(dir.path());
+      let first = Copy { owner: Some("alice".into()), ..copy("one", "same", true) };
+      let other = Copy { owner: Some("carol".into()), ..copy("two", "same", false) };
+      copies.put(first.clone());
+      if !late {
+        copies.finish(other.clone());
+      }
+      copies.deleted(&storage(), "one", Some("alice"));
+      if late {
+        copies.finish(other);
+      }
+      assert!(copies.get(&storage(), "two").unwrap().made.is_empty());
+      assert_eq!(copies.get(&storage(), "one").unwrap().made, first.made);
+      copies.deleted(&storage(), "two", Some("carol"));
+      assert!(copies.of(&storage()).all(|copy| copy.state == CopyState::Deleted));
+    }
+  }
+
+  #[test]
   fn an_item_deleted_while_it_was_copied_stays_deleted_whatever_became_of_it() {
     for state in [CopyState::Saved, CopyState::Failed] {
       let dir = tempfile::tempdir().unwrap();
       let mut copies = Copies::load(dir.path());
-      copies.deleted(&storage(), "one");
+      copies.deleted(&storage(), "one", None);
       let ours = copy("one", "a", true);
       copies.note_made(&ours, &ours.made);
       copies.finish(Copy { state, ..ours });

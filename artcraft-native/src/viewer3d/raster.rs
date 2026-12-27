@@ -90,12 +90,21 @@ struct Screen {
 /// Draws the model on nothing (a see-through background). `smooth` draws four times as many
 /// pixels and averages them. Gives up soon after `stop` is set.
 pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: bool, stop: &AtomicBool) -> Result<ColorImage, Halt> {
+  if stop.load(Ordering::Relaxed) {
+    return Err(Halt::Stopped);
+  }
   let (width, height) = (width.max(1), height.max(1));
   let fold = if smooth { 2 } else { 1 };
   let screen = Screen { width: width * fold, height: height * fold, scale: (width.min(height) * fold) as f32 / 2.0 / HALF_VIEW, rows: BAND * fold };
   let axes = camera.axes();
-  let seen: Vec<Seen> = model.vertices.iter().map(|vertex| see(vertex, &axes, &camera)).collect();
-  let bands = sort_into_bands(model, &seen, &screen);
+  let mut seen = Vec::with_capacity(model.vertices.len());
+  for vertices in model.vertices.chunks(4096) {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
+    seen.extend(vertices.iter().map(|vertex| see(vertex, &axes, &camera)));
+  }
+  let bands = sort_into_bands(model, &seen, &screen, stop)?;
   let next = AtomicUsize::new(0);
   let work = AtomicU64::new(0);
   let most = if smooth { MAX_SMOOTH_WORK } else { MAX_WORK };
@@ -104,26 +113,26 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
   let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, 8);
   std::thread::scope(|scope| {
     for _ in 0..threads {
-      scope.spawn(|| {
-        loop {
-          let band = next.fetch_add(1, Ordering::Relaxed);
-          let Some(triangles) = bands.get(band) else { return };
-          let mut canvas = Canvas::new(&screen, band * screen.rows, ((band + 1) * screen.rows).min(screen.height));
-          let mut spent = 0;
-          for index in triangles {
-            if let Some(triangle) = model.triangles.get(*index as usize) {
-              spent += canvas.triangle(model, &seen, &axes, triangle, &screen);
-              if spent > WORK_BETWEEN_LOOKS {
-                work.fetch_add(std::mem::take(&mut spent), Ordering::Relaxed);
-                if halted() {
-                  return;
-                }
+      scope.spawn(|| loop {
+        let band = next.fetch_add(1, Ordering::Relaxed);
+        let Some(triangles) = bands.get(band) else {
+          return;
+        };
+        let mut canvas = Canvas::new(&screen, band * screen.rows, ((band + 1) * screen.rows).min(screen.height));
+        let mut spent = 0;
+        for index in triangles {
+          if let Some(triangle) = model.triangles.get(*index as usize) {
+            spent += canvas.triangle(model, &seen, &axes, triangle, &screen);
+            if spent > WORK_BETWEEN_LOOKS {
+              work.fetch_add(std::mem::take(&mut spent), Ordering::Relaxed);
+              if halted() {
+                return;
               }
             }
           }
-          let pixels = canvas.finish(fold);
-          done.lock().unwrap_or_else(PoisonError::into_inner).push((band, pixels));
         }
+        let pixels = canvas.finish(fold);
+        done.lock().unwrap_or_else(PoisonError::into_inner).push((band, pixels));
       });
     }
   });
@@ -147,7 +156,7 @@ fn see(vertex: &Vertex, axes: &[[f32; 3]; 3], camera: &Camera) -> Seen {
 
 /// Which triangles each band of rows has to draw: solid ones first, then see-through ones from
 /// back to front.
-fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32>> {
+fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicBool) -> Result<Vec<Vec<u32>>, Halt> {
   let mut bands = vec![Vec::new(); screen.height.div_ceil(screen.rows)];
   let mut put = |index: usize, triangle: &Triangle| {
     let corners = triangle.corners.map(|corner| seen.get(corner as usize).copied().unwrap_or_default());
@@ -173,6 +182,9 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32
   };
   let mut glass = Vec::new();
   for (index, triangle) in model.triangles.iter().enumerate() {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
     if model.looks.get(triangle.look as usize).is_some_and(|look| look.alpha == AlphaMode::Blend) {
       let depth: f32 = triangle.corners.iter().filter_map(|corner| seen.get(*corner as usize)).map(|corner| corner[2]).sum();
       glass.push((depth, index, triangle));
@@ -181,8 +193,13 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen) -> Vec<Vec<u32
     }
   }
   glass.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-  glass.into_iter().for_each(|(_, index, triangle)| put(index, triangle));
-  bands
+  for (_, index, triangle) in glass {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
+    put(index, triangle);
+  }
+  Ok(bands)
 }
 
 /// Some rows of the picture. Colours are linear and count as much as the pixel is covered.
@@ -219,8 +236,12 @@ impl Canvas {
   /// Returns what it cost, in pixels looked at.
   fn triangle(&mut self, model: &Model, seen: &[Seen], axes: &[[f32; 3]; 3], triangle: &Triangle, screen: &Screen) -> u64 {
     let [a, b, c] = triangle.corners.map(|corner| corner as usize);
-    let (Some(va), Some(vb), Some(vc), Some(look)) = (model.vertices.get(a), model.vertices.get(b), model.vertices.get(c), model.looks.get(triangle.look as usize)) else { return 1 };
-    let (Some(sa), Some(sb), Some(sc)) = (seen.get(a), seen.get(b), seen.get(c)) else { return 1 };
+    let (Some(va), Some(vb), Some(vc), Some(look)) = (model.vertices.get(a), model.vertices.get(b), model.vertices.get(c), model.looks.get(triangle.look as usize)) else {
+      return 1;
+    };
+    let (Some(sa), Some(sb), Some(sc)) = (seen.get(a), seen.get(b), seen.get(c)) else {
+      return 1;
+    };
     let (points, count) = on_screen([*sa, *sb, *sc], screen);
     if count < 3 {
       return 1;
@@ -230,7 +251,9 @@ impl Canvas {
     if !area.is_finite() || area <= f32::EPSILON {
       return 1;
     }
-    let Some(face) = unit(cross(sub(vb.position, va.position), sub(vc.position, va.position))) else { return 1 };
+    let Some(face) = unit(cross(sub(vb.position, va.position), sub(vc.position, va.position))) else {
+      return 1;
+    };
     // The way from the middle of the triangle to the eye.
     let middle: [f32; 3] = [0, 1, 2].map(|axis| (sa[axis] + sb[axis] + sc[axis]) / 3.0);
     let to_eye = unit([0, 1, 2].map(|axis| axes[2][axis] * middle[2] - axes[0][axis] * middle[0] - axes[1][axis] * middle[1])).unwrap_or(axes[2]);
@@ -240,7 +263,11 @@ impl Canvas {
     let light = add(add(axes[0].map(|value| value * LIGHT[0]), axes[1].map(|value| value * LIGHT[1])), axes[2].map(|value| value * LIGHT[2]));
     let surface = Surface { look, corners: [va, vb, vc], facing: (!given).then_some(face), side: if towards < 0.0 { -1.0 } else { 1.0 }, texture: picture(look.texture), glow_texture: picture(look.glow_texture), light, eye: to_eye, up: [0.0, 1.0, 0.0] };
     let work = self.fill(&surface, &points[0], &points[1], &points[2]);
-    if count == 4 { work + self.fill(&surface, &points[0], &points[2], &points[3]) } else { work }
+    if count == 4 {
+      work + self.fill(&surface, &points[0], &points[2], &points[3])
+    } else {
+      work
+    }
   }
 
   fn fill(&mut self, surface: &Surface<'_>, a: &Point, b: &Point, c: &Point) -> u64 {
@@ -266,20 +293,26 @@ impl Canvas {
       let (left, right) = (left.max(0.0) as usize, (right.max(0.0).ceil() as usize).min(self.width));
       work += 1 + right.saturating_sub(left) as u64;
       for x in left..right {
-        let [Some(wa), Some(wb), Some(wc)] = [&edges[0], &edges[1], &edges[2]].map(|edge| edge.inside(x as f32 + 0.5, py)) else { continue };
+        let [Some(wa), Some(wb), Some(wc)] = [&edges[0], &edges[1], &edges[2]].map(|edge| edge.inside(x as f32 + 0.5, py)) else {
+          continue;
+        };
         // They add up to one, but not in a triangle so narrow that rounding decides about it. That
         // would show through what is in front.
         let whole = wa + wb + wc;
         let (wa, wb, wc) = (wa / whole, wb / whole, wc / whole);
         let near = wa * a.near + wb * b.near + wc * c.near;
         let at = (y - self.top) * self.width + x;
-        let Some((front, color)) = self.near.get_mut(at).zip(self.colors.get_mut(at)) else { continue };
+        let Some((front, color)) = self.near.get_mut(at).zip(self.colors.get_mut(at)) else {
+          continue;
+        };
         if !(near > *front && near.is_finite()) {
           continue;
         }
         work += color_work;
         let share = [0, 1, 2].map(|corner| (wa * a.near * a.share[corner] + wb * b.near * b.share[corner] + wc * c.near * c.share[corner]) / near);
-        let Some([red, green, blue, alpha]) = surface.color(share) else { continue };
+        let Some([red, green, blue, alpha]) = surface.color(share) else {
+          continue;
+        };
         if solid {
           *front = near;
           *color = [red, green, blue, 1.0];
@@ -439,7 +472,9 @@ fn on_screen(corners: [Seen; 3], screen: &Screen) -> ([Point; 4], usize) {
 
 /// The version of the picture whose pixels are about as large as the screen's.
 fn level(texture: &Texture, uvs: [[f32; 2]; 3], area: f32) -> usize {
-  let Some(largest) = texture.levels.first() else { return 0 };
+  let Some(largest) = texture.levels.first() else {
+    return 0;
+  };
   let [a, b, c] = uvs;
   let covered = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() * (largest.width * largest.height) as f32;
   let level = (covered / area).max(1.0).log2() / 2.0;
@@ -448,7 +483,9 @@ fn level(texture: &Texture, uvs: [[f32; 2]; 3], area: f32) -> usize {
 
 /// The picture's colour at a place, between the four pixels around it.
 fn sample(texture: &Texture, level: usize, [u, v]: [f32; 2], wrap: [Wrap; 2]) -> [f32; 4] {
-  let Some(level) = texture.levels.get(level) else { return [1.0; 4] };
+  let Some(level) = texture.levels.get(level) else {
+    return [1.0; 4];
+  };
   let around = |at: f32, size: usize, wrap: Wrap| {
     let at = if at.is_finite() { at } else { 0.0 };
     let at = match wrap {

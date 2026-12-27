@@ -212,6 +212,7 @@ pub struct Backend {
   device_login_cancel: Arc<AtomicBool>,
   accounts: ProviderAccounts,
   jobs: JobStore,
+  provider_worker: Option<tokio::task::AbortHandle>,
   pod: Pod,
 }
 
@@ -229,9 +230,8 @@ impl Backend {
     let http = reqwest::Client::builder().user_agent(USER_AGENT).gzip(true).timeout(Duration::from_secs(60)).build().unwrap_or_default();
     let (accounts, jobs) = (ProviderAccounts::load(&root), JobStore::load(&root));
     let creds = Arc::new(RwLock::new(creds));
-    rt.spawn(Worker { host: host.clone(), creds: creds.clone(), http: http.clone(), accounts: accounts.clone(), jobs: jobs.clone(), tx: tx.clone(), ctx: ctx.clone() }.run());
     let pod = pod(rt.handle().clone(), ctx.clone(), host.clone(), creds.clone(), http.clone(), &root);
-    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, pod }
+    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, provider_worker: None, pod }
   }
 
   pub fn runtime(&self) -> tokio::runtime::Handle {
@@ -252,12 +252,27 @@ impl Backend {
     &self.root
   }
 
-  /// Events that arrived since the last call.
-  pub fn drain(&self) -> Vec<Event> {
-    self.rx.try_iter().collect()
+  /// Take one event at a time. A session change can discard the rest of this queue.
+  pub fn next_event(&self) -> Option<Event> {
+    self.rx.try_recv().ok()
   }
 
   // --- Session -----------------------------------------------------------------------------
+
+  /// Each account owns its reply channel. Dropping the receiver also rejects late
+  /// replies from requests that are still running, across all pages and dialogs.
+  pub fn change_account(&mut self, username: Option<&str>) {
+    if let Some(worker) = self.provider_worker.take() {
+      worker.abort();
+      (self.tx, self.rx) = channel();
+    }
+    self.pod.set_user(username);
+    self.jobs.set_owner(username);
+    if username.is_some() {
+      let worker = Worker { host: self.host.clone(), creds: self.creds.clone(), http: self.http.clone(), accounts: self.accounts.clone(), jobs: self.jobs.clone(), tx: self.tx.clone(), ctx: self.ctx.clone() };
+      self.provider_worker = Some(self.rt.spawn(worker.run()).abort_handle());
+    }
+  }
 
   /// Checks who's signed in (`GET /v1/session`), then fetches their credits.
   pub fn refresh_session(&self) {
@@ -378,14 +393,16 @@ impl Backend {
       *c = None;
     }
     session::delete(&root);
-    self.spawn(move |tx| async move {
+    self.pod.set_user(None);
+    let _ = self.tx.send(Event::Session(None));
+    self.ctx.request_repaint();
+    self.spawn(move |_| async move {
       if let Some(set) = api.creds.as_ref() {
         let result: Result<Value, _> = basic_json_post_request(&api.host, "/v1/logout", Some(set), serde_json::json!({})).await;
         if let Err(err) = result {
           warn!("Logout request failed: {err}");
         }
       }
-      let _ = tx.send(Event::Session(None));
     });
   }
 
@@ -514,7 +531,16 @@ impl Backend {
 
   /// Midjourney and fal jobs still running (they get pending cards at startup).
   pub fn provider_jobs(&self) -> Vec<ProviderJob> {
-    self.jobs.all()
+    if self.provider_worker.is_some() {
+      self.jobs.all()
+    } else {
+      Vec::new()
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn pending_work(&self) -> (Sender<Event>, JobStore) {
+    (self.tx.clone(), self.jobs.clone())
   }
 
   /// Keeps the Midjourney login captured by the sign-in window.
@@ -554,11 +580,17 @@ impl Backend {
   }
 
   /// Makes a pod item (its feed token) a reference ArtCraft can use, uploading it if need be.
-  pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String) {
+  pub fn use_pod_item(&self, ref_id: u64, kind: RefKind, item: String, seen: Option<[u8; 32]>) {
     let (api, files) = (self.api(), self.pod.files());
+    let epoch = files.epoch();
     self.spawn(move |tx| async move {
-      let result = files.bring(&api, &item, kind).await;
-      let _ = tx.send(Event::Uploaded { ref_id, result });
+      if files.epoch() != epoch {
+        return;
+      }
+      let result = files.bring(&api, &item, kind, seen).await;
+      if files.epoch() == epoch {
+        let _ = tx.send(Event::Uploaded { ref_id, result });
+      }
     });
   }
 
@@ -619,7 +651,7 @@ impl Backend {
         Ok(batch) => {
           let _ = tx.send(Event::Batch { job_token, items: batch.media_files });
         },
-        Err(err) => warn!("Loading batch {batch_token} failed: {err}"),
+        Err(_) => warn!("Loading batch results failed"),
       }
     });
   }
@@ -632,8 +664,8 @@ impl Backend {
         Ok(r) if r.success => {
           let _ = tx.send(Event::Prompt(Box::new(r.prompt)));
         },
-        Ok(_) => warn!("Prompt {prompt_token} not found"),
-        Err(err) => warn!("Loading prompt {prompt_token} failed: {err}"),
+        Ok(_) => warn!("Prompt not found"),
+        Err(_) => warn!("Loading prompt failed"),
       }
     });
   }
@@ -726,11 +758,16 @@ impl Backend {
 
   pub fn delete_media(&self, token: String) {
     let api = self.api();
+    let confirm = self.pod.on_deletion();
     self.spawn(move |tx| async move {
       match delete_media_file(&api.host, api.creds.as_ref(), &MediaFileToken::new(token.clone())).await {
-        Ok(_) => {
+        Ok(reply) if reply.success => {
+          confirm(&token);
           let _ = tx.send(Event::Deleted(token));
           let _ = tx.send(Event::Toast { error: false, message: "File deleted.".to_owned() });
+        },
+        Ok(_) => {
+          let _ = tx.send(Event::Toast { error: true, message: "Couldn't delete the file from ArtCraft.".to_owned() });
         },
         Err(err) => {
           let _ = tx.send(Event::Toast { error: true, message: format!("Couldn't delete: {}", api_message(&err)) });
@@ -908,7 +945,11 @@ impl Api {
     let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio").to_owned();
     let form = reqwest::multipart::Form::new().text("uuid_idempotency_token", uuid::Uuid::new_v4().to_string()).text("maybe_visibility", "public").part("file", reqwest::multipart::Part::bytes(bytes).file_name(name));
-    let url = format!("{}/v1/media_files/upload/audio", self.host.to_api_hostname_and_scheme());
+    self.post_upload("audio", form).await
+  }
+
+  async fn post_upload(&self, route: &str, form: reqwest::multipart::Form) -> Result<String, String> {
+    let url = format!("{}/v1/media_files/upload/{route}", self.host.to_api_hostname_and_scheme());
     let mut request = self.http.post(url).header("Accept", "application/json").header("Origin", self.host.request_origin()).multipart(form);
     if let Some(cookie) = self.creds.as_ref().and_then(StorytellerCredentialSet::maybe_as_cookie_header) {
       request = request.header("Cookie", cookie);
@@ -920,7 +961,7 @@ impl Api {
       return Err(body_message(&body).unwrap_or_else(|| format!("HTTP {status}")));
     }
     let upload: UploadResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if upload.media_file_token.is_empty() {
+    if !upload.success || upload.media_file_token.is_empty() {
       return Err("The server didn't return a media token.".to_owned());
     }
     Ok(upload.media_file_token)
@@ -928,11 +969,11 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    self.find_upload(&token).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
+    self.find_upload(&token, None).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
   }
 
   /// The same for a file that may be gone, which is `None`.
-  async fn find_upload(&self, token: &str) -> Result<Option<UploadedMedia>, String> {
+  async fn find_upload(&self, token: &str, kind: Option<RefKind>) -> Result<Option<UploadedMedia>, String> {
     let (status, body) = self.request_text(reqwest::Method::GET, &format!("/v1/media_files/file/{token}"), None).await?;
     if matches!(status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
       return Ok(None);
@@ -941,7 +982,7 @@ impl Api {
       return Err(format!("HTTP {status}"));
     }
     let file = serde_json::from_str::<MediaFileResponse>(&body).map_err(|e| e.to_string())?.media_file;
-    if file.token != token {
+    if file.token != token || kind.is_some_and(|kind| file.media_class.as_deref() != Some(kind.noun())) {
       return Ok(None);
     }
     Ok(Some(UploadedMedia { token: token.to_owned(), duration_secs: file.maybe_duration_millis.map_or(0.0, |ms| ms as f32 / 1000.0), thumbnail: file.thumbnail(256), full_url: Some(file.media_links.cdn_url).filter(|url| !url.is_empty()) }))

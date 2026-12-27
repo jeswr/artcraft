@@ -407,6 +407,7 @@ fn segmented(ui: &mut Ui, buttons: &[(Icon, &str, bool)]) -> Option<usize> {
   for (i, (icon, tip, active)) in buttons.iter().enumerate() {
     let b = Rect::from_min_size(pos2(rect.left() + 3.0 + 26.0 * i as f32, rect.top() + 3.0), vec2(24.0, 24.0));
     let resp = ui.interact(b, Id::new(("segmented", *tip)), Sense::click()).on_hover_text(*tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, *active, *tip));
     if *active || resp.hovered() {
       ui.painter().rect_filled(b, theme::RADIUS, theme::WASH_HOVER);
     }

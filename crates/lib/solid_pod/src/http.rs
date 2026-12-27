@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_NONE_MATCH};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode};
 use url::Url;
 
@@ -103,6 +103,7 @@ pub(crate) struct Ask<'a> {
   pub url: &'a Url,
   pub headers: Vec<(HeaderName, HeaderValue)>,
   pub body: Option<Bytes>,
+  /// Zero requests only the status and headers from an authenticated GET.
   pub limit: usize,
 }
 
@@ -127,6 +128,22 @@ impl Session {
     }
   }
 
+  /// Look for a match in a month we couldn't list. Some pods still serve GET when HEAD
+  /// fails. Only the status is needed, even for a large original. A negative answer here
+  /// must never authorize a write or cancel evidence from a receipt.
+  pub(crate) async fn found_in_search(&self, url: &Url) -> Result<bool> {
+    match self.exists(url).await {
+      Ok(found) => return Ok(found),
+      Err(err @ (PodError::SignedOut | PodError::Full)) => return Err(err),
+      Err(_) => {},
+    }
+    match self.read_file(url, 0).await {
+      Ok(_) => Ok(true),
+      Err(err @ (PodError::SignedOut | PodError::Full)) => Err(err),
+      Err(_) => Ok(false),
+    }
+  }
+
   /// A Turtle document as a graph, with its response headers.
   pub(crate) async fn read_graph(&self, url: &Url) -> Result<(oxrdf::Graph, HeaderMap)> {
     let reply = self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("text/turtle"))], body: None, limit: MAX_DOCUMENT }).await?.ok()?;
@@ -139,7 +156,11 @@ impl Session {
   }
 
   pub(crate) async fn read_bytes(&self, url: &Url, limit: usize) -> Result<Vec<u8>> {
-    Ok(self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit }).await?.ok()?.body)
+    Ok(self.read_file(url, limit).await?.body)
+  }
+
+  pub(crate) async fn read_file(&self, url: &Url, limit: usize) -> Result<Reply> {
+    self.ask(Ask { method: Method::GET, url, headers: vec![(ACCEPT, HeaderValue::from_static("*/*"))], body: None, limit }).await?.ok()
   }
 
   /// Creates something new. `Conflict` when anything is already there; nothing is ever replaced.
@@ -154,11 +175,14 @@ impl Session {
     Ok(self.ask(Ask { method: Method::PUT, url, headers, body: Some(body), limit: MAX_DOCUMENT }).await?.status)
   }
 
-  /// Deletes; already gone is success.
-  pub(crate) async fn remove(&self, url: &Url) -> Result<()> {
-    match self.ask(Ask { method: Method::DELETE, url, headers: vec![], body: None, limit: MAX_DOCUMENT }).await?.ok() {
-      Ok(_) | Err(PodError::NotFound) => Ok(()),
-      Err(error) => Err(error),
+  /// False only when the precondition failed. A 409 may be transient and needs a retry.
+  pub(crate) async fn remove(&self, url: &Url, etag: HeaderValue) -> Result<bool> {
+    let headers = vec![(IF_MATCH, etag)];
+    let reply = self.ask(Ask { method: Method::DELETE, url, headers, body: None, limit: MAX_DOCUMENT }).await?;
+    match reply.status {
+      StatusCode::PRECONDITION_FAILED => Ok(false),
+      status if status.is_success() => Ok(true),
+      status => Err(failure(status)),
     }
   }
 

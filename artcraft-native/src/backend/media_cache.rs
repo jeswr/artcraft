@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 use craft_image_codecs::{ChannelLayout, DecodeOptions, Format, Image, Limits, SampleType};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use log::warn;
+use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
 use super::pod::shelf::{PodFiles, RETRY_AFTER, ReadError, is_pod};
+use crate::viewer3d::Previews;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,7 @@ pub struct MediaCache {
   tx: Sender<Loaded>,
   rx: Receiver<Loaded>,
   entries: HashMap<String, Entry>,
+  previews: Previews,
   frame: u64,
 }
 
@@ -75,6 +78,7 @@ enum Entry {
   },
   Ready {
     texture: TextureHandle,
+    pod_digest: Option<[u8; 32]>,
     last_used: u64,
   },
   /// Frames with how long each shows (seconds), and their total.
@@ -97,14 +101,14 @@ struct Loaded {
 }
 
 enum Decoded {
-  Still(ColorImage),
+  Still(ColorImage, Option<[u8; 32]>),
   Frames(Vec<(ColorImage, f32)>),
 }
 
 impl MediaCache {
   pub fn new(rt: Handle, http: reqwest::Client) -> Self {
     let (tx, rx) = channel();
-    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), reading: Arc::new(Semaphore::new(1)), tx, rx, entries: HashMap::new(), frame: 0 }
+    Self { rt, http, pod: None, limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)), reading: Arc::new(Semaphore::new(1)), tx, rx, entries: HashMap::new(), previews: Previews::default(), frame: 0 }
   }
 
   pub fn with_pod(self, pod: PodFiles) -> Self {
@@ -118,6 +122,29 @@ impl MediaCache {
   /// The texture for `url`, starting its download the first time it's asked for.
   pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Lookup {
     self.lookup(ctx, url, url, false)
+  }
+
+  /// Bind a choice to the bytes that were shown. Reopening the picture after
+  /// a change must fetch the new version, even at the same address.
+  pub fn take_pod_digest(&mut self, url: &str) -> Option<[u8; 32]> {
+    let Entry::Ready { pod_digest: Some(digest), .. } = *self.entries.get(url)? else {
+      return None;
+    };
+    self.entries.remove(url);
+    Some(digest)
+  }
+
+  /// Only a visible pod card can ask to have its model downloaded automatically.
+  pub fn model_preview(&mut self, url: &str) -> Option<TextureHandle> {
+    if self.pod.is_some() && is_pod(url) {
+      self.previews.get(url)
+    } else {
+      None
+    }
+  }
+
+  pub fn finish_previews(&mut self, ctx: &egui::Context, visible: bool) {
+    self.previews.finish_frame(ctx, visible.then(|| self.files()));
   }
 
   /// The current frame of an animated image (a video's animated preview); still images come
@@ -134,7 +161,7 @@ impl MediaCache {
     self.entries.insert(key.to_owned(), Entry::Loading { last_used: self.frame });
     let (tx, ctx, key) = (self.tx.clone(), ctx.clone(), key.to_owned());
     self.rt.spawn_blocking(move || {
-      let decoded = decode(&bytes).map(Decoded::Still);
+      let decoded = decode(&bytes).map(|image| Decoded::Still(image, None));
       let _ = tx.send(Loaded { key, decoded, retry: false });
       ctx.request_repaint();
     });
@@ -143,13 +170,20 @@ impl MediaCache {
   /// Uploads finished downloads and evicts stale textures. Call once per frame.
   pub fn poll(&mut self, ctx: &egui::Context) {
     self.frame += 1;
+    let epoch = self.pod.as_ref().map_or(0, PodFiles::epoch);
+    if self.previews.epoch() != epoch {
+      // A new account can supply the same URL. Drop late answers along with the textures.
+      self.entries.clear();
+      (self.tx, self.rx) = channel();
+    }
+    self.previews.poll(ctx, epoch, self.frame);
     while let Ok(Loaded { key, decoded, retry }) = self.rx.try_recv() {
       // Dropped while loading (evicted): don't resurrect it.
       let Some(entry) = self.entries.get_mut(&key) else {
         continue;
       };
       *entry = match decoded {
-        Some(Decoded::Still(image)) => Entry::Ready { texture: ctx.load_texture(&key, image, TextureOptions::LINEAR), last_used: self.frame },
+        Some(Decoded::Still(image, pod_digest)) => Entry::Ready { texture: ctx.load_texture(&key, image, TextureOptions::LINEAR), pod_digest, last_used: self.frame },
         Some(Decoded::Frames(frames)) => {
           let total = frames.iter().map(|(_, d)| d).sum();
           let frames = frames.into_iter().enumerate().map(|(i, (img, d))| (ctx.load_texture(format!("{key}#{i}"), img, TextureOptions::LINEAR), d)).collect();
@@ -176,7 +210,7 @@ impl MediaCache {
   fn lookup(&mut self, ctx: &egui::Context, key: &str, url: &str, animated: bool) -> Lookup {
     let frame = self.frame;
     match self.entries.get_mut(key) {
-      Some(Entry::Ready { texture, last_used }) => {
+      Some(Entry::Ready { texture, last_used, .. }) => {
         *last_used = frame;
         Lookup::Ready(texture.clone())
       },
@@ -213,7 +247,17 @@ impl MediaCache {
       let mut retry = false;
       let decoded = match limiter.acquire_owned().await {
         Ok(_permit) => match download(&http, pod.as_ref(), &url, &mut retry).await {
-          Some(bytes) => tokio::task::spawn_blocking(move || if animated { decode_frames(&bytes).map(Decoded::Frames).or_else(|| decode(&bytes).map(Decoded::Still)) } else { decode(&bytes).map(Decoded::Still) }).await.ok().flatten(),
+          Some(bytes) => tokio::task::spawn_blocking(move || {
+            if animated {
+              if let Some(frames) = decode_frames(&bytes) {
+                return Some(Decoded::Frames(frames));
+              }
+            }
+            decode(&bytes).map(|image| Decoded::Still(image, is_pod(&url).then(|| Sha256::digest(&bytes).into())))
+          })
+          .await
+          .ok()
+          .flatten(),
           None => None,
         },
         Err(_) => None,
@@ -264,7 +308,7 @@ async fn download(http: &reqwest::Client, pod: Option<&PodFiles>, url: &str, ret
   let response = match http.get(url).send().await.and_then(|r| r.error_for_status()) {
     Ok(response) => response,
     Err(err) => {
-      warn!("Image download failed for {url}: {err}");
+      warn!("Image download failed: {}", err.without_url());
       return None;
     },
   };
@@ -378,8 +422,8 @@ fn thumbnail_u16(image: &Image, max_side: u32) -> Option<Image> {
       let mut sums = [0_u64; 4];
       for row in band.clone() {
         for pixel in row.get(bytes.clone())?.chunks_exact(pixel_bytes) {
-          for (sum, sample) in sums.iter_mut().zip(pixel.chunks_exact(2)) {
-            *sum += u64::from(u16::from_ne_bytes([sample[0], sample[1]]));
+          for (sum, &sample) in sums.iter_mut().zip(pixel.as_chunks::<2>().0) {
+            *sum += u64::from(u16::from_ne_bytes(sample));
           }
         }
       }

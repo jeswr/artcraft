@@ -16,6 +16,8 @@ use crate::ui::widgets;
 
 const FIELD: &str = "pod-search";
 const FIELD_WIDTH: f32 = 280.0;
+/// Leave room for the clear button even before the first letter is typed.
+const CLEAR_SPACE: f32 = 44.0;
 const HEIGHT: f32 = 48.0;
 const KINDS: [(Option<MediaKind>, Icon, &str); 5] = [(None, Icon::LayoutGrid, "All"), (Some(MediaKind::Image), Icon::Image, "Images"), (Some(MediaKind::Video), Icon::Video, "Videos"), (Some(MediaKind::Audio), Icon::Music, "Audio"), (Some(MediaKind::Model), Icon::Box, "3D models")];
 
@@ -60,12 +62,22 @@ impl PodSearch {
   /// when the feed starts over.
   pub fn ui(&mut self, ui: &mut Ui, feed: &FeedStore, prompts: &HashMap<String, String>, names: &dyn ModelNames, failed: bool, generation: u64) {
     let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 6));
-    egui::Panel::top("pod-search-row").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
-      ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        // Room for the search, the kinds by name and the count.
-        let wide = ui.available_width() > 940.0;
-        self.field(ui);
-        ui.add_space(8.0);
+    let stacked = ui.available_width() < 620.0;
+    let height = if stacked { 2.0 * HEIGHT } else { HEIGHT };
+    egui::Panel::top("pod-search-row").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+      let wide = ui.available_width() > 940.0;
+      let (mut field, mut kinds) = (ui.max_rect(), ui.max_rect());
+      if stacked {
+        field.max.y -= HEIGHT;
+        kinds.min.y += HEIGHT;
+      } else {
+        field.max.x = field.min.x + FIELD_WIDTH + CLEAR_SPACE;
+        kinds.min.x = field.right() + 8.0;
+      }
+      // Separate child UIs keep the filters' IDs when the clear button comes and goes.
+      let row = |rect| egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center));
+      self.field(&mut ui.new_child(row(field)));
+      ui.scope_builder(row(kinds), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for (kind, icon, label) in KINDS {
           let chosen = self.kind == kind;
@@ -90,7 +102,7 @@ impl PodSearch {
   fn field(&mut self, ui: &mut Ui) {
     let wanted = ui.memory(|memory| memory.top_modal_layer().is_none()) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F));
     let field = ui.push_id(FIELD, |ui| {
-      ui.set_max_width(FIELD_WIDTH);
+      ui.set_max_width((ui.available_width() - CLEAR_SPACE).clamp(1.0, FIELD_WIDTH));
       text_field(ui, &mut self.text, false, "Search name, prompt, model, month")
     });
     let field = field.inner;

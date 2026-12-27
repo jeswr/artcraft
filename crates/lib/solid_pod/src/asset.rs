@@ -125,7 +125,9 @@ impl Description {
       }
     }
 
-    let Some(generation) = &details.generation else { return rdf::write(&out.0, &PREFIXES) };
+    let Some(generation) = &details.generation else {
+      return rdf::write(&out.0, &PREFIXES);
+    };
     if generation.settings.len() > MAX_SETTINGS {
       return Err(PodError::unexpected("too many settings"));
     }

@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UserSignupSource {
-  #[deprecated(since = "2026-01-30", note = "Use other Artcraft* enum variants instead")]
+  #[deprecated(note = "Deprecated on 2026-01-30. Use the other ArtCraft variants instead.")]
   #[serde(rename = "artcraft")]
   ArtCraft,
 
@@ -44,7 +44,7 @@ pub enum UserSignupSource {
 
   #[serde(rename = "fakeyou")]
   FakeYou,
-  
+
   #[serde(rename = "storyteller")]
   Storyteller,
 }
@@ -86,16 +86,7 @@ impl UserSignupSource {
   pub fn all_variants() -> BTreeSet<Self> {
     // NB: BTreeSet is sorted
     // NB: BTreeSet::from() isn't const, but not worth using LazyStatic, etc.
-    BTreeSet::from([
-      Self::ArtCraft,
-      Self::ArtCraftApp,
-      Self::ArtCraftAiWeb,
-      Self::ArtCraftAiStripe,
-      Self::ArtCraftGetWeb,
-      Self::ArtCraftGetStripe,
-      Self::FakeYou,
-      Self::Storyteller,
-    ])
+    BTreeSet::from([Self::ArtCraft, Self::ArtCraftApp, Self::ArtCraftAiWeb, Self::ArtCraftAiStripe, Self::ArtCraftGetWeb, Self::ArtCraftGetStripe, Self::FakeYou, Self::Storyteller])
   }
 }
 
@@ -187,7 +178,7 @@ mod tests {
 
     #[test]
     fn serialized_length_ok_for_database() {
-      const MAX_LENGTH : usize = 16;
+      const MAX_LENGTH: usize = 16;
       for variant in UserSignupSource::all_variants() {
         let serialized = variant.to_str();
         assert!(serialized.len() > 0, "variant {:?} is too short", variant);

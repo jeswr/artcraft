@@ -31,6 +31,7 @@ pub struct Toasts {
   next_id: u64,
   items: Vec<Toast>,
   pending: Vec<(ToastKind, String)>,
+  below: f32,
 }
 
 impl Toasts {
@@ -42,8 +43,14 @@ impl Toasts {
     self.pending.push((ToastKind::Error, message.into()));
   }
 
+  /// Keep this frame's controls clear even when a message arrived on a previous page.
+  pub fn below(&mut self, bottom: f32) {
+    self.below = self.below.max(bottom);
+  }
+
   /// Draws the stack over everything else and drops expired toasts.
   pub fn show(&mut self, ctx: &egui::Context) {
+    let below = std::mem::take(&mut self.below);
     let now = ctx.input(|i| i.time);
     for (kind, message) in self.pending.drain(..) {
       // The same message twice in a row (e.g. a held Enter key) shows once, with a fresh timer.
@@ -56,14 +63,16 @@ impl Toasts {
       return;
     }
     let screen = ctx.content_rect();
-    let mut y = screen.top() + TOP_OFFSET;
+    let mut y = (screen.top() + TOP_OFFSET).max(below + 8.0);
+    let sides = 16.0 + 24.0 + 12.0 + 12.0 + 12.0 + 16.0;
+    let text_width = ((screen.width() - RIGHT_OFFSET * 2.0).min(MAX_WIDTH) - sides).max(1.0);
     let mut dismissed = None;
     for toast in &self.items {
       let area = egui::Area::new(Id::new(("toast", toast.id))).order(Order::Tooltip).pivot(Align2::RIGHT_TOP).fixed_pos(pos2(screen.right() - RIGHT_OFFSET, y)).interactable(true);
       let inner = area.show(ctx, |ui| {
-        let galley = ui.painter().layout(toast.message.clone(), FontId::new(14.0, egui::FontFamily::Proportional), theme::fade(Color32::WHITE, 0.9), MAX_WIDTH - 80.0);
+        let galley = ui.painter().layout(toast.message.clone(), FontId::new(14.0, egui::FontFamily::Proportional), theme::fade(Color32::WHITE, 0.9), text_width);
         let h = galley.size().y.max(24.0) + 20.0;
-        let w = 16.0 + 24.0 + 12.0 + galley.size().x + 12.0 + 12.0 + 16.0;
+        let w = sides + galley.size().x;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &toast.message));
         announce(&resp);

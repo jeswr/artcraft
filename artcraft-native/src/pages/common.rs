@@ -315,7 +315,10 @@ pub fn apply_upload(toasts: &mut Toasts, refs: &mut References, ref_id: u64, res
           r.duration_secs = media.duration_secs;
         }
         r.full_url = media.full_url;
-        if r.preview.is_none() {
+        if r.pod_item.is_some() && r.kind == RefKind::Image {
+          // The pod thumbnail can be stale even if the original is unchanged.
+          r.preview = r.full_url.clone().or(media.thumbnail);
+        } else if r.preview.is_none() {
           r.preview = media.thumbnail;
         }
       }
@@ -341,13 +344,16 @@ pub fn attach_from_library(refs: &mut References, kind: RefKind, slot: ImageSlot
 }
 
 /// Starts making references that are still pod items into ones ArtCraft can use.
-pub fn bring_pod_items(refs: &mut References, mut bring: impl FnMut(u64, RefKind, String)) {
+pub fn bring_pod_items(refs: &mut References, mut bring: impl FnMut(&RefMedia, String)) {
   for item in refs.iter_mut() {
     if let Some(address) = item.token.take_if(|token| is_pod(token)) {
       item.status = RefStatus::Uploading;
       item.full_url = item.full_url.take().filter(|url| !url.is_empty());
       item.pod_item = Some(address.clone());
-      bring(item.id, item.kind, address);
+      bring(item, address);
+      if item.kind == RefKind::Image {
+        item.preview = None;
+      }
     }
   }
 }
@@ -429,12 +435,26 @@ mod tests {
   use super::*;
 
   #[test]
+  fn a_ready_pod_frame_shows_the_attached_picture_instead_of_a_stale_thumbnail() {
+    let mut refs = References::default();
+    let image = RefMedia::from_library(RefKind::Image, "pod:item".into(), Some("pod:thumbnail".into()), Some("pod:picture".into()), 0.0);
+    let id = image.id;
+    attach_from_library(&mut refs, RefKind::Image, ImageSlot::FirstFrame, vec![image]);
+    bring_pod_items(&mut refs, |_, _| {});
+    let uploaded = UploadedMedia { token: "attached".into(), duration_secs: 0.0, thumbnail: None, full_url: Some("hosted".into()) };
+    assert!(apply_upload(&mut Toasts::default(), &mut refs, id, Ok(uploaded)));
+    let frame = refs.first_frame.unwrap();
+    assert_eq!(frame.preview, frame.full_url);
+    assert!(frame.preview.is_some());
+  }
+
+  #[test]
   fn a_pod_item_is_brought_over_once_and_keeps_its_length() {
     let pick = || vec![RefMedia::from_library(RefKind::Audio, "pod:https://pod.example/a".into(), None, Some("pod:https://pod.example/a.mp3".into()), 7.0)];
     let (mut refs, mut asked) = (References::default(), Vec::new());
     for _ in 0..2 {
       attach_from_library(&mut refs, RefKind::Audio, ImageSlot::Reference, pick());
-      bring_pod_items(&mut refs, |id, kind, item| asked.push((id, kind, item)));
+      bring_pod_items(&mut refs, |reference, item| asked.push((reference.id, reference.kind, item)));
     }
     let id = refs.audios[0].id;
     assert_eq!((refs.audios.len(), asked), (1, vec![(id, RefKind::Audio, "pod:https://pod.example/a".to_owned())]));

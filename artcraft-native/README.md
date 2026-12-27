@@ -70,11 +70,14 @@ before; without a pod nothing changes.
 - **Signing in** happens in the browser. The session is kept in the system keychain only. Where there
   is no keychain, the pod has to be connected again after a restart.
 - **Copying** runs in the background, one item at a time: new items as they finish, and older ones if
-  asked. A pod that is down, full or signed out puts copying on hold; nothing is lost. An item that
-  fails is tried again after a minute, then less and less often; trouble at ArtCraft's media servers
-  costs it no tries. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
+  asked. A pod that is down, full or signed out puts copying on hold. When one month folder
+  refuses files, other months still copy. Trouble at ArtCraft's media servers costs an item no tries.
+  Automatic retries start after a minute and can spread out to a week, even across restarts.
+  "Try again" checks now. What was copied is noted in `~/Artcraft/state/native_pod_copies.jsonl`.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
+  The copier checks earlier months for the same bytes, including files left without a description
+  by an interrupted copy. It keeps the first description and counts it once.
 - **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
   can see what. It reads both kinds of access rules Solid servers use (WAC and ACP), and asks when it
   can't tell. On a server with ACP, a rule for every pod that lets in only one particular person or
@@ -86,17 +89,22 @@ before; without a pod nothing changes.
   is going, with a button for what is wrong. Pictures, video and audio open there, and Recreate works
   from the saved prompt and settings. The search
   finds items by name, prompt, model or month (Ctrl/Cmd+F), and the buttons beside it keep one kind.
-- **3D models** open in the viewer (`viewer3d`): drag or the arrow keys turn them, the wheel or plus
+- **3D models** get pictures on their cards, drawn in the background as they come into view. When
+  the file can't be drawn, the card keeps its 3D icon. In the viewer (`viewer3d`), drag or the arrow keys turn them, the wheel or plus
   and minus zoom, Shift+drag or Shift+arrows move them. GLB, OBJ, FBX and PLY are read with `craft-mesh` and drawn on
   the processor, up to two million triangles, with base colour and glow textures and vertex colours but no
   normal maps, reflections or animation. Colours and pictures kept in other files, such as an OBJ's
-  `.mtl`, are left out, and the viewer says so. PMX, PMD, SPZ, point clouds and compressed GLB can only be
-  downloaded.
+  `.mtl`, are left out, and the viewer says so. PMX 2.0 and 2.1 show the static triangle mesh and
+  diffuse material colours, up to one million vertices. Texture paths, scripts, rigging and physics
+  are ignored. GLB metadata is limited to 4 MiB. Files using `EXT_meshopt_compression` or
+  `KHR_meshopt_compression` can be opened with embedded data and up to 64 MiB of expanded
+  buffer views. Draco-only GLB, PMD, SPZ and point clouds can be downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
-  used as it is, any other is uploaded. The upload is not copied back to the pod
-  by this computer; the app on another computer with the same pod sees it as a new item, and so does this
-  one if the app is closed or the connection lost halfway through the upload.
+  used as it is, any other is uploaded. Before the first sync, the app checks likely matches in
+  ArtCraft's library and compares the bytes. Retrying an upload sends the same request ID for that
+  account and file, even from a second computer. For hidden uploads, reuse after a lost reply
+  depends on the server recognizing that ID.
 
 Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.
