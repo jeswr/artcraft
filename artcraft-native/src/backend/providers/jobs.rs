@@ -53,33 +53,48 @@ impl ProviderJob {
 #[derive(Clone)]
 pub struct JobStore {
   path: Arc<PathBuf>,
-  jobs: Arc<Mutex<Vec<ProviderJob>>>,
+  jobs: Arc<Mutex<Vec<StoredJob>>>,
+  // A submitter keeps the owner it had at the start, even after sign-out.
+  owner: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredJob {
+  // Keep older jobs on disk. Without an owner we cannot safely upload them to anyone.
+  #[serde(default)]
+  owner: Option<String>,
+  #[serde(flatten)]
+  job: ProviderJob,
 }
 
 impl JobStore {
   pub fn load(data_root: &Path) -> Self {
     let path = data_root.join("state").join(FILENAME);
     let jobs = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).map_err(|err| warn!("Ignoring unreadable {}: {err}", path.display())).ok()).unwrap_or_default();
-    Self { path: Arc::new(path), jobs: Arc::new(Mutex::new(jobs)) }
+    Self { path: Arc::new(path), jobs: Arc::new(Mutex::new(jobs)), owner: None }
+  }
+
+  pub fn set_owner(&mut self, owner: Option<&str>) {
+    self.owner = owner.map(str::to_owned);
   }
 
   pub fn all(&self) -> Vec<ProviderJob> {
-    self.jobs.lock().map(|j| j.clone()).unwrap_or_default()
+    self.jobs.lock().map(|jobs| jobs.iter().filter(|entry| entry.owner == self.owner).map(|entry| entry.job.clone()).collect()).unwrap_or_default()
   }
 
   /// Adds or replaces (by id) a job, then saves.
   pub fn put(&self, job: ProviderJob) {
-    self.mutate(|jobs| match jobs.iter_mut().find(|j| j.id == job.id) {
-      Some(existing) => *existing = job,
-      None => jobs.push(job),
+    self.mutate(|jobs| match jobs.iter_mut().find(|entry| entry.owner == self.owner && entry.job.id == job.id) {
+      Some(existing) => existing.job = job,
+      None => jobs.push(StoredJob { owner: self.owner.clone(), job }),
     });
   }
 
   pub fn remove(&self, id: &str) {
-    self.mutate(|jobs| jobs.retain(|j| j.id != id));
+    self.mutate(|jobs| jobs.retain(|entry| entry.owner != self.owner || entry.job.id != id));
   }
 
-  fn mutate(&self, change: impl FnOnce(&mut Vec<ProviderJob>)) {
+  fn mutate(&self, change: impl FnOnce(&mut Vec<StoredJob>)) {
     let Ok(mut jobs) = self.jobs.lock() else {
       return;
     };
@@ -91,7 +106,7 @@ impl JobStore {
 }
 
 /// Writes atomically, so a crash can't truncate the list.
-fn save(path: &Path, jobs: &[ProviderJob]) -> anyhow::Result<()> {
+fn save(path: &Path, jobs: &[StoredJob]) -> anyhow::Result<()> {
   let dir = path.parent().ok_or_else(|| anyhow::anyhow!("no state directory"))?;
   std::fs::create_dir_all(dir)?;
   let mut file = tempfile::NamedTempFile::new_in(dir)?;

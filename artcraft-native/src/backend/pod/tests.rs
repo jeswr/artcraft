@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -823,8 +824,17 @@ pub(crate) struct World {
   slow: Vec<(String, String, u64)>,
   /// The same for answers that take long after the work is done.
   late: Vec<(String, String, u64)>,
+  held: Option<HeldReply>,
   /// Whether anybody can read the pods.
   pub(crate) open: bool,
+}
+
+/// Pause exactly one reply after the server acted, until the client changes state.
+struct HeldReply {
+  method: String,
+  part: String,
+  ready: Sender<()>,
+  resume: Receiver<()>,
 }
 
 impl World {
@@ -893,6 +903,13 @@ impl World {
 
   pub(crate) fn delay(&mut self, method: &str, part: &str, millis: u64) {
     self.slow.push((method.into(), part.into(), millis));
+  }
+
+  pub(crate) fn hold_reply(&mut self, method: &str, part: &str) -> (Receiver<()>, Sender<()>) {
+    let (ready, waiting) = channel();
+    let (release, resume) = channel();
+    self.held = Some(HeldReply { method: method.into(), part: part.into(), ready, resume });
+    (waiting, release)
   }
 
   pub(crate) fn fail(&mut self, method: &str, part: &str, status: u16) {
@@ -1029,13 +1046,18 @@ fn serve(world: &Mutex<World>, mut stream: TcpStream) -> std::io::Result<()> {
   if let Some(millis) = wait {
     std::thread::sleep(Duration::from_millis(millis));
   }
-  let ((status, kind, answer), wait) = {
+  let ((status, kind, answer), wait, held) = {
     let mut world = world.lock().unwrap();
     let wait = world.late.iter().find(|(on, part, _)| *on == method && matches(&path, part)).map(|(_, _, millis)| *millis);
     let changed = world.files.get(&path).is_some_and(|bytes| condition.as_deref() != Some(etag(bytes).as_str()));
     let answer = if method == "DELETE" && changed { (412, "text/plain", Vec::new()) } else { world.answer(&method, &path, body) };
-    (answer, wait)
+    let held = world.held.take_if(|held| held.method == method && matches(&path, &held.part));
+    (answer, wait, held)
   };
+  if let Some(held) = held {
+    let _ = held.ready.send(());
+    let _ = held.resume.recv_timeout(Duration::from_secs(30));
+  }
   std::thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
   write!(stream, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: {kind}\r\nETag: {}\r\nWAC-Allow: user=\"read write\",public=\"\"\r\nLink: <{path}.acl>; rel=\"acl\"\r\n\r\n", answer.len(), etag(&answer))?;
   if method != "HEAD" {

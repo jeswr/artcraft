@@ -24,7 +24,7 @@ use crate::overlays::account::{LoginAction, LoginDialog, SettingsAction, setting
 use crate::overlays::characters::{CharactersAction, CharactersModal};
 use crate::overlays::library_picker::{LibraryPicker, PickerAction, PodShelf};
 use crate::overlays::lightbox::{Lightbox, LightboxAction, Place, fit_inside};
-use crate::overlays::pod::{PodAction, forget_typing, needs_attention, status_line};
+use crate::overlays::pod::{PodAction, needs_attention, status_line};
 use crate::overlays::providers::{AccountAction, AccountsView, LoginEvent, MidjourneyLogin, SetupAction, setup_dialog};
 use crate::pages::common::{self, AppRequest, Env, FeedKey};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
@@ -186,7 +186,6 @@ impl ArtcraftApp {
       models_retry_at: None,
       backend,
     };
-    app.restore_provider_jobs();
     // Diagnostics: `ARTCRAFT_OPEN=settings` or `midjourney-login` opens that dialog at launch.
     match std::env::var("ARTCRAFT_OPEN").as_deref() {
       Ok("settings") => app.settings_open = true,
@@ -196,37 +195,53 @@ impl ArtcraftApp {
     app
   }
 
-  /// Pending cards for the Midjourney and fal jobs still running.
-  fn restore_provider_jobs(&mut self) {
-    self.image.feed.restore_local(&self.backend.provider_jobs(), &self.catalog);
-  }
-
-  /// A reference can already be a hosted token, or still be waiting for one. Drop the
-  /// prompt boxes and viewers together so neither kind can follow an account switch.
-  fn clear_account(&mut self) {
-    self.lightbox = None;
-    self.picker = None;
-    self.preview = None;
-    self.player = AudioPlayer::new(self.backend.runtime(), self.backend.http()).with_pod(self.backend.pod().files());
-    self.ratios = RatioCache::default();
-    self.pending_recreate = None;
-    self.batch_kinds.clear();
-    self.prompts.clear();
-    self.prompt_records.clear();
-    self.requested_prompts.clear();
-    self.characters_modal = None;
-    self.characters.clear();
-    self.pending_characters.clear();
-    self.requests.clear();
-    self.credits = None;
-    self.toasts = Toasts::default();
-    self.image.settings.prompt.clear();
-    self.video.settings.prompt.clear();
-    self.audio.settings.prompt.clear();
-    self.audio.settings.style_prompt.clear();
-    self.image = CreateImagePage::new(std::mem::take(&mut self.image.settings));
-    self.video = CreateVideoPage::new(std::mem::take(&mut self.video.settings));
-    self.audio = CreateAudioPage::new(std::mem::take(&mut self.audio.settings));
+  /// Change the reply channel and discard the previous account's pages and widget
+  /// state together. egui holds its own undo stacks, including in closed dialogs.
+  fn change_account(&mut self, ctx: &egui::Context, username: Option<&str>) {
+    self.backend.change_account(username);
+    self.library = FeedStore::default();
+    self.pod_page = PodPage::default();
+    self.pod_address.clear();
+    self.next_poll = 0.0;
+    if self.user.is_some() {
+      ctx.memory_mut(|memory| {
+        memory.stop_text_input();
+        memory.data.clear();
+      });
+      ctx.forget_all_images();
+      self.login = None;
+      self.settings_open = false;
+      self.provider_setup = None;
+      self.midjourney_login = None;
+      self.fal_key_input.clear();
+      self.lightbox = None;
+      self.picker = None;
+      self.preview = None;
+      self.player = AudioPlayer::new(self.backend.runtime(), self.backend.http()).with_pod(self.backend.pod().files());
+      self.ratios = RatioCache::default();
+      self.pending_recreate = None;
+      self.batch_kinds.clear();
+      self.prompts.clear();
+      self.prompt_records.clear();
+      self.requested_prompts.clear();
+      self.characters_modal = None;
+      self.characters.clear();
+      self.pending_characters.clear();
+      self.requests.clear();
+      self.credits = None;
+      self.toasts = Toasts::default();
+      self.image.settings.prompt.clear();
+      self.video.settings.prompt.clear();
+      self.audio.settings.prompt.clear();
+      self.audio.settings.style_prompt.clear();
+      self.image = CreateImagePage::new(std::mem::take(&mut self.image.settings));
+      self.video = CreateVideoPage::new(std::mem::take(&mut self.video.settings));
+      self.audio = CreateAudioPage::new(std::mem::take(&mut self.audio.settings));
+    }
+    if username.is_some() {
+      self.image.feed.restore_local(&self.backend.provider_jobs(), &self.catalog);
+      self.backend.load_characters();
+    }
   }
 
   // --- Events from the backend -------------------------------------------------------------
@@ -234,27 +249,13 @@ impl ArtcraftApp {
   fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
     match event {
       Event::Session(user) => {
-        let changed = self.user.as_ref().map(|u| &u.username) != user.as_ref().map(|u| &u.username);
-        if changed && self.user.is_some() {
-          self.clear_account();
+        let username = user.as_ref().map(|u| u.username.as_str());
+        if self.user.as_ref().map(|u| u.username.as_str()) != username {
+          self.change_account(ctx, username);
         }
         self.user = user;
-        self.backend.pod().set_user(self.user.as_ref().map(|u| u.username.as_str()));
-        if changed {
-          for feed in self.feeds_mut() {
-            feed.reset();
-          }
-          self.pod_page.reset(None);
-          self.pod_address.clear();
-          forget_typing(ctx);
-          self.restore_provider_jobs();
-          self.next_poll = 0.0;
-        }
         if self.user.is_some() {
           self.login = None;
-          if changed {
-            self.backend.load_characters();
-          }
         } else {
           self.credits = None;
           if let Some(login) = &mut self.login {
@@ -1101,7 +1102,7 @@ impl ArtcraftApp {
 
 impl eframe::App for ArtcraftApp {
   fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-    for event in self.backend.drain() {
+    while let Some(event) = self.backend.next_event() {
       self.handle_event(ctx, event);
     }
     self.follow_pod();

@@ -488,6 +488,13 @@ impl Person {
     }
   }
 
+  fn sign_in_as(&mut self, username: &str) {
+    let ctx = self.app.ctx.clone();
+    let user = crate::backend::wire::SessionUser { username: username.into(), display_name: username.into(), ..Default::default() };
+    self.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(Some(user)));
+    self.settle();
+  }
+
   fn shows(&self, text: &str) -> bool {
     self.app.query_all_by_label_contains(text).next().is_some()
   }
@@ -549,6 +556,92 @@ fn a_pod_start_frame_leaves_with_its_account() {
   person.app.state_mut().handle_event(&ctx, crate::backend::Event::Session(Some(crate::backend::wire::SessionUser { username: "bob".into(), display_name: "Bob".into(), ..Default::default() })));
   person.settle();
   assert!(person.app.state().video.refs.is_empty());
+}
+
+#[test]
+fn a_late_library_page_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("private", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  let (listed, release) = person.world.lock().unwrap().hold_reply("GET", "/user/alice?filter_media_classes=");
+  person.click("Library");
+  listed.recv_timeout(Duration::from_secs(10)).unwrap();
+  person.click("My pod");
+  person.app.state().backend.logout();
+  person.app.step();
+  person.world.lock().unwrap().remove_creation("private");
+  person.sign_in_as("bob");
+  release.send(()).unwrap();
+  person.settle();
+  person.click("Library");
+  let start = Instant::now();
+  while person.app.state().library.loading {
+    assert!(start.elapsed() < Duration::from_secs(10));
+    person.app.step();
+  }
+  assert!(person.app.state().library.items.is_empty(), "a reply from the previous account filled the new library");
+  assert!(!person.shows("Title of private"));
+}
+
+#[test]
+fn the_prompt_undo_history_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add("private", "one");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.click(PICTURE);
+  person.click("Recreate");
+  let prompt = person.app.get_by_role(Role::MultilineTextInput);
+  assert_eq!(prompt.value().as_deref(), Some("a prompt"));
+  prompt.focus();
+  // Leave the editor focused long enough for egui to save an undo point.
+  for _ in 0..75 {
+    person.app.step();
+  }
+  person.app.state().backend.logout();
+  person.app.step();
+  person.world.lock().unwrap().remove_creation("private");
+  person.sign_in_as("bob");
+  let prompt = person.app.get_by_role(Role::MultilineTextInput);
+  assert!(prompt.value().unwrap_or_default().is_empty());
+  prompt.focus();
+  person.settle();
+  person.app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+  person.settle();
+  assert!(person.app.state().image.settings.prompt.is_empty(), "undo restored a signed-out user's prompt");
+  assert!(person.app.get_by_role(Role::MultilineTextInput).value().unwrap_or_default().is_empty());
+}
+
+#[test]
+fn a_queued_reply_leaves_with_its_account() {
+  let mut person = Person::with_pod();
+  let (sender, _) = person.app.state().backend.pending_work();
+  person.app.state().backend.logout();
+  // A reply already queued behind the sign-out must disappear in the same frame.
+  sender.send(crate::backend::Event::Credits(17)).unwrap();
+  person.app.step();
+  assert!(person.app.state().credits.is_none());
+}
+
+#[test]
+fn pending_work_leaves_with_its_account() {
+  use crate::backend::providers::Provider;
+  use crate::backend::providers::jobs::ProviderJob;
+
+  let mut person = Person::with_pod();
+  let (_, jobs) = person.app.state().backend.pending_work();
+  person.app.state().backend.logout();
+  person.app.step();
+  person.sign_in_as("bob");
+  // A generation may have been accepted after the account switched.
+  jobs.put(ProviderJob { id: "pending".into(), provider: Provider::Fal, model_id: "model".into(), prompt: "private".into(), created_at: 1, batch_count: 1, provider_job_id: "job".into(), maybe_status_url: None, maybe_response_url: None, maybe_prompt_token: None, batch_token: "batch".into(), upload_tokens: Vec::new(), uploaded: Vec::new() });
+  assert!(person.app.state().backend.provider_jobs().is_empty());
+  person.sign_in_as("alice");
+  assert!(person.app.state().image.feed.pending.iter().any(|job| job.prompt == "private"));
+  person.sign_in_as("bob");
+  assert!(person.app.state().image.feed.pending.is_empty());
 }
 
 #[test]

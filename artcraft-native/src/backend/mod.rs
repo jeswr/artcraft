@@ -215,6 +215,7 @@ pub struct Backend {
   device_login_cancel: Arc<AtomicBool>,
   accounts: ProviderAccounts,
   jobs: JobStore,
+  provider_worker: Option<tokio::task::AbortHandle>,
   pod: Pod,
 }
 
@@ -232,9 +233,8 @@ impl Backend {
     let http = reqwest::Client::builder().user_agent(USER_AGENT).gzip(true).timeout(Duration::from_secs(60)).build().unwrap_or_default();
     let (accounts, jobs) = (ProviderAccounts::load(&root), JobStore::load(&root));
     let creds = Arc::new(RwLock::new(creds));
-    rt.spawn(Worker { host: host.clone(), creds: creds.clone(), http: http.clone(), accounts: accounts.clone(), jobs: jobs.clone(), tx: tx.clone(), ctx: ctx.clone() }.run());
     let pod = pod(rt.handle().clone(), ctx.clone(), host.clone(), creds.clone(), http.clone(), &root);
-    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, pod }
+    Self { rt, ctx, tx, rx, host, root, creds, http, device_login_cancel: Arc::new(AtomicBool::new(false)), accounts, jobs, provider_worker: None, pod }
   }
 
   pub fn runtime(&self) -> tokio::runtime::Handle {
@@ -255,12 +255,27 @@ impl Backend {
     &self.root
   }
 
-  /// Events that arrived since the last call.
-  pub fn drain(&self) -> Vec<Event> {
-    self.rx.try_iter().collect()
+  /// Take one event at a time. A session change can discard the rest of this queue.
+  pub fn next_event(&self) -> Option<Event> {
+    self.rx.try_recv().ok()
   }
 
   // --- Session -----------------------------------------------------------------------------
+
+  /// Each account owns its reply channel. Dropping the receiver also rejects late
+  /// replies from requests that are still running, across all pages and dialogs.
+  pub fn change_account(&mut self, username: Option<&str>) {
+    if let Some(worker) = self.provider_worker.take() {
+      worker.abort();
+      (self.tx, self.rx) = channel();
+    }
+    self.pod.set_user(username);
+    self.jobs.set_owner(username);
+    if username.is_some() {
+      let worker = Worker { host: self.host.clone(), creds: self.creds.clone(), http: self.http.clone(), accounts: self.accounts.clone(), jobs: self.jobs.clone(), tx: self.tx.clone(), ctx: self.ctx.clone() };
+      self.provider_worker = Some(self.rt.spawn(worker.run()).abort_handle());
+    }
+  }
 
   /// Checks who's signed in (`GET /v1/session`), then fetches their credits.
   pub fn refresh_session(&self) {
@@ -519,7 +534,16 @@ impl Backend {
 
   /// Midjourney and fal jobs still running (they get pending cards at startup).
   pub fn provider_jobs(&self) -> Vec<ProviderJob> {
-    self.jobs.all()
+    if self.provider_worker.is_some() {
+      self.jobs.all()
+    } else {
+      Vec::new()
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn pending_work(&self) -> (Sender<Event>, JobStore) {
+    (self.tx.clone(), self.jobs.clone())
   }
 
   /// Keeps the Midjourney login captured by the sign-in window.

@@ -176,14 +176,6 @@ fn mistyped(address: &str) -> Option<&'static str> {
   (address.contains(char::is_whitespace) || !(known_here || address.contains(['.', ':']))).then_some("That isn't an address. Type your pod provider's, like solidcommunity.net.")
 }
 
-/// Drops what is remembered about an address that was typed.
-pub fn forget_typing(ctx: &egui::Context) {
-  ctx.data_mut(|data| {
-    data.remove_temp::<String>(egui::Id::new(COMPLAINT));
-    data.remove_temp::<()>(egui::Id::new(WAITING));
-  });
-}
-
 /// In a row where the layout is one.
 fn waiting(ui: &mut Ui, connecting: &Connecting) -> Option<PodAction> {
   let mut action = None;
