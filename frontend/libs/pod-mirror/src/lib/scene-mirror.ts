@@ -110,8 +110,8 @@ interface Job {
   live: boolean;
   /** Made before the first connection: copied only as part of the library. */
   older: boolean;
-  json?: string;
-  url?: string;
+  /** Only the first attempt can use the snapshot from a save or a library check. */
+  source?: { json: string } | { url: string };
   revision?: string;
   createdAt?: Date;
   attempts: number;
@@ -207,7 +207,7 @@ export class SceneMirror {
   sceneSaved({ token, title, json }: SavedScene): void {
     if (!this.lifecycle || token === '' || !this.sameAccount()) return;
     this.savedMeanwhile.add(token);
-    this.enqueue({ token, title, json, live: true, older: false, attempts: 0, dueAt: 0 });
+    this.enqueue({ token, title, source: { json }, live: true, older: false, attempts: 0, dueAt: 0 });
     this.pump();
   }
 
@@ -235,7 +235,7 @@ export class SceneMirror {
       const record = this.records.get(token);
       if (record?.problem) void this.remember(token, { ...record, revision: undefined, problem: undefined }).catch(() => undefined);
       const choice = action !== 'retry' && version && job.hash ? { action, version, hash: job.hash } : job.choice;
-      this.enqueue({ ...job, choice, older: false, attempts: 0, refusals: 0, dueAt: 0 });
+      this.enqueue({ ...job, source: undefined, choice, older: false, attempts: 0, refusals: 0, dueAt: 0 });
     }
     this.pump();
   }
@@ -315,7 +315,7 @@ export class SceneMirror {
       }
       if (this.jobs.get(scene.token)?.revision === scene.revision) continue;
       const unchanged = record?.revision === scene.revision;
-      const found = { token: scene.token, title: scene.title, url: scene.url, revision: scene.revision, createdAt: scene.createdAt, live: false, attempts: 0, dueAt: 0 };
+      const found = { token: scene.token, title: scene.title, revision: scene.revision, createdAt: scene.createdAt, live: false, attempts: 0, dueAt: 0 };
       if (record?.problem && unchanged) {
         if (!this.problems.has(scene.token)) {
           const detail = { token: scene.token, name: sceneName(scene.title), reason: record.problem };
@@ -330,7 +330,7 @@ export class SceneMirror {
       // An older one the person asked for by name (`retry`) does not wait for the library copy.
       const older = record?.state === 'left' && unchanged && !(again && problem?.job.older === false);
       if (older && !this.importing()) continue;
-      this.enqueue({ ...found, older, ...(again ? { attempts: this.o.maxAttempts - 1 } : {}) });
+      this.enqueue({ ...found, source: { url: scene.url }, older, ...(again ? { attempts: this.o.maxAttempts - 1 } : {}) });
     }
     if (signal.aborted || !this.sameAccount() || !complete) return;
     this.named = new Set(scenes.map((scene) => scene.token));
@@ -407,7 +407,7 @@ export class SceneMirror {
       if (outcome.kind === 'done') {
         if (current) this.jobs.delete(job.token);
         // Unknown for a save made here: the next check of the library reads it once and finds it equal.
-        const revision = job.revision ?? this.records.get(job.token)?.revision;
+        const revision = job.revision;
         // The copy is on the pod even if that cannot be remembered.
         await this.remember(job.token, { state: 'copied', hash: outcome.hash, copyNumber: outcome.copyNumber, ...(revision !== undefined ? { revision } : {}) }).catch(() => undefined);
         if (current) this.tell(job, null, outcome.name, outcome.copyNumber);
@@ -437,7 +437,7 @@ export class SceneMirror {
           if (outcome.cannotReplace) detail.cannotReplace = true;
           if (outcome.podName && outcome.podName !== name) detail.podName = outcome.podName;
           this.problems.set(job.token, {
-            job: { ...job, choice, hash: outcome.hash, ...(job.url ? { json: undefined } : {}) },
+            job: { ...job, choice, hash: outcome.hash },
             detail, version: outcome.version,
           });
           this.tell(job, outcome.reason);
@@ -478,28 +478,36 @@ export class SceneMirror {
   private async copy(job: Job, signal: AbortSignal): Promise<Outcome> {
     const store = this.store;
     if (!store) return { kind: 'later' };
-    if (job.json === undefined) {
-      try {
-        job.json = await this.o.fetchScene(job.url ?? '', MAX_SCENE_BYTES, signal);
-      } catch (error) {
-        const kind = error instanceof BytesError ? error.kind : 'unavailable';
-        if (kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
-        if (kind === 'gone' || kind === 'bad-url') return { kind: 'problem', reason: 'missing-file' };
-        return job.attempts + 1 < this.o.maxAttempts ? { kind: 'later' } : { kind: 'problem', reason: 'file-unreachable' };
+    let source = job.source;
+    job.source = undefined;
+    let json: string;
+    try {
+      // A decision or an outage can outlive both the accepted save and its download URL.
+      // Ask ArtCraft for the current file before comparing the two versions again.
+      if (!source) {
+        const { scenes, complete } = await this.o.listScenes(signal);
+        if (signal.aborted || this.pauseReason() !== null) return { kind: 'stopped' };
+        if (!complete) throw new BytesError('unavailable');
+        const latest = scenes.find((scene) => scene.token === job.token);
+        if (!latest) return { kind: 'problem', reason: 'missing-file' };
+        job.title = latest.title;
+        job.revision = latest.revision;
+        job.createdAt = latest.createdAt;
+        source = { url: latest.url };
       }
+      json = 'json' in source ? source.json : await this.o.fetchScene(source.url, MAX_SCENE_BYTES, signal);
+    } catch (error) {
+      const kind = error instanceof BytesError ? error.kind : 'unavailable';
+      if (kind === 'too-large') return { kind: 'problem', reason: 'too-large' };
+      if (kind === 'gone' || kind === 'bad-url') return { kind: 'problem', reason: 'missing-file' };
+      return job.attempts + 1 < this.o.maxAttempts ? { kind: 'later' } : { kind: 'problem', reason: 'file-unreachable' };
     }
-    const scene = parseObject(job.json);
+    const scene = parseObject(json);
     const name = sceneName(job.title);
     // Even an exact match on the pod must be a scene that Open from my pod can read.
     if (!scene || !readPodScene({ schemaVersion: SCENE_POD_FORMAT, name, scene })) return { kind: 'problem', reason: 'unreadable-scene' };
     const hash = await sceneHash(name, scene);
-    const record = this.records.get(job.token);
-    // Only for a save made here. A scene that changed in the list is compared with the pod itself: another
-    // computer may have written an older version there since.
-    const copyNumber = job.copyNumber ?? record?.copyNumber ?? 0;
-    if (job.live && record?.state === 'copied' && record.hash === hash && !job.choice) {
-      return { kind: 'done', hash, copyNumber, name: sceneCopyName(job.title, copyNumber) };
-    }
+    const copyNumber = job.copyNumber ?? this.records.get(job.token)?.copyNumber ?? 0;
     // All the versions of one hosted scene share a lock.
     const original = await sceneCopyId(job.token);
     return withCopyLock(original, () => this.write(job, scene, hash, copyNumber, original, store, signal));

@@ -58,6 +58,19 @@ describe('saving a scene', () => {
     expect(pod.puts()).toBe(puts);
   });
 
+  it('checks the pod even when the live save matches the last local save', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    await editOnPod(pod, 'm_1', 'edited elsewhere');
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    expect(a.mirror.summary()).toMatchObject({ saved: 0, problems: [{ reason: 'conflict' }] });
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+  });
+
   it('keeps a save that arrives while an older one is being written', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -129,6 +142,66 @@ describe('a pod copy that something else changed', () => {
     expect(question).toMatchObject([{ reason: 'conflict', podName: expect.stringMatching(/from ArtCraft/) }]);
     return { pod, a, question };
   }
+
+  it.each(['replace', 'both'] as const)('rechecks a live save undone in ArtCraft before %s', async (action) => {
+    const { pod, a } = await edited();
+    expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict' }]);
+    a.host('m_1', 'Harbour', 'edited elsewhere', 'restored');
+    const before = await scenesOn(pod);
+    const puts = pod.puts();
+    a.mirror.retry('m_1', action);
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(await scenesOn(pod)).toEqual(before);
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect(a.told.at(-1)).not.toMatchObject({ keptBoth: true });
+    await a.mirror.stop();
+    const again = computer(pod, a.records);
+    again.host('m_1', 'Harbour', 'edited elsewhere', 'restored');
+    await again.start();
+    expect(again.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect(pod.puts()).toBe(puts);
+  });
+
+  it('asks about the latest hosted file and title if they changed after the question', async () => {
+    const { pod, a } = await edited();
+    a.host('m_1', 'New name', 'third', 'latest');
+    const puts = pod.puts();
+    a.mirror.retry('m_1', 'replace');
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(a.mirror.summary().problems).toMatchObject([{ name: 'New name', reason: 'conflict' }]);
+    await confirmReplacement(a);
+    expect(await scenesOn(pod)).toEqual([{ name: 'New name', prompt: 'third' }]);
+  });
+
+  it('never writes the cached live save if the hosted scene is gone', async () => {
+    const { pod, a } = await edited();
+    a.unhost('m_1');
+    const puts = pod.puts();
+    a.mirror.retry('m_1', 'both');
+    await a.settle();
+    expect(pod.puts()).toBe(puts);
+    expect(a.mirror.summary()).toMatchObject({ saved: 0, problems: [{ reason: 'missing-file' }] });
+  });
+
+  it('rechecks a decision after an outage instead of replaying the previous download', async () => {
+    const { pod, a } = await edited();
+    a.host('m_1', 'Harbour', 'second', 'listed');
+    await a.mirror.checkLibrary();
+    await a.settle();
+    pod.refuse = { kind: 'failed', reason: 'storage' };
+    a.mirror.retry('m_1', 'replace');
+    await a.settle();
+    expect(a.mirror.summary().waiting).toBe(1);
+    const puts = pod.puts();
+    a.host('m_1', 'Harbour', 'edited elsewhere', 'restored');
+    pod.refuse = undefined;
+    await a.settle(120_000);
+    expect(pod.puts()).toBe(puts);
+    expect(a.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+    expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'edited elsewhere' }]);
+  });
 
   it.each(['unanswered', 'kept'])('the laptop cannot replace a copy that is %s on the desktop', async (decision) => {
     const pod = await memoryPod();
@@ -1015,6 +1088,7 @@ interface Computer {
 
 function computer(pod: Pod, records = memoryRecords()) {
   const hosted = new Map<string, { scene: HostedScene; json: string }>();
+  let saves = 0;
   const listeners = new Set<() => void>();
   let state: { paused: PauseReason | null; importState: ImportState } = { paused: null, importState: 'idle' };
   const assets = {
@@ -1043,7 +1117,11 @@ function computer(pod: Pod, records = memoryRecords()) {
     host(token: string, title: string, prompt: string, revision: string) {
       c.hostJson(token, title, sceneJson(prompt), revision);
     },
-    save: (token: string, title: string, prompt: string) => c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) }),
+    save(token: string, title: string, prompt: string) {
+      // SceneMirror receives the save only after ArtCraft has accepted it.
+      c.host(token, title, prompt, `save-${++saves}`);
+      c.mirror.sceneSaved({ token, title, json: sceneJson(prompt) });
+    },
     async settle(ms = 1000) {
       await vi.advanceTimersByTimeAsync(ms);
       await c.mirror.idle();
