@@ -201,6 +201,32 @@ fn a_3d_model_opens_and_turns() {
 }
 
 #[test]
+fn a_generator_outage_is_distinct_from_the_model_being_viewed() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(390.0, 720.0));
+  person.world.lock().unwrap().add_file("tile", "dimensional", "obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("Title of tile, 3D model: a prompt");
+  person.model_stands_still();
+  let ctx = person.app.ctx.clone();
+  let app = person.app.state_mut();
+  // Clear any earlier launch notices from the stub before this particular reply.
+  app.toasts = Default::default();
+  app.models_retry_at = None;
+  app.handle_event(&ctx, crate::backend::Event::Models(crate::backend::Modality::Image, Err("HTTP 404 Not Found".into())));
+  person.settle();
+  let notice = person.app.get_by_label_contains("Couldn't load");
+  let text = notice.accesskit_node().label().or_else(|| notice.value()).unwrap();
+  assert!(text.contains("image") && text.contains("try again"), "{text}");
+  assert!(ctx.content_rect().contains_rect(notice.rect()));
+  for control in ["Title of tile. 3D model", "Zoom in", "Download"] {
+    assert!(!notice.rect().intersects(person.app.get_by_label_contains(control).rect()), "{control}");
+  }
+}
+
+#[test]
 fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");

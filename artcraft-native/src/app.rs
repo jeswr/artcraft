@@ -285,9 +285,14 @@ impl ArtcraftApp {
         Modality::Video => self.catalog.set_video(models),
         Modality::Audio => self.catalog.set_audio(models),
       },
-      Event::Models(_, Err(message)) => {
+      Event::Models(modality, Err(_)) => {
         if self.models_retry_at.is_none() {
-          self.toasts.error(format!("Couldn't load models: {message}"));
+          let kind = match modality {
+            Modality::Image => "image",
+            Modality::Video => "video",
+            Modality::Audio => "audio",
+          };
+          self.toasts.error(format!("Couldn't load {kind} generation models. ArtCraft will try again."));
         }
         self.models_retry_at = Some(ctx.input(|i| i.time) + MODEL_RETRY_INTERVAL);
       },
@@ -1143,6 +1148,10 @@ impl eframe::App for ArtcraftApp {
     }
     self.overlays(&ctx, frame);
     self.cache.finish_previews(&ctx, self.lightbox.is_none());
+    if self.lightbox.is_some() {
+      // Keep notices from another page off the viewer and its controls on narrow screens.
+      self.toasts.below(ctx.content_rect().bottom() - 100.0);
+    }
     self.toasts.show(&ctx);
     widgets::focus_ring(&ctx);
     window::window_edges(&ctx);
