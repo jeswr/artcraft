@@ -10,6 +10,7 @@ use crate::pages::other;
 use crate::pages::pod_search::PodSearch;
 use crate::theme;
 use crate::ui::icons::Icon;
+use crate::ui::toast::announce;
 use crate::ui::widgets;
 
 #[derive(Default)]
@@ -109,11 +110,13 @@ impl PodPage {
         return;
       }
       if self.feed.library_started() && !self.feed.loading && !self.feed.has_more {
-        let busy = matches!(connected.activity, Activity::Copying { .. } | Activity::Opening);
-        let (text, button) = match (busy, connected.whole_library) {
-          (true, _) => ("Your first items are on their way. They show up here as they arrive.", None),
-          (false, false) => ("Nothing here yet. What you make from now on is copied here.", Some(other::PlaceholderButton::CopyOlder)),
-          (false, true) => ("Nothing here yet. What you make is copied here.", None),
+        let (text, button) = match connected.activity {
+          _ if connected.paused => ("Nothing here yet. Resume copying to save new creations.", None),
+          _ if connected.trouble.is_some() => ("Nothing here yet. When copying resumes, your creations will appear here.", None),
+          Activity::Checking | Activity::Opening => ("Checking for saved creations…", None),
+          Activity::Copying { .. } => ("Your first items are on their way. They show up here as they arrive.", None),
+          Activity::Idle if !connected.whole_library => ("Nothing here yet. You can also copy earlier creations from your library.", Some(other::PlaceholderButton::CopyOlder)),
+          Activity::Idle => ("Nothing here yet. Your creations will appear here as they arrive.", None),
         };
         if other::placeholder(ui, area, "My pod", text, button) {
           env.requests.push(AppRequest::Pod(PodAction::CopyWholeLibrary));
@@ -122,6 +125,8 @@ impl PodPage {
       }
       // Also when a whole month held nothing this app can show.
       env.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Pod));
+      ui.centered_and_justified(|ui| announce(&ui.label(egui::RichText::new("Loading your creations…").color(theme::MUTED))));
+      return;
     }
     if self.feed.has_content() {
       self.search.ui(ui, &self.feed, env.prompts, env.catalog, self.error.is_some(), self.generation);

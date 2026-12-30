@@ -17,6 +17,24 @@ use crate::overlays::pod::status_text;
 use crate::prompt_box::refs::RefKind;
 
 #[test]
+fn pod_status_waits_for_the_first_listing_after_browser_sign_in() {
+  let rig = Rig::start();
+  rig.add("lake", "day");
+  rig.sign_in("alice");
+  rig.until("up to date", |rig| rig.pod.view().connected.is_some_and(|pod| pod.saved == 1 && pod.activity == Activity::Idle));
+  let (asked, reply) = rig.world.lock().unwrap().hold_reply("GET", "/user/alice?");
+  // Browser sign-in provides an open library. The first pass still has to find new work.
+  {
+    let _entered = rig.rt.enter();
+    rig.pod.inner.start_sync(&mut rig.pod.inner.lock());
+  }
+  asked.recv_timeout(Duration::from_secs(10)).unwrap();
+  let line = status_text(&rig.pod.view().connected.unwrap());
+  reply.send(()).unwrap();
+  assert!(!line.contains("Up to date"), "{line}");
+}
+
+#[test]
 fn a_new_item_is_copied_with_its_prompt_and_deleted_again() {
   let rig = Rig::start();
   rig.add("a", "one");
@@ -889,7 +907,7 @@ impl World {
     Url::parse(&format!("http://localhost:{}/{owner}/", self.port)).unwrap()
   }
 
-  fn connect(&self, pod: &Pod, owner: &str) {
+  pub(crate) fn connect(&self, pod: &Pod, owner: &str) {
     let storage = self.storage(owner);
     let at = |path: &str| storage.join(path).unwrap().to_string();
     let account = Account { web_id: at("card#me"), issuer: at("/"), token_endpoint: at("/token"), revocation_endpoint: None, client_id: "c".into(), client_auth: Default::default() };

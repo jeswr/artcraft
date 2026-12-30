@@ -967,6 +967,8 @@ impl ArtcraftApp {
       }
     }
     if self.settings_open && self.midjourney_login.is_none() {
+      // Notices from the last page would otherwise cover the account and pod actions.
+      self.toasts.below(ctx.content_rect().bottom() - 100.0);
       let username = self.user.as_ref().map(|u| u.username.clone());
       let accounts = self.backend.accounts();
       let view = AccountsView { midjourney: accounts.midjourney_account(), fal_key_hint: accounts.fal_key_hint() };

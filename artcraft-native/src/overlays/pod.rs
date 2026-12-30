@@ -50,56 +50,68 @@ pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<
   }
 }
 
-/// Room for the widest button of the bar and the one for settings.
-const BAR_BUTTONS: f32 = 220.0;
 const BAR_HEIGHT: f32 = 44.0;
 
-/// The line above what is in the pod: how copying is going, and the way out of any trouble.
+/// How copying is going and what to do next. A privacy warning must be readable in full
+/// even when the count and the buttons together take up more than a line.
 pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
+  let pod = view.connected.as_ref()?;
   let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 4));
-  let stacked = view.connecting.is_some() && ui.available_width() < 760.0;
-  let height = if stacked { 2.0 * BAR_HEIGHT } else { BAR_HEIGHT };
-  egui::Panel::top("pod-bar").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| in_bar(ui, view, stacked)).inner
+  if let Some(connecting) = &view.connecting {
+    let stacked = ui.available_width() < 760.0;
+    let height = if stacked { 2.0 * BAR_HEIGHT } else { BAR_HEIGHT };
+    return egui::Panel::top("pod-bar").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| if stacked { ui.vertical(|ui| waiting(ui, connecting)).inner } else { ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner }).inner;
+  }
+  let (text, color) = match &view.error {
+    Some(error) => (error.clone(), theme::BAD),
+    None => (status_line(pod), if needs_attention(pod) { theme::BADGE_BETA } else { theme::MUTED }),
+  };
+  let remedy = way_out(pod);
+  let has_button = remedy.is_some() || pod.paused;
+  let stacked = has_button && ui.available_width() < 600.0;
+  let message = |ui: &mut Ui| {
+    let line = ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(color)).wrap());
+    // Counting every item aloud would be too much.
+    if view.error.is_some() || !matches!(pod.activity, Activity::Copying { .. }) {
+      announce(&line);
+    }
+  };
+  frame
+    .show(ui, |ui| {
+      if stacked {
+        message(ui);
+        ui.horizontal(|ui| bar_actions(ui, pod, remedy)).inner
+      } else {
+        ui.horizontal(|ui| {
+          let buttons = if has_button { 220.0 } else { 56.0 };
+          ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - buttons).max(0.0));
+            message(ui);
+          });
+          ui.add_space(8.0);
+          bar_actions(ui, pod, remedy)
+        })
+        .inner
+      }
+    })
+    .inner
 }
 
-fn in_bar(ui: &mut Ui, view: &PodView, stacked: bool) -> Option<PodAction> {
-  let pod = view.connected.as_ref()?;
-  if let Some(connecting) = &view.connecting {
-    if stacked {
-      return ui.vertical(|ui| waiting(ui, connecting)).inner;
-    }
-    return ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner;
-  }
+fn bar_actions(ui: &mut Ui, pod: &Connected, remedy: Option<(Option<Icon>, &'static str, PodAction)>) -> Option<PodAction> {
   let mut action = None;
-  // The buttons stay by the text: at the far right, passing messages would cover them.
-  ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-    ui.scope(|ui| {
-      ui.set_max_width((ui.available_width() - BAR_BUTTONS).max(0.0));
-      let (text, color) = match &view.error {
-        Some(error) => (error.clone(), theme::BAD),
-        None => (status_line(pod), if needs_attention(pod) { theme::BADGE_BETA } else { theme::MUTED }),
-      };
-      let line = ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(color)).truncate());
-      // Counting every item aloud would be too much.
-      if !matches!(pod.activity, Activity::Copying { .. }) {
-        announce(&line);
+  // Keep the settings button's id when a retry appears or goes away.
+  ui.scope(|ui| {
+    if let Some((icon, text, wanted)) = remedy {
+      if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
+        action = Some(wanted);
       }
-    });
-    ui.add_space(8.0);
-    // Keep the settings button's id when a retry appears or goes away.
-    ui.scope(|ui| {
-      if let Some((icon, text, wanted)) = way_out(pod) {
-        if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
-          action = Some(wanted);
-        }
-      } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
-        action = Some(PodAction::SetPaused(false));
-      }
-    });
-    if widgets::ghost(ui, Icon::Settings, None, "Pod settings", false).clicked() {
-      action = Some(PodAction::OpenSettings);
+    } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
+      action = Some(PodAction::SetPaused(false));
     }
   });
+  if widgets::ghost(ui, Icon::Settings, None, "Pod settings", false).clicked() {
+    action = Some(PodAction::OpenSettings);
+  }
   action
 }
 
@@ -217,7 +229,7 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
       ui.skip_ahead_auto_ids(1);
     }
     let can_copy = !matches!(pod.trouble, Some(Trouble::SignedOut | Trouble::Refused));
-    if can_copy && !pod.whole_library {
+    if can_copy && !pod.whole_library && !pod.paused && pod.trouble.is_none() {
       if small_button(ui, Some(Icon::Library), "Copy older items too", widgets::Kind::Secondary) {
         action = Some(PodAction::CopyWholeLibrary);
       }
@@ -240,9 +252,9 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
 }
 
 fn status_details(ui: &mut Ui, pod: &Connected) {
-  ui.label(egui::RichText::new(format!("Connected to {}", pod.label)).size(14.0));
+  ui.label(egui::RichText::new(format!("Pod · {}", pod.label)).size(14.0));
   let color = if pod.trouble.is_some() { theme::BADGE_BETA } else { theme::MUTED };
-  ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color));
+  announce(&ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color)));
   if let (Activity::Copying { done, total }, None) = (pod.activity, pod.trouble) {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     widgets::progress_bar(ui.painter(), Rect::from_min_size(bar.min, bar.size()), done as f32 / total.max(1) as f32);

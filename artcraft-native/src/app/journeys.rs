@@ -396,6 +396,99 @@ fn an_arrival_does_not_start_a_page_with_pictures_over() {
 }
 
 #[test]
+fn pod_status_keeps_the_whole_warning_visible_above_the_pictures() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.world.lock().unwrap().add("home", "rain");
+  person.app.state().backend.pod().nudge();
+  person.sees(PICTURE);
+  person.world.lock().unwrap().open = true;
+  person.world.lock().unwrap().add("away", "snow");
+  person.app.state().backend.pod().nudge();
+  person.sees("Other people can see");
+  for width in [390.0, 960.0] {
+    person.app.state_mut().sidebar_open = width > 600.0;
+    person.app.set_size(egui::vec2(width, 640.0));
+    person.settle();
+    let (clip, message) = person
+      .app
+      .output()
+      .shapes
+      .iter()
+      .find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text().contains("Other people can see") => Some((s.clip_rect, t)),
+        _ => None,
+      })
+      .expect("sharing warning on the page");
+    assert!(!message.galley.elided, "the count hides the warning at {width}");
+    let text = message.visual_bounding_rect();
+    assert!(clip.contains_rect(text));
+    assert!(text.bottom() < person.app.get_by_label("Search my pod").rect().top());
+    for button in ["Try again", "Pod settings"] {
+      assert!(!text.intersects(person.app.get_by_label(button).rect()));
+    }
+  }
+}
+
+#[test]
+fn pod_status_does_not_promise_to_copy_while_paused() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.click("Pod settings");
+  person.click("Pause");
+  person.press(egui::Key::Escape);
+  person.sees("Copying is paused.");
+  assert!(!person.shows("is copied here"));
+  person.click("Resume");
+  person.sees("New creations will be copied here.");
+}
+
+#[test]
+fn pod_status_messages_leave_the_way_out_of_the_account_clear() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(390.0, 740.0));
+  person.settle();
+  person.click("Pod settings");
+  let message = "A message about a download from the last page.";
+  person.app.state_mut().toasts.success(message);
+  person.settle();
+  let notice = person.app.get_by_label(message).rect();
+  for name in ["Log out", "Pause", "Disconnect"] {
+    assert!(!person.app.get_by_label(name).rect().intersects(notice), "{name} covered by a notice");
+  }
+}
+
+#[test]
+fn each_account_sees_only_its_own_pod_when_coming_back() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.world.lock().unwrap().add("lake", "sun");
+  person.app.state().backend.pod().nudge();
+  person.sees(PICTURE);
+  person.open(PICTURE, 0);
+  person.sees("Title of lake");
+  person.world.lock().unwrap().remove_creation("lake");
+  person.world.lock().unwrap().connect(person.app.state().backend.pod(), "bob");
+  person.sign_in_as("bob");
+  person.sees("Nothing here yet");
+  assert!(!person.shows("Title of lake") && !person.shows(PICTURE));
+  person.world.lock().unwrap().add("moon", "night");
+  person.app.state().backend.pod().nudge();
+  person.sees(PICTURE);
+  person.open(PICTURE, 0);
+  person.sees("Title of moon");
+  person.world.lock().unwrap().remove_creation("moon");
+  person.sign_in_as("alice");
+  person.sees(PICTURE);
+  person.open(PICTURE, 0);
+  person.sees("Title of lake");
+  assert!(!person.shows("Title of moon") && !person.shows("Next item"));
+}
+
+#[test]
 fn copying_can_be_paused_and_the_pod_let_go() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add("a", "one");

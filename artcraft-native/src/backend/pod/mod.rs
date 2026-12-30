@@ -78,7 +78,7 @@ pub enum Activity {
   Idle,
   /// Reaching the pod for the first time.
   Opening,
-  /// Seeing whether what was wrong is over, because the person asked.
+  /// Checking for changes after signing in or retrying.
   Checking,
   Copying {
     done: usize,
@@ -535,6 +535,9 @@ impl Inner {
   fn start_sync(self: &Arc<Self>, state: &mut State) {
     if let Some(old) = state.syncing.take() {
       old.abort();
+    }
+    if let Some(connected) = &mut state.view.connected {
+      connected.activity = if state.library.is_some() { Activity::Checking } else { Activity::Opening };
     }
     let worker = sync::Worker::new(self.clone(), state.epoch);
     state.syncing = Some(tokio::runtime::Handle::current().spawn(worker.run()).abort_handle());
