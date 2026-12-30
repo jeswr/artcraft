@@ -200,6 +200,12 @@ pub struct UploadedMedia {
   pub full_url: Option<String>,
 }
 
+impl UploadedMedia {
+  fn receipt(token: String) -> Self {
+    Self { token, duration_secs: 0.0, thumbnail: None, full_url: None }
+  }
+}
+
 pub struct Backend {
   rt: tokio::runtime::Runtime,
   ctx: egui::Context,
@@ -584,11 +590,7 @@ impl Backend {
     let (api, files) = (self.api(), self.pod.files());
     let epoch = files.epoch();
     self.spawn(move |tx| async move {
-      if files.epoch() != epoch {
-        return;
-      }
-      let result = files.bring(&api, &item, kind, seen).await;
-      if files.epoch() == epoch {
+      if let Some(result) = files.prompt_reference(epoch, &api, &item, kind, seen).await {
         let _ = tx.send(Event::Uploaded { ref_id, result });
       }
     });
@@ -969,7 +971,7 @@ impl Api {
 
   /// Looks up an uploaded file's duration and links (best effort).
   async fn describe_upload(&self, token: String) -> UploadedMedia {
-    self.find_upload(&token, None).await.ok().flatten().unwrap_or(UploadedMedia { token, duration_secs: 0.0, thumbnail: None, full_url: None })
+    self.find_upload(&token, None).await.ok().flatten().unwrap_or_else(|| UploadedMedia::receipt(token))
   }
 
   /// The same for a file that may be gone, which is `None`.

@@ -1,6 +1,7 @@
 //! Using what is in the pod in new creations. ArtCraft makes things from files it has, so a pod
 //! item is found in its library, or else uploaded, when the person picks it.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use reqwest::multipart::{Form, Part};
@@ -20,26 +21,41 @@ use crate::prompt_box::refs::RefKind;
 /// Copying waits for an upload, so one that never ends must not hold it up for good.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const UNCONFIRMED: &str = "ArtCraft didn't confirm the upload. It may have succeeded. Trying again could create a duplicate.";
-const UNAVAILABLE: &str = "ArtCraft didn't answer. Try again in a moment";
+const UNAVAILABLE: &str = "ArtCraft couldn't check the file. Try again in a moment.";
+
+enum Unreadable {
+  Missing,
+  Unavailable,
+}
 
 impl PodFiles {
+  /// A receipt can outlive its session. Only send a result to the prompt that requested it.
+  pub(in crate::backend) async fn prompt_reference(&self, epoch: u64, api: &Api, address: &str, kind: RefKind, seen: Option<[u8; 32]>) -> Option<Result<UploadedMedia, String>> {
+    if self.epoch() != epoch {
+      return None;
+    }
+    let result = self.bring(epoch, api, address, kind, seen).await;
+    (self.epoch() == epoch).then_some(result)
+  }
+
   /// Makes the pod item at `address` (its token in the feed) something ArtCraft can use. The error
   /// is fit to show.
-  pub(in crate::backend) async fn bring(&self, api: &Api, address: &str, kind: RefKind, seen: Option<[u8; 32]>) -> Result<UploadedMedia, String> {
+  pub(super) async fn bring(&self, epoch: u64, api: &Api, address: &str, kind: RefKind, seen: Option<[u8; 32]>) -> Result<UploadedMedia, String> {
     let url = address.strip_prefix(SCHEME).and_then(|url| Url::parse(url).ok()).ok_or("it isn't in your pod")?;
     // Look up earlier uses under the same lock as the upload. Two prompts can pick a reference
     // before either of them has a token for it.
-    let epoch = self.epoch();
+    let current = || (self.epoch() == epoch).then_some(()).ok_or("your pod changed");
     let using = self.inner().uploading.lock().await;
-    let (storage, owner, tokens) = {
+    let (storage, owner, known) = {
       let state = self.inner().at(epoch).ok_or("your pod changed")?;
       let storage = &state.connection().ok_or("your pod isn't connected")?.storage;
       let is_this = |copy: &&Copy| copy.state == CopyState::Saved && copy.belongs_to(state.username.as_deref()) && copy.saved.as_ref().is_some_and(|saved| saved.description == url);
-      let tokens: Vec<String> = state.copies.of(storage).filter(is_this).map(|copy| copy.token.clone()).collect();
-      (storage.clone(), state.username.clone().ok_or("you're signed out")?, tokens)
+      let known: HashSet<String> = state.copies.of(storage).filter(is_this).map(|copy| copy.token.clone()).collect();
+      (storage.clone(), state.username.clone().ok_or("you're signed out")?, known)
     };
     let library = self.inner().library(epoch).await.map_err(|halt| trouble_text(&halt))?;
     let description = library.read(&url).await.map_err(|err| plain(&err))?;
+    current()?;
     if ref_kind(description.kind) != Some(kind) {
       return Err(format!("it isn't {}, so add it from My pod yourself", if kind == RefKind::Video { "a video".to_owned() } else { format!("an {}", noun(kind)) }));
     }
@@ -60,11 +76,9 @@ impl PodFiles {
     // A description can still be at the same address after its file was replaced.
     // Check both sides before using even a locally known token.
     let mut unavailable = false;
-    for token in tokens {
-      let media = api.find_upload(&token, Some(kind)).await;
-      if self.epoch() != epoch {
-        return Err("your pod changed".to_owned());
-      }
+    for token in &known {
+      let media = api.find_upload(token, Some(kind)).await;
+      current()?;
       let Ok(media) = media else {
         unavailable = true;
         continue;
@@ -73,24 +87,26 @@ impl PodFiles {
         continue;
       };
       let Some(url) = &media.full_url else {
+        unavailable = true;
         continue;
       };
-      match same_bytes(api, url, &bytes).await {
-        Ok(true) if self.epoch() != epoch => return Err("your pod changed".to_owned()),
+      let matched = same_bytes(api, url, &bytes).await;
+      current()?;
+      match matched {
         Ok(true) => return Ok(media),
         Ok(false) => {},
         Err(_) => unavailable = true,
       }
     }
-    if unavailable {
-      return Err(UNAVAILABLE.to_owned());
-    }
+    // A failed lookup cannot justify a new upload. Another matching file may
+    // have appeared in the listing since the last successful lookup.
     let until = Instant::now() + UPLOAD_TIMEOUT;
-    let mut tokens = timeout_at(until, listed(api, &owner, &description, kind, &bytes)).await.map_err(|_| UNAVAILABLE)??;
-    if self.epoch() != epoch {
-      return Err("your pod changed".to_owned());
-    }
+    let mut tokens = timeout_at(until, listed(api, &owner, &description, kind, &bytes, &known, current)).await.map_err(|_| UNAVAILABLE)??;
+    current()?;
     if tokens.is_empty() {
+      if unavailable {
+        return Err(UNAVAILABLE.to_owned());
+      }
       let username = owner.clone();
       let form = tokio::task::spawn_blocking(move || {
         let (id, name) = identity(&username, &bytes, found.extension);
@@ -98,9 +114,7 @@ impl PodFiles {
       })
       .await
       .map_err(|_| "the file couldn't be prepared")?;
-      if self.epoch() != epoch {
-        return Err("your pod changed".to_owned());
-      }
+      current()?;
       let route = match kind {
         RefKind::Image => "image",
         RefKind::Video => "new_video",
@@ -110,10 +124,17 @@ impl PodFiles {
       tokens.push(token);
     }
     let token = tokens.first().ok_or(UNCONFIRMED)?.clone();
+    // A successful POST belongs to the sender, even across a sign-out. Only that
+    // session may look up the result or pass it to the next generation.
     self.note_uploads(&storage, &owner, &description, &tokens);
     drop(using);
+    if self.epoch() != epoch {
+      return Ok(UploadedMedia::receipt(token));
+    }
     self.inner().wake.notify_one();
-    Ok(api.describe_upload(token).await)
+    let media = api.describe_upload(token).await;
+    current()?;
+    Ok(media)
   }
 
   /// Remembers that an upload is in the pod already, so that it isn't copied back there and what
@@ -138,29 +159,33 @@ impl PodFiles {
 
 /// Before a first sync (or while paused) this computer doesn't know the token. Look for an
 /// original created at the same time or any upload, even one that was renamed.
-async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind, bytes: &[u8], known: &HashSet<String>, current: impl Fn() -> Result<(), &'static str>) -> Result<Vec<String>, &'static str> {
   // The pod stores milliseconds. The hosted listing can carry more fractional digits.
   let created = description.details.created.map(|time| time.timestamp_millis());
   let mut page = 0;
   let mut found = Vec::new();
   let mut unavailable = false;
   loop {
+    current()?;
     let Ok(list) = sync::list_page(api, owner, page).await else {
       unavailable = true;
       break;
     };
     let last = list.results.is_empty() || page.saturating_add(1) >= list.pagination.map_or(0, |p| p.total_page_count);
     for file in list.results {
-      if file.token.is_empty() || file.media_class.as_deref() != Some(kind.noun()) {
+      if file.token.is_empty() || known.contains(&file.token) || file.media_class.as_deref() != Some(kind.noun()) {
         continue;
       }
       let original = created.is_some() && mapping::created_at(&file).map(|time| time.timestamp_millis()) == created;
       let upload = file.origin_category == "upload";
       if original || upload {
+        current()?;
         match same_bytes(api, &file.media_links.cdn_url, bytes).await {
           Ok(true) => found.push(file.token),
-          Ok(false) => {},
-          Err(_) => unavailable = true,
+          // A listing also contains unrelated uploads. An absent candidate is
+          // only a reason to wait if we already know it belongs to this item.
+          Ok(false) | Err(Unreadable::Missing) => {},
+          Err(Unreadable::Unavailable) => unavailable = true,
         }
       }
     }
@@ -178,18 +203,18 @@ async fn listed(api: &Api, owner: &str, description: &Description, kind: RefKind
 }
 
 /// Compare one chunk at a time, without buffering a second full-size file or sending cookies.
-async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, &'static str> {
-  let mut response = api.http.get(url).send().await.map_err(|_| UNAVAILABLE)?;
+async fn same_bytes(api: &Api, url: &str, mut expected: &[u8]) -> Result<bool, Unreadable> {
+  let mut response = api.http.get(url).send().await.map_err(|_| Unreadable::Unavailable)?;
   if matches!(response.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
-    return Ok(false);
+    return Err(Unreadable::Missing);
   }
   if !response.status().is_success() {
-    return Err(UNAVAILABLE);
+    return Err(Unreadable::Unavailable);
   }
   if response.content_length().is_some_and(|size| size != expected.len() as u64) {
     return Ok(false);
   }
-  while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+  while let Some(chunk) = response.chunk().await.map_err(|_| Unreadable::Unavailable)? {
     let Some(rest) = expected.strip_prefix(chunk.as_ref()) else {
       return Ok(false);
     };

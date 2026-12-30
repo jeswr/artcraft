@@ -731,6 +731,83 @@ fn the_next_listing_joins_late_uploads_without_writing_or_deleting_any_files() {
 }
 
 #[test]
+fn a_late_match_can_supply_a_reference_when_the_known_copy_is_down() {
+  let (rig, path) = Rig::duplicate_uploads(true);
+  // Copying is still paused. A new listing is the first chance to learn about
+  // the upload that got no reply, and only that one is available now.
+  rig.fail("GET", "/v1/media_files/file/upload1", 503);
+  let writes = rig.hits("PUT /creative-assets/");
+  assert_eq!(rig.bring(&path, RefKind::Image), Ok("upload0".into()));
+  assert_eq!(rig.hits("POST /v1/media_files/upload"), 2);
+  assert!(rig.copy("upload0").unwrap().saved == rig.copy("upload1").unwrap().saved);
+  assert_eq!(rig.view().saved, 1);
+  assert_eq!(rig.hits("PUT /creative-assets/"), writes);
+  assert_eq!(rig.hits("DELETE "), 0);
+}
+
+#[test]
+fn an_outage_of_both_known_copies_does_not_authorize_a_third_upload() {
+  let (rig, path) = Rig::duplicate_uploads(true);
+  rig.pod.set_paused(false);
+  rig.until("joined", |rig| rig.state("upload0") == Some(CopyState::Saved) && rig.view().activity == Activity::Idle);
+  rig.world.lock().unwrap().upload_keys.clear();
+  rig.fail("GET", "/cdn/upload", 404);
+  assert!(rig.bring(&path, RefKind::Image).is_err());
+  assert_eq!(rig.hits("POST /v1/media_files/upload"), 2);
+  rig.world.lock().unwrap().recover();
+  assert!(rig.bring(&path, RefKind::Image).is_ok());
+  assert_eq!(rig.world.lock().unwrap().uploads.len(), 2);
+}
+
+#[test]
+fn a_late_upload_reply_stays_with_the_account_that_sent_it() {
+  for (method, part) in [("POST", "/v1/media_files/upload/"), ("GET", "/v1/media_files/file/upload0")] {
+    let rig = Rig::start();
+    let path = rig.put_picture("sunset");
+    rig.sign_in_paused();
+    let (ready, release) = rig.world.lock().unwrap().hold_reply(method, part);
+    let files = rig.pod.files();
+    let epoch = files.epoch();
+    let address = format!("pod:{}{path}", rig.storage("alice"));
+    let result = std::thread::scope(|scope| {
+      let sending = scope.spawn(|| rig.rt.block_on(files.prompt_reference(epoch, &rig.pod.inner.api(), &address, RefKind::Image, None)));
+      ready.recv_timeout(Duration::from_secs(10)).unwrap();
+      rig.sign_in("bob");
+      release.send(()).unwrap();
+      sending.join().unwrap()
+    });
+    assert!(result.is_none(), "the new prompt must receive neither a reference nor an error from the previous account");
+    if method == "POST" {
+      assert_eq!(rig.hits("/v1/media_files/file/upload0"), 0);
+    }
+    assert_eq!(rig.copy("upload0").unwrap().owner.as_deref(), Some("alice"));
+    rig.sign_in("alice");
+    assert_eq!(rig.bring(&path, RefKind::Image), Ok("upload0".into()));
+    assert_eq!(rig.hits("POST /v1/media_files/upload"), 1);
+  }
+}
+
+#[test]
+fn switching_accounts_ends_the_search_for_late_uploads() {
+  let (previous, path) = Rig::duplicate_uploads(true);
+  previous.pod.set_user(None);
+  let rig = Rig::with_world(previous.world.clone(), Duration::ZERO);
+  rig.world.lock().unwrap().page_size = Some(1);
+  rig.sign_in_paused();
+  let (ready, release) = rig.world.lock().unwrap().hold_reply("GET", "/user/alice?");
+  let before = rig.hits("/cdn/upload0.png");
+  std::thread::scope(|scope| {
+    let sending = scope.spawn(|| rig.bring(&path, RefKind::Image));
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    rig.sign_in("bob");
+    release.send(()).unwrap();
+    assert!(sending.join().unwrap().is_err());
+  });
+  assert_eq!(rig.hits("/cdn/upload0.png"), before);
+  assert_eq!(rig.hits("page_index=1"), 0);
+}
+
+#[test]
 fn a_fresh_paused_client_finds_both_matching_uploads_and_ignores_a_lookalike() {
   let (second, path) = Rig::duplicate_uploads(true);
   second.pod.set_user(None);
@@ -1315,7 +1392,8 @@ impl Rig {
   /// Uses the item described at `path` in Alice's pod as a reference of `kind`.
   fn bring(&self, path: &str, kind: RefKind) -> Result<String, String> {
     let address = format!("pod:{}{path}", self.storage("alice"));
-    self.rt.block_on(self.pod.files().bring(&self.pod.inner.api(), &address, kind, None)).map(|media| media.token)
+    let files = self.pod.files();
+    self.rt.block_on(files.bring(files.epoch(), &self.pod.inner.api(), &address, kind, None)).map(|media| media.token)
   }
 
   /// A server stores the whole upload, but the app never receives its reply.
@@ -1324,7 +1402,8 @@ impl Rig {
     let files = self.pod.files();
     let api = self.pod.inner.api();
     let address = format!("pod:{}{path}", self.storage("alice"));
-    let sending = self.rt.spawn(async move { files.bring(&api, &address, RefKind::Image, None).await });
+    let epoch = files.epoch();
+    let sending = self.rt.spawn(async move { files.bring(epoch, &api, &address, RefKind::Image, None).await });
     self.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
     sending.abort();
     assert!(self.rt.block_on(sending).is_err());
