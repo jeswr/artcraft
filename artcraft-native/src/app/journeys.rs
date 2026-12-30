@@ -137,6 +137,24 @@ fn my_pod_fills_while_it_is_open() {
   person.sees("Download");
 }
 
+#[test]
+fn the_viewer_explains_why_two_identical_items_have_one_pod_copy() {
+  let mut person = Person::with_pod();
+  for (name, color) in [("sky", [12, 60, 180]), ("dawn", [181, 90, 91]), ("echo", [181, 90, 91])] {
+    person.world.lock().unwrap().add_file(name, "image", "png", &png(color));
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("2 items saved. Up to date.");
+  person.sees_pictures(2);
+  person.open(PICTURE, 0);
+  person.sees("Download");
+  assert!(person.shows("ArtCraft linked 2 items to this copy."));
+  person.click("Next item");
+  person.sees("Title of sky");
+  assert!(!person.shows("items to this copy"));
+}
+
 /// The same card stays reachable while the picture is drawn, then uses it in both layouts.
 #[test]
 fn a_model_gets_a_picture_on_its_card() {

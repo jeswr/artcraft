@@ -12,6 +12,7 @@ use crate::feed::grid::ModelNames;
 use crate::feed::types::{FeedItem, MediaKind};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
+use crate::ui::toast::announce;
 use crate::ui::{creator_icons, waveform, widgets};
 use crate::viewer3d::ModelView;
 
@@ -39,7 +40,7 @@ pub enum Place {
     pod_copy: Option<bool>,
   },
   /// In the person's pod; a video plays from this local copy.
-  Pod { video: LocalFile },
+  Pod { video: LocalFile, linked_items: Option<usize> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -155,7 +156,7 @@ impl Lightbox {
     // What a video player can open: the item's address, or the local copy of a pod file.
     let video = match place {
       Place::ArtCraft { .. } => Some(item.full_url.clone()),
-      Place::Pod { video: LocalFile::Ready(path) } => Some(path.to_string_lossy().into_owned()),
+      Place::Pod { video: LocalFile::Ready(path), .. } => Some(path.to_string_lossy().into_owned()),
       Place::Pod { .. } => None,
     };
     if let (MediaKind::Video, Some(video), true) = (item.kind, &video, video::ffmpeg_available()) {
@@ -205,7 +206,7 @@ impl Lightbox {
         actions.push(LightboxAction::Play(video));
       }
     }
-    if let (MediaKind::Video, Place::Pod { video: waiting }) = (item.kind, place) {
+    if let (MediaKind::Video, Place::Pod { video: waiting, .. }) = (item.kind, place) {
       match waiting {
         LocalFile::Loading => icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Color32::WHITE),
         LocalFile::Failed => {
@@ -241,6 +242,10 @@ impl Lightbox {
   #[allow(clippy::too_many_arguments)]
   fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, place: &Place, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
     ui.spacing_mut().interact_size.y = 24.0;
+    if let Place::Pod { linked_items: Some(count), .. } = place {
+      announce(&ui.label(egui::RichText::new(format!("ArtCraft linked {count} items to this copy.")).color(theme::INK)));
+      ui.add_space(6.0);
+    }
     let text = prompt.and_then(|p| p.maybe_positive_prompt.clone()).filter(|t| !t.is_empty());
     ui.horizontal(|ui| {
       widgets::hud(ui, "Prompt", theme::FAINT);

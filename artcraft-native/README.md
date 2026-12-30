@@ -77,7 +77,8 @@ before; without a pod nothing changes.
 - **Layout.** Files go to `creative-assets/<year>/<month>/<sha-256>` with a description (prompt, model,
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
   The copier checks earlier months for the same bytes, including files left without a description
-  by an interrupted copy. It keeps the first description and counts it once.
+  by an interrupted copy. It keeps the first description and counts it once. When several
+  ArtCraft items use the same copy, opening it in My pod shows how many were linked.
 - **Privacy.** ArtCraft reads WAC and ACP rules and never changes them. With ACP it also checks
   inherited policies above the pod, including grants to a single person or app and write-only grants.
   A known outside grant stops copying even if you confirmed an earlier warning. Some providers hide

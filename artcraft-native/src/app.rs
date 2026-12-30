@@ -887,10 +887,11 @@ impl ArtcraftApp {
       let order = if key == FeedKey::Pod { self.pod_page.ordered_tokens() } else { self.feed(key).ordered_tokens() };
       match self.find_item(&token).cloned() {
         Some(item) => {
-          let place = match is_pod(&item.full_url) {
-            true if item.kind == MediaKind::Video => Place::Pod { video: self.backend.pod().files().local(&self.backend.runtime(), &item.full_url) },
-            true => Place::Pod { video: LocalFile::Loading },
-            false => Place::ArtCraft { pod_copy: self.backend.pod().copy_of(&item.token) },
+          let place = if is_pod(&item.full_url) {
+            let video = if item.kind == MediaKind::Video { self.backend.pod().files().local(&self.backend.runtime(), &item.full_url) } else { LocalFile::Loading };
+            Place::Pod { video, linked_items: self.pod_view.linked_items.get(&item.token).copied() }
+          } else {
+            Place::ArtCraft { pod_copy: self.backend.pod().copy_of(&item.token) }
           };
           let prompt = item.prompt_token.as_ref().and_then(|t| self.prompt_records.get(t));
           let actions = self.lightbox.as_mut().map(|lb| lb.show(ctx, &item, &order, prompt, &place, &self.catalog, &mut self.cache, &mut self.player)).unwrap_or_default();

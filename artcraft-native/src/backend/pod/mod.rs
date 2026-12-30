@@ -12,7 +12,7 @@ pub mod shelf;
 mod state;
 mod sync;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -38,6 +38,8 @@ pub struct PodView {
   /// Why the last sign-in didn't work.
   pub error: Option<String>,
   pub connected: Option<Connected>,
+  /// Pod card token to number of ArtCraft items, only for copies used more than once.
+  pub(crate) linked_items: Arc<HashMap<String, usize>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,11 +189,17 @@ impl State {
   fn refresh_view(&mut self) {
     let Some(connection) = self.connection().cloned() else {
       self.view.connected = None;
+      self.view.linked_items = Arc::default();
       return;
     };
     let count = |state: CopyState, attempts: u8| self.copies.of(&connection.storage).filter(|copy| copy.state == state && copy.attempts >= attempts && copy.belongs_to(self.username.as_deref())).count();
     // An item that was uploaded from the pod, or that is there twice in ArtCraft, is one file.
-    let saved = self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(self.username.as_deref())).filter_map(|copy| copy.saved.as_ref()).map(|saved| &saved.description).collect::<HashSet<_>>().len();
+    let mut by_description = HashMap::new();
+    for saved in self.copies.of(&connection.storage).filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(self.username.as_deref())).filter_map(|copy| copy.saved.as_ref()) {
+      *by_description.entry(&saved.description).or_insert(0) += 1;
+    }
+    let saved = by_description.len();
+    self.view.linked_items = Arc::new(by_description.into_iter().filter(|(_, count)| *count > 1).map(|(url, count)| (format!("{}{url}", shelf::SCHEME), count)).collect());
     let (skipped, undeleted, failed) = (count(CopyState::Skipped, 0), count(CopyState::Deleting, 1), count(CopyState::Failed, state::MAX_ATTEMPTS));
     let kept_thumbnails = count(CopyState::KeptThumbnail, 0);
     let old = self.view.connected.take();
