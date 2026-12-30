@@ -65,6 +65,8 @@ pub struct Connected {
   pub kept_thumbnails: usize,
   pub activity: Activity,
   pub trouble: Option<Trouble>,
+  /// The owner could inspect the pod's policies, but not all the server's.
+  pub server_rules_hidden: bool,
   /// Whether the library made before connecting is copied too.
   pub whole_library: bool,
   pub paused: bool,
@@ -194,7 +196,7 @@ impl State {
     let kept_thumbnails = count(CopyState::KeptThumbnail, 0);
     let old = self.view.connected.take();
     let label = connection.name.clone().unwrap_or_else(|| connection.storage.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned());
-    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, kept_thumbnails, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
+    self.view.connected = Some(Connected { label, address: connection.account.web_id, saved, waiting: old.as_ref().map_or(0, |old| old.waiting), failed, skipped, undeleted, kept_thumbnails, activity: old.as_ref().map(|old| old.activity).unwrap_or_default(), trouble: old.as_ref().and_then(|old| old.trouble), server_rules_hidden: old.as_ref().is_some_and(|old| old.server_rules_hidden), whole_library: connection.start.is_none(), paused: connection.paused, lasting: old.is_none_or(|old| old.lasting) });
   }
 
   /// Stops this account's work and forgets its session (not its connection).

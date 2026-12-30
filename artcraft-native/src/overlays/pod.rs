@@ -14,6 +14,7 @@ const WAITING: &str = "pod-sign-in-waiting";
 /// What was wrong with the address when Connect was pressed.
 const COMPLAINT: &str = "pod-address-complaint";
 const ABOUT_URL: &str = "https://solidproject.org/get_a_pod";
+const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. A public read here and a signed-in read outside your pod were blocked. Hidden server-wide rules could still let another person or app read or write here.";
 
 #[derive(Debug, PartialEq)]
 pub enum PodAction {
@@ -63,12 +64,13 @@ pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
     return egui::Panel::top("pod-bar").exact_size(height).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| if stacked { ui.vertical(|ui| waiting(ui, connecting)).inner } else { ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| waiting(ui, connecting)).inner }).inner;
   }
   let (text, color) = match &view.error {
+    Some(error) if matches!(pod.trouble, Some(Trouble::MaybeShared | Trouble::Shared)) => (format!("{error} {}", status_line(pod)), theme::BAD),
     Some(error) => (error.clone(), theme::BAD),
     None => (status_line(pod), if needs_attention(pod) { theme::BADGE_BETA } else { theme::MUTED }),
   };
   let remedy = way_out(pod);
   let has_button = remedy.is_some() || pod.paused;
-  let stacked = has_button && ui.available_width() < 600.0;
+  let stacked = pod.trouble == Some(Trouble::MaybeShared) || (has_button && ui.available_width() < 600.0);
   let message = |ui: &mut Ui| {
     let line = ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(color)).wrap());
     // Counting every item aloud would be too much.
@@ -80,7 +82,7 @@ pub fn pod_bar(ui: &mut Ui, view: &PodView) -> Option<PodAction> {
     .show(ui, |ui| {
       if stacked {
         message(ui);
-        ui.horizontal(|ui| bar_actions(ui, pod, remedy)).inner
+        ui.horizontal_wrapped(|ui| bar_actions(ui, pod, remedy)).inner
       } else {
         ui.horizontal(|ui| {
           let buttons = if has_button { 220.0 } else { 56.0 };
@@ -102,9 +104,7 @@ fn bar_actions(ui: &mut Ui, pod: &Connected, remedy: Option<(Option<Icon>, &'sta
   // Keep the settings button's id when a retry appears or goes away.
   ui.scope(|ui| {
     if let Some((icon, text, wanted)) = remedy {
-      if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
-        action = Some(wanted);
-      }
+      action = remedy_buttons(ui, icon, text, wanted);
     } else if pod.paused && small_button(ui, Some(Icon::Play), "Resume", widgets::Kind::Secondary) {
       action = Some(PodAction::SetPaused(false));
     }
@@ -115,9 +115,22 @@ fn bar_actions(ui: &mut Ui, pod: &Connected, remedy: Option<(Option<Icon>, &'sta
   action
 }
 
+/// Checking again must not amount to agreeing to copy to an unverified folder.
+fn remedy_buttons(ui: &mut Ui, icon: Option<Icon>, text: &str, wanted: PodAction) -> Option<PodAction> {
+  ui.push_id(text, |ui| {
+    let confirm = wanted == PodAction::AcceptUnknown;
+    if confirm && small_button(ui, None, "Check again", widgets::Kind::Primary) {
+      return Some(PodAction::TryAgain);
+    }
+    let kind = if confirm { widgets::Kind::Secondary } else { widgets::Kind::Primary };
+    small_button(ui, icon, text, kind).then_some(wanted)
+  })
+  .inner
+}
+
 /// Whether there is something the person may want to do about the pod.
 pub fn needs_attention(pod: &Connected) -> bool {
-  pod.trouble.is_some() || pod.failed + pod.undeleted + pod.kept_thumbnails > 0
+  pod.trouble.is_some() || pod.server_rules_hidden || pod.failed + pod.undeleted + pod.kept_thumbnails > 0
 }
 
 /// The button that helps with what is wrong, if anything is.
@@ -222,9 +235,7 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
     // Give each optional button one ID even when absent. Distinguish "Copy anyway"
     // from the other remedies so it can never inherit focus from "Try again".
     if let Some((icon, text, wanted)) = way_out(pod) {
-      if ui.push_id(text, |ui| small_button(ui, icon, text, widgets::Kind::Primary)).inner {
-        action = Some(wanted);
-      }
+      action = remedy_buttons(ui, icon, text, wanted);
     } else {
       ui.skip_ahead_auto_ids(1);
     }
@@ -255,6 +266,9 @@ fn status_details(ui: &mut Ui, pod: &Connected) {
   ui.label(egui::RichText::new(format!("Pod · {}", pod.label)).size(14.0));
   let color = if pod.trouble.is_some() { theme::BADGE_BETA } else { theme::MUTED };
   announce(&ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color)));
+  if pod.server_rules_hidden && pod.trouble != Some(Trouble::MaybeShared) {
+    note(ui, HIDDEN_RULES);
+  }
   if let (Activity::Copying { done, total }, None) = (pod.activity, pod.trouble) {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     widgets::progress_bar(ui.painter(), Rect::from_min_size(bar.min, bar.size()), done as f32 / total.max(1) as f32);
@@ -280,6 +294,9 @@ fn items(count: usize) -> String {
 /// The same with what went wrong with single items, where there is one line for all of it.
 pub fn status_line(pod: &Connected) -> String {
   let mut line = status_text(pod);
+  if pod.server_rules_hidden && pod.trouble != Some(Trouble::MaybeShared) {
+    line.push_str(" ArtCraft can't check server-wide rules.");
+  }
   if pod.trouble.is_none() {
     for (count, what) in [(pod.failed, "couldn't be copied."), (pod.undeleted, "couldn't be removed.")] {
       if count > 0 {
@@ -303,7 +320,8 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::SignedOut), ..) => "Sign in to your pod again to carry on copying.",
     (Some(Trouble::Full), ..) => "Your pod is full. Make some room and copying carries on.",
     (Some(Trouble::Refused), ..) => "Your pod won't let ArtCraft save there.",
-    (Some(Trouble::Shared), ..) => "Other people can see a folder in your pod. Make it private to copy there.",
+    (Some(Trouble::Shared), ..) => "Other people can see or change files here, or another app has access. Make the folder private to copy here.",
+    (Some(Trouble::MaybeShared), ..) if pod.server_rules_hidden => return format!("{saved}{HIDDEN_RULES} Check with your provider before copying."),
     (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see a folder in your pod. Copy only if you know it's private.",
     (Some(Trouble::Month), ..) => "A month folder isn't accepting files. Copying continues for other months.",
     (Some(Trouble::Failing), ..) => "Your pod answers but isn't storing anything right now. Copying carries on when it does.",
@@ -333,7 +351,7 @@ mod tests {
   use egui_kittest::kittest::Queryable;
 
   fn connected() -> Connected {
-    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, kept_thumbnails: 0, activity: Activity::Idle, trouble: None, whole_library: false, paused: false, lasting: true }
+    Connected { label: "Alice".into(), address: "https://pod.example/me#me".into(), saved: 3, waiting: 0, failed: 0, skipped: 0, undeleted: 0, kept_thumbnails: 0, activity: Activity::Idle, trouble: None, server_rules_hidden: false, whole_library: false, paused: false, lasting: true }
   }
 
   struct Shown {
@@ -461,6 +479,36 @@ mod tests {
     for typo in ["alice@example.com", "my pod", "solidcommunity"] {
       assert!(mistyped(typo).is_some(), "{typo}");
     }
+  }
+
+  #[test]
+  fn a_failed_connection_message_cannot_hide_what_copy_anyway_means() {
+    let mut bar = reconnecting(390.0);
+    bar.state_mut().view = PodView { error: Some("Sign-in timed out.".into()), connected: Some(Connected { server_rules_hidden: true, trouble: Some(Trouble::MaybeShared), ..connected() }), ..Default::default() };
+    bar.run();
+    assert!(bar.query_by_label_contains("server-wide rules").is_some());
+    bar.get_by_label("Check again").click();
+    bar.run();
+    assert_eq!(bar.state().action, Some(PodAction::TryAgain));
+  }
+
+  #[test]
+  fn hidden_server_rules_are_explained_before_and_after_consent() {
+    let mut bar = reconnecting(390.0);
+    bar.state_mut().view = PodView { connected: Some(Connected { server_rules_hidden: true, trouble: Some(Trouble::MaybeShared), ..connected() }), ..Default::default() };
+    bar.run();
+    let warning = bar.get_by_label_contains("server-wide rules");
+    assert!(warning.value().is_some_and(|text| text.contains("read or write")));
+    assert!(warning.rect().bottom() < bar.get_by_label("Copy anyway").rect().top());
+    bar.get_by_label("Copy anyway").click();
+    bar.run();
+    assert_eq!(bar.state().action, Some(PodAction::AcceptUnknown));
+    bar.state_mut().view.connected.as_mut().unwrap().trouble = None;
+    bar.run();
+    bar.get_by_label_contains("server-wide rules");
+    assert!(bar.query_by_label("Copy anyway").is_none());
+    let settings = show(bar.state().view.clone(), "");
+    settings.get_by_label_contains("read or write");
   }
 
   #[test]

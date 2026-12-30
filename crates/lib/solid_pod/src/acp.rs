@@ -1,14 +1,10 @@
 //! The other kind of access rules a pod can have: Access Control Policies.
 //!
-//! What a folder's own rules say adds to what the rules of every folder above it pass on, so all of
-//! them are read, up to the root of the pod. The folders above the pod belong to whoever runs the
-//! server, and their rules can't be read, so what they pass on is found out by asking for things that
-//! aren't there: in the folder without signing in, and above the pod as the signed-in person. That
-//! shows what everybody, and everybody with an account, may read. It doesn't show a rule for one
-//! other person (such as the server's administrator), for other apps only, or for writing only.
-//!
-//! Only the way Community Solid Server writes these rules (`….acr`) is known here. Anything else
-//! stays [`Visibility::Unknown`].
+//! A folder inherits member policies from every ancestor, including those above a
+//! path-based pod. Check all the documents an owner can read, then check whether
+//! the server actually turns away anonymous reads here and signed-in reads above
+//! the pod. Those two checks alone say nothing about a grant limited to another
+//! person, one client or writing. Never infer privacy from a refusal to show rules.
 
 use oxrdf::{Graph, NamedOrBlankNode, TermRef};
 use reqwest::StatusCode;
@@ -35,39 +31,72 @@ impl Session {
   pub(crate) async fn acp_visibility(&self, folder: &Url) -> Result<Visibility> {
     let mut at = folder.clone();
     let mut granted = false;
+    let mut unclear = false;
+    let mut hidden = false;
+    let mut root = None;
+    // Bound the whole walk, including the server above the storage root.
     for _ in 0..32 {
-      let head = self.head(&at).await?;
-      if !head.status.is_success() {
-        return unreadable(http::failure(head.status));
-      }
-      let Some(rules) = links::targets(&head.headers, &at, "acl").into_iter().next().filter(is_rules) else {
-        return Ok(Visibility::Unknown);
-      };
-      match self.read_graph(&rules).await {
-        Ok((graph, _)) => match judge(&graph, &at, at == *folder, self.web_id()) {
-          Verdict::Owner => granted = true,
-          Verdict::Nobody => {},
-          Verdict::Others => return Ok(Visibility::Shared),
-          Verdict::Unclear => return Ok(Visibility::Unknown),
-        },
-        // A folder without rules of its own only has those of the folders above.
-        Err(PodError::NotFound) => {},
+      let server = root.is_some();
+      let head = match self.head(&at).await {
+        Ok(head) if server || head.status.is_success() => Some(head),
+        Ok(head) => return unreadable(http::failure(head.status)),
+        Err(PodError::Forbidden) if server => None,
         Err(error) => return unreadable(error),
+      };
+      let targets = head.as_ref().map(|head| links::targets(&head.headers, &at, "acl")).unwrap_or_default();
+      let rules = match targets.as_slice() {
+        [rules] if rules.origin() == at.origin() && (server || is_rules(rules)) => Some(rules.clone()),
+        // A server landing page can omit the link even when its policy is readable.
+        [] if server => at.join(".acr").ok(),
+        _ => None,
+      };
+      if let Some(rules) = rules {
+        match self.read_graph(&rules).await {
+          Ok((graph, _)) => {
+            let own = at == *folder;
+            let mut verdict = judge(&graph, &at, own, self.web_id());
+            // A policy naming only an app doesn't identify a person. Before offering
+            // confirmation, check whether the app itself has a grant without the owner.
+            if verdict == Verdict::Unclear && graph.iter().any(|triple| triple.predicate.as_str().strip_prefix(ACP) == Some("client")) {
+              verdict = judge_policies(&graph, &at, own, self.web_id(), Verdict::Others);
+            }
+            match verdict {
+              Verdict::Owner if !server => granted = true,
+              Verdict::Owner | Verdict::Nobody => {},
+              Verdict::Others => return Ok(Visibility::Shared),
+              Verdict::Unclear => unclear = true,
+            }
+          },
+          // A linked, absent policy adds nothing. A guessed address cannot establish that.
+          Err(PodError::NotFound) if !targets.is_empty() && head.as_ref().is_some_and(|head| head.status.is_success()) => {},
+          Err(PodError::Forbidden | PodError::NotFound) if server => hidden = true,
+          Err(error @ (PodError::SignedOut | PodError::Offline)) => return Err(error),
+          Err(_) => unclear = true,
+        }
+      } else {
+        unclear = true;
       }
-      if links::targets(&head.headers, &at, "type").iter().any(|kind| kind.as_str() == STORAGE) {
-        // The rules can be there without a server that acts on them, so its word counts too.
-        return Ok(match self.is_closed(folder).await? {
-          // What a pod's owner may see above it, others with an account may see in it.
-          Some(true) if granted && self.is_kept_out(&at).await? => Visibility::Private,
-          Some(false) => Visibility::Shared,
-          _ => Visibility::Unknown,
-        });
+      if !server && head.is_some_and(|head| links::targets(&head.headers, &at, "type").iter().any(|kind| kind.as_str() == STORAGE)) {
+        root = Some(at.clone());
       }
       let Ok(parent) = at.join("..") else {
         return Ok(Visibility::Unknown);
       };
       if parent == at {
-        return Ok(Visibility::Unknown);
+        let Some(root) = root else {
+          return Ok(Visibility::Unknown);
+        };
+        return Ok(match self.is_closed(folder).await? {
+          Some(false) => Visibility::Shared,
+          Some(true) if granted && !unclear && self.is_kept_out(&root).await? => {
+            if hidden {
+              Visibility::ServerRulesHidden
+            } else {
+              Visibility::Private
+            }
+          },
+          _ => Visibility::Unknown,
+        });
       }
       at = parent;
     }
@@ -122,6 +151,11 @@ enum Verdict {
 /// Judges the rules of `at`: the folder itself if `own`, or else one above it, of which only what
 /// is passed on counts, and who may change that.
 fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
+  judge_policies(graph, at, own, web_id, Verdict::Unclear)
+}
+
+/// `client_only` is how to count a client matcher that imposes no agent constraint.
+fn judge_policies(graph: &Graph, at: &Url, own: bool, web_id: &str, client_only: Verdict) -> Verdict {
   let acp = |name: &str| format!("{ACP}{name}");
   let known = |predicate: &str| predicate.strip_prefix(ACP).is_none_or(|name| KNOWN.contains(&name)) && !predicate.starts_with(ACL);
   if !graph.iter().all(|triple| known(triple.predicate.as_str())) {
@@ -164,12 +198,14 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
       } else {
         // This doesn't reach the folder, but whoever controls these rules can change what does.
         let Some(policies) = nodes(&control, "apply") else {
-          return Verdict::Unclear;
+          verdict = Verdict::Unclear;
+          continue;
         };
         for policy in policies.iter().filter(|policy| rdf::links(graph, policy, &acp("allow")).contains(&format!("{ACL}Control"))) {
-          match who(graph, policy, web_id) {
-            Verdict::Owner => {},
-            other => return other,
+          match who(graph, policy, web_id, client_only) {
+            Verdict::Owner | Verdict::Nobody => {},
+            Verdict::Others => return Verdict::Others,
+            Verdict::Unclear => verdict = Verdict::Unclear,
           }
         }
       }
@@ -180,20 +216,23 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
   }
   for control in controls {
     let Some(policies) = nodes(&control, "apply").filter(|policies| !policies.is_empty()) else {
-      return Verdict::Unclear;
+      verdict = Verdict::Unclear;
+      continue;
     };
     for policy in policies {
       let allows = rdf::objects(graph, &policy, &acp("allow")).next().is_some();
       if !allows {
         if rdf::objects(graph, &policy, &acp("deny")).next().is_none() {
-          // Written down somewhere else.
-          return Verdict::Unclear;
+          // Written down somewhere else. Keep looking for a definite grant.
+          verdict = Verdict::Unclear;
         }
         continue;
       }
-      match who(graph, &policy, web_id) {
-        Verdict::Owner => verdict = Verdict::Owner,
-        other => return other,
+      match who(graph, &policy, web_id, client_only) {
+        Verdict::Owner if verdict == Verdict::Nobody => verdict = Verdict::Owner,
+        Verdict::Owner | Verdict::Nobody => {},
+        Verdict::Others => return Verdict::Others,
+        Verdict::Unclear => verdict = Verdict::Unclear,
       }
     }
   }
@@ -201,12 +240,12 @@ fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
 }
 
 /// Whom a policy that allows something is for.
-fn who(graph: &Graph, policy: &NamedOrBlankNode, web_id: &str) -> Verdict {
+fn who(graph: &Graph, policy: &NamedOrBlankNode, web_id: &str, client_only: Verdict) -> Verdict {
   let matchers = |predicate: &str| -> Vec<Verdict> {
     rdf::objects(graph, policy, &format!("{ACP}{predicate}"))
       .map(|matcher| match matcher {
-        TermRef::NamedNode(node) => matches_whom(graph, &node.into_owned().into(), web_id),
-        TermRef::BlankNode(node) => matches_whom(graph, &node.into_owned().into(), web_id),
+        TermRef::NamedNode(node) => matches_whom(graph, &node.into_owned().into(), web_id, client_only),
+        TermRef::BlankNode(node) => matches_whom(graph, &node.into_owned().into(), web_id, client_only),
         _ => Verdict::Unclear,
       })
       .collect()
@@ -215,14 +254,17 @@ fn who(graph: &Graph, policy: &NamedOrBlankNode, web_id: &str) -> Verdict {
   if all.contains(&Verdict::Owner) || (!any.is_empty() && any.iter().all(|matcher| *matcher == Verdict::Owner)) {
     return Verdict::Owner;
   }
-  // Exceptions and refusals may take back what is allowed here.
-  let taken_back = graph.iter().any(|triple| matches!(triple.predicate.as_str().strip_prefix(ACP), Some("deny" | "noneOf")));
+  // A separate denial can have different matchers, even for the same mode.
+  // Conservatively refuse an outside grant. Only exceptions in this policy
+  // qualify who the grant itself names.
+  let taken_back = rdf::objects(graph, policy, &format!("{ACP}noneOf")).next().is_some();
   if !taken_back && all.iter().chain(&any).any(|matcher| *matcher == Verdict::Others) { Verdict::Others } else { Verdict::Unclear }
 }
 
-fn matches_whom(graph: &Graph, matcher: &NamedOrBlankNode, web_id: &str) -> Verdict {
+fn matches_whom(graph: &Graph, matcher: &NamedOrBlankNode, web_id: &str, client_only: Verdict) -> Verdict {
   let agents = rdf::objects(graph, matcher, &format!("{ACP}agent")).map(|term| if let TermRef::NamedNode(agent) = term { Some(agent.as_str().to_string()) } else { None }).collect::<Option<Vec<_>>>();
   match agents.as_deref() {
+    Some([]) if !rdf::links(graph, matcher, &format!("{ACP}client")).is_empty() => client_only,
     None | Some([]) => Verdict::Unclear,
     Some(agents) if agents.iter().all(|agent| agent == web_id) => Verdict::Owner,
     // These two stand for people the rules don't name.

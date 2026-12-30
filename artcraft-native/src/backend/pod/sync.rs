@@ -255,9 +255,11 @@ impl Worker {
     if connection.paused {
       return Ok(());
     }
-    match library.visibility().await? {
+    let visibility = library.visibility().await?;
+    self.inner.update_connected(self.epoch, |pod| pod.server_rules_hidden = visibility == Visibility::ServerRulesHidden);
+    match visibility {
       Visibility::Shared => return Err(Halt::Pod(Trouble::Shared)),
-      Visibility::Unknown if !connection.accept_unknown => return Err(Halt::Pod(Trouble::MaybeShared)),
+      Visibility::Unknown | Visibility::ServerRulesHidden if !connection.accept_unknown => return Err(Halt::Pod(Trouble::MaybeShared)),
       _ => {},
     }
 

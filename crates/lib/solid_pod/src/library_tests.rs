@@ -86,6 +86,20 @@ impl Pod {
     format!("@prefix acp: <http://www.w3.org/ns/solid/acp#>. @prefix acl: <http://www.w3.org/ns/auth/acl#>. <#r> acp:resource <./>; acp:accessControl <#o>; acp:memberAccessControl <#o>. <#o> acp:apply [ acp:allow acl:Read, acl:Write, acl:Control; acp:anyOf [ acp:agent <{base}{agent}> ] ]. {more}")
   }
 
+  /// Rules written for these tests. Anonymous reads and the owner's read outside the pod
+  /// are both refused, even when a policy gives someone else access.
+  async fn below_server_rules() -> Self {
+    let pod = Self::start().await;
+    pod.use_acp("HTTP/1.1 401 Unauthorized");
+    *pod.root.lock().unwrap() = "/group/alice/";
+    pod.put("/card", format!("<#me> <http://www.w3.org/ns/pim/space#storage> <{}/group/alice/>.", pod.base));
+    pod.put("/group/", "");
+    pod.put("/group/alice/", "");
+    pod.put("/group/alice/.acr", pod.acp_rules("", "/card#me"));
+    *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (method == "HEAD" && path != "/card" && !path.starts_with("/group/alice/") && !path.ends_with('/')).then_some((false, "HTTP/1.1 403 Forbidden"))));
+    pod
+  }
+
   fn share(&self, folder: &str) {
     self.put(folder, "");
     self.put(&format!("{folder}.acl"), self.rules_with("<#b> a acl:Authorization; acl:agent <https://bob.example/#me>; acl:accessTo <./>; acl:default <./>; acl:mode acl:Read."));
@@ -308,6 +322,60 @@ async fn what_the_server_passes_on_to_everybody_with_an_account_counts() {
     *pod.fault.lock().unwrap() = Some(Box::new(move |method, path| (method == "HEAD" && path != "/card" && !path.starts_with("/alice/")).then_some((false, above))));
     assert_eq!(pod.library().await.visibility().await.unwrap(), expected, "{above}");
   }
+}
+
+#[tokio::test]
+async fn server_rules_for_one_person_or_app_and_write_only_grants_stop_even_confirmed_copies() {
+  for (at, mode, matcher) in [("/.acr", "Read", "acp:agent </someone#me>"), ("/group/.acr", "Write", "acp:agent acp:AuthenticatedAgent"), ("/.acr", "Read", "acp:client <https://app.example/id>"), ("/group/.acr", "Append", "acp:agent </someone#me>")] {
+    let pod = Pod::below_server_rules().await;
+    let extra = format!("<#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:{mode}; acp:anyOf [ {matcher} ] ] ].");
+    pod.put(at, pod.acp_rules(&extra, "/card#me"));
+    let library = pod.library().await;
+    let before = pod.puts();
+    let mut made = Made::default();
+    let result = library.save(&picture(), true, &mut made, &|_| {}).await;
+    assert!(matches!(result, Err(PodError::Shared)), "{mode} {matcher}");
+    assert_eq!(pod.puts(), before);
+    assert!(made.is_empty());
+  }
+}
+
+#[tokio::test]
+async fn server_rules_hidden_from_the_owner_do_not_establish_privacy() {
+  let pod = Pod::below_server_rules().await;
+  *pod.fault.lock().unwrap() = Some(Box::new(|method, path| ((method == "HEAD" || path.ends_with(".acr")) && path != "/card" && !path.starts_with("/group/alice/")).then_some((false, "HTTP/1.1 403 Forbidden"))));
+  let library = pod.library().await;
+  let before = pod.puts();
+  assert_ne!(library.visibility().await.unwrap(), Visibility::Private);
+  assert_eq!(library.visibility().await.unwrap(), Visibility::ServerRulesHidden);
+  assert!(matches!(save(&library, &mut Made::default()).await, Err(PodError::MaybeShared)));
+  assert_eq!(pod.puts(), before);
+  assert!(library.save(&picture(), true, &mut Made::default(), &|_| {}).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_explicit_grant_cannot_hide_behind_an_unresolved_policy_or_an_unrelated_denial() {
+  for (at, extra) in [("/group/alice/.acr", "<#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:Write; acp:anyOf [ acp:client <https://editor.example/id> ] ] ]."), ("/.acr", "<#r> acp:memberAccessControl [ acp:apply [ acp:deny acl:Append; acp:anyOf [ acp:agent </other#me> ] ], [ acp:allow acl:Read; acp:anyOf [ acp:agent </reader#me> ] ] ]."), ("/.acr", "<#r> acp:memberAccessControl [ acp:apply [ acp:deny acl:Read; acp:anyOf [ acp:agent </other#me> ] ], [ acp:allow acl:Read; acp:anyOf [ acp:agent </reader#me> ] ] ]."), ("/group/.acr", "<#r> acp:memberAccessControl [ acp:apply <#missing>, [ acp:allow acl:Write; acp:anyOf [ acp:agent </writer#me> ] ] ].")] {
+    let pod = Pod::below_server_rules().await;
+    pod.put(at, pod.acp_rules(extra, "/card#me"));
+    let library = pod.library().await;
+    assert_eq!(library.visibility().await.unwrap(), Visibility::Shared);
+    let before = pod.puts();
+    assert!(matches!(library.save(&picture(), true, &mut Made::default(), &|_| {}).await, Err(PodError::Shared)));
+    assert_eq!(pod.puts(), before);
+  }
+}
+
+#[tokio::test]
+async fn server_rules_above_an_unreadable_parent_are_checked_again_before_writing() {
+  let pod = Pod::below_server_rules().await;
+  *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (path == "/group/.acr" || (method == "HEAD" && path != "/card" && !path.starts_with("/group/alice/"))).then_some((false, "HTTP/1.1 403 Forbidden"))));
+  let library = pod.library().await;
+  library.check_private(picture().details.created.unwrap(), true).await.unwrap();
+  pod.put("/.acr", pod.acp_rules("", "/other#me"));
+  let before = pod.puts();
+  assert!(matches!(library.save(&picture(), true, &mut Made::default(), &|_| {}).await, Err(PodError::Shared)));
+  assert_eq!(pod.puts(), before);
 }
 
 #[tokio::test]

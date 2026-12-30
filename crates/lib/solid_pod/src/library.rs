@@ -194,8 +194,8 @@ impl Library {
     self.session.exists(&self.folder).await.map(|_| ())
   }
 
-  /// Who else can see what is saved. Answers are kept for a minute, except that others can: the
-  /// person is told to change that, and should see at once that it helped.
+  /// Who else can see what is saved. Keep a private answer for a minute before a download.
+  /// Recheck before saving, and let someone who changed the rules see the result at once.
   pub async fn visibility(&self) -> Result<Visibility> {
     self.visibility_of(&self.folder, Check::Preflight).await
   }
@@ -208,7 +208,7 @@ impl Library {
     }
     let found = self.session.visibility(folder).await?;
     let mut cache = lock(&self.visibility);
-    if found == Visibility::Shared {
+    if found != Visibility::Private {
       cache.remove(folder);
     } else {
       cache.insert(folder.clone(), (found, Instant::now()));
@@ -266,8 +266,8 @@ impl Library {
     }
     match visibility {
       Visibility::Private => Ok(()),
-      Visibility::Unknown if accept_unknown => Ok(()),
-      Visibility::Unknown => Err(PodError::MaybeShared),
+      Visibility::Unknown | Visibility::ServerRulesHidden if accept_unknown => Ok(()),
+      Visibility::Unknown | Visibility::ServerRulesHidden => Err(PodError::MaybeShared),
       Visibility::Shared => Err(PodError::Shared),
     }
   }

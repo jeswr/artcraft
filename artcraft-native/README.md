@@ -78,10 +78,12 @@ before; without a pod nothing changes.
   settings) next to each, as the Tauri app writes them, so either app shows what the other saved.
   The copier checks earlier months for the same bytes, including files left without a description
   by an interrupted copy. It keeps the first description and counts it once.
-- **Privacy.** Nothing is copied into a folder other people can see, and the app never changes who
-  can see what. It reads both kinds of access rules Solid servers use (WAC and ACP), and asks when it
-  can't tell. On a server with ACP, a rule for every pod that lets in only one particular person or
-  app, or that only allows writing, can't be seen from a pod. Logs name no pod address.
+- **Privacy.** ArtCraft reads WAC and ACP rules and never changes them. With ACP it also checks
+  inherited policies above the pod, including grants to a single person or app and write-only grants.
+  A known outside grant stops copying even if you confirmed an earlier warning. Some providers hide
+  server-wide policies from pod owners. A blocked public read and a blocked signed-in read outside
+  the pod cannot rule out those grants. ArtCraft explains this in My pod and Settings and waits
+  for your agreement before copying. Logs name no pod address.
 - **Deleting** an item in ArtCraft deletes the files this app made for it, never one that was already
   there, that another app described, or whose description was changed since. Disconnecting leaves
   the copies in the pod.

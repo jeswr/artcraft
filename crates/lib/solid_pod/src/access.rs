@@ -18,6 +18,9 @@ pub enum Visibility {
   Private,
   /// Somebody else too.
   Shared,
+  /// The pod's own policies only grant access to the owner and both read checks were
+  /// refused, but an ancestor of the pod did not disclose its policies.
+  ServerRulesHidden,
   /// The rules couldn't be read or understood, so it may be shared.
   Unknown,
 }
