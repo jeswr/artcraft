@@ -12,12 +12,13 @@ use chrono::{DateTime, Datelike, Utc};
 use log::{info, warn};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use solid_pod::PodError;
 use solid_pod::library::{Library, MAX_FILE, Made, NewFile, Removed, SaveBatch, Saved, Visibility};
 use url::Url;
 
 use super::shelf::shelf_item;
-use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS};
+use super::state::{Connection, Copy, CopyState, MAX_ATTEMPTS, Reference};
 use super::{Activity, Inner, Retry, State, Trouble, mapping, retry};
 use crate::backend::Api;
 use crate::backend::wire::{MediaFile, MediaFileResponse, Prompt, PromptResponse, UserMediaList};
@@ -628,9 +629,30 @@ impl Worker {
       Some((_, new)) => new,
       None => self.download_item(api, connection, file, copy).await?,
     };
-    let item = copy.clone();
-    let record = |made: &Made| self.inner.lock().copies.note_made(&item, made);
-    let result = library.save_next(batch, &new, connection.accept_unknown, &mut copy.made, &record).await;
+    // A lost reply can leave several tokens for one reference. Look it up by
+    // content, even if it was renamed or the artist started over on another device.
+    let reference = if file.origin_category == "upload" {
+      let owner = copy.owner.clone().ok_or(Halt::Over)?;
+      let bytes = new.bytes.clone();
+      let digest = tokio::task::spawn_blocking(move || Sha256::digest(bytes).into()).await.map_err(|_| Miss::Failed)?;
+      let source = Reference { storage: copy.storage.clone(), owner, digest };
+      self.state()?.copies.reference(&source).cloned()
+    } else {
+      None
+    };
+    let matched = match reference {
+      Some(at) => library.matching_copy(&at, &new, connection.accept_unknown).await,
+      None => Ok(None),
+    };
+    let result = match matched {
+      Ok(None) => {
+        let item = copy.clone();
+        let record = |made: &Made| self.inner.lock().copies.note_made(&item, made);
+        library.save_next(batch, &new, connection.accept_unknown, &mut copy.made, &record).await
+      },
+      Ok(Some(saved)) => Ok(saved),
+      Err(err) => Err(err),
+    };
     match result {
       Ok(saved) => Ok(saved),
       Err(PodError::Unsupported | PodError::TooLarge) => Err(Miss::Skip),

@@ -252,6 +252,32 @@ impl Library {
     self.require_private(&self.month_folder(created)?, accept_unknown, Check::Preflight).await
   }
 
+  /// Check a previous source, including descriptions named by another application.
+  /// Neither a remembered digest nor a filename proves what is there now. This
+  /// only reads, and never grants ownership of the files it finds.
+  pub async fn matching_copy(&self, at: &Url, new: &NewFile, accept_unknown: bool) -> Result<Option<Saved>> {
+    self.require_inside(at)?;
+    let Some((description, _)) = self.existing(at).await.map_err(previous_error)? else {
+      return Ok(None);
+    };
+    if filetype::identify(&new.bytes, new.declared_extension.as_deref()).is_none_or(|found| found.kind != description.kind) {
+      return Ok(None);
+    }
+    let file = description.file.url;
+    self.require_inside(&file)?;
+    let folder = place(at, ".")?;
+    self.require_private(&folder, accept_unknown, Check::Saving).await.map_err(previous_error)?;
+    let media_folder = place(&file, ".")?;
+    if media_folder != folder {
+      self.require_private(&media_folder, accept_unknown, Check::Saving).await.map_err(previous_error)?;
+    }
+    match self.open_file(&file).await {
+      Ok(bytes) if bytes.as_slice() == new.bytes.as_ref() => Ok(Some(Saved { description: at.clone(), file, thumbnail: description.thumbnail.map(|thumbnail| thumbnail.url) })),
+      Ok(_) | Err(PodError::NotFound) => Ok(None),
+      Err(error) => Err(previous_error(error)),
+    }
+  }
+
   async fn require_private(&self, month: &Url, accept_unknown: bool, check: Check) -> Result<()> {
     let mut visibility = self.visibility_of(&self.folder, check).await?;
     if visibility != Visibility::Shared {

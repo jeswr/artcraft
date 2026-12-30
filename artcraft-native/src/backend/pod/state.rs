@@ -133,10 +133,20 @@ pub enum CopyState {
 /// After this many tries an item waits for "Try again". Deletes are never given up.
 pub const MAX_ATTEMPTS: u8 = 5;
 
+/// A reference can reach ArtCraft even if the app never receives its token.
+/// A digest is a hint to check a description, never a receipt for a write.
+#[derive(Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Reference {
+  pub storage: Url,
+  pub owner: String,
+  pub digest: [u8; 32],
+}
+
 /// Every copy, kept as a list of changes so that recording one is a single short write.
 pub struct Copies {
   path: PathBuf,
   copies: HashMap<(Url, String), Copy>,
+  references: HashMap<Reference, Url>,
 }
 
 impl Copies {
@@ -144,24 +154,30 @@ impl Copies {
   pub fn load(data_root: &Path) -> Self {
     let path = data_root.join("state").join(COPIES);
     let mut copies = HashMap::new();
+    let mut references = HashMap::new();
     let mut lines = 0;
     for line in fs::read_to_string(&path).unwrap_or_default().lines().filter(|line| !line.trim().is_empty()) {
       lines += 1;
       // A crash can leave half a line at the end; everything before it still counts.
-      match serde_json::from_str::<Copy>(line) {
-        Ok(copy) => drop(copies.insert((copy.storage.clone(), copy.token.clone()), copy)),
-        Err(_) => warn!("Ignoring an unreadable line in {}", path.display()),
+      if let Ok(copy) = serde_json::from_str::<Copy>(line) {
+        copies.insert((copy.storage.clone(), copy.token.clone()), copy);
+      } else if let Ok((reference, description)) = serde_json::from_str::<(Reference, Url)>(line) {
+        references.insert(reference, description);
+      } else {
+        warn!("Ignoring an unreadable line in {}", path.display());
       }
     }
-    let loaded = Self { path, copies };
-    if lines > loaded.copies.len() {
+    let loaded = Self { path, copies, references };
+    if lines > loaded.copies.len() + loaded.references.len() {
       loaded.compact();
     }
     loaded
   }
 
   fn compact(&self) {
-    let text: String = self.copies.values().filter_map(|copy| serde_json::to_string(copy).ok()).map(|line| line + "\n").collect();
+    let copies = self.copies.values().map(serde_json::to_string);
+    let references = self.references.iter().map(|entry| serde_json::to_string(&entry));
+    let text: String = copies.chain(references).filter_map(Result::ok).map(|line| line + "\n").collect();
     if let Err(err) = replace(&self.path, text.as_bytes()) {
       warn!("Couldn't tidy {}: {err}", self.path.display());
     }
@@ -169,6 +185,20 @@ impl Copies {
 
   pub fn get(&self, storage: &Url, token: &str) -> Option<&Copy> {
     self.copies.get(&(storage.clone(), token.to_owned()))
+  }
+
+  pub(super) fn remember_reference(&mut self, reference: Reference, description: &Url) {
+    if self.references.get(&reference) == Some(description) {
+      return;
+    }
+    if let Err(err) = append(&self.path, &(&reference, description)) {
+      warn!("Couldn't save {}: {err}", self.path.display());
+    }
+    self.references.insert(reference, description.clone());
+  }
+
+  pub(super) fn reference(&self, reference: &Reference) -> Option<&Url> {
+    self.references.get(reference)
   }
 
   /// The copies in one pod.
@@ -266,11 +296,11 @@ impl Copies {
   }
 }
 
-fn append(path: &Path, copy: &Copy) -> std::io::Result<()> {
+fn append(path: &Path, entry: &impl Serialize) -> std::io::Result<()> {
   if let Some(dir) = path.parent() {
     fs::create_dir_all(dir)?;
   }
-  let mut line = serde_json::to_vec(copy)?;
+  let mut line = serde_json::to_vec(entry)?;
   line.push(b'\n');
   fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
 }

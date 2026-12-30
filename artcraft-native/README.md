@@ -105,8 +105,11 @@ before; without a pod nothing changes.
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. Before the first sync, the app checks likely matches in
   ArtCraft's library and compares the bytes. Retrying an upload sends the same request ID for that
-  account and file, even from a second computer. For hidden uploads, reuse after a lost reply
-  depends on the server recognizing that ID.
+  account and file, even from a second computer. A retry can still create a second upload if
+  ArtCraft hides the first or its bytes are unavailable and the server ignores the ID. The app
+  remembers the source and content digest locally before sending. When both uploads can be
+  listed and read, it checks the bytes against the current pod file, links both to that one
+  item and leaves both uploads in ArtCraft. Either can be used again.
 
 Items over 100 MB are not copied. The protocol and file format
 live in `crates/lib/solid_pod`, which knows nothing about ArtCraft.

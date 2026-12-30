@@ -707,6 +707,105 @@ fn a_lost_upload_reply_can_be_retried_from_another_computer() {
 }
 
 #[test]
+fn the_next_listing_joins_late_uploads_without_writing_or_deleting_any_files() {
+  for hidden in [true, false] {
+    let (rig, path) = Rig::duplicate_uploads(hidden);
+    let writes = rig.hits("PUT /creative-assets/");
+    rig.pod.set_paused(false);
+    rig.until("both known", |rig| rig.state("upload0") == Some(CopyState::Saved));
+    assert!(rig.copy("upload0").unwrap().saved == rig.copy("upload1").unwrap().saved);
+    assert_eq!(rig.view().saved, 1);
+    assert_eq!(rig.hits("PUT /creative-assets/"), writes);
+    assert_eq!(rig.hits("DELETE "), 0);
+    assert_eq!(rig.world.lock().unwrap().items.len(), 2);
+    for token in ["upload0", "upload1"] {
+      assert_eq!(rig.pod.copy_of(token), Some(false));
+    }
+
+    // Either hosted file can now supply the same reference without another list or POST.
+    rig.world.lock().unwrap().remove_creation("upload1");
+    rig.fail("GET", "/v1/media_files/list", 503);
+    assert_eq!(rig.bring(&path, RefKind::Image), Ok("upload0".into()));
+    assert_eq!(rig.hits("POST /v1/media_files/upload"), 2);
+  }
+}
+
+#[test]
+fn a_fresh_paused_client_finds_both_matching_uploads_and_ignores_a_lookalike() {
+  let (second, path) = Rig::duplicate_uploads(true);
+  second.pod.set_user(None);
+  let third = Rig::with_world(second.world.clone(), Duration::ZERO);
+  {
+    let mut world = third.world.lock().unwrap();
+    world.add("other", "not the same");
+    world.items[2]["origin_category"] = json!("upload");
+    world.items[2]["maybe_original_filename"] = world.items[1]["maybe_original_filename"].clone();
+    world.page_size = Some(1);
+  }
+  third.sign_in_paused();
+  assert!(third.bring(&path, RefKind::Image).is_ok());
+  assert_eq!(third.pod.copy_of("upload0"), Some(false));
+  assert_eq!(third.pod.copy_of("upload1"), Some(false));
+  assert_eq!(third.pod.copy_of("other"), None);
+  assert_eq!(third.hits("POST /v1/media_files/upload"), 2);
+  assert_eq!(third.hits("DELETE "), 0);
+}
+
+#[test]
+fn an_interrupted_upload_of_another_apps_file_is_recognised_after_restart() {
+  let rig = Rig::start();
+  let path = rig.put_picture("sunset");
+  rig.sign_in_paused();
+  rig.interrupt_upload(&path);
+  rig.pod.set_user(None);
+  rig.pod.inner.lock().copies = state::Copies::load(rig._dir.path());
+  let writes = rig.hits("PUT /creative-assets/");
+  rig.sign_in("alice");
+  rig.pod.set_paused(false);
+  rig.until("found", |rig| rig.state("upload0") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("PUT /creative-assets/"), writes);
+  assert_eq!(rig.pod.copy_of("upload0"), Some(false));
+  assert!(rig.copy("upload0").unwrap().saved.unwrap().description == rig.storage("alice").join(&path).unwrap());
+}
+
+#[test]
+fn a_late_upload_cannot_use_a_changed_source_or_another_accounts_reference() {
+  for change_account in [false, true] {
+    let (rig, path) = Rig::duplicate_uploads(true);
+    if change_account {
+      let mut connection = rig.pod.inner.lock().connections.get("alice").unwrap().clone();
+      connection.paused = false;
+      rig.pod.inner.lock().connections.set("carol", Some(connection));
+      rig.sign_in("carol");
+    } else {
+      rig.put(&format!("/alice/{path}.png"), b"\x89PNG\r\n\x1a\nreplacement");
+      rig.pod.set_paused(false);
+    }
+    rig.until("copied separately", |rig| rig.state("upload0") == Some(CopyState::Saved));
+    assert!(rig.copy("upload0").unwrap().saved != rig.copy("upload1").unwrap().saved);
+    assert_eq!(rig.pictures(), 2);
+    assert_eq!(rig.hits("DELETE "), 0);
+  }
+}
+
+#[test]
+fn a_late_upload_waits_if_someone_shared_its_source_folder() {
+  let (rig, _) = Rig::duplicate_uploads(true);
+  let rules = "/alice/creative-assets/2026/11/.acl";
+  rig.put(rules, b"@prefix acl: <http://www.w3.org/ns/auth/acl#>. <#p> a acl:Authorization; acl:agentClass <http://xmlns.com/foaf/0.1/Agent>; acl:default <./>; acl:mode acl:Read.");
+  let writes = rig.hits("PUT /creative-assets/");
+  rig.pod.set_paused(false);
+  rig.until("checked", |rig| rig.state("upload0").is_some() && rig.view().activity == Activity::Idle);
+  assert_eq!(rig.trouble(), Some(Trouble::Shared));
+  assert_eq!(rig.state("upload0"), Some(CopyState::Failed));
+  rig.world.lock().unwrap().files.remove(rules);
+  rig.pod.try_again();
+  rig.until("joined", |rig| rig.state("upload0") == Some(CopyState::Saved));
+  assert_eq!(rig.hits("PUT /creative-assets/"), writes);
+  assert_eq!(rig.hits("DELETE "), 0);
+}
+
+#[test]
 fn an_upload_listed_after_the_app_closed_is_not_copied_back() {
   let first = Rig::start();
   // The upload in this world has the bytes of this original.
@@ -847,6 +946,7 @@ pub(crate) struct World {
   uploads: Vec<Vec<u8>>,
   upload_keys: BTreeMap<String, String>,
   hide_uploads: bool,
+  page_size: Option<usize>,
   requests: Vec<String>,
   /// Method (or nothing for all), part of the path, and the status or the milliseconds.
   failing: Vec<(String, String, u16)>,
@@ -992,7 +1092,10 @@ impl World {
     }
     if path.starts_with("/v1/media_files/list") {
       let listed: Vec<_> = self.items.iter().filter(|item| item["is_intermediate_system_file"] != true && (!self.hide_uploads || item["origin_category"] != "upload")).collect();
-      return json(json!({ "success": true, "results": listed, "pagination": { "current": 0, "total_page_count": 1 } }));
+      let size = self.page_size.unwrap_or(listed.len()).max(1);
+      let page: usize = path.split_once("page_index=").and_then(|(_, value)| value.split('&').next()?.parse().ok()).unwrap_or(0);
+      let items = listed.chunks(size).nth(page).unwrap_or_default();
+      return json(json!({ "success": true, "results": items, "pagination": { "current": page, "total_page_count": listed.len().div_ceil(size).max(1) } }));
     }
     if path.starts_with("/v1/media_files/upload/") {
       let token = format!("upload{}", self.items.len());
@@ -1225,6 +1328,35 @@ impl Rig {
     self.until("stored", |rig| !rig.world.lock().unwrap().uploads.is_empty());
     sending.abort();
     assert!(self.rt.block_on(sending).is_err());
+  }
+
+  /// The first POST succeeded but was invisible to a second computer when the
+  /// artist retried. This server ignores the request ID. Both files are now visible.
+  fn duplicate_uploads(hidden: bool) -> (Self, String) {
+    let first = Self::start();
+    let path = first.put_picture("sunset");
+    first.sign_in_paused();
+    first.interrupt_upload(&path);
+    first.pod.set_user(None);
+    {
+      let mut world = first.world.lock().unwrap();
+      world.upload_keys.clear();
+      world.late.clear();
+      world.hide_uploads = hidden;
+      if !hidden {
+        world.fail("GET", "/cdn/upload0.png", 404);
+      }
+    }
+    let second = Self::with_world(first.world.clone(), Duration::ZERO);
+    second.sign_in_paused();
+    assert_eq!(second.bring(&path, RefKind::Image), Ok("upload1".into()));
+    {
+      let mut world = second.world.lock().unwrap();
+      world.recover();
+      world.hide_uploads = false;
+      world.items[0]["maybe_original_filename"] = json!("renamed.png");
+    }
+    (second, path)
   }
 
   /// Puts a picture in Alice's pod as another app would; returns where it is described.
