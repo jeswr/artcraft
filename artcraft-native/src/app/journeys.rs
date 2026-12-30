@@ -59,6 +59,31 @@ fn a_small_window_keeps_address_help_and_actions_together() {
 }
 
 #[test]
+fn a_narrow_empty_pod_keeps_its_message_inside_the_border() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(320.0, 600.0));
+  person.settle();
+  let title = person.app.get_by_label("My pod").rect();
+  let message = person.app.get_by_label_contains("Nothing here yet").rect();
+  let bar = person.app.get_by_label("Pod settings").rect();
+  let border = person
+    .app
+    .output()
+    .shapes
+    .iter()
+    .find_map(|shape| match &shape.shape {
+      egui::Shape::Rect(r) if !r.stroke.is_empty() && r.rect.top() > bar.bottom() && r.rect.contains_rect(title) => Some(r.rect),
+      _ => None,
+    })
+    .expect("the panel below the pod controls");
+  assert!(person.app.ctx.content_rect().contains_rect(border));
+  assert!(border.contains_rect(message), "the border cuts across the explanation");
+}
+
+#[test]
 fn a_small_window_shows_the_pod_controls_when_settings_open() {
   let mut person = Person::with_pod();
   person.click("My pod");

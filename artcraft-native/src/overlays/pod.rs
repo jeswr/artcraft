@@ -14,7 +14,7 @@ const WAITING: &str = "pod-sign-in-waiting";
 /// What was wrong with the address when Connect was pressed.
 const COMPLAINT: &str = "pod-address-complaint";
 const ABOUT_URL: &str = "https://solidproject.org/get_a_pod";
-const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. A public read here and a signed-in read outside your pod were blocked. Hidden server-wide rules could still let another person or app read or write here.";
+const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. The server blocked reading here while signed out and outside your pod while signed in. Hidden server-wide rules could still let another person or app read or write here.";
 
 #[derive(Debug, PartialEq)]
 pub enum PodAction {

@@ -1,7 +1,7 @@
 //! The pages around the create tools: Home, the Library, and a placeholder for tools that are
 //! still web-only.
 
-use egui::{Color32, Id, Rect, Sense, Ui, pos2, vec2};
+use egui::{Color32, Frame, Id, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::feed::grid::{self, FeedAction, FeedView};
 use crate::feed::store::FeedStore;
@@ -63,16 +63,15 @@ fn card(ui: &mut Ui, width: f32, icon: Icon, title: &str, text: &str) -> bool {
 
 /// The Library: everything generated, newest first.
 pub fn library(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore) {
-  let area = ui.max_rect();
   if !env.signed_in {
-    placeholder(ui, area, "Library", "Sign in to see everything you've generated.", None);
+    placeholder(ui, "Library", "Sign in to see everything you've generated.", None);
     return;
   }
   if !feed.library_started() {
     env.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Library));
   }
   if !feed.has_content() && !feed.loading {
-    placeholder(ui, area, "Library", "Your generations will appear here.", None);
+    placeholder(ui, "Library", "Your generations will appear here.", None);
     return;
   }
   media_feed(ui, env, feed, FeedKey::Library, None);
@@ -117,8 +116,7 @@ pub(super) fn media_feed(ui: &mut Ui, env: &mut Env<'_>, feed: &mut FeedStore, k
 
 /// A tool that hasn't come to the native app yet.
 pub fn coming_soon(ui: &mut Ui, page: Page) {
-  let area = ui.max_rect();
-  placeholder(ui, area, page.label(), "This tool is coming to the native app. You can use it in the ArtCraft web app in the meantime.", Some(PlaceholderButton::OpenWeb(format!("{WEB_APP_URL}{}", page.web_path()))));
+  placeholder(ui, page.label(), "This tool is coming to the native app. You can use it in the ArtCraft web app in the meantime.", Some(PlaceholderButton::OpenWeb(format!("{WEB_APP_URL}{}", page.web_path()))));
 }
 
 pub(super) enum PlaceholderButton {
@@ -129,27 +127,54 @@ pub(super) enum PlaceholderButton {
 
 /// The bordered, corner-marked splash used for empty and placeholder pages. Returns whether its
 /// button was clicked (the web app opens by itself).
-pub(super) fn placeholder(ui: &mut Ui, area: Rect, title: &str, text: &str, button: Option<PlaceholderButton>) -> bool {
-  let width = (area.width() - 64.0).min(768.0);
-  let section = Rect::from_center_size(area.center(), vec2(width, if button.is_some() { 240.0 } else { 180.0 }));
-  ui.painter().rect(section, 0.0, Color32::from_rgba_unmultiplied(242, 241, 238, 4), egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(242, 241, 238, 51)), egui::StrokeKind::Inside);
-  widgets::corner_marks(ui.painter(), section);
-  let mut child = ui.new_child(egui::UiBuilder::new().max_rect(section.shrink2(vec2(40.0, 44.0))));
-  child.label(widgets::heading(title, 44.0));
-  child.add_space(10.0);
-  child.label(egui::RichText::new(text).size(15.0).color(theme::MUTED));
-  let Some(button) = button else {
-    return false;
-  };
-  child.add_space(20.0);
-  let (icon, label) = match &button {
-    PlaceholderButton::OpenWeb(_) => (Icon::ExternalLink, "Open in web app"),
-    PlaceholderButton::Retry => (Icon::RotateCw, "Try again"),
-    PlaceholderButton::CopyOlder => (Icon::Library, "Copy older items too"),
-  };
-  let clicked = widgets::button(&mut child, Some(icon), label, widgets::Kind::Primary, 0.0, 40.0).clicked();
-  if let (true, PlaceholderButton::OpenWeb(url)) = (clicked, button) {
-    child.ctx().open_url(egui::OpenUrl::new_tab(url));
-  }
-  clicked
+pub(super) fn placeholder(ui: &mut Ui, title: &str, text: &str, button: Option<PlaceholderButton>) -> bool {
+  let height = if button.is_some() { 240.0 } else { 180.0 };
+  message_panel(ui, title, vec2(768.0, height), |ui| {
+    ui.label(egui::RichText::new(text).size(15.0).color(theme::MUTED));
+    let Some(button) = button else {
+      return false;
+    };
+    ui.add_space(20.0);
+    let (icon, label) = match &button {
+      PlaceholderButton::OpenWeb(_) => (Icon::ExternalLink, "Open in web app"),
+      PlaceholderButton::Retry => (Icon::RotateCw, "Try again"),
+      PlaceholderButton::CopyOlder => (Icon::Library, "Copy older items too"),
+    };
+    let clicked = widgets::button(ui, Some(icon), label, widgets::Kind::Primary, 0.0, 40.0).clicked();
+    if let (true, PlaceholderButton::OpenWeb(url)) = (clicked, button) {
+      ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    clicked
+  })
+}
+
+/// Centre using a typical height, then fit the border to the actual content.
+/// On short screens every line and control can still be reached by scrolling.
+pub(super) fn message_panel<R>(ui: &mut Ui, title: &str, size: Vec2, body: impl FnOnce(&mut Ui) -> R) -> R {
+  let top = ((ui.available_height() - size.y) * 0.5).max(12.0);
+  egui::ScrollArea::vertical()
+    .show(ui, |ui| {
+      ui.add_space(top);
+      let compact = ui.available_width() < 540.0;
+      let width = (ui.available_width() - if compact { 24.0 } else { 64.0 }).clamp(0.0, size.x);
+      let margin = if compact { Margin::same(20) } else { Margin::symmetric(40, 32) };
+      let reply = ui.horizontal_top(|ui| {
+        ui.add_space((ui.available_width() - width) * 0.5);
+        let frame = Frame::new().inner_margin(margin).fill(theme::fade(theme::INK, 0.02)).stroke(egui::Stroke::new(1.0, theme::LINE_STRONG));
+        let panel = frame.show(ui, |ui| {
+          ui.set_width((width - frame.total_margin().sum().x).max(0.0));
+          ui.vertical(|ui| {
+            ui.label(widgets::heading(title, if compact { 34.0 } else { 44.0 }));
+            ui.add_space(6.0);
+            body(ui)
+          })
+          .inner
+        });
+        widgets::corner_marks(ui.painter(), panel.response.rect);
+        panel.inner
+      });
+      ui.add_space(12.0);
+      reply.inner
+    })
+    .inner
 }
