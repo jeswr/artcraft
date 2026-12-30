@@ -42,7 +42,8 @@ pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<
       action
     },
     (None, None) => {
-      note(ui, "Keep your own copy of everything you make, in storage you choose and control. New creations are copied to your pod as they finish.");
+      note(ui, "Keep your own copy of everything you make. A Solid pod is online storage you choose.");
+      note(ui, "ArtCraft copies new creations and their prompts there. Deleting an item from your library can also remove its copy.");
       ui.add_space(8.0);
       connect(ui, view.error.as_deref(), address)
     },
@@ -131,7 +132,8 @@ fn small_button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: widgets::Kind
 }
 
 fn connect(ui: &mut Ui, error: Option<&str>, address: &mut String) -> Option<PodAction> {
-  let field = text_field(ui, address, false, "Your pod provider, like solidcommunity.net");
+  ui.label(egui::RichText::new("Pod provider address").size(14.0).family(theme::medium()));
+  let field = text_field(ui, address, false, "solidcommunity.net");
   field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Your pod provider"));
   let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
   if field.changed() {
@@ -150,7 +152,7 @@ fn connect(ui: &mut Ui, error: Option<&str>, address: &mut String) -> Option<Pod
     problem(ui, text);
   }
   ui.add_space(8.0);
-  ui.horizontal(|ui| {
+  ui.horizontal_wrapped(|ui| {
     let clicked = ui.add_enabled_ui(ready, |ui| small_button(ui, Some(Icon::Cloud), "Connect pod", widgets::Kind::Primary)).inner;
     if ready && (clicked || submitted) {
       match mistyped(address.trim()) {

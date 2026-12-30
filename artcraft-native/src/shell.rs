@@ -160,6 +160,7 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle) 
   ui.spacing_mut().item_spacing.x = 4.0;
   ui.add_space(window::leading_inset() + 10.0);
   let (mark_rect, mark_resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+  mark_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home"));
   let hovered = mark_resp.hovered();
   if hovered {
     ui.painter().rect_filled(mark_rect, theme::RADIUS, theme::WASH);
@@ -186,7 +187,7 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle) 
         if let Some(a) = account_menu(ui, account) {
           action = Some(a);
         }
-        if let Some(credits) = account.credits {
+        if let Some(credits) = account.credits.filter(|_| ui.available_width() >= 150.0) {
           if credits_pill(ui, credits).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
           }
@@ -213,11 +214,33 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle) 
 
 /// The sidebar, flush with the window's left edge. Returns the user's action, if any.
 pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAction> {
-  let mut action = None;
   let rect = ui.max_rect();
-  let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))));
-  let ui = &mut inner;
+  let bottom = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 56.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
+  // Keep the account reachable without covering the last pages in a short window.
+  let mut links = rect.shrink2(vec2(10.0, 4.0));
+  links.max.y = bottom.top() - 6.0;
+  let mut nav = ui.new_child(egui::UiBuilder::new().max_rect(links));
+  let mut action = egui::ScrollArea::vertical().show(&mut nav, |ui| navigation(ui, page, links.height())).inner;
+  let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(bottom));
+  match account.username {
+    Some(username) => {
+      if account_row(&mut foot, account.display_name.unwrap_or(username), account.credits).clicked() {
+        action = Some(ShellAction::OpenSettings);
+      }
+    },
+    None => {
+      if widgets::button(&mut foot, Some(Icon::LogIn), "Sign in", widgets::Kind::Primary, bottom.width(), 40.0).clicked() {
+        action = Some(ShellAction::SignIn);
+      }
+    },
+  }
+  action
+}
+
+fn navigation(ui: &mut Ui, page: Page, height: f32) -> Option<ShellAction> {
+  let mut action = None;
   ui.spacing_mut().item_spacing.y = 2.0;
+  ui.spacing_mut().interact_size.y = if height < 580.0 { 28.0 } else { ROW_HEIGHT };
   if nav_row(ui, Page::Home, page == Page::Home) {
     action = Some(ShellAction::Navigate(Page::Home));
   }
@@ -238,26 +261,14 @@ pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAc
     }
   }
 
-  // The account sits at the bottom, like the webapp's download button.
-  let bottom = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 56.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
-  let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(bottom));
-  match account.username {
-    Some(username) => {
-      if account_row(&mut foot, account.display_name.unwrap_or(username), account.credits).clicked() {
-        action = Some(ShellAction::OpenSettings);
-      }
-    },
-    None => {
-      if widgets::button(&mut foot, Some(Icon::LogIn), "Sign in", widgets::Kind::Primary, bottom.width(), 40.0).clicked() {
-        action = Some(ShellAction::SignIn);
-      }
-    },
-  }
   action
 }
 
 fn nav_row(ui: &mut Ui, page: Page, selected: bool) -> bool {
-  let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+  let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui.spacing().interact_size.y), Sense::click());
+  if resp.gained_focus() {
+    resp.scroll_to_me(None);
+  }
   resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, page.label()));
   let hovered = resp.hovered();
   let p = ui.painter();
@@ -281,6 +292,9 @@ fn nav_row(ui: &mut Ui, page: Page, selected: bool) -> bool {
 
 fn link_row(ui: &mut Ui, label: &str, icon: Icon) -> bool {
   let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+  if resp.gained_focus() {
+    resp.scroll_to_me(None);
+  }
   resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
   let hovered = resp.hovered();
   let p = ui.painter();
@@ -359,6 +373,7 @@ fn credits_pill(ui: &mut Ui, credits: u64) -> egui::Response {
   let text = group_thousands(credits);
   let galley = ui.painter().layout_no_wrap(text, FontId::new(13.0, theme::semibold()), theme::INK);
   let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, 30.0), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} credits, buy credits", group_thousands(credits))));
   let hovered = resp.hovered();
   ui.painter().rect(rect, theme::RADIUS, if hovered { theme::WASH_HOVER } else { theme::WASH }, theme::hairline(), egui::StrokeKind::Inside);
   icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0)), Icon::Coins, theme::INK);
@@ -369,6 +384,7 @@ fn credits_pill(ui: &mut Ui, credits: u64) -> egui::Response {
 fn account_menu(ui: &mut Ui, account: &Account<'_>) -> Option<ShellAction> {
   let name = account.display_name.or(account.username).unwrap_or("Account");
   let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}, account menu")));
   ui.painter().circle(rect.center(), 15.0, theme::ACCENT, Stroke::new(if resp.hovered() { 2.0 } else { 0.0 }, Color32::WHITE));
   let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
   ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, FontId::new(13.0, theme::semibold()), Color32::WHITE);

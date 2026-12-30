@@ -13,6 +13,70 @@ use crate::backend::pod::tests::World;
 const PICTURE: &str = "Image: a prompt";
 
 #[test]
+fn a_small_window_keeps_my_pod_clear_of_the_account_button() {
+  let mut person = Person::without_pod();
+  person.app.set_size(egui::vec2(960.0, 640.0));
+  person.settle();
+  let page = person.app.get_by_label("My pod").rect();
+  let account = person.app.get_by_label("Alice: settings").rect();
+  assert!(page.bottom() <= account.top(), "clicking My pod would open settings");
+  person.click("My pod");
+  assert!(person.shows("Connect pod"));
+}
+
+#[test]
+fn a_small_window_keeps_address_help_and_actions_together() {
+  let mut person = Person::without_pod();
+  person.click("My pod");
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(390.0, 640.0));
+  person.settle();
+  person.app.get_by_label("Your pod provider").focus();
+  person.app.step();
+  person.app.get_by_label("Your pod provider").type_text("jane@example.com");
+  person.app.step();
+  person.press(egui::Key::Enter);
+  let error = person.app.get_by_label_contains("That looks like an e-mail address").rect();
+  let connect = person.app.get_by_label("Connect pod").rect();
+  assert!(connect.top() > error.bottom());
+  let field = person.app.get_by_label("Your pod provider").rect();
+  let header = person.app.get_by_label("Assets").rect();
+  let form = person
+    .app
+    .output()
+    .shapes
+    .iter()
+    .find_map(|s| match &s.shape {
+      egui::Shape::Rect(r) if r.rect.contains_rect(field) && r.rect.contains_rect(error) && r.rect.top() > header.bottom() => Some(r.rect),
+      _ => None,
+    })
+    .expect("address and advice are in the same panel");
+  assert!(person.app.ctx.content_rect().contains_rect(form));
+  assert!(form.contains_rect(connect), "the error pushed Connect pod through the border");
+  let help = person.app.get_by_label("Get a pod");
+  assert_eq!(help.accesskit_node().role(), Role::Link);
+  assert!(form.contains_rect(help.rect()));
+}
+
+#[test]
+fn a_small_window_shows_the_pod_controls_when_settings_open() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  for size in [egui::vec2(390.0, 740.0), egui::vec2(960.0, 640.0)] {
+    person.app.state_mut().sidebar_open = size.x > 600.0;
+    person.app.set_size(size);
+    person.settle();
+    person.click("Pod settings");
+    for name in ["Log out", "Pause", "Disconnect"] {
+      let button = person.app.get_by_label(name).rect();
+      assert!(person.app.ctx.content_rect().contains_rect(button), "{name} is off screen at {size:?}");
+    }
+    person.press(egui::Key::Escape);
+  }
+}
+
+#[test]
 fn a_first_visit_says_what_a_pod_is_for_and_catches_a_wrong_address() {
   let mut person = Person::without_pod();
   person.click("My pod");

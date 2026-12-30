@@ -129,7 +129,7 @@ pub fn accounts_section(ui: &mut Ui, view: &AccountsView, fal_key: &mut String) 
 fn account_row(ui: &mut Ui, label: &str, detail: &str, button: impl FnOnce(&mut Ui) -> bool) -> bool {
   ui.horizontal(|ui| {
     ui.vertical(|ui| {
-      ui.set_width(300.0);
+      ui.set_width((ui.available_width() - 120.0).clamp(0.0, 300.0));
       widgets::hud(ui, label, theme::MUTED);
       ui.label(egui::RichText::new(detail).size(13.0));
     });

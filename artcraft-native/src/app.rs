@@ -789,6 +789,9 @@ impl ArtcraftApp {
       });
     }
     for action in actions {
+      if matches!(action, ShellAction::Navigate(_)) && ui.ctx().content_rect().width() < 600.0 {
+        self.sidebar_open = false;
+      }
       self.apply_shell_action(action);
     }
   }
@@ -822,7 +825,7 @@ impl ArtcraftApp {
     let gap = shell::PANEL_GAP;
     let margin = egui::Margin { left: if self.sidebar_open { 0 } else { gap }, right: gap, top: 0, bottom: gap };
     // Only feeds with videos offer the preview autoplay toggle.
-    let toggles = self.page_feed().map(|key| FeedToggles { mode: self.view_mode, selecting: self.feed(key).selecting, autoplay: matches!(key, FeedKey::Video | FeedKey::Library).then_some(self.autoplay) });
+    let toggles = self.page_feed().filter(|key| *key != FeedKey::Pod || self.pod_page.feed.has_content()).map(|key| FeedToggles { mode: self.view_mode, selecting: self.feed(key).selecting, autoplay: matches!(key, FeedKey::Video | FeedKey::Library).then_some(self.autoplay) });
     let mut header_action = None;
     let mut open_page = None;
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::CHROME).inner_margin(margin)).show(ui, |ui| {

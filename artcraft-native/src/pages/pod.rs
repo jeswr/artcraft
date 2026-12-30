@@ -1,6 +1,6 @@
 //! "My pod": what the person's own pod holds, whichever app saved it there.
 
-use egui::{Rect, Ui, vec2};
+use egui::{Frame, Margin, Ui};
 
 use crate::backend::pod::{Activity, Connected, PodView, Trouble};
 use crate::feed::store::FeedStore;
@@ -9,6 +9,7 @@ use crate::pages::common::{AppRequest, Env, FeedKey};
 use crate::pages::other;
 use crate::pages::pod_search::PodSearch;
 use crate::theme;
+use crate::ui::icons::Icon;
 use crate::ui::widgets;
 
 #[derive(Default)]
@@ -65,20 +66,35 @@ impl PodPage {
 
   /// Where a person first hears of pods, so it says what one is for and lets them start.
   fn connect(&mut self, ui: &mut Ui, env: &mut Env<'_>, view: &PodView, address: &mut String) {
-    let area = ui.max_rect();
-    if !env.signed_in {
-      other::placeholder(ui, area, "My pod", "Sign in to ArtCraft to keep your own copy of what you make in a Solid pod.", None);
-      return;
-    }
-    let section = Rect::from_center_size(area.center(), vec2((area.width() - 64.0).min(620.0), 300.0));
-    ui.painter().rect(section, 0.0, theme::fade(theme::INK, 0.02), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
-    widgets::corner_marks(ui.painter(), section);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(section.shrink2(vec2(40.0, 36.0))));
-    child.label(widgets::heading("My pod", 44.0));
-    child.add_space(10.0);
-    if let Some(action) = pod_section(&mut child, view, address) {
-      env.requests.push(AppRequest::Pod(action));
-    }
+    let top = ((ui.available_height() - 360.0) * 0.5).max(12.0);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+      ui.add_space(top);
+      let compact = ui.available_width() < 540.0;
+      let width = (ui.available_width() - if compact { 24.0 } else { 64.0 }).clamp(0.0, 620.0);
+      let margin = if compact { Margin::same(20) } else { Margin::symmetric(40, 32) };
+      ui.horizontal_top(|ui| {
+        ui.add_space((ui.available_width() - width) * 0.5);
+        let frame = Frame::new().inner_margin(margin).fill(theme::fade(theme::INK, 0.02)).stroke(egui::Stroke::new(1.0, theme::LINE_STRONG));
+        let panel = frame.show(ui, |ui| {
+          ui.set_width((width - frame.total_margin().sum().x).max(0.0));
+          ui.vertical(|ui| {
+            ui.label(widgets::heading("My pod", if compact { 34.0 } else { 44.0 }));
+            ui.add_space(6.0);
+            if !env.signed_in {
+              ui.label(egui::RichText::new("A Solid pod is online storage you choose. Sign in to ArtCraft to save copies of your creations there.").color(theme::MUTED));
+              ui.add_space(8.0);
+              if widgets::button(ui, Some(Icon::LogIn), "Sign in to ArtCraft", widgets::Kind::Primary, 0.0, theme::CONTROL_H).clicked() {
+                env.requests.push(AppRequest::SignIn);
+              }
+            } else if let Some(action) = pod_section(ui, view, address) {
+              env.requests.push(AppRequest::Pod(action));
+            }
+          });
+        });
+        widgets::corner_marks(ui.painter(), panel.response.rect);
+      });
+      ui.add_space(12.0);
+    });
   }
 
   fn shelf(&mut self, ui: &mut Ui, env: &mut Env<'_>, connected: &Connected) {

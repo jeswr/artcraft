@@ -401,9 +401,10 @@ pub fn modal(ctx: &egui::Context, id: egui::Id, width: f32, content: impl FnOnce
 /// A mono link with an ↗: muted, brighter on hover. Opens `url` in the browser.
 pub fn hud_link(ui: &mut Ui, text: &str, url: &str) -> Response {
   let galley = caps(ui, &format!("{text} \u{2197}"), theme::HUD_SIZE, theme::mono(), theme::HUD_SPACING, theme::MUTED);
-  let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+  let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, galley.size().y.max(24.0)), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, text));
   let color = if resp.hovered() { theme::INK_STRONG } else { theme::MUTED };
-  ui.painter().galley_with_override_text_color(rect.min, galley, color);
+  ui.painter().galley_with_override_text_color(rect.center() - galley.size() * 0.5, galley, color);
   let resp = resp.on_hover_text(url).on_hover_cursor(egui::CursorIcon::PointingHand);
   if resp.clicked() {
     ui.ctx().open_url(egui::OpenUrl::new_tab(url));

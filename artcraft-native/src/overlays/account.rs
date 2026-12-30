@@ -68,13 +68,13 @@ impl LoginDialog {
           ui.add_space(14.0);
           divider_with_label(ui, "or");
           ui.add_space(14.0);
-          widgets::hud(ui, "Username or email", theme::FAINT);
+          let user = widgets::hud(ui, "Username or email", theme::MUTED);
           ui.add_space(4.0);
-          let user_resp = text_field(ui, &mut self.username, false, "you@example.com");
+          let user_resp = text_field(ui, &mut self.username, false, "you@example.com").labelled_by(user.id);
           ui.add_space(10.0);
-          widgets::hud(ui, "Password", theme::FAINT);
+          let password = widgets::hud(ui, "Password", theme::MUTED);
           ui.add_space(4.0);
-          let pass_resp = text_field(ui, &mut self.password, true, "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}");
+          let pass_resp = text_field(ui, &mut self.password, true, "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}").labelled_by(password.id);
           let submitted = (user_resp.lost_focus() || pass_resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
           ui.add_space(14.0);
           let ready = !self.username.trim().is_empty() && !self.password.is_empty() && !self.busy;
@@ -130,21 +130,6 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
     // Taller than a small window, so the sections scroll under the heading.
     let height = ctx.content_rect().height() - 140.0;
     egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
-      widgets::hud(ui, "General", theme::FAINT);
-      ui.add_space(6.0);
-      ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-          ui.set_width(400.0);
-          ui.label(egui::RichText::new("Enter to generate").size(14.0).family(theme::medium()));
-          ui.label(egui::RichText::new("When on, pressing Enter submits the prompt and Shift+Enter adds a new line. When off (default), both Enter and Shift+Enter add a new line - use only the button to submit.").size(12.5).color(theme::MUTED));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          if switch(ui, *enter_to_generate).clicked() {
-            *enter_to_generate = !*enter_to_generate;
-          }
-        });
-      });
-      ui.add_space(18.0);
       widgets::hud(ui, "Account", theme::FAINT);
       ui.add_space(6.0);
       match username {
@@ -154,7 +139,7 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
             ui.label(egui::RichText::new(format!("{} credits", group_thousands(c))).size(12.5).color(theme::MUTED));
           }
           ui.add_space(8.0);
-          ui.horizontal(|ui| {
+          ui.horizontal_wrapped(|ui| {
             if widgets::button(ui, Some(Icon::Gem), "Buy credits", widgets::Kind::Accent, 0.0, theme::CONTROL_H).clicked() {
               ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
             }
@@ -169,12 +154,6 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
           }
         },
       }
-      ui.add_space(18.0);
-      widgets::hud(ui, "Provider accounts", theme::FAINT);
-      ui.add_space(6.0);
-      if let Some(account) = accounts_section(ui, accounts, fal_key) {
-        action = Some(SettingsAction::Account(account));
-      }
       // A pod holds copies of the ArtCraft library, so it needs someone signed in.
       if username.is_some() {
         ui.add_space(18.0);
@@ -183,6 +162,27 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
         if let Some(pod) = pod_section(ui, pod, pod_address) {
           action = Some(SettingsAction::Pod(pod));
         }
+      }
+      ui.add_space(18.0);
+      widgets::hud(ui, "General", theme::FAINT);
+      ui.add_space(6.0);
+      ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+          ui.set_width((ui.available_width() - 54.0).max(0.0));
+          ui.label(egui::RichText::new("Enter to generate").size(14.0).family(theme::medium()));
+          ui.label(egui::RichText::new("Use Enter to submit and Shift+Enter for a new line. When off, Enter adds a new line.").size(12.5).color(theme::MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          if switch(ui, *enter_to_generate).clicked() {
+            *enter_to_generate = !*enter_to_generate;
+          }
+        });
+      });
+      ui.add_space(18.0);
+      widgets::hud(ui, "Provider accounts", theme::FAINT);
+      ui.add_space(6.0);
+      if let Some(account) = accounts_section(ui, accounts, fal_key) {
+        action = Some(SettingsAction::Account(account));
       }
       ui.add_space(18.0);
       widgets::hud(ui, "About", theme::FAINT);
@@ -211,6 +211,7 @@ pub(crate) fn text_field(ui: &mut Ui, value: &mut String, password: bool, hint: 
 /// An on/off switch.
 fn switch(ui: &mut Ui, on: bool) -> egui::Response {
   let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+  resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, "Enter to generate"));
   let t = ui.ctx().animate_bool(resp.id, on);
   let fill = if on { theme::ACCENT } else { theme::WASH_HOVER };
   ui.painter().rect(rect, egui::CornerRadius::same(10), fill, Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
