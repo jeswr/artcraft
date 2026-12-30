@@ -15,6 +15,8 @@ pub const HALF_VIEW: f32 = 0.32;
 const NEAR: f32 = 0.02;
 /// Rows of the picture that are drawn in one go.
 const BAND: usize = 32;
+/// One triangle can touch every band. Bound the index lists before drawing starts.
+const MAX_BAND_ENTRIES: usize = 2 * super::MAX_PIXELS as usize;
 /// What one picture may cost, in pixels looked at: some seconds on a slow computer. A smooth one
 /// may cost more, because it is given up as soon as the model is moved.
 const MAX_WORK: u64 = if cfg!(test) { 30_000_000 } else { 1_500_000_000 };
@@ -114,7 +116,8 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
   let fold = if smooth { 2 } else { 1 };
   let screen = Screen { width: width * fold, height: height * fold, scale: (width.min(height) * fold) as f32 / 2.0 / HALF_VIEW, rows: BAND * fold };
   let axes = camera.axes();
-  let mut seen = Vec::with_capacity(model.vertices.len());
+  let mut seen = Vec::new();
+  seen.try_reserve_exact(model.vertices.len()).map_err(|_| Halt::TooMuch)?;
   for vertices in model.vertices.chunks(4096) {
     if stop.load(Ordering::Relaxed) {
       return Err(Halt::Stopped);
@@ -124,7 +127,8 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
   let mut bands = sort_into_bands(model, &seen, &screen, stop)?;
   let dots = project_points(model, &axes, &camera, &screen, &mut bands, stop)?;
   let next = AtomicUsize::new(0);
-  let work = AtomicU64::new(model.points.len() as u64);
+  let setup = seen.len() + model.points.len() + model.triangles.len() + bands.iter().map(|band| band.triangles.len() + band.dots.len()).sum::<usize>();
+  let work = AtomicU64::new(setup as u64);
   let most = if smooth { MAX_SMOOTH_WORK } else { MAX_WORK };
   let halted = || stop.load(Ordering::Relaxed) || work.load(Ordering::Relaxed) > most;
   let done: Mutex<Vec<(usize, Vec<Color32>)>> = Mutex::default();
@@ -223,12 +227,15 @@ fn project_points(model: &Model, axes: &[[f32; 3]; 3], camera: &Camera, screen: 
 /// back to front.
 fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicBool) -> Result<Vec<Band>, Halt> {
   let mut bands = Vec::new();
-  bands.resize_with(screen.height.div_ceil(screen.rows), Band::default);
-  let mut put = |index: usize, triangle: &Triangle| {
+  let count = screen.height.div_ceil(screen.rows);
+  bands.try_reserve_exact(count).map_err(|_| Halt::TooMuch)?;
+  bands.resize_with(count, Band::default);
+  let mut left = MAX_BAND_ENTRIES;
+  let mut put = |index: usize, triangle: &Triangle| -> Result<(), Halt> {
     let corners = triangle.corners.map(|corner| seen.get(corner as usize).copied().unwrap_or_default());
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     if corners.iter().all(|corner| corner[2] < NEAR) {
-      return;
+      return Ok(());
     }
     if corners.iter().any(|corner| corner[2] < NEAR) {
       (low, high) = (0.0, screen.height as f32);
@@ -239,12 +246,18 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicB
       }
     }
     if high < 0.0 || low >= screen.height as f32 {
-      return;
+      return Ok(());
     }
     let (first, last) = (low.max(0.0) as usize / screen.rows, (high as usize).min(screen.height - 1) / screen.rows);
+    left = left.checked_sub(last.saturating_sub(first) + 1).ok_or(Halt::TooMuch)?;
     for band in bands.iter_mut().take(last + 1).skip(first) {
+      if stop.load(Ordering::Relaxed) {
+        return Err(Halt::Stopped);
+      }
+      band.triangles.try_reserve(1).map_err(|_| Halt::TooMuch)?;
       band.triangles.push(index as u32);
     }
+    Ok(())
   };
   let mut glass = Vec::new();
   for (index, triangle) in model.triangles.iter().enumerate() {
@@ -253,9 +266,10 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicB
     }
     if model.looks.get(triangle.look as usize).is_some_and(|look| look.alpha == AlphaMode::Blend) {
       let depth: f32 = triangle.corners.iter().filter_map(|corner| seen.get(*corner as usize)).map(|corner| corner[2]).sum();
+      glass.try_reserve(1).map_err(|_| Halt::TooMuch)?;
       glass.push((depth, index, triangle));
     } else {
-      put(index, triangle);
+      put(index, triangle)?;
     }
   }
   glass.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -263,7 +277,7 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicB
     if stop.load(Ordering::Relaxed) {
       return Err(Halt::Stopped);
     }
-    put(index, triangle);
+    put(index, triangle)?;
   }
   Ok(bands)
 }
@@ -749,6 +763,15 @@ mod tests {
     stop.store(false, Ordering::Relaxed);
     assert_eq!(draw(&model, close, 300, 300, false, &stop), Err(Halt::TooMuch));
     assert!(draw(&model, FRONT, 300, 300, false, &stop).is_ok());
+  }
+
+  #[test]
+  fn the_work_limit_also_bounds_preparing_triangles_that_span_the_whole_view() {
+    let mut model = model(TWO_SQUARES).unwrap();
+    model.triangles.resize(70_000, model.triangles[0]);
+    let screen = Screen { width: 400, height: 4096, rows: BAND, scale: 600.0 };
+    let seen = [[0.0, -1.0, 0.2], [0.0, 1.0, 0.2], [0.2, 0.0, 0.2]];
+    assert!(matches!(sort_into_bands(&model, &seen, &screen, &AtomicBool::new(false)), Err(Halt::TooMuch)));
   }
 
   #[test]
