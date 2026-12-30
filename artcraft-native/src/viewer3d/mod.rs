@@ -220,7 +220,10 @@ impl ModelView {
   fn stage(&mut self, ui: &mut Ui, rect: Rect, title: &str, model: &Arc<Model>) {
     let surface = ui.interact(rect, Id::new(("model-view", &self.url)), Sense::click_and_drag());
     self.steer(ui, &surface);
-    surface.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("{title}. 3D model: the arrow keys turn it, with Shift they move it, plus and minus zoom, 0 shows it as at first")));
+    surface.widget_info(|| {
+      let kind = if model.points.is_empty() { "3D model" } else { "3D point cloud" };
+      egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("{title}. {kind}. Arrow keys turn it, Shift and arrows move it, plus and minus zoom, 0 resets the view."))
+    });
     let picture = surface.on_hover_cursor(egui::CursorIcon::Grab);
     if picture.dragged() {
       ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);

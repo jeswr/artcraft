@@ -1,4 +1,4 @@
-//! Draws a [`Model`] without a graphics card: triangles into rows of pixels with a depth for
+//! Draws a [`Model`] without a graphics card: triangles and points into rows of pixels with a depth for
 //! each, some rows on every processor core.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -87,6 +87,20 @@ struct Screen {
   rows: usize,
 }
 
+#[derive(Default)]
+struct Band {
+  triangles: Vec<u32>,
+  dots: Vec<u32>,
+}
+
+struct Dot {
+  x: f32,
+  y: f32,
+  radius: f32,
+  near: f32,
+  color: [u8; 4],
+}
+
 /// Draws the model on nothing (a see-through background). `smooth` draws four times as many
 /// pixels and averages them. Gives up soon after `stop` is set.
 pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: bool, stop: &AtomicBool) -> Result<ColorImage, Halt> {
@@ -94,6 +108,9 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
     return Err(Halt::Stopped);
   }
   let (width, height) = (width.max(1), height.max(1));
+  if width.saturating_mul(height) > super::MAX_PIXELS as usize {
+    return Err(Halt::TooMuch);
+  }
   let fold = if smooth { 2 } else { 1 };
   let screen = Screen { width: width * fold, height: height * fold, scale: (width.min(height) * fold) as f32 / 2.0 / HALF_VIEW, rows: BAND * fold };
   let axes = camera.axes();
@@ -102,11 +119,12 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
     if stop.load(Ordering::Relaxed) {
       return Err(Halt::Stopped);
     }
-    seen.extend(vertices.iter().map(|vertex| see(vertex, &axes, &camera)));
+    seen.extend(vertices.iter().map(|vertex| see(vertex.position, &axes, &camera)));
   }
-  let bands = sort_into_bands(model, &seen, &screen, stop)?;
+  let mut bands = sort_into_bands(model, &seen, &screen, stop)?;
+  let dots = project_points(model, &axes, &camera, &screen, &mut bands, stop)?;
   let next = AtomicUsize::new(0);
-  let work = AtomicU64::new(0);
+  let work = AtomicU64::new(model.points.len() as u64);
   let most = if smooth { MAX_SMOOTH_WORK } else { MAX_WORK };
   let halted = || stop.load(Ordering::Relaxed) || work.load(Ordering::Relaxed) > most;
   let done: Mutex<Vec<(usize, Vec<Color32>)>> = Mutex::default();
@@ -115,20 +133,30 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
     for _ in 0..threads {
       scope.spawn(|| loop {
         let band = next.fetch_add(1, Ordering::Relaxed);
-        let Some(triangles) = bands.get(band) else {
+        let Some(rows) = bands.get(band) else {
           return;
         };
+        if halted() {
+          return;
+        }
         let mut canvas = Canvas::new(&screen, band * screen.rows, ((band + 1) * screen.rows).min(screen.height));
         let mut spent = 0;
-        for index in triangles {
-          if let Some(triangle) = model.triangles.get(*index as usize) {
-            spent += canvas.triangle(model, &seen, &axes, triangle, &screen);
-            if spent > WORK_BETWEEN_LOOKS {
-              work.fetch_add(std::mem::take(&mut spent), Ordering::Relaxed);
-              if halted() {
-                return;
-              }
-            }
+        let mut charge = |cost| {
+          spent += cost;
+          if spent >= WORK_BETWEEN_LOOKS {
+            work.fetch_add(std::mem::take(&mut spent), Ordering::Relaxed);
+            return halted();
+          }
+          false
+        };
+        for dot in rows.dots.iter().filter_map(|index| dots.get(*index as usize)) {
+          if charge(canvas.point(dot)) {
+            return;
+          }
+        }
+        for triangle in rows.triangles.iter().filter_map(|index| model.triangles.get(*index as usize)) {
+          if charge(canvas.triangle(model, &seen, &axes, triangle, &screen)) {
+            return;
           }
         }
         work.fetch_add(spent, Ordering::Relaxed);
@@ -153,15 +181,49 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
   Ok(ColorImage::new([width, height], pixels))
 }
 
-fn see(vertex: &Vertex, axes: &[[f32; 3]; 3], camera: &Camera) -> Seen {
-  let [right, up, back] = axes.map(|axis| dot(axis, vertex.position));
+fn see(position: [f32; 3], axes: &[[f32; 3]; 3], camera: &Camera) -> Seen {
+  let [right, up, back] = axes.map(|axis| dot(axis, position));
   [right + camera.shift[0], up + camera.shift[1], camera.distance - back]
+}
+
+/// Estimate spacing from the point count and depth. A bounded screen radius
+/// keeps a single point visible and limits it to two adjacent bands even up close.
+fn project_points(model: &Model, axes: &[[f32; 3]; 3], camera: &Camera, screen: &Screen, bands: &mut [Band], stop: &AtomicBool) -> Result<Vec<Dot>, Halt> {
+  let mut dots = Vec::new();
+  dots.try_reserve_exact(model.points.len()).map_err(|_| Halt::TooMuch)?;
+  let size = 1.2 / (model.points.len().max(1) as f32).sqrt();
+  let fold = (screen.rows / BAND) as f32;
+  for point in &model.points {
+    if stop.load(Ordering::Relaxed) {
+      return Err(Halt::Stopped);
+    }
+    let [right, up, distance] = see(point.position, axes, camera);
+    if distance < NEAR || !distance.is_finite() {
+      continue;
+    }
+    let scale = screen.scale / distance;
+    let radius = (size * scale).clamp(0.8 * fold, 4.0 * fold);
+    let x = screen.width as f32 * 0.5 + right * scale;
+    let y = screen.height as f32 * 0.5 - up * scale;
+    if !x.is_finite() || !y.is_finite() || x + radius < 0.0 || y + radius < 0.0 || x - radius >= screen.width as f32 || y - radius >= screen.height as f32 {
+      continue;
+    }
+    let first = (y - radius) as usize / screen.rows;
+    let last = (y + radius) as usize / screen.rows;
+    for band in bands.iter_mut().take(last + 1).skip(first) {
+      band.dots.try_reserve(1).map_err(|_| Halt::TooMuch)?;
+      band.dots.push(dots.len() as u32);
+    }
+    dots.push(Dot { x, y, near: distance.recip(), radius, color: point.color });
+  }
+  Ok(dots)
 }
 
 /// Which triangles each band of rows has to draw: solid ones first, then see-through ones from
 /// back to front.
-fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicBool) -> Result<Vec<Vec<u32>>, Halt> {
-  let mut bands = vec![Vec::new(); screen.height.div_ceil(screen.rows)];
+fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicBool) -> Result<Vec<Band>, Halt> {
+  let mut bands = Vec::new();
+  bands.resize_with(screen.height.div_ceil(screen.rows), Band::default);
   let mut put = |index: usize, triangle: &Triangle| {
     let corners = triangle.corners.map(|corner| seen.get(corner as usize).copied().unwrap_or_default());
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -181,7 +243,7 @@ fn sort_into_bands(model: &Model, seen: &[Seen], screen: &Screen, stop: &AtomicB
     }
     let (first, last) = (low.max(0.0) as usize / screen.rows, (high as usize).min(screen.height - 1) / screen.rows);
     for band in bands.iter_mut().take(last + 1).skip(first) {
-      band.push(index as u32);
+      band.triangles.push(index as u32);
     }
   };
   let mut glass = Vec::new();
@@ -246,6 +308,35 @@ impl Canvas {
   fn new(screen: &Screen, top: usize, bottom: usize) -> Self {
     let count = screen.width * bottom.saturating_sub(top);
     Self { width: screen.width, top, bottom, colors: vec![[0.0; 4]; count], near: vec![0.0; count] }
+  }
+
+  /// Only the closest sample occupies a pixel. Uncovered pixels stay transparent.
+  fn point(&mut self, point: &Dot) -> u64 {
+    let left = (point.x - point.radius) as usize;
+    let right = ((point.x + point.radius).ceil() as usize).min(self.width);
+    let top = ((point.y - point.radius) as usize).max(self.top);
+    let bottom = ((point.y + point.radius).ceil() as usize).min(self.bottom);
+    let [red, green, blue, opacity] = point.color;
+    let alpha = f32::from(opacity) / 255.0;
+    let color = [from_screen(red) * alpha, from_screen(green) * alpha, from_screen(blue) * alpha, alpha];
+    let mut work = COLOR_WORK;
+    for y in top..bottom {
+      let dy = y as f32 + 0.5 - point.y;
+      work += 1 + right.saturating_sub(left) as u64;
+      for x in left..right {
+        let dx = x as f32 + 0.5 - point.x;
+        if dx * dx + dy * dy > point.radius * point.radius {
+          continue;
+        }
+        let index = (y - self.top) * self.width + x;
+        if point.near > self.near[index] {
+          self.near[index] = point.near;
+          self.colors[index] = color;
+          work += 1;
+        }
+      }
+    }
+    work
   }
 
   /// Returns what it cost, in pixels looked at.
@@ -629,6 +720,35 @@ mod tests {
   fn strongest(image: &ColorImage, x: usize, y: usize) -> Option<usize> {
     let [red, green, blue, alpha] = image.pixels[y * image.size[0] + x].to_srgba_unmultiplied();
     (alpha > 0).then(|| [red, green, blue].iter().enumerate().max_by_key(|(_, value)| **value).map_or(0, |(at, _)| at))
+  }
+
+  #[test]
+  fn a_coloured_scan_has_depth_from_both_sides_and_does_not_fill_in_the_gaps() {
+    let points = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty double x\nproperty double y\nproperty double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 0\nproperty list uchar int vertex_indices\nend_header\n-1 -1 0 0 255 0\n1 1 0 0 255 0\n0 0 .5 240 0 0\n0 0 -.5 0 0 240\n";
+    let scan = crate::viewer3d::mesh::read(points, "ply", &AtomicBool::new(false)).unwrap();
+    for smooth in [true, false] {
+      let image = picture(&scan, FRONT, 97, 97, smooth);
+      assert_eq!(strongest(&image, 48, 48), Some(0));
+      assert!(image.pixels.iter().any(|p| p.g() > p.r() && p.g() > p.b()));
+      assert!(image.pixels.iter().filter(|p| p.a() == 0).count() > image.pixels.len() / 2);
+      let back = picture(&scan, Camera { yaw: std::f32::consts::PI, ..FRONT }, 97, 97, smooth);
+      assert_eq!(strongest(&back, 48, 48), Some(2));
+      let inside = picture(&scan, Camera { distance: 0.0, ..FRONT }, 97, 97, smooth);
+      assert_eq!(strongest(&inside, 48, 48), Some(2));
+    }
+  }
+
+  #[test]
+  fn dense_point_clouds_stop_on_cancellation_or_too_much_overdraw() {
+    let scan = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n-1 0 0\n1 0 0\n";
+    let mut model = crate::viewer3d::mesh::read(scan, "ply", &AtomicBool::new(false)).unwrap();
+    model.points.resize(500_000, model.points[0]);
+    let close = Camera { distance: 0.025, ..FRONT };
+    let stop = AtomicBool::new(true);
+    assert_eq!(draw(&model, close, 300, 300, false, &stop), Err(Halt::Stopped));
+    stop.store(false, Ordering::Relaxed);
+    assert_eq!(draw(&model, close, 300, 300, false, &stop), Err(Halt::TooMuch));
+    assert!(draw(&model, FRONT, 300, 300, false, &stop).is_ok());
   }
 
   #[test]

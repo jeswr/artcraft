@@ -1,9 +1,10 @@
-//! Reads a 3D file into triangles that are ready to be drawn: placed, turned upright, centred on
+//! Reads a 3D file into triangles or points ready to be drawn: placed, turned upright, centred on
 //! the origin and scaled to fit a ball of radius 1.
 
 mod expand;
 mod meshopt;
 mod pmx;
+mod points;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,12 +26,25 @@ pub const BROKEN: &str = "This 3D model couldn't be read. Download it to try it 
 pub struct Model {
   pub vertices: Vec<Vertex>,
   pub triangles: Vec<Triangle>,
+  pub points: Vec<CloudPoint>,
   pub looks: Vec<Look>,
   pub textures: Vec<Texture>,
   /// Only vertices with a normal map need a second set of coordinates and a tangent.
   pub normal_inputs: Vec<NormalInput>,
   /// Whether colours or pictures are left out: they are in another file, or can't be read or shown.
   pub incomplete: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CloudPoint {
+  pub position: [f32; 3],
+  /// sRGB and opacity. Keeping four bytes per point matters for large scans.
+  pub color: [u8; 4],
+}
+
+struct Frame {
+  middle: [f64; 3],
+  radius: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +137,10 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
       craft_mesh::gltf::read(expanded.as_deref().unwrap_or(bytes), &limits, &mut elsewhere)
     },
     "obj" => craft_mesh::obj::read(bytes, &limits, &mut elsewhere),
-    "ply" => craft_mesh::ply::read(bytes, &limits),
+    "ply" => match points::ply(bytes, stop)? {
+      Some(cloud) => return Ok(cloud),
+      None => craft_mesh::ply::read(bytes, &limits),
+    },
     "fbx" => craft_mesh::fbx::read_document(bytes, &limits).and_then(|document| {
       upright = document.axes_to_y_up();
       document.scene(&limits, &mut elsewhere)
@@ -144,7 +161,6 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
   let mut model = Model { looks: looks(&scene), incomplete, ..Model::default() };
   let positions = place(&scene, &upright, &limits, &mut model, stop)?;
   if model.triangles.is_empty() {
-    // Points only, such as a scanned cloud.
     return Err(OTHER_KIND);
   }
   fit(&mut model, &positions, stop)?;
@@ -435,9 +451,21 @@ fn moved_tangent(matrix: &Mat4, [x, y, z, sign]: [f64; 4]) -> [f32; 4] {
 /// Centres the model and scales it to a radius of 1.
 fn fit(model: &mut Model, positions: &[[f64; 3]], stop: &AtomicBool) -> Result<(), &'static str> {
   model.triangles.retain(|triangle| triangle.corners.iter().all(|corner| positions.get(*corner as usize).is_some_and(|position| position.iter().all(|value| value.is_finite()))));
-  let used = || model.triangles.iter().flat_map(|triangle| triangle.corners).filter_map(|corner| positions.get(corner as usize));
+  let used = model.triangles.iter().flat_map(|triangle| triangle.corners).filter_map(|corner| positions.get(corner as usize));
+  let frame = frame(used, stop)?;
+  for (vertex, position) in model.vertices.iter_mut().zip(positions) {
+    if stop.load(Ordering::Relaxed) {
+      return Err(BROKEN);
+    }
+    vertex.position = frame.apply(*position);
+  }
+  Ok(())
+}
+
+/// Only points and corners actually drawn influence the view.
+fn frame<'a>(used: impl Iterator<Item = &'a [f64; 3]> + Clone, stop: &AtomicBool) -> Result<Frame, &'static str> {
   let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-  for position in used() {
+  for position in used.clone() {
     if stop.load(Ordering::Relaxed) {
       return Err(BROKEN);
     }
@@ -446,9 +474,9 @@ fn fit(model: &mut Model, positions: &[[f64; 3]], stop: &AtomicBool) -> Result<(
       high[axis] = high[axis].max(position[axis]);
     }
   }
-  let middle = [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0);
+  let middle = [0, 1, 2].map(|axis| low[axis].midpoint(high[axis]));
   let mut radius_squared = 0.0f64;
-  for position in used() {
+  for position in used {
     if stop.load(Ordering::Relaxed) {
       return Err(BROKEN);
     }
@@ -458,13 +486,13 @@ fn fit(model: &mut Model, positions: &[[f64; 3]], stop: &AtomicBool) -> Result<(
   if !radius.is_finite() || radius <= 0.0 {
     return Err(BROKEN);
   }
-  for (vertex, position) in model.vertices.iter_mut().zip(positions) {
-    if stop.load(Ordering::Relaxed) {
-      return Err(BROKEN);
-    }
-    vertex.position = [0, 1, 2].map(|axis| ((position[axis] - middle[axis]) / radius) as f32);
+  Ok(Frame { middle, radius })
+}
+
+impl Frame {
+  fn apply(&self, position: [f64; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|axis| ((position[axis] - self.middle[axis]) / self.radius) as f32)
   }
-  Ok(())
 }
 
 /// Decodes the pictures that are used, smaller the more there are.
@@ -777,6 +805,29 @@ mod tests {
     let ((dark, unlit), (left, right)) = (glowing(0.0), glowing(1.0));
     assert_eq!(left, dark);
     assert!(right.g() > 200 && unlit.g() < 50, "{right:?} {unlit:?}");
+  }
+
+  #[test]
+  fn both_binary_point_orders_keep_small_details_in_large_map_coordinates() {
+    use crate::viewer3d::raster::{Camera, draw};
+
+    let front = Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+    for order in ["little", "big"] {
+      let mut bytes = format!("ply\nformat binary_{order}_endian 1.0\nelement vertex 3\nproperty uchar blue\nproperty double y\nproperty double x\nproperty double z\nproperty uchar red\nproperty uchar green\nend_header\n").into_bytes();
+      for (i, rgb) in [[236, 0, 0], [0, 205, 0], [0, 0, 227]].into_iter().enumerate() {
+        bytes.push(rgb[2]);
+        for value in [0.0, 5_000_000.0 + 0.001 * i as f64, 0.0] {
+          bytes.extend(if order == "little" { value.to_le_bytes() } else { value.to_be_bytes() });
+        }
+        bytes.extend_from_slice(&rgb[..2]);
+      }
+      let scan = read(&bytes, "ply", &GO).unwrap();
+      let image = draw(&scan, front, 120, 80, false, &GO).unwrap();
+      let row = &image.pixels[40 * 120..41 * 120];
+      let brightest = |pick: fn(&egui::Color32) -> u8| row.iter().enumerate().max_by_key(|(_, color)| pick(color)).unwrap().0;
+      assert!(brightest(|c| c.r()) < brightest(|c| c.g()) && brightest(|c| c.g()) < brightest(|c| c.b()));
+      assert!(read(&bytes[..bytes.len() - 1], "ply", &GO).is_err());
+    }
   }
 
   #[test]

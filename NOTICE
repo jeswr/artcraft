@@ -10,6 +10,7 @@ The PMX, compressed GLB and model-card test shapes in artcraft-native are origin
 for these tests. They contain no imported models or textures.
 The native pod journey tests generate their own one-pixel pictures and silent PCM sample.
 The normal-map tests generate their own geometry and texture pixels in Rust.
+The point clouds in the native viewer and journey tests are original examples written for these tests.
 
 Third-party material
 

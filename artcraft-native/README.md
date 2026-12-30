@@ -102,7 +102,9 @@ before; without a pod nothing changes.
   diffuse material colours, up to one million vertices. Texture paths, scripts, rigging and physics
   are ignored. GLB metadata is limited to 4 MiB. Files using `EXT_meshopt_compression` or
   `KHR_meshopt_compression` can be opened with embedded data and up to 64 MiB of expanded
-  buffer views. Draco-only GLB, PMD, SPZ and point clouds can be downloaded.
+  buffer views. PLY point clouds show up to two million points, with RGB or intensity when
+  supplied. The viewer accepts ASCII and both binary byte orders, with fixed-size fields and no
+  faces. Each point appears as a dot at its own depth. Draco-only GLB, PMD and SPZ can be downloaded.
 - **Using a pod item.** "From library" has a My pod tab, and Make Video works from a pod picture. What
   is used goes to ArtCraft, because that is where generating happens: an item ArtCraft still has is
   used as it is, any other is uploaded. Before the first sync, the app checks likely matches in

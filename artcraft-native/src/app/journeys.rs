@@ -201,6 +201,36 @@ fn a_3d_model_opens_and_turns() {
 }
 
 #[test]
+fn a_point_cloud_in_my_pod_has_a_preview_and_turns_by_keyboard() {
+  let mut person = Person::with_pod();
+  let scan = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n-1 0 0\n1 0 0\n0 1 0\n0 0 .5\n";
+  person.world.lock().unwrap().add_file("scan", "dimensional", "ply", scan);
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  let card = "Title of scan, 3D model: a prompt";
+  person.sees(card);
+  let start = Instant::now();
+  while person.card_picture(card).is_none() {
+    assert!(start.elapsed() < Duration::from_secs(20), "no picture of the scan");
+    person.app.step();
+    std::thread::sleep(Duration::from_millis(5));
+  }
+  person.click(card);
+  person.sees("point cloud");
+  person.model_stands_still();
+  let initial = person.model_view();
+  person.app.get_by_label_contains("point cloud").focus();
+  person.settle();
+  person.press(egui::Key::ArrowRight);
+  person.model_stands_still();
+  assert!(person.model_view() != initial, "the scan turns");
+  person.press(egui::Key::Num0);
+  person.model_stands_still();
+  assert!(person.model_view() == initial, "the scan returns to its initial view");
+  person.sees("Download");
+}
+
+#[test]
 fn a_generator_outage_is_distinct_from_the_model_being_viewed() {
   let mut person = Person::with_pod();
   person.click("My pod");
