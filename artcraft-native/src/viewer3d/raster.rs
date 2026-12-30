@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use craft_mesh::{AlphaMode, Wrap};
 use egui::{Color32, ColorImage};
 
-use super::mesh::{Look, Model, Texture, Triangle, Vertex};
+use super::mesh::{Look, Model, NormalMap, Texture, Triangle, Vertex};
 
 /// Half the angle seen from top to bottom (or side to side, if that is less), as its tangent.
 pub const HALF_VIEW: f32 = 0.32;
@@ -131,6 +131,10 @@ pub fn draw(model: &Model, camera: Camera, width: usize, height: usize, smooth: 
             }
           }
         }
+        work.fetch_add(spent, Ordering::Relaxed);
+        if halted() {
+          return;
+        }
         let pixels = canvas.finish(fold);
         done.lock().unwrap_or_else(PoisonError::into_inner).push((band, pixels));
       });
@@ -222,9 +226,20 @@ struct Surface<'a> {
   side: f32,
   texture: Option<(&'a Texture, usize)>,
   glow_texture: Option<(&'a Texture, usize)>,
+  relief: Option<Relief<'a>>,
   light: [f32; 3],
   eye: [f32; 3],
   up: [f32; 3],
+}
+
+/// A normal map can use different coordinates and wrapping from the paint.
+struct Relief<'a> {
+  map: NormalMap,
+  texture: &'a Texture,
+  level: usize,
+  uv: [[f32; 2]; 3],
+  tangents: [[f32; 3]; 3],
+  handedness: f32,
 }
 
 impl Canvas {
@@ -258,11 +273,14 @@ impl Canvas {
     let middle: [f32; 3] = [0, 1, 2].map(|axis| (sa[axis] + sb[axis] + sc[axis]) / 3.0);
     let to_eye = unit([0, 1, 2].map(|axis| axes[2][axis] * middle[2] - axes[0][axis] * middle[0] - axes[1][axis] * middle[1])).unwrap_or(axes[2]);
     let given = [va, vb, vc].iter().all(|vertex| dot(vertex.normal, vertex.normal) > 0.0);
-    let towards = if given { dot(add(add(va.normal, vb.normal), vc.normal), to_eye) } else { dot(face, to_eye) };
+    let normal = given.then(|| add(add(va.normal, vb.normal), vc.normal));
+    let towards = dot(normal.unwrap_or(face), to_eye);
     let picture = |index: Option<usize>| index.and_then(|texture| model.textures.get(texture)).map(|texture| (texture, level(texture, [va.uv, vb.uv, vc.uv], area)));
     let light = add(add(axes[0].map(|value| value * LIGHT[0]), axes[1].map(|value| value * LIGHT[1])), axes[2].map(|value| value * LIGHT[2]));
-    let surface = Surface { look, corners: [va, vb, vc], facing: (!given).then_some(face), side: if towards < 0.0 { -1.0 } else { 1.0 }, texture: picture(look.texture), glow_texture: picture(look.glow_texture), light, eye: to_eye, up: [0.0, 1.0, 0.0] };
-    let work = self.fill(&surface, &points[0], &points[1], &points[2]);
+    let relief = look.normal_map.and_then(|map| Relief::new(model, map, [va, vb, vc], area, face, normal));
+    let surface = Surface { look, corners: [va, vb, vc], facing: (!given).then_some(face), side: if towards < 0.0 { -1.0 } else { 1.0 }, texture: picture(look.texture), glow_texture: picture(look.glow_texture), relief, light, eye: to_eye, up: [0.0, 1.0, 0.0] };
+    let setup = if look.normal_map.is_some() { COLOR_WORK } else { 0 };
+    let work = setup + self.fill(&surface, &points[0], &points[1], &points[2]);
     if count == 4 {
       work + self.fill(&surface, &points[0], &points[2], &points[3])
     } else {
@@ -286,7 +304,8 @@ impl Canvas {
     let top = (a.y.min(b.y).min(c.y).max(0.0) as usize).max(self.top);
     let bottom = (a.y.max(b.y).max(c.y).max(0.0).ceil() as usize).min(self.bottom);
     let solid = surface.look.alpha != AlphaMode::Blend;
-    let color_work = COLOR_WORK + TEXTURE_WORK * [surface.texture, surface.glow_texture].iter().flatten().count() as u64;
+    let relief_work = if surface.relief.is_some() { TEXTURE_WORK + COLOR_WORK } else { 0 };
+    let color_work = COLOR_WORK + TEXTURE_WORK * [surface.texture, surface.glow_texture].iter().flatten().count() as u64 + relief_work;
     for y in top..bottom {
       let py = y as f32 + 0.5;
       let (left, right) = edges.iter().fold((left, right), |range, edge| edge.narrow(range, py));
@@ -363,7 +382,7 @@ impl Surface<'_> {
     let [u, v, ..] = if self.texture.or(self.glow_texture).is_some() { mix(|vertex| [vertex.uv[0], vertex.uv[1], 0.0, 0.0]) } else { [0.0; 4] };
     let uv = [u, v];
     if let Some((texture, level)) = self.texture {
-      color.iter_mut().zip(sample(texture, level, uv, self.look.wrap)).for_each(|(value, by)| *value *= by);
+      color.iter_mut().zip(sample(texture, level, uv, self.look.wrap, from_screen)).for_each(|(value, by)| *value *= by);
     }
     match self.look.alpha {
       AlphaMode::Opaque => color[3] = 1.0,
@@ -378,6 +397,7 @@ impl Surface<'_> {
       let [x, y, z, _] = mix(|vertex| [vertex.normal[0], vertex.normal[1], vertex.normal[2], 0.0]);
       unit([x, y, z]).unwrap_or(self.eye)
     });
+    let normal = self.relief.as_ref().and_then(|map| map.normal(normal, share)).unwrap_or(normal);
     let normal = normal.map(|value| value * self.side);
     // Light from the sky and back from the floor, one lamp, and a little from the viewer.
     let sky = 0.42 + 0.18 * dot(normal, self.up);
@@ -386,7 +406,7 @@ impl Surface<'_> {
     let gloss = self.look.shine * dot(normal, half).max(0.0).powi(40);
     let glow = match self.glow_texture {
       Some((texture, level)) if self.look.glow != [0.0; 3] => {
-        let picture = sample(texture, level, uv, self.look.wrap);
+        let picture = sample(texture, level, uv, self.look.wrap, from_screen);
         [0, 1, 2].map(|at| self.look.glow[at] * picture[at])
       },
       _ => self.look.glow,
@@ -395,6 +415,47 @@ impl Surface<'_> {
       *value = *value * light + gloss + glow;
     }
     Some(color)
+  }
+}
+
+impl<'a> Relief<'a> {
+  fn new(model: &'a Model, map: NormalMap, corners: [&Vertex; 3], area: f32, face: [f32; 3], normal: Option<[f32; 3]>) -> Option<Self> {
+    let texture = model.textures.get(map.texture)?;
+    let [Some(a), Some(b), Some(c)] = corners.map(|vertex| model.normal_inputs.get(vertex.normal_input as usize)) else {
+      return None;
+    };
+    let uv = [a.uv, b.uv, c.uv];
+    let level = level(texture, uv, area);
+    let sign = a.tangent[3];
+    let (tangents, handedness) = if normal.is_some() && sign != 0.0 && b.tangent[3] == sign && c.tangent[3] == sign {
+      ([a, b, c].map(|input| [input.tangent[0], input.tangent[1], input.tangent[2]]), sign)
+    } else {
+      // Find the direction of increasing U on this face. A mirrored UV layout
+      // reverses the bitangent. Collapsed coordinates leave the face smooth.
+      let [[u, v], [s, t], [p, q]] = uv;
+      let det = (s - u) * (q - v) - (p - u) * (t - v);
+      if !det.is_finite() || det == 0.0 {
+        return None;
+      }
+      let [a, b, c] = corners.map(|vertex| vertex.position);
+      let (ab, ac) = (sub(b, a), sub(c, a));
+      let tangent = unit([0, 1, 2].map(|i| (ab[i] * (q - v) - ac[i] * (t - v)) * det.signum()))?;
+      let sign = if normal.is_some_and(|normal| dot(normal, face) < 0.0) { -det.signum() } else { det.signum() };
+      ([tangent; 3], sign)
+    };
+    Some(Self { map, texture, level, uv, tangents, handedness })
+  }
+
+  fn normal(&self, normal: [f32; 3], share: [f32; 3]) -> Option<[f32; 3]> {
+    let mix = |[a, b, c]: [f32; 3]| a * share[0] + b * share[1] + c * share[2];
+    let uv = [0, 1].map(|i| mix(self.uv.map(|uv| uv[i])));
+    // Normals are signed linear data. Ignore alpha and scale only X and Y.
+    let [x, y, z, _] = sample(self.texture, self.level, uv, self.map.wrap, |value| f32::from(value) / 127.5 - 1.0);
+    let along = [0, 1, 2].map(|i| mix(self.tangents.map(|tangent| tangent[i])));
+    let projected = dot(normal, along);
+    let tangent = unit(sub(along, normal.map(|v| v * projected)))?;
+    let across = cross(normal, tangent);
+    unit([0, 1, 2].map(|i| normal[i] * z + self.map.scale * (tangent[i] * x + across[i] * self.handedness * y)))
   }
 }
 
@@ -482,7 +543,7 @@ fn level(texture: &Texture, uvs: [[f32; 2]; 3], area: f32) -> usize {
 }
 
 /// The picture's colour at a place, between the four pixels around it.
-fn sample(texture: &Texture, level: usize, [u, v]: [f32; 2], wrap: [Wrap; 2]) -> [f32; 4] {
+fn sample(texture: &Texture, level: usize, [u, v]: [f32; 2], wrap: [Wrap; 2], decode: impl Fn(u8) -> f32) -> [f32; 4] {
   let Some(level) = texture.levels.get(level) else {
     return [1.0; 4];
   };
@@ -504,7 +565,7 @@ fn sample(texture: &Texture, level: usize, [u, v]: [f32; 2], wrap: [Wrap; 2]) ->
   for (x, y, weight) in [(left, top, (1.0 - across) * (1.0 - down)), (right, top, across * (1.0 - down)), (left, bottom, (1.0 - across) * down), (right, bottom, across * down)] {
     let pixel = level.pixel(x, y);
     for (value, part) in color.iter_mut().zip(pixel).take(3) {
-      *value += from_screen(part) * weight;
+      *value += decode(part) * weight;
     }
     color[3] += f32::from(pixel[3]) / 255.0 * weight;
   }

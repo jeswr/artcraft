@@ -9,6 +9,7 @@ by the license above.
 The PMX, compressed GLB and model-card test shapes in artcraft-native are original examples generated in Rust
 for these tests. They contain no imported models or textures.
 The native pod journey tests generate their own one-pixel pictures and silent PCM sample.
+The normal-map tests generate their own geometry and texture pixels in Rust.
 
 Third-party material
 

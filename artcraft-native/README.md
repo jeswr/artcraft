@@ -94,9 +94,11 @@ before; without a pod nothing changes.
 - **3D models** get pictures on their cards, drawn in the background as they come into view. When
   the file can't be drawn, the card keeps its 3D icon. In the viewer (`viewer3d`), drag or the arrow keys turn them, the wheel or plus
   and minus zoom, Shift+drag or Shift+arrows move them. GLB, OBJ, FBX and PLY are read with `craft-mesh` and drawn on
-  the processor, up to two million triangles, with base colour and glow textures and vertex colours but no
-  normal maps, reflections or animation. Colours and pictures kept in other files, such as an OBJ's
-  `.mtl`, are left out, and the viewer says so. PMX 2.0 and 2.1 show the static triangle mesh and
+  the processor, up to two million triangles, with base colour, glow, embedded tangent-space normal
+  maps and vertex colours. Normal maps use their own texture coordinates and strength. The viewer
+  uses the model's tangents when provided and derives a direction per triangle otherwise.
+  The preview is static, without reflections. When it can't show colours or pictures stored in
+  separate files, such as an OBJ's `.mtl`, the viewer says so. PMX 2.0 and 2.1 show the static triangle mesh and
   diffuse material colours, up to one million vertices. Texture paths, scripts, rigging and physics
   are ignored. GLB metadata is limited to 4 MiB. Files using `EXT_meshopt_compression` or
   `KHR_meshopt_compression` can be opened with embedded data and up to 64 MiB of expanded

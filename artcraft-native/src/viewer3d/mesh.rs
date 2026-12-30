@@ -8,7 +8,7 @@ mod pmx;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, Wrap, mat_mul, transform_normal, transform_point};
+use craft_mesh::{AlphaMode, Corner, Error, Limits, Mat4, Material, NONE, Scene, TextureRef, Wrap, is_mirror, mat_mul, transform_normal, transform_point};
 use serde::Deserialize;
 
 /// More than this takes too long to turn around without a graphics card.
@@ -27,6 +27,8 @@ pub struct Model {
   pub triangles: Vec<Triangle>,
   pub looks: Vec<Look>,
   pub textures: Vec<Texture>,
+  /// Only vertices with a normal map need a second set of coordinates and a tangent.
+  pub normal_inputs: Vec<NormalInput>,
   /// Whether colours or pictures are left out: they are in another file, or can't be read or shown.
   pub incomplete: bool,
 }
@@ -37,6 +39,8 @@ pub struct Vertex {
   /// Zero when the file has none; the face's own is used then.
   pub normal: [f32; 3],
   pub uv: [f32; 2],
+  /// Index into `normal_inputs`, or `NONE`.
+  pub normal_input: u32,
   /// Linear, with alpha.
   pub color: [f32; 4],
 }
@@ -61,10 +65,26 @@ pub struct Look {
   pub texture: Option<usize>,
   /// The same for what makes parts of it glow.
   pub glow_texture: Option<usize>,
+  pub normal_map: Option<NormalMap>,
   pub wrap: [Wrap; 2],
 }
 
-/// An sRGB picture and its halved versions, the smallest last.
+#[derive(Clone, Copy, Debug)]
+pub struct NormalMap {
+  pub texture: usize,
+  pub scale: f32,
+  pub wrap: [Wrap; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NormalInput {
+  pub uv: [f32; 2],
+  /// XYZ and handedness. Zero means to use the direction of the texture coordinates.
+  pub tangent: [f32; 4],
+}
+
+/// A picture and its halved versions, the smallest last. The slot that uses
+/// the picture decides whether it contains sRGB colours or linear data.
 #[derive(Debug)]
 pub struct Texture {
   pub levels: Vec<Level>,
@@ -129,6 +149,9 @@ pub fn read(bytes: &[u8], extension: &str, stop: &AtomicBool) -> Result<Model, &
   }
   fit(&mut model, &positions, stop)?;
   add_textures(&scene, &mut model, stop);
+  if stop.load(Ordering::Relaxed) {
+    return Err(BROKEN);
+  }
   Ok(model)
 }
 
@@ -149,7 +172,7 @@ fn pmx_model(bytes: &[u8], stop: &AtomicBool) -> Result<Model, &'static str> {
       return Err(BROKEN);
     }
     positions.push(point.position.map(f64::from));
-    model.vertices.push(Vertex { position: [0.0; 3], normal: point.normal, uv: [0.0; 2], color: [1.0; 4] });
+    model.vertices.push(Vertex { position: [0.0; 3], normal: point.normal, uv: [0.0; 2], normal_input: NONE, color: [1.0; 4] });
   }
   model.triangles.try_reserve_exact(geometry.faces.len()).map_err(|_| TOO_DETAILED)?;
   let mut faces = geometry.faces.into_iter();
@@ -255,7 +278,7 @@ fn looks(scene: &Scene) -> Vec<Look> {
 }
 
 fn look(material: &Material) -> Look {
-  Look { color: material.base_color, glow: material.emissive, shine: (1.0 - material.roughness.clamp(0.0, 1.0)) * 0.6, alpha: material.alpha_mode, flat: material.unlit, texture: None, glow_texture: None, wrap: [Wrap::Repeat; 2] }
+  Look { color: material.base_color, glow: material.emissive, shine: (1.0 - material.roughness.clamp(0.0, 1.0)) * 0.6, alpha: material.alpha_mode, flat: material.unlit, texture: None, glow_texture: None, normal_map: None, wrap: [Wrap::Repeat; 2] }
 }
 
 /// A mesh in its place, or what moves each of its vertices when it hangs on a skeleton.
@@ -322,7 +345,7 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
   for part in &mesh.parts {
     let look = part.material.filter(|material| *material < scene.materials.len()).unwrap_or(plain);
     let texture = scene.materials.get(look).and_then(|material| material.base_color_texture.or(material.emissive_texture));
-    let uvs = texture.and_then(|texture| mesh.uv_sets.get(texture.uv_set as usize));
+    let relief = scene.materials.get(look).and_then(normal_texture);
     let mut known: HashMap<Corner, u32> = HashMap::new();
     for corners in part.triangles_in(&mesh.positions) {
       if stop.load(Ordering::Relaxed) {
@@ -341,15 +364,29 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
           break;
         };
         let normal = if corner.normal == NONE { None } else { mesh.normals.get(corner.normal as usize) };
-        let (position, normal) = moved(*position, normal.copied(), mesh.joints.get(at).zip(mesh.weights.get(at)), bones, &placed.world);
-        let mut uv = uvs.and_then(|uvs| uvs.get(corner.uv as usize)).copied().unwrap_or_default();
-        if let Some(transform) = texture.and_then(|texture| texture.transform) {
-          uv = transform.apply(uv);
+        let matrix = placement(mesh.joints.get(at).zip(mesh.weights.get(at)), bones, &placed.world);
+        let normal = normal.map(|normal| transform_normal(&matrix, *normal).map(|value| value as f32)).filter(|normal| normal.iter().all(|value| value.is_finite())).unwrap_or_default();
+        let coordinates = |texture: TextureRef| {
+          let uv = *mesh.uv_sets.get(texture.uv_set as usize)?.get(corner.uv as usize)?;
+          let uv = texture.transform.map_or(uv, |transform| transform.apply(uv));
+          uv.into_iter().all(f32::is_finite).then_some(uv)
+        };
+        let uv = texture.and_then(coordinates).unwrap_or_default();
+        let mut normal_input = NONE;
+        if let Some(map) = relief {
+          if let Some(uv) = coordinates(map) {
+            let tangent = mesh.tangents.get(at).filter(|_| part.has_tangents).map(|tangent| moved_tangent(&matrix, *tangent)).unwrap_or_default();
+            normal_input = model.normal_inputs.len() as u32;
+            model.normal_inputs.try_reserve(1).map_err(|_| TOO_DETAILED)?;
+            model.normal_inputs.push(NormalInput { uv, tangent });
+          } else {
+            model.incomplete = true;
+          }
         }
         *slot = model.vertices.len() as u32;
         known.insert(corner, *slot);
-        positions.push(position);
-        model.vertices.push(Vertex { position: [0.0; 3], normal, uv, color: mesh.colors.get(at).copied().unwrap_or([1.0; 4]) });
+        positions.push(transform_point(&matrix, *position));
+        model.vertices.push(Vertex { position: [0.0; 3], normal, uv, normal_input, color: mesh.colors.get(at).copied().unwrap_or([1.0; 4]) });
       }
       if whole {
         model.triangles.push(triangle);
@@ -359,8 +396,8 @@ fn add_mesh(scene: &Scene, placed: &Placed, bones: Option<&[Mat4]>, model: &mut 
   Ok(())
 }
 
-fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], &[f32; 4])>, bones: Option<&[Mat4]>, world: &Mat4) -> ([f64; 3], [f32; 3]) {
-  let matrix = match (skin, bones) {
+fn placement(skin: Option<(&[u16; 4], &[f32; 4])>, bones: Option<&[Mat4]>, world: &Mat4) -> Mat4 {
+  match (skin, bones) {
     (Some((joints, weights)), Some(bones)) => {
       let (mut sum, mut total) = ([0.0; 16], 0.0);
       for (joint, weight) in joints.iter().zip(weights) {
@@ -376,9 +413,23 @@ fn moved(position: [f64; 3], normal: Option<[f64; 3]>, skin: Option<(&[u16; 4], 
       }
     },
     _ => *world,
-  };
-  let normal = normal.map(|normal| transform_normal(&matrix, normal).map(|value| value as f32)).filter(|normal| normal.iter().all(|value| value.is_finite()));
-  (transform_point(&matrix, position), normal.unwrap_or_default())
+  }
+}
+
+fn normal_texture(material: &Material) -> Option<TextureRef> {
+  material.normal_texture.filter(|_| !material.unlit && material.normal_scale != 0.0)
+}
+
+/// The tangent follows the surface, including nonuniform scale and skinning.
+/// Reflection changes which way the bitangent points.
+fn moved_tangent(matrix: &Mat4, [x, y, z, sign]: [f64; 4]) -> [f32; 4] {
+  let direction = [0, 1, 2].map(|axis| matrix[axis] * x + matrix[axis + 4] * y + matrix[axis + 8] * z);
+  let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+  if !length.is_finite() || length == 0.0 || sign.abs() != 1.0 {
+    return [0.0; 4];
+  }
+  let [x, y, z] = direction.map(|value| (value / length) as f32);
+  [x, y, z, if is_mirror(matrix) { -sign } else { sign } as f32]
 }
 
 /// Centres the model and scales it to a radius of 1.
@@ -420,6 +471,9 @@ fn fit(model: &mut Model, positions: &[[f64; 3]], stop: &AtomicBool) -> Result<(
 fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
   let mut seen = vec![false; model.looks.len()];
   for triangle in &model.triangles {
+    if stop.load(Ordering::Relaxed) {
+      return;
+    }
     if let Some(seen) = seen.get_mut(triangle.look as usize) {
       *seen = true;
     }
@@ -427,7 +481,7 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
   let mut images = Vec::new();
   let used = |at: &usize| seen.get(*at).copied().unwrap_or_default();
   for material in scene.materials.iter().enumerate().filter(|(at, _)| used(at)).map(|(_, material)| material) {
-    images.extend([material.base_color_texture, material.emissive_texture].into_iter().flatten().map(|texture| texture.image));
+    images.extend([material.base_color_texture, material.emissive_texture, normal_texture(material)].into_iter().flatten().map(|texture| texture.image));
   }
   images.sort_unstable();
   images.dedup();
@@ -438,19 +492,27 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
   };
   let mut known: HashMap<usize, usize> = HashMap::new();
   let mut pixels = MAX_SOURCE_PIXELS;
-  for image in images {
+  if images.len() > MAX_TEXTURES {
+    model.incomplete = true;
+  }
+  for image in images.into_iter().take(MAX_TEXTURES) {
     if stop.load(Ordering::Relaxed) {
       return;
     }
     let data = scene.images.get(image).and_then(|image| image.data.as_deref());
     let size = data.and_then(|data| craft_image_codecs::probe_size(data).ok()).map_or(u64::MAX, |(width, height)| u64::from(width) * u64::from(height));
-    let affordable = size <= pixels && model.textures.len() < MAX_TEXTURES;
-    let texture = data.filter(|_| affordable).and_then(|data| crate::backend::media_cache::decode_to(data, side)).and_then(Texture::new);
+    // A decoder may have done the work even if the last part is damaged.
+    let texture = data
+      .filter(|_| size <= pixels)
+      .and_then(|data| {
+        pixels -= size;
+        crate::backend::media_cache::decode_to(data, side)
+      })
+      .and_then(|image| Texture::new(image, stop));
     let Some(texture) = texture else {
       model.incomplete = true;
       continue;
     };
-    pixels -= size;
     known.insert(image, model.textures.len());
     model.textures.push(texture);
   }
@@ -463,6 +525,10 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
       look.wrap = texture.wrap;
     }
     look.texture = base.and_then(|texture| known.get(&texture.image).copied());
+    if let Some(map) = normal_texture(material) {
+      look.normal_map = known.get(&map.image).filter(|_| material.normal_scale.is_finite()).map(|texture| NormalMap { texture: *texture, scale: material.normal_scale, wrap: map.wrap });
+      model.incomplete |= look.normal_map.is_none();
+    }
     // Vertices have one place on a picture, so the light needs to be laid out like the colours.
     look.glow_texture = glow.filter(|glow| base.is_none_or(|base| (base.uv_set, base.transform) == (glow.uv_set, glow.transform))).and_then(|texture| known.get(&texture.image).copied());
     if glow.is_some() && look.glow_texture.is_none() {
@@ -474,13 +540,21 @@ fn add_textures(scene: &Scene, model: &mut Model, stop: &AtomicBool) {
 }
 
 impl Texture {
-  fn new(image: image::RgbaImage) -> Option<Texture> {
+  fn new(image: image::RgbaImage, stop: &AtomicBool) -> Option<Texture> {
     let (width, height) = (image.width() as usize, image.height() as usize);
     if width == 0 || height == 0 {
       return None;
     }
-    let mut levels = vec![Level { width, height, pixels: image.pixels().map(|pixel| pixel.0).collect() }];
-    while let Some(level) = levels.last().and_then(Level::halved) {
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(width.checked_mul(height)?).ok()?;
+    for row in image.rows() {
+      if stop.load(Ordering::Relaxed) {
+        return None;
+      }
+      pixels.extend(row.map(|pixel| pixel.0));
+    }
+    let mut levels = vec![Level { width, height, pixels }];
+    while let Some(level) = levels.last().and_then(|level| level.halved(stop)) {
       levels.push(level);
     }
     Some(Texture { levels })
@@ -488,13 +562,16 @@ impl Texture {
 }
 
 impl Level {
-  fn halved(&self) -> Option<Level> {
+  fn halved(&self, stop: &AtomicBool) -> Option<Level> {
     if self.width == 1 && self.height == 1 {
       return None;
     }
     let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
     let mut pixels = Vec::with_capacity(width * height);
     for y in 0..height {
+      if stop.load(Ordering::Relaxed) {
+        return None;
+      }
       for x in 0..width {
         let mut sum = [0u32; 4];
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -549,6 +626,70 @@ mod tests {
     let image = crate::viewer3d::raster::draw(&model, front, 60, 60, false, &GO).unwrap();
     let (left, right) = (image.pixels[30 * 60 + 22], image.pixels[30 * 60 + 38]);
     assert!(left.r() > left.b() && right.b() > right.r(), "{left:?} {right:?}");
+  }
+
+  #[test]
+  fn an_embedded_normal_map_uses_its_own_coordinates_and_scale() {
+    let shades = |scale, pixels| {
+      let scene = relief(scale, pixels);
+      let glb = craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap();
+      let model = read(&glb, "glb", &GO).unwrap();
+      assert!(!model.incomplete);
+      lit_pair(&model)
+    };
+    let ridge = [[48, 128, 227], [207, 128, 227]];
+    let (left, right) = shades(1.0, ridge);
+    let (flat, flat_right) = shades(0.0, ridge);
+    assert!(left > flat && flat_right > right, "the left half should face the light");
+    let (neutral, _) = shades(1.0, [[128, 128, 255]; 2]);
+    assert!(neutral.abs_diff(flat) < 2, "normal channels are linear");
+  }
+
+  #[test]
+  fn authored_handedness_and_mirrored_nodes_turn_the_normal_map_with_the_surface() {
+    let shade = |sign, mirror| {
+      let mut scene = relief(1.0, [[128, 235, 197]; 2]);
+      let mesh = &mut scene.meshes[0];
+      mesh.normals = vec![[0.0, 0.0, 1.0]; 4];
+      mesh.parts[0].corners.iter_mut().for_each(|corner| corner.normal = corner.position);
+      mesh.tangents = vec![[1.0, 0.0, 0.0, sign]; 4];
+      mesh.parts[0].has_tangents = true;
+      scene.nodes[0].transform[0] = mirror;
+      let mut model = Model { looks: looks(&scene), ..Model::default() };
+      let positions = place(&scene, &craft_mesh::IDENTITY, &Limits::default(), &mut model, &GO).unwrap();
+      fit(&mut model, &positions, &GO).unwrap();
+      add_textures(&scene, &mut model, &GO);
+      lit_pair(&model).0
+    };
+    for mirror in [-1.0, 1.0] {
+      assert!(shade(1.0, mirror) > shade(-1.0, mirror));
+    }
+  }
+
+  #[test]
+  fn a_normal_map_without_its_coordinates_is_reported_and_ignored() {
+    let mut scene = relief(1.0, [[230, 128, 201]; 2]);
+    scene.meshes[0].uv_sets.pop();
+    let model = read(&craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap(), "glb", &GO).unwrap();
+    assert!(model.incomplete);
+    scene.materials[0].normal_texture = None;
+    let plain = read(&craft_mesh::gltf::write_glb(&scene, &Limits::default()).unwrap(), "glb", &GO).unwrap();
+    assert_eq!(lit_pair(&model), lit_pair(&plain));
+  }
+
+  #[test]
+  fn normal_maps_spend_the_render_budget_and_can_be_cancelled() {
+    use crate::viewer3d::raster::{Camera, Halt, draw};
+
+    let glb = craft_mesh::gltf::write_glb(&relief(1.0, [[48, 128, 227]; 2]), &Limits::default()).unwrap();
+    let mut model = read(&glb, "glb", &GO).unwrap();
+    let front = Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+    model.looks[0].alpha = AlphaMode::Blend;
+    model.triangles = model.triangles.repeat(40);
+    assert_eq!(draw(&model, front, 300, 300, false, &AtomicBool::new(true)), Err(Halt::Stopped));
+    assert_eq!(draw(&model, front, 300, 300, false, &GO), Err(Halt::TooMuch));
+    model.looks[0].normal_map = None;
+    assert!(draw(&model, front, 300, 300, false, &GO).is_ok());
   }
 
   #[test]
@@ -664,5 +805,28 @@ mod tests {
     let plain = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     assert!(!read(plain.as_bytes(), "obj", &GO).unwrap().incomplete);
     assert!(read(format!("mtllib other.mtl\nusemtl red\n{plain}").as_bytes(), "obj", &GO).unwrap().incomplete);
+  }
+
+  /// Original test tile. The paint is sampled at a single coordinate, the relief
+  /// covers the whole tile. Only the normal map can make the two halves differ.
+  fn relief(scale: f32, halves: [[u8; 3]; 2]) -> Scene {
+    let mut mesh = square(1.0);
+    mesh.uv_sets = vec![vec![[0.25, 0.5]; 4], vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]];
+    mesh.parts[0].corners.iter_mut().for_each(|corner| corner.uv = corner.position);
+    let normal = TextureRef { image: 1, uv_set: 1, ..TextureRef::default() };
+    let material = Material { roughness: 1.0, base_color_texture: Some(TextureRef::default()), normal_texture: Some(normal), normal_scale: scale, ..Material::plain("", [1.0; 4]) };
+    let mut scene = Scene::from_meshes(vec![mesh], vec![material]);
+    for colors in [[[152; 3]; 2], halves] {
+      let mut png = Vec::new();
+      image::RgbImage::from_fn(8, 8, |x, _| image::Rgb(colors[usize::from(x >= 4)])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+      scene.images.push(Image { mime_type: Some("image/png".into()), data: Some(png), ..Image::default() });
+    }
+    scene
+  }
+
+  fn lit_pair(model: &Model) -> (u8, u8) {
+    let front = crate::viewer3d::raster::Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+    let image = crate::viewer3d::raster::draw(model, front, 80, 80, true, &GO).unwrap();
+    (image.pixels[40 * 80 + 28].r(), image.pixels[40 * 80 + 52].r())
   }
 }
