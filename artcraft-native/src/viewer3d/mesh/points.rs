@@ -61,12 +61,12 @@ pub(super) fn ply(bytes: &[u8], stop: &AtomicBool) -> Result<Option<Model>> {
   let [Some(x), Some(y), Some(z)] = ["x", "y", "z"].map(|name| vertex.find(&[name]).map(|(index, _)| index)) else {
     return Err(BROKEN);
   };
-  let rgb = match [vertex.find(&["red", "r"]), vertex.find(&["green", "g"]), vertex.find(&["blue", "b"])] {
+  let rgb = match [vertex.find(&["red", "r", "diffuse_red"]), vertex.find(&["green", "g", "diffuse_green"]), vertex.find(&["blue", "b", "diffuse_blue"])] {
     [Some(r), Some(g), Some(b)] => Some([r, g, b]),
     [None, None, None] => vertex.find(&["intensity"]).map(|channel| [channel; 3]),
     _ => return Err(BROKEN),
   };
-  let alpha = vertex.find(&["alpha"]);
+  let alpha = vertex.find(&["alpha", "a"]);
   let mut samples = Vec::new();
   samples.try_reserve_exact(count).map_err(|_| TOO_DETAILED)?;
   let mut values = vec![0.0; vertex.properties.len()];
@@ -140,6 +140,22 @@ mod tests {
   static GO: AtomicBool = AtomicBool::new(false);
   const HEADER: &str = "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty float y\nproperty float z\n";
   const DATA: &str = "end_header\n0 0 0\n1 0 0\n0 1 0\n";
+
+  #[test]
+  fn scan_colours_and_opacity_follow_the_same_fields_as_ply_surfaces() {
+    let scan = format!("{HEADER}property uchar diffuse_red\nproperty uchar diffuse_green\nproperty uchar diffuse_blue\nproperty uchar a\nend_header\n0 0 0 200 50 6 255\n1 1 0 10 70 110 200\n1000 0 0 255 255 255 0\n");
+    let model = read(scan.as_bytes(), "ply", &GO).unwrap();
+    let points = model.points;
+    assert!(points[0].color[0] > points[0].color[1] && points[1].color[2] > points[1].color[0]);
+    assert!(points[0].color[3] > points[1].color[3]);
+    assert_eq!(points.len(), 2);
+    assert!(points[0].position[0] < 0.0 && points[1].position[0] > 0.0, "the invisible point should not affect the view");
+
+    let grayscale = format!("{HEADER}property ushort intensity\nend_header\n0 0 0 128\n1 1 0 12000\n2 0 0 55000\n");
+    let gray = read(grayscale.as_bytes(), "ply", &GO).unwrap().points;
+    assert!(gray.windows(2).all(|pair| pair[0].color[0] < pair[1].color[0]));
+    assert!(gray.iter().all(|p| p.color[0] == p.color[1] && p.color[1] == p.color[2]));
+  }
 
   #[test]
   fn hostile_scan_counts_are_checked_before_reserving_memory() {
