@@ -367,6 +367,30 @@ async fn an_explicit_grant_cannot_hide_behind_an_unresolved_policy_or_an_unrelat
 }
 
 #[tokio::test]
+async fn unrelated_metadata_and_exceptions_cannot_hide_an_outside_grant() {
+  let grants = [
+    // Custom policy metadata on the server is unrelated to the exposed control.
+    "<#extra> acp:providerSetting true. <#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:Write; acp:anyOf [ acp:agent </writer#me> ] ] ].",
+    // A denial for one person does not withdraw access from a different one.
+    "<#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:Read; acp:anyOf [ acp:agent </reader#me> ]; acp:noneOf [ acp:agent </exception#me> ] ] ].",
+    // The server also describes an unrelated resource in the same document.
+    "<#other> acp:resource </other/>. <#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:Append; acp:allOf [ acp:client <https://editor.example/id> ] ] ].",
+    // A value we cannot follow is no reason to disregard the other policy.
+    "<#r> acp:memberAccessControl [ acp:apply 23, [ acp:allow acl:Read; acp:allOf [ acp:agent </reader#me> ] ] ].",
+    "<#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:Write; acp:anyOf [ acp:agent 23, </reader#me> ] ] ].",
+  ];
+  for (index, extra) in grants.iter().enumerate() {
+    let pod = Pod::below_server_rules().await;
+    pod.put("/.acr", pod.acp_rules(extra, "/card#me"));
+    let library = pod.library().await;
+    let before = pod.puts();
+    let result = library.save(&picture(), true, &mut Made::default(), &|_| {}).await;
+    assert!(matches!(result, Err(PodError::Shared)), "grant {index}");
+    assert_eq!(pod.puts(), before);
+  }
+}
+
+#[tokio::test]
 async fn server_rules_above_an_unreadable_parent_are_checked_again_before_writing() {
   let pod = Pod::below_server_rules().await;
   *pod.fault.lock().unwrap() = Some(Box::new(|method, path| (path == "/group/.acr" || (method == "HEAD" && path != "/card" && !path.starts_with("/group/alice/"))).then_some((false, "HTTP/1.1 403 Forbidden"))));

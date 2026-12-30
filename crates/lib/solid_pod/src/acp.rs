@@ -6,6 +6,8 @@
 //! the pod. Those two checks alone say nothing about a grant limited to another
 //! person, one client or writing. Never infer privacy from a refusal to show rules.
 
+use std::collections::{HashMap, HashSet};
+
 use oxrdf::{Graph, NamedOrBlankNode, TermRef};
 use reqwest::StatusCode;
 use url::Url;
@@ -52,20 +54,11 @@ impl Session {
       };
       if let Some(rules) = rules {
         match self.read_graph(&rules).await {
-          Ok((graph, _)) => {
-            let own = at == *folder;
-            let mut verdict = judge(&graph, &at, own, self.web_id());
-            // A policy naming only an app doesn't identify a person. Before offering
-            // confirmation, check whether the app itself has a grant without the owner.
-            if verdict == Verdict::Unclear && graph.iter().any(|triple| triple.predicate.as_str().strip_prefix(ACP) == Some("client")) {
-              verdict = judge_policies(&graph, &at, own, self.web_id(), Verdict::Others);
-            }
-            match verdict {
-              Verdict::Owner if !server => granted = true,
-              Verdict::Owner | Verdict::Nobody => {},
-              Verdict::Others => return Ok(Visibility::Shared),
-              Verdict::Unclear => unclear = true,
-            }
+          Ok((graph, _)) => match folder_access(&graph, &at, at == *folder, self.web_id()) {
+            Verdict::Owner if !server => granted = true,
+            Verdict::Owner | Verdict::Nobody => {},
+            Verdict::Others => return Ok(Visibility::Shared),
+            Verdict::Unclear => unclear = true,
           },
           // A linked, absent policy adds nothing. A guessed address cannot establish that.
           Err(PodError::NotFound) if !targets.is_empty() && head.as_ref().is_some_and(|head| head.status.is_success()) => {},
@@ -148,128 +141,144 @@ enum Verdict {
   Unclear,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+  /// Which people the policy applies to.
+  People,
+  /// Whether it names an outside person or app without requiring the owner's identity.
+  Grants,
+}
+
+/// A client alone doesn't identify a person, and exceptions may narrow a grant.
+/// Refuse an outside grant even when we can't name who could use it. The second
+/// check can only rule a folder out, never establish privacy.
+fn folder_access(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
+  let people = judge(graph, at, own, web_id);
+  if people == Verdict::Unclear && judge_policies(graph, at, own, web_id, Check::Grants) == Verdict::Others {
+    return Verdict::Others;
+  }
+  people
+}
+
 /// Judges the rules of `at`: the folder itself if `own`, or else one above it, of which only what
 /// is passed on counts, and who may change that.
 fn judge(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
-  judge_policies(graph, at, own, web_id, Verdict::Unclear)
+  judge_policies(graph, at, own, web_id, Check::People)
 }
 
-/// `client_only` is how to count a client matcher that imposes no agent constraint.
-fn judge_policies(graph: &Graph, at: &Url, own: bool, web_id: &str, client_only: Verdict) -> Verdict {
-  let acp = |name: &str| format!("{ACP}{name}");
-  let known = |predicate: &str| predicate.strip_prefix(ACP).is_none_or(|name| KNOWN.contains(&name)) && !predicate.starts_with(ACL);
-  if !graph.iter().all(|triple| known(triple.predicate.as_str())) {
-    return Verdict::Unclear;
-  }
-  let nodes = |subject: &NamedOrBlankNode, predicate: &str| -> Option<Vec<NamedOrBlankNode>> {
-    rdf::objects(graph, subject, &acp(predicate))
-      .map(|term| match term {
-        TermRef::NamedNode(node) => Some(node.into_owned().into()),
-        TermRef::BlankNode(node) => Some(node.into_owned().into()),
-        _ => None,
-      })
-      .collect()
-  };
-  let mut controls: Vec<NamedOrBlankNode> = Vec::new();
-  let (mut verdict, mut placed) = (Verdict::Nobody, false);
+fn judge_policies(graph: &Graph, at: &Url, own: bool, web_id: &str, check: Check) -> Verdict {
+  let mut verdict = Verdict::Nobody;
+  // An unfamiliar term or an unrelated resource prevents a finding of privacy.
+  // It must not hide a separate, explicit grant for this folder.
+  let mut resources = HashSet::new();
   for triple in graph.iter() {
-    let predicate = triple.predicate.as_str().strip_prefix(ACP).unwrap_or_default();
-    if !matches!(predicate, "resource" | "accessControl" | "memberAccessControl") {
-      continue;
+    let predicate = triple.predicate.as_str();
+    if predicate.starts_with(ACL) || predicate.strip_prefix(ACP).is_some_and(|name| !KNOWN.contains(&name)) {
+      verdict = Verdict::Unclear;
     }
-    let subject: NamedOrBlankNode = triple.subject.into_owned();
-    // Rules for another address, or for none, may still be ones the server goes by.
-    if rdf::links(graph, &subject, &acp("resource")) != [at.as_str()] {
-      return Verdict::Unclear;
-    }
-    // The server also goes by an address written as text.
-    if predicate == "resource" && !matches!(triple.object, TermRef::NamedNode(_)) {
-      return Verdict::Unclear;
-    }
-    placed = true;
-    if predicate != "resource" {
-      let control: NamedOrBlankNode = match triple.object {
-        TermRef::NamedNode(node) => node.into_owned().into(),
-        TermRef::BlankNode(node) => node.into_owned().into(),
-        _ => return Verdict::Unclear,
-      };
-      if own || predicate == "memberAccessControl" {
-        controls.push(control);
+    if predicate.strip_prefix(ACP) == Some("resource") {
+      if matches!(triple.object, TermRef::NamedNode(resource) if resource.as_str() == at.as_str()) {
+        resources.insert(triple.subject);
       } else {
-        // This doesn't reach the folder, but whoever controls these rules can change what does.
-        let Some(policies) = nodes(&control, "apply") else {
-          verdict = Verdict::Unclear;
-          continue;
-        };
-        for policy in policies.iter().filter(|policy| rdf::links(graph, policy, &acp("allow")).contains(&format!("{ACL}Control"))) {
-          match who(graph, policy, web_id, client_only) {
-            Verdict::Owner | Verdict::Nobody => {},
-            Verdict::Others => return Verdict::Others,
-            Verdict::Unclear => verdict = Verdict::Unclear,
-          }
-        }
+        verdict = Verdict::Unclear;
       }
     }
   }
-  if !placed {
+  if resources.is_empty() {
     return Verdict::Unclear;
   }
-  for control in controls {
-    let Some(policies) = nodes(&control, "apply").filter(|policies| !policies.is_empty()) else {
+
+  // Follow each control and policy once. A member rule is inherited. A direct
+  // rule on an ancestor matters only if it lets someone change that ancestor's rules.
+  let mut controls = HashMap::new();
+  for triple in graph.iter() {
+    let applies = match triple.predicate.as_str().strip_prefix(ACP) {
+      Some("accessControl") => own,
+      Some("memberAccessControl") => true,
+      _ => continue,
+    };
+    let Some(control) = node(triple.object).filter(|_| resources.contains(&triple.subject)) else {
       verdict = Verdict::Unclear;
       continue;
     };
-    for policy in policies {
-      let allows = rdf::objects(graph, &policy, &acp("allow")).next().is_some();
-      if !allows {
-        if rdf::objects(graph, &policy, &acp("deny")).next().is_none() {
-          // Written down somewhere else. Keep looking for a definite grant.
-          verdict = Verdict::Unclear;
-        }
-        continue;
+    *controls.entry(control).or_insert(false) |= applies;
+  }
+  let mut policies = HashMap::new();
+  for (control, applies) in controls {
+    let mut found = false;
+    for value in rdf::objects(graph, &control, &format!("{ACP}apply")) {
+      if let Some(policy) = node(value) {
+        *policies.entry(policy).or_insert(false) |= applies;
+        found = true;
+      } else {
+        verdict = Verdict::Unclear;
       }
-      match who(graph, &policy, web_id, client_only) {
-        Verdict::Owner if verdict == Verdict::Nobody => verdict = Verdict::Owner,
-        Verdict::Owner | Verdict::Nobody => {},
-        Verdict::Others => return Verdict::Others,
-        Verdict::Unclear => verdict = Verdict::Unclear,
+    }
+    if !found {
+      verdict = Verdict::Unclear;
+    }
+  }
+  for (policy, applies) in policies {
+    let allow = format!("{ACP}allow");
+    if rdf::objects(graph, &policy, &allow).next().is_none() {
+      if rdf::objects(graph, &policy, &format!("{ACP}deny")).next().is_none() {
+        // A policy defined elsewhere might still grant access.
+        verdict = Verdict::Unclear;
       }
+      continue;
+    }
+    if !applies && !rdf::links(graph, &policy, &allow).contains(&format!("{ACL}Control")) {
+      continue;
+    }
+    match who(graph, &policy, web_id, check) {
+      Verdict::Owner if applies && verdict == Verdict::Nobody => verdict = Verdict::Owner,
+      Verdict::Owner | Verdict::Nobody => {},
+      Verdict::Others => return Verdict::Others,
+      Verdict::Unclear => verdict = Verdict::Unclear,
     }
   }
   verdict
 }
 
+fn node(value: TermRef<'_>) -> Option<NamedOrBlankNode> {
+  match value {
+    TermRef::NamedNode(node) => Some(node.into_owned().into()),
+    TermRef::BlankNode(node) => Some(node.into_owned().into()),
+    _ => None,
+  }
+}
+
 /// Whom a policy that allows something is for.
-fn who(graph: &Graph, policy: &NamedOrBlankNode, web_id: &str, client_only: Verdict) -> Verdict {
-  let matchers = |predicate: &str| -> Vec<Verdict> {
-    rdf::objects(graph, policy, &format!("{ACP}{predicate}"))
-      .map(|matcher| match matcher {
-        TermRef::NamedNode(node) => matches_whom(graph, &node.into_owned().into(), web_id, client_only),
-        TermRef::BlankNode(node) => matches_whom(graph, &node.into_owned().into(), web_id, client_only),
-        _ => Verdict::Unclear,
-      })
-      .collect()
-  };
+fn who(graph: &Graph, policy: &NamedOrBlankNode, web_id: &str, check: Check) -> Verdict {
+  let matchers = |predicate: &str| -> Vec<Verdict> { rdf::objects(graph, policy, &format!("{ACP}{predicate}")).map(|matcher| node(matcher).map_or(Verdict::Unclear, |node| matches_whom(graph, &node, web_id, check))).collect() };
   let (all, any) = (matchers("allOf"), matchers("anyOf"));
   if all.contains(&Verdict::Owner) || (!any.is_empty() && any.iter().all(|matcher| *matcher == Verdict::Owner)) {
     return Verdict::Owner;
   }
-  // A separate denial can have different matchers, even for the same mode.
-  // Conservatively refuse an outside grant. Only exceptions in this policy
-  // qualify who the grant itself names.
-  let taken_back = rdf::objects(graph, policy, &format!("{ACP}noneOf")).next().is_some();
-  if !taken_back && all.iter().chain(&any).any(|matcher| *matcher == Verdict::Others) { Verdict::Others } else { Verdict::Unclear }
+  if check == Check::People && rdf::objects(graph, policy, &format!("{ACP}noneOf")).next().is_some() {
+    return Verdict::Unclear;
+  }
+  if all.contains(&Verdict::Others) || any.contains(&Verdict::Others) { Verdict::Others } else { Verdict::Unclear }
 }
 
-fn matches_whom(graph: &Graph, matcher: &NamedOrBlankNode, web_id: &str, client_only: Verdict) -> Verdict {
-  let agents = rdf::objects(graph, matcher, &format!("{ACP}agent")).map(|term| if let TermRef::NamedNode(agent) = term { Some(agent.as_str().to_string()) } else { None }).collect::<Option<Vec<_>>>();
-  match agents.as_deref() {
-    Some([]) if !rdf::links(graph, matcher, &format!("{ACP}client")).is_empty() => client_only,
-    None | Some([]) => Verdict::Unclear,
-    Some(agents) if agents.iter().all(|agent| agent == web_id) => Verdict::Owner,
-    // These two stand for people the rules don't name.
-    Some(agents) if agents.iter().all(|agent| agent == web_id || matches!(agent.strip_prefix(ACP), Some("CreatorAgent" | "OwnerAgent"))) => Verdict::Unclear,
-    Some(_) => Verdict::Others,
+fn matches_whom(graph: &Graph, matcher: &NamedOrBlankNode, web_id: &str, check: Check) -> Verdict {
+  let mut people = Verdict::Nobody;
+  for value in rdf::objects(graph, matcher, &format!("{ACP}agent")) {
+    match value {
+      TermRef::NamedNode(agent) if agent.as_str() == web_id => {
+        if people == Verdict::Nobody {
+          people = Verdict::Owner;
+        }
+      },
+      TermRef::NamedNode(agent) if matches!(agent.as_str().strip_prefix(ACP), Some("CreatorAgent" | "OwnerAgent")) => people = Verdict::Unclear,
+      TermRef::NamedNode(_) => return Verdict::Others,
+      _ => people = Verdict::Unclear,
+    }
+  }
+  match people {
+    Verdict::Nobody if check == Check::Grants && !rdf::links(graph, matcher, &format!("{ACP}client")).is_empty() => Verdict::Others,
+    Verdict::Nobody => Verdict::Unclear,
+    _ => people,
   }
 }
 
