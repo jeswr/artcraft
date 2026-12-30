@@ -251,17 +251,19 @@ impl ModelView {
       icons::paint_spinner(ui, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Color32::WHITE);
     }
     let too_much = match self.too_much {
-      Some(shot) if shot == rough => Some("It is too detailed to show from here, so this is an earlier view. Turn it or zoom out."),
-      Some(shot) if shot == smooth => Some("It is too detailed to show smoothly from here."),
+      Some(shot) if shot == rough => Some("Showing the last view. It's too detailed to show from here. Try zooming out."),
+      Some(shot) if shot == smooth => Some("Too detailed to smooth this view."),
       _ => None,
     };
-    let missing = model.incomplete.then_some("Some of its colours or pictures are missing: they aren't in this file, or can't be shown.");
+    let missing = model.incomplete.then_some("Some colours or textures are missing.");
     // Made also without lines: what comes after it would lose the keyboard focus when they change.
-    let area = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 36.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    let area = rect.shrink(8.0);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
     child.spacing_mut().item_spacing.y = 2.0;
     for text in [missing, too_much].into_iter().flatten() {
-      announce(&child.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::INK)).truncate()));
+      egui::Frame::new().corner_radius(theme::RADIUS).fill(theme::fade(theme::PANEL, 0.92)).inner_margin(egui::Margin::symmetric(7, 4)).show(&mut child, |ui| {
+        announce(&ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::INK)).wrap()));
+      });
     }
     self.buttons(ui, rect);
   }
@@ -375,6 +377,37 @@ mod tests {
   use egui_kittest::kittest::Queryable;
 
   use super::*;
+
+  #[test]
+  fn a_narrow_view_shows_the_whole_missing_texture_notice() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut model = layers(rt.handle().clone(), 1);
+    let State::Ready(loaded) = &mut model.state else {
+      panic!("expected a loaded model")
+    };
+    Arc::get_mut(loaded).unwrap().incomplete = true;
+    let stage = Rect::from_min_size(pos2(10.0, 10.0), vec2(220.0, 200.0));
+    let mut view = Harness::builder().with_size(vec2(240.0, 220.0)).build_ui_state(
+      |ui, view: &mut ModelView| {
+        view.ui(ui, stage, "Clay", None);
+      },
+      model,
+    );
+    view.run_steps(2);
+    let notice = view.get_by_label_contains("missing");
+    assert!(stage.contains_rect(notice.rect()));
+    assert!(notice.rect().bottom() < view.get_by_label("Zoom in").rect().top());
+    let label = view
+      .output()
+      .shapes
+      .iter()
+      .find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text().contains("missing") => Some(text),
+        _ => None,
+      })
+      .unwrap();
+    assert!(!label.galley.elided && stage.contains_rect(label.visual_bounding_rect()));
+  }
 
   /// One close look at a dense place used to take the model away for good.
   #[test]
