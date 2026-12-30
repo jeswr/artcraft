@@ -129,6 +129,10 @@ impl PodPage {
       return;
     }
     if self.feed.has_content() {
+      // An arrival may be on screen before the first page has even been requested.
+      if !self.feed.library_started() {
+        env.requests.push(AppRequest::LoadMoreLibrary(FeedKey::Pod));
+      }
       self.search.ui(ui, &self.feed, env.prompts, env.catalog, self.error.is_some(), self.generation);
       env.toasts.below(ui.available_rect_before_wrap().top());
       if self.search.found().is_some_and(|found| found.is_empty()) && !self.feed.loading && !self.feed.has_more {

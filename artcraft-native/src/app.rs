@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::audio::AudioPlayer;
 use crate::backend::media_cache::MediaCache;
-use crate::backend::pod::{Activity, Trouble};
+use crate::backend::pod::{Activity, PodView, Trouble};
 use crate::backend::pod::shelf::{LocalFile, ShelfItems, is_pod};
 use crate::backend::wire::{Prompt, SessionUser};
 use crate::backend::providers::Provider;
@@ -95,6 +95,8 @@ pub struct ArtcraftApp {
   audio: CreateAudioPage,
   library: FeedStore,
   pod_page: PodPage,
+  /// The same snapshot for every part of this frame.
+  pod_view: PodView,
   ratios: RatioCache,
   /// Prompt texts by prompt token (list view, lightbox).
   prompts: HashMap<String, String>,
@@ -161,6 +163,7 @@ impl ArtcraftApp {
       audio: CreateAudioPage::new(saved.audio),
       library: FeedStore::default(),
       pod_page: PodPage::default(),
+      pod_view: PodView::default(),
       ratios: RatioCache::default(),
       prompts: HashMap::new(),
       prompt_records: HashMap::new(),
@@ -201,6 +204,7 @@ impl ArtcraftApp {
     self.backend.change_account(username);
     self.library = FeedStore::default();
     self.pod_page = PodPage::default();
+    self.pod_view = PodView::default();
     self.pod_address.clear();
     self.next_poll = 0.0;
     if self.user.is_some() {
@@ -682,8 +686,9 @@ impl ArtcraftApp {
   /// pod has taken over or one that couldn't be read can be again.
   fn follow_pod(&mut self) {
     let looking = self.page == Page::Pod || self.picker.is_some();
-    let arrived = self.backend.pod().arrivals(looking);
-    let connected = self.backend.pod().view().connected;
+    let (view, arrived) = self.backend.pod().arrivals(looking);
+    self.pod_view = view;
+    let connected = self.pod_view.connected.clone();
     let Some(arrived) = arrived else {
       // Also invalidate any old page still on its way from the pod.
       self.pod_page.reset(connected.map(|pod| (pod.address, pod.saved)));
@@ -776,7 +781,7 @@ impl ArtcraftApp {
 
   /// The title bar and the sidebar (both on the window chrome).
   fn shell(&mut self, ui: &mut Ui) {
-    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.backend.pod().view().connected.map(|pod| PodBadge { status: status_line(&pod), trouble: needs_attention(&pod) }) };
+    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits, pod: self.pod_view.connected.as_ref().map(|pod| PodBadge { status: status_line(pod), trouble: needs_attention(pod) }) };
     let mark = creator_icons::texture(ui.ctx(), "artcraft");
     let mut actions = Vec::new();
     let chrome = egui::Frame::NONE.fill(theme::CHROME);
@@ -843,10 +848,7 @@ impl ArtcraftApp {
             Page::CreateVideo => self.video.ui(ui, &mut env),
             Page::CreateAudio => self.audio.ui(ui, &mut env),
             Page::Library => other::library(ui, &mut env, &mut self.library),
-            Page::Pod => {
-              let view = self.backend.pod().view();
-              self.pod_page.ui(ui, &mut env, &view, &mut self.pod_address)
-            },
+            Page::Pod => self.pod_page.ui(ui, &mut env, &self.pod_view, &mut self.pod_address),
             page => other::coming_soon(ui, page),
           }
         });
@@ -895,7 +897,7 @@ impl ArtcraftApp {
       }
     }
     if let Some(picker) = &mut self.picker {
-      let shelf = self.backend.pod().view().connected.is_some().then_some(PodShelf { items: &self.pod_page.feed.items, loading: self.pod_page.feed.loading, has_more: self.pod_page.feed.has_more || !self.pod_page.feed.library_started(), error: self.pod_page.error.as_deref() });
+      let shelf = self.pod_view.connected.is_some().then_some(PodShelf { items: &self.pod_page.feed.items, loading: self.pod_page.feed.loading, has_more: self.pod_page.feed.has_more || !self.pod_page.feed.library_started(), error: self.pod_page.error.as_deref() });
       for action in picker.show(ctx, &mut self.cache, shelf) {
         match action {
           PickerAction::ShowPod => self.refresh_pod_page(),
@@ -972,7 +974,7 @@ impl ArtcraftApp {
       let username = self.user.as_ref().map(|u| u.username.clone());
       let accounts = self.backend.accounts();
       let view = AccountsView { midjourney: accounts.midjourney_account(), fal_key_hint: accounts.fal_key_hint() };
-      match settings_dialog(ctx, &mut self.enter_to_generate, username.as_deref(), self.credits, &view, &mut self.fal_key_input, &self.backend.pod().view(), &mut self.pod_address, self.backend.data_root()) {
+      match settings_dialog(ctx, &mut self.enter_to_generate, username.as_deref(), self.credits, &view, &mut self.fal_key_input, &self.pod_view, &mut self.pod_address, self.backend.data_root()) {
         Some(SettingsAction::Close) => self.settings_open = false,
         Some(SettingsAction::SignOut) => {
           self.settings_open = false;
@@ -1115,6 +1117,14 @@ impl eframe::App for ArtcraftApp {
       self.handle_event(ctx, event);
     }
     self.follow_pod();
+    // The worker may have finished while My pod is still waiting for the list of
+    // saved items. Wait for the page too before saying it is up to date.
+    let feed = &self.pod_page.feed;
+    if self.page == Page::Pod && (feed.loading || !feed.library_started()) {
+      if let Some(pod) = self.pod_view.connected.as_mut().filter(|pod| pod.activity == Activity::Idle && pod.saved > feed.items.len()) {
+        pod.activity = Activity::Checking;
+      }
+    }
     self.timers(ctx);
   }
 

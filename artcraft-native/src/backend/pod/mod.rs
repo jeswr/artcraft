@@ -339,11 +339,12 @@ impl Pod {
 
   /// New cards while someone is looking. After a removal return None to reload the
   /// shelf, even when a new arrival has already brought the count back up.
-  pub fn arrivals(&self, looking: bool) -> Option<shelf::ShelfItems> {
+  /// Read the status with the cards. A later status may count an item still in the queue.
+  pub fn arrivals(&self, looking: bool) -> (PodView, Option<shelf::ShelfItems>) {
     let mut state = self.inner.lock();
     let arrived = state.arrived.take().unwrap_or_default();
     state.arrived = looking.then(shelf::ShelfItems::new);
-    (!std::mem::take(&mut state.removed)).then_some(arrived)
+    (state.view.clone(), (!std::mem::take(&mut state.removed)).then_some(arrived))
   }
 
   /// Something new may be in the library.

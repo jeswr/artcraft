@@ -53,13 +53,13 @@ fn an_open_page_gets_items_as_they_are_copied() {
   let rig = Rig::start();
   rig.world.lock().unwrap().add_file("cube", "dimensional", "obj", b"o Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
   rig.sign_in("alice");
-  assert!(rig.pod.arrivals(true).unwrap().is_empty());
+  assert!(rig.pod.arrivals(true).1.unwrap().is_empty());
   rig.until("copied", |rig| rig.view().saved == 1);
   let mut shown = Vec::new();
   let shown_too = Mutex::new(&mut shown);
   rig.until("shown", |rig| {
     let mut shown = shown_too.lock().unwrap();
-    shown.extend(rig.pod.arrivals(true).unwrap());
+    shown.extend(rig.pod.arrivals(true).1.unwrap());
     !shown.is_empty()
   });
   let (item, _) = &shown[0];
@@ -68,11 +68,11 @@ fn an_open_page_gets_items_as_they_are_copied() {
   assert_eq!(extension, "obj", "it can be downloaded as what it is");
 
   // Nobody is looking any more.
-  rig.pod.arrivals(false).unwrap();
+  rig.pod.arrivals(false).1.unwrap();
   rig.add("a", "one");
   rig.pod.nudge();
   rig.until("copied", |rig| rig.state("a") == Some(CopyState::Saved));
-  assert!(rig.pod.arrivals(false).unwrap().is_empty());
+  assert!(rig.pod.arrivals(false).1.unwrap().is_empty());
 }
 
 /// It stayed in the bar for good, over what was going on by then.
@@ -104,7 +104,7 @@ fn an_item_that_arrives_late_is_not_shown_to_the_next_account() {
   rig.add("a", "one");
   rig.slow("GET", "-description", 400);
   rig.sign_in("alice");
-  rig.pod.arrivals(true).unwrap();
+  rig.pod.arrivals(true).1.unwrap();
   let description = format!("/creative-assets/2026/12/{}", rig.digest("a"));
   rig.until("being read", |rig| {
     let requests = &rig.world.lock().unwrap().requests;
@@ -112,9 +112,9 @@ fn an_item_that_arrives_late_is_not_shown_to_the_next_account() {
     written.is_some_and(|at| requests[at..].contains(&format!("GET {description}")))
   });
   rig.sign_in("bob");
-  rig.pod.arrivals(true).unwrap();
+  rig.pod.arrivals(true).1.unwrap();
   std::thread::sleep(Duration::from_millis(700));
-  assert!(rig.pod.arrivals(true).unwrap().iter().all(|(item, _)| !item.full_url.contains("/alice/")));
+  assert!(rig.pod.arrivals(true).1.unwrap().iter().all(|(item, _)| !item.full_url.contains("/alice/")));
 }
 
 /// The answer that others can see the folder was relied on for a minute, so that "Try again" did

@@ -456,6 +456,25 @@ fn an_arrival_does_not_start_a_page_with_pictures_over() {
 }
 
 #[test]
+fn my_pod_waits_for_the_cards_before_saying_it_is_up_to_date() {
+  let mut person = Person::with_pod();
+  for name in ["day", "night"] {
+    person.world.lock().unwrap().add(name, name);
+  }
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved. Up to date.");
+  let (asked, reply) = person.world.lock().unwrap().hold_reply("GET", "-december-listing");
+  person.click("My pod");
+  asked.recv_timeout(Duration::from_secs(10)).unwrap();
+  person.settle();
+  let premature = person.shows("Up to date.");
+  reply.send(()).unwrap();
+  assert!(!premature, "the page was still waiting for its items");
+  person.sees("2 items saved. Up to date.");
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 2);
+}
+
+#[test]
 fn pod_status_keeps_the_whole_warning_visible_above_the_pictures() {
   let mut person = Person::with_pod();
   person.click("My pod");
