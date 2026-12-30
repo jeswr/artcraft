@@ -145,11 +145,11 @@ enum Verdict {
 enum Check {
   /// Which people the policy applies to.
   People,
-  /// Whether it names an outside person or app without requiring the owner's identity.
+  /// Whether it grants access without requiring the owner's identity.
   Grants,
 }
 
-/// A client alone doesn't identify a person, and exceptions may narrow a grant.
+/// A client, issuer or credential type alone doesn't identify a person, and exceptions may narrow a grant.
 /// Refuse an outside grant even when we can't name who could use it. The second
 /// check can only rule a folder out, never establish privacy.
 fn folder_access(graph: &Graph, at: &Url, own: bool, web_id: &str) -> Verdict {
@@ -275,11 +275,11 @@ fn matches_whom(graph: &Graph, matcher: &NamedOrBlankNode, web_id: &str, check: 
       _ => people = Verdict::Unclear,
     }
   }
-  match people {
-    Verdict::Nobody if check == Check::Grants && !rdf::links(graph, matcher, &format!("{ACP}client")).is_empty() => Verdict::Others,
-    Verdict::Nobody => Verdict::Unclear,
-    _ => people,
+  if people != Verdict::Nobody {
+    return people;
   }
+  let names = |name: &str| rdf::objects(graph, matcher, &format!("{ACP}{name}")).any(|term| matches!(term, TermRef::NamedNode(_)));
+  if check == Check::Grants && ["client", "issuer", "vc"].into_iter().any(names) { Verdict::Others } else { Verdict::Unclear }
 }
 
 #[cfg(test)]

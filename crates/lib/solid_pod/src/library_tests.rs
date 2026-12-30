@@ -326,7 +326,7 @@ async fn what_the_server_passes_on_to_everybody_with_an_account_counts() {
 
 #[tokio::test]
 async fn server_rules_for_one_person_or_app_and_write_only_grants_stop_even_confirmed_copies() {
-  for (at, mode, matcher) in [("/.acr", "Read", "acp:agent </someone#me>"), ("/group/.acr", "Write", "acp:agent acp:AuthenticatedAgent"), ("/.acr", "Read", "acp:client <https://app.example/id>"), ("/group/.acr", "Append", "acp:agent </someone#me>")] {
+  for (at, mode, matcher) in [("/.acr", "Read", "acp:agent </someone#me>"), ("/group/.acr", "Write", "acp:agent acp:AuthenticatedAgent"), ("/.acr", "Read", "acp:client <https://app.example/id>"), ("/group/.acr", "Append", "acp:agent </someone#me>"), ("/.acr", "Write", "acp:issuer acp:PublicIssuer"), ("/group/.acr", "Append", "acp:vc <https://group.example/Member>")] {
     let pod = Pod::below_server_rules().await;
     let extra = format!("<#r> acp:memberAccessControl [ acp:apply [ acp:allow acl:{mode}; acp:anyOf [ {matcher} ] ] ].");
     pod.put(at, pod.acp_rules(&extra, "/card#me"));
