@@ -15,7 +15,7 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::{creator_icons, waveform, widgets};
 use crate::viewer3d::ModelView;
 
-const SIDE_WIDTH: f32 = 280.0;
+const SIDE_WIDTH: f32 = 320.0;
 /// The audio panel's widest (`max-w-xl`) and its padding.
 const AUDIO_PANEL_MAX: f32 = 576.0;
 const AUDIO_PANEL_PAD: f32 = 24.0;
@@ -70,7 +70,9 @@ impl Lightbox {
   pub fn show(&mut self, ctx: &egui::Context, item: &FeedItem, order: &[String], prompt: Option<&Prompt>, place: &Place, names: &dyn ModelNames, cache: &mut MediaCache, audio: &mut AudioPlayer) -> Vec<LightboxAction> {
     let mut actions = Vec::new();
     let screen = ctx.content_rect();
-    let size = vec2((screen.width() - 80.0).min(1200.0), (screen.height() - 80.0).min(760.0));
+    let stacked = screen.width() < 760.0;
+    let inset = if stacked { 48.0 } else { 80.0 };
+    let size = vec2((screen.width() - inset).clamp(0.0, 1200.0), (screen.height() - inset).clamp(0.0, 760.0));
     let index = order.iter().position(|t| *t == item.token);
     let prev = index.and_then(|i| i.checked_sub(1)).map(|i| order[i].clone());
     let next = index.and_then(|i| order.get(i + 1)).cloned();
@@ -87,16 +89,36 @@ impl Lightbox {
     }
 
     let close = widgets::modal(ctx, Id::new("lightbox"), size.x, |ui| {
-      ui.set_height(size.y - 32.0);
-      ui.horizontal_top(|ui| {
-        let media_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width() - SIDE_WIDTH - 16.0, size.y - 32.0));
-        ui.allocate_rect(media_rect, Sense::hover());
-        self.media(ui, media_rect, item, place, cache, audio, &prev, &next, &mut actions);
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-          ui.set_width(SIDE_WIDTH);
-          self.side(ui, item, prompt, place, names, cache, &mut actions);
+      ui.set_height(size.y);
+      let area = ui.max_rect();
+      let (media, details) = if stacked {
+        let split = area.top() + (area.height() * 0.52).min((area.height() - 270.0).max(area.height() * 0.38));
+        (area.with_max_y(split), area.with_min_y(split + 6.0))
+      } else {
+        let split = area.right() - SIDE_WIDTH;
+        (area.with_max_x(split - 16.0), area.with_min_x(split))
+      };
+      self.media(ui, media, item, place, cache, audio, &prev, &next, &mut actions);
+      let mut column = ui.new_child(egui::UiBuilder::new().max_rect(details));
+      column.horizontal(|ui| {
+        widgets::hud(ui, item.kind.label(), theme::MUTED);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          if widgets::ghost(ui, Icon::X, None, "Close", false).clicked() {
+            actions.push(LightboxAction::Close);
+          }
         });
+      });
+      if stacked {
+        self.actions(&mut column, item, place, &mut actions);
+      }
+      // Keep the artwork and Close in place while reading even a very long prompt.
+      egui::ScrollArea::vertical().id_salt(("details", &item.token)).show(&mut column, |ui| {
+        ui.add_space(6.0);
+        self.side(ui, item, prompt, place, names, cache, &mut actions);
+        if !stacked {
+          ui.add_space(16.0);
+          self.actions(ui, item, place, &mut actions);
+        }
       });
     });
     if close && !self.confirm_delete {
@@ -156,7 +178,10 @@ impl Lightbox {
     match url.map(|u| cache.get(ui.ctx(), u)) {
       Some(Lookup::Ready(texture)) => {
         let fit = fit_inside(texture.size_vec2(), rect.shrink(8.0).size());
-        egui::Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), fit));
+        let artwork = Rect::from_center_size(rect.center(), fit);
+        egui::Image::new(&texture).paint_at(ui, artwork);
+        let image = ui.interact(artwork, Id::new("lightbox-picture"), Sense::hover());
+        image.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("{}, {}", item.kind.label(), item.title.as_deref().unwrap_or("Untitled"))));
       },
       Some(Lookup::Loading) => {
         // Show the thumbnail while the full image loads.
@@ -173,6 +198,7 @@ impl Lightbox {
     if let (MediaKind::Video, Some(video)) = (item.kind, video) {
       let play = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
       let resp = ui.interact(play, Id::new(("lightbox-play", &item.token)), Sense::click()).on_hover_text("Play in your video player").on_hover_cursor(egui::CursorIcon::PointingHand);
+      resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Play in your video player"));
       ui.painter().circle_filled(play.center(), 36.0, Color32::from_black_alpha(if resp.hovered() { 200 } else { 150 }));
       icons::paint(ui.painter(), play.shrink(22.0).translate(vec2(3.0, 0.0)), Icon::Play, Color32::WHITE);
       if resp.clicked() {
@@ -214,15 +240,7 @@ impl Lightbox {
 
   #[allow(clippy::too_many_arguments)]
   fn side(&mut self, ui: &mut Ui, item: &FeedItem, prompt: Option<&Prompt>, place: &Place, names: &dyn ModelNames, cache: &mut MediaCache, actions: &mut Vec<LightboxAction>) {
-    ui.horizontal(|ui| {
-      widgets::hud(ui, item.kind.label(), theme::MUTED);
-      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if widgets::ghost(ui, Icon::X, None, "Close", false).clicked() {
-          actions.push(LightboxAction::Close);
-        }
-      });
-    });
-    ui.add_space(8.0);
+    ui.spacing_mut().interact_size.y = 24.0;
     let text = prompt.and_then(|p| p.maybe_positive_prompt.clone()).filter(|t| !t.is_empty());
     ui.horizontal(|ui| {
       widgets::hud(ui, "Prompt", theme::FAINT);
@@ -310,9 +328,11 @@ impl Lightbox {
         ui.label(egui::RichText::new("Saved").size(12.5));
       });
     }
+  }
 
-    ui.add_space(16.0);
+  fn actions(&mut self, ui: &mut Ui, item: &FeedItem, place: &Place, actions: &mut Vec<LightboxAction>) {
     let w = (ui.available_width() - 8.0) / 2.0;
+    let icon = |icon| (w >= 144.0).then_some(icon);
     // Audio can't be recreated yet (`Audio v1`).
     if item.prompt_token.is_some() && matches!(item.kind, MediaKind::Image | MediaKind::Video) && widgets::button(ui, Some(Icon::RotateCw), "Recreate", widgets::Kind::Primary, ui.available_width(), theme::CONTROL_H).clicked() {
       actions.push(LightboxAction::Recreate);
@@ -320,16 +340,16 @@ impl Lightbox {
     ui.horizontal_wrapped(|ui| {
       ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
       let hosted = matches!(place, Place::ArtCraft { .. });
-      if item.kind == MediaKind::Image && widgets::button(ui, Some(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
+      if item.kind == MediaKind::Image && widgets::button(ui, icon(Icon::Video), "Make Video", widgets::Kind::Accent, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::MakeVideo);
       }
-      if widgets::button(ui, Some(Icon::Download), "Download", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
+      if widgets::button(ui, icon(Icon::Download), "Download", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::Download);
       }
-      if hosted && widgets::button(ui, Some(Icon::Link), "Share", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
+      if hosted && widgets::button(ui, icon(Icon::Link), "Share", widgets::Kind::Secondary, w, theme::CONTROL_H).clicked() {
         actions.push(LightboxAction::Share);
       }
-      if hosted && widgets::button(ui, Some(Icon::Trash), "Delete", widgets::Kind::Danger, w, theme::CONTROL_H).clicked() {
+      if hosted && widgets::button(ui, icon(Icon::Trash), "Delete", widgets::Kind::Danger, w, theme::CONTROL_H).clicked() {
         self.confirm_delete = true;
       }
     });
@@ -374,7 +394,8 @@ fn audio_panel(ui: &mut Ui, rect: Rect, item: &FeedItem, audio: &mut AudioPlayer
 
 fn info_row(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
   ui.horizontal(|ui| {
-    let (rect, _) = ui.allocate_exact_size(vec2(96.0, 20.0), Sense::hover());
+    let (rect, name) = ui.allocate_exact_size(vec2(88.0, 20.0), Sense::hover());
+    name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::new(12.0, egui::FontFamily::Proportional), theme::MUTED);
     value(ui);
   });

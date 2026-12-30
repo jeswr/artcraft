@@ -492,7 +492,10 @@ fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache
     ui.painter().rect_stroke(thumb, theme::RADIUS, Stroke::new(2.0, theme::ACCENT_400), egui::StrokeKind::Inside);
   }
   let x = thumb.right() + 16.0;
-  let w = rect.right() - x - 140.0;
+  // On a small screen the time shares the bottom row with the kind, leaving the
+  // full column next to the thumbnail for the prompt and audio controls.
+  let narrow = rect.width() < 520.0;
+  let w = (rect.right() - x - if narrow { 0.0 } else { 140.0 }).max(0.0);
   let prompt = item.prompt_token.as_deref().and_then(|t| view.prompts.get(t));
   match prompt {
     Some(text) => {
@@ -506,7 +509,8 @@ fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache
       }
     },
     None => {
-      ui.painter().text(pos2(x, thumb.top() + 8.0), Align2::LEFT_CENTER, fallback_title(item), FontId::new(14.0, FontFamily::Proportional), theme::MUTED);
+      let g = clamp_lines(ui, &fallback_title(item), 14.0, theme::MUTED, w, if is_audio { 2 } else { 3 });
+      ui.painter().galley(pos2(x, thumb.top()), g, theme::MUTED);
     },
   }
   if is_audio {
@@ -514,13 +518,19 @@ fn item_row(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cache
     waveform::player(&mut child, view.id.with(("row-player", &item.token)), audio, &item.full_url, item.duration_secs, true);
   }
   let meta_y = thumb.bottom() - 10.0;
-  let mut mx = x;
-  if let Some(model) = item.model_id.as_deref() {
-    mx = model_chip(ui, pos2(x, meta_y), model, names, 12.0, theme::MUTED);
-    ui.painter().text(pos2(mx + 6.0, meta_y), Align2::LEFT_CENTER, format!("\u{b7} {}", item.kind.label()), FontId::new(12.0, FontFamily::Proportional), theme::MUTED);
+  if narrow {
+    if !hovered || view.selecting {
+      let detail = format!("{} · {}", item.kind.label(), time_ago(item.created_at, now));
+      let g = clamp_lines(ui, &detail, 12.0, theme::MUTED, w, 1);
+      ui.painter().galley(pos2(x, meta_y - g.size().y * 0.5), g, theme::MUTED);
+    }
+  } else {
+    if let Some(model) = item.model_id.as_deref() {
+      let mx = model_chip(ui, pos2(x, meta_y), model, names, 12.0, theme::MUTED);
+      ui.painter().text(pos2(mx + 6.0, meta_y), Align2::LEFT_CENTER, format!("\u{b7} {}", item.kind.label()), FontId::new(12.0, FontFamily::Proportional), theme::MUTED);
+    }
+    ui.painter().text(pos2(rect.right(), thumb.top() + 8.0), Align2::RIGHT_CENTER, time_ago(item.created_at, now), FontId::new(11.0, FontFamily::Proportional), theme::FAINT);
   }
-  let _ = mx;
-  ui.painter().text(pos2(rect.right(), thumb.top() + 8.0), Align2::RIGHT_CENTER, time_ago(item.created_at, now), FontId::new(11.0, FontFamily::Proportional), theme::FAINT);
   let mut action_clicked = false;
   if hovered && !view.selecting {
     let buttons = item_actions(view, item, prompt);

@@ -2,7 +2,8 @@
 //! seek, played part in blue), the time, and a volume flyout. Placeholder bars stand in while the
 //! waveform decodes; a plain progress line if it can't.
 
-use egui::{Color32, FontId, Id, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::accesskit::{Action, ActionData};
+use egui::{Color32, FontId, Id, Key, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::backend::audio::{self, AudioPlayer, WaveformLookup};
 use crate::prompt_box::pickers;
@@ -22,10 +23,10 @@ const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 /// Draws the player across `ui`'s width; `duration_hint` (seconds) is used until the waveform
 /// knows the real length. `compact` is the list rows' smaller size. Returns the player's rect.
 pub fn player(ui: &mut Ui, id: Id, audio: &mut AudioPlayer, url: &str, duration_hint: Option<f32>, compact: bool) -> Rect {
-  let (button_d, wave_h): (f32, f32) = if compact { (32.0, 32.0) } else { (40.0, 44.0) };
+  let (button_d, wave_h): (f32, f32) = if compact || ui.available_width() < 140.0 { (32.0, 32.0) } else { (40.0, 44.0) };
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), wave_h.max(button_d)), Sense::hover());
   // Clicks between the controls stay with the player (they don't open the card underneath).
-  ui.interact(rect, id.with("bg"), Sense::click());
+  ui.interact(rect, id.with("bg"), Sense::click() - Sense::focusable_noninteractive());
   let ctx = ui.ctx().clone();
   let waveform = audio.waveform(&ctx, url);
   let playback = audio.track(url);
@@ -33,7 +34,7 @@ pub fn player(ui: &mut Ui, id: Id, audio: &mut AudioPlayer, url: &str, duration_
     WaveformLookup::Ready(w) => Some(w.duration),
     _ => duration_hint,
   }
-  .filter(|d| *d > 0.0);
+  .filter(|d| d.is_finite() && *d > 0.0);
   let position = playback.map_or(0.0, |p| p.position);
   let playing = playback.is_some_and(|p| !p.paused && !p.loading);
   if playing {
@@ -60,26 +61,64 @@ pub fn player(ui: &mut Ui, id: Id, audio: &mut AudioPlayer, url: &str, duration_
   let volume_rect = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(28.0, 28.0));
   volume(ui, id, volume_rect, audio);
   let time = format!("{} / {}", format_time(position), duration.map_or_else(|| "-:--".to_owned(), format_time));
-  let galley = ui.painter().layout_no_wrap(time, FontId::new(11.0, theme::mono()), theme::MUTED);
+  let galley = ui.painter().layout_no_wrap(time.clone(), FontId::new(11.0, theme::mono()), theme::MUTED);
   let time_x = volume_rect.left() - 8.0 - galley.size().x;
-  ui.painter().galley(pos2(time_x, rect.center().y - galley.size().y / 2.0), galley, theme::MUTED);
+  let right = if time_x >= button.right() + 56.0 {
+    ui.painter().galley(pos2(time_x, rect.center().y - galley.size().y / 2.0), galley, theme::MUTED);
+    time_x
+  } else {
+    volume_rect.left()
+  };
 
   // The waveform between them.
-  let wave = Rect::from_min_max(pos2(button.right() + 10.0, rect.center().y - wave_h / 2.0), pos2(time_x - 10.0, rect.center().y + wave_h / 2.0));
+  let wave = Rect::from_min_max(pos2(button.right() + 8.0, rect.center().y - wave_h / 2.0), pos2(right - 8.0, rect.center().y + wave_h / 2.0));
   if wave.width() > 8.0 {
     let progress = duration.map_or(0.0, |d| (position / d).clamp(0.0, 1.0));
-    let wave_resp = ui.interact(wave, id.with("wave"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let sense = if duration.is_some() { Sense::click() } else { Sense::hover() };
+    let wave_resp = ui.interact(wave, id.with("wave"), sense).on_hover_text(&time);
+    wave_resp.widget_info(|| egui::WidgetInfo::slider(duration.is_some(), f64::from(position), "Seek"));
     match &waveform {
       WaveformLookup::Ready(w) => paint_bars(ui, wave, &audio::resample(&w.peaks, bar_count(wave.width())), progress),
       WaveformLookup::Loading => paint_bars(ui, wave, &placeholder_bars(url), progress),
       WaveformLookup::Failed => paint_line(ui, wave, progress),
     }
-    if let Some(pointer) = wave_resp.interact_pointer_pos().filter(|_| wave_resp.clicked()) {
-      let frac = ((pointer.x - wave.left()) / wave.width()).clamp(0.0, 1.0);
-      audio.seek_track(&ctx, url, duration.map_or(0.0, |d| frac * d));
+    if let Some(target) = duration.and_then(|end| seek(&wave_resp, &time, position, end)) {
+      audio.seek_track(&ctx, url, target);
     }
   }
   rect
+}
+
+fn seek(wave: &egui::Response, time: &str, position: f32, end: f32) -> Option<f32> {
+  wave.ctx.accesskit_node_builder(wave.id, |node| {
+    node.set_value(time);
+    node.set_min_numeric_value(0.0);
+    node.set_max_numeric_value(f64::from(end));
+    node.set_numeric_value_step(1.0);
+    for action in [Action::SetValue, Action::Decrement, Action::Increment] {
+      node.add_action(action);
+    }
+  });
+  if let Some(pointer) = wave.interact_pointer_pos().filter(|_| wave.clicked()) {
+    return Some(end * ((pointer.x - wave.rect.left()) / wave.rect.width()).clamp(0.0, 1.0));
+  }
+  let focused = wave.has_focus();
+  let target = wave.ctx.input(|input| {
+    for request in input.accesskit_action_requests(wave.id, Action::SetValue) {
+      if let Some(ActionData::NumericValue(value)) = request.data {
+        return Some(value as f32);
+      }
+    }
+    let pressed = |key, action| (focused && input.key_pressed(key)) || input.accesskit_action_requests(wave.id, action).next().is_some();
+    if pressed(Key::ArrowLeft, Action::Decrement) {
+      Some(position - 1.0)
+    } else if pressed(Key::ArrowRight, Action::Increment) {
+      Some(position + 1.0)
+    } else {
+      None
+    }
+  });
+  target.filter(|t| t.is_finite()).map(|t| t.clamp(0.0, end))
 }
 
 /// "m:ss".

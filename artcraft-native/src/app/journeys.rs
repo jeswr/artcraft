@@ -216,6 +216,66 @@ fn a_3d_model_is_asked_for_again_when_the_pod_is_back() {
 }
 
 #[test]
+fn on_a_phone_the_picture_has_room_between_the_arrows_and_above_its_actions() {
+  let mut person = Person::with_pod();
+  for (name, color) in [("morning", [255, 0, 0]), ("noon", [0, 255, 0]), ("evening", [0, 0, 255])] {
+    person.world.lock().unwrap().add_file(name, "image", "png", &png(color));
+  }
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees_pictures(3);
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(390.0, 740.0));
+  person.settle();
+  person.open(PICTURE, 1);
+  person.sees("Title of noon");
+  let previous = person.app.get_by_label("Previous item").rect();
+  let next = person.app.get_by_label("Next item").rect();
+  assert!(previous.right() < next.left(), "the arrow buttons are reversed");
+  person.sees("Image, Title of noon");
+  let image = person.app.get_by_label("Image, Title of noon");
+  assert_eq!(image.accesskit_node().role(), Role::Image);
+  assert!(image.rect().width() > person.app.ctx.content_rect().width() / 2.0);
+  for name in ["Download", "Recreate", "Make Video"] {
+    let action = person.app.get_by_label(name).rect();
+    assert!(person.app.ctx.content_rect().contains_rect(action) && action.top() > image.rect().bottom(), "{name} is out of reach");
+  }
+  person.click("Next item");
+  person.sees("Title of morning");
+  person.press(egui::Key::Escape);
+  person.stops_seeing("Download");
+}
+
+#[test]
+fn on_a_phone_audio_controls_fit_in_both_pod_views() {
+  // A sample of silence in a mono PCM WAV written here for this test.
+  let silent = b"RIFF&\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("wind", "audio", "wav", silent);
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("Volume");
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(390.0, 740.0));
+  person.settle();
+  for layout in ["Grid view", "List view"] {
+    person.click(layout);
+    let play = person.app.get_by_label("Play").rect();
+    let volume = person.app.get_by_label("Volume").rect();
+    for shape in &person.app.output().shapes {
+      let egui::Shape::Text(text) = &shape.shape else {
+        continue;
+      };
+      if text.galley.text().contains(" / ") {
+        assert!(!play.intersects(text.visual_bounding_rect()), "time covers Play in {layout}");
+      }
+    }
+    let seek = person.app.get_by_label("Seek").rect();
+    assert!(play.right() < seek.left() && seek.right() < volume.left());
+  }
+}
+
+#[test]
 fn things_in_the_pod_are_found_by_name_and_kind() {
   let mut person = Person::with_pod();
   for name in ["harbour", "forest", "harbour-night"] {
@@ -558,6 +618,14 @@ fn the_keyboard_is_enough_to_look_through_a_pod() {
   assert!(person.focused_item().is_some(), "closing the viewer goes back to the item it was opened from");
 }
 
+fn png(rgb: [u8; 3]) -> Vec<u8> {
+  use image::ImageEncoder;
+
+  let mut bytes = Vec::new();
+  image::codecs::png::PngEncoder::new(&mut bytes).write_image(&rgb, 1, 1, image::ExtendedColorType::Rgb8).unwrap();
+  bytes
+}
+
 /// Somebody using the app.
 struct Person {
   app: Harness<'static, ArtcraftApp>,
@@ -804,13 +872,7 @@ fn pending_work_leaves_with_its_account() {
 #[test]
 fn make_video_does_not_upload_a_replacement_the_person_has_never_seen() {
   use crate::backend::media_cache::Lookup;
-  use image::ImageEncoder;
 
-  let png = |rgb: [u8; 3]| {
-    let mut bytes = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut bytes).write_image(&rgb, 1, 1, image::ExtendedColorType::Rgb8).unwrap();
-    bytes
-  };
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add_file("original", "image", "png", &png([255, 0, 0]));
   person.app.state().backend.pod().nudge();
