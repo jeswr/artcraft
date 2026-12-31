@@ -579,10 +579,20 @@ export class SceneMirror {
     if (!listed.ok) return this.failure(job, listed.error);
     const copyNumber = await latestCopy(token, store.root, listed.value, record?.copyNumber ?? 0);
     const copyId = await sceneCopyId(token, copyNumber);
+    const keyAtNumber = await jsonHash(JSON.stringify([store.root, copyId]));
+    const present = listed.value.some((row) => row.key === keyAtNumber && row.state === 'ok');
+    if (!this.current(job, signal)) return { kind: 'stopped' };
+    // Persist the observation before a GET or conditional update can lose
+    // the copy. Retrying this revision must never turn it into a create.
+    if (present && download && (record?.revision !== job.revision || (record?.state === 'left' && !record.kept))) {
+      await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
+      if (!this.current(job, signal)) return { kind: 'stopped' };
+    }
     const read = await this.read(job, store.docs, copyId, signal);
     if (read.kind !== 'read') return read;
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const existing = read.document;
+    if (!existing && present) return { kind: 'later' };
     const own = existing && record?.written?.key === existing.key && sameProjectVersion(record.written.version, existing.version)
       && !Object.hasOwn(existing.content, 'artcraftKept') && await isUntouchedScene(existing.content, existing.description, copyId);
     // A fresh pod read and the same hosted revision can spare a download, never authorize a write.
@@ -595,7 +605,7 @@ export class SceneMirror {
     const source = download ?? await this.hosted(job, signal);
     if (source.kind !== 'source') return source;
     if (!existing) {
-      if (record?.kept?.hash === source.hash) return { kind: 'missing' };
+      if (record?.kept?.hash === source.hash || (record?.state === 'copied' && record.revision === job.revision)) return { kind: 'missing' };
       // Another computer may already have copied this revision before the
       // artist deleted it. A reader catching up cannot order those events.
       if (!job.live && record?.state === 'copied' && (record.matchedElsewhere || !record.written)) {

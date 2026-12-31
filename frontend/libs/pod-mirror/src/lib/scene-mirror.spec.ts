@@ -1271,6 +1271,84 @@ it.each(['checking', 'paused', 'closing'])('remembers a new save before the firs
   expect(back.mirror.summary()).toMatchObject({ saved: 1, older: 1 });
 });
 
+it.each(['during update', 'during identification'])('does not resurrect a deletion %s on retry or restart', async (moment) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  let deleted = false;
+  if (moment === 'during update') {
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+    pod.beforePut = async (input) => {
+      pod.beforePut = undefined;
+      expect(input.ifMatch).toBeDefined();
+      await removeCopy(pod, 0);
+      deleted = true;
+    };
+  } else {
+    const id = await sceneCopyId('m_1', 40);
+    const created = await pod.docs.put({ localId: id, name: 'Rain', schemaVersion: SCENE_POD_FORMAT, additionalType: 'artcraft-scene-copy/40',
+      hasPart: [], dateCreated: new Date(), dateModified: new Date(), json: JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId: id, scene: JSON.parse(sceneJson('old')) }) });
+    assert.isTrue(created.ok);
+    pod.store.get = async (...args) => {
+      if (args[0] === id) {
+        pod.store.get = pod.docs.get;
+        await removeCopy(pod, 40);
+        deleted = true;
+      }
+      return pod.docs.get(...args);
+    };
+  }
+  a.save('m_1', 'Harbour', 'new');
+  await a.settle();
+  expect(deleted).toBe(true);
+  a.mirror.retry('m_1');
+  await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([]);
+  await a.mirror.stop();
+  const again = computer(pod, a.records);
+  again.host('m_1', 'Harbour', 'new', moment === 'during update' ? 'save-2' : 'save-1');
+  await again.start();
+  expect(again.mirror.summary().saved).toBe(0);
+  expect(await scenesOn(pod)).toEqual([]);
+});
+
+it('does not retry a lost update response as a create after deletion', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  a.save('m_1', 'Harbour', 'first');
+  await a.settle();
+  const put = pod.store.put;
+  pod.store.put = async (input) => {
+    pod.store.put = put;
+    expect(input.ifMatch).toBeDefined();
+    const saved = await put(input);
+    assert.isTrue(saved.ok);
+    await removeCopy(pod, 0);
+    return { ok: false, error: { kind: 'offline', reason: 'storage' } };
+  };
+  a.save('m_1', 'Harbour', 'update');
+  await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([]);
+  expect(a.mirror.summary().saved).toBe(0);
+});
+
+it('does not recreate a deleted scene when a window delivers the same accepted save twice', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  a.save('m_1', 'Harbour', 'version');
+  await a.settle();
+  const before = pod.puts();
+  await removeCopy(pod, 0);
+  a.mirror.sceneSaved({ token: 'm_1', title: 'Harbour', json: sceneJson('version') });
+  await a.settle();
+  expect(pod.puts()).toBe(before);
+  expect(await scenesOn(pod)).toEqual([]);
+  expect(a.mirror.summary().saved).toBe(0);
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();
