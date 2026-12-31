@@ -302,13 +302,14 @@ fn item_card(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cach
     // Audio keeps its player at the bottom, so its chips and actions go on top.
     let band = edge_fade(ui, rect, 56.0, 178, is_audio);
     let chip_y = if is_audio { band.top() + 18.0 } else { band.bottom() - 18.0 };
-    let mut x = band.left() + 8.0;
-    x = chip(ui, pos2(x, chip_y), Some(kind_icon(item.kind)), None, item.kind.label());
-    if let Some(model) = item.model_id.as_deref() {
-      chip(ui, pos2(x + 6.0, chip_y), None, Some(&names.creator(model)), &truncate(&names.display_name(model), 16));
-    }
     let buttons = item_actions(view, item, None);
     let pill = Rect::from_min_size(pos2(band.right() - 8.0 - 8.0 - 28.0 * buttons.len() as f32, chip_y - 18.0), vec2(8.0 + 28.0 * buttons.len() as f32, 36.0));
+    // Keep the actions available even on a card too narrow for the labels.
+    let right = pill.left() - 6.0;
+    let kind_end = chip(ui, pos2(band.left() + 8.0, chip_y), right, Some(kind_icon(item.kind)), None, item.kind.label());
+    if let (Some(x), Some(model)) = (kind_end, item.model_id.as_deref()) {
+      chip(ui, pos2(x + 6.0, chip_y), right, None, Some(&names.creator(model)), &truncate(&names.display_name(model), 16));
+    }
     ui.painter().rect_filled(pill, 0.0, Color32::from_black_alpha(153));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 0.0;
@@ -557,11 +558,14 @@ fn row_divider(ui: &Ui, rect: Rect) {
   ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, Color32::from_white_alpha(10)));
 }
 
-/// A small dark chip: an icon (or a creator logo) and a label. Returns its right edge.
-fn chip(ui: &Ui, left_center: egui::Pos2, icon: Option<Icon>, creator: Option<&str>, label: &str) -> f32 {
+/// An icon or creator logo and a label. Returns the right edge if it fits.
+fn chip(ui: &Ui, left_center: egui::Pos2, right: f32, icon: Option<Icon>, creator: Option<&str>, label: &str) -> Option<f32> {
   let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::new(12.0, theme::medium()), theme::fade(Color32::WHITE, 0.9));
   let lead = if icon.is_some() || creator.is_some() { 16.0 } else { 0.0 };
   let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 12.0), vec2(20.0 + lead + galley.size().x, 24.0));
+  if rect.right() > right {
+    return None;
+  }
   let p = ui.painter();
   p.rect_filled(rect, 0.0, Color32::from_black_alpha(153));
   let icon_rect = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(11.0, 11.0));
@@ -572,7 +576,7 @@ fn chip(ui: &Ui, left_center: egui::Pos2, icon: Option<Icon>, creator: Option<&s
     egui::Image::new(&tex).tint(theme::fade(Color32::WHITE, 0.9)).paint_at(ui, icon_rect.expand(0.5));
   }
   p.galley(pos2(rect.left() + 10.0 + lead, rect.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-  rect.right()
+  Some(rect.right())
 }
 
 /// A creator logo followed by the model's name. Returns the right edge.

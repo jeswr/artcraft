@@ -292,6 +292,41 @@ fn a_model_card_still_has_a_readable_name_after_closing_the_viewer() {
   assert!(!title.intersects(last), "the badge covers the model name");
 }
 
+#[test]
+fn labels_on_a_hovered_pod_card_leave_room_for_its_actions() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("sky", "image", "png", &png([44, 85, 150]));
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees("1 item saved. Up to date.");
+  person.sees(PICTURE);
+  person.stops_seeing("Couldn't load");
+  person.app.state_mut().sidebar_open = false;
+  person.app.state_mut().pod_page.feed.items[0].model_id = Some("studio".to_owned());
+  for width in [1380.0, 320.0] {
+    person.app.set_size(egui::vec2(width, 700.0));
+    person.settle();
+    let card = person.app.get_by_label(PICTURE).rect();
+    person.app.get_by_label(PICTURE).hover();
+    person.settle();
+    let first_action = person.app.get_by_label("Recreate").rect();
+    let last_action = person.app.get_by_label("Download").rect();
+    assert!(card.contains_rect(first_action) && card.contains_rect(last_action));
+    for label in ["Image", "Studio"] {
+      let text = person.app.output().shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+        _ => None,
+      });
+      if width > 1000.0 {
+        assert!(text.is_some(), "room to show {label}");
+      }
+      if let Some(text) = text {
+        assert!(card.contains_rect(text) && text.right() < first_action.left(), "{label} crosses the buttons or the next card at {width}");
+      }
+    }
+  }
+}
+
 /// Models could only be downloaded.
 #[test]
 fn a_3d_model_opens_and_turns() {
