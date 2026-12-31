@@ -16,7 +16,7 @@ const WAITING: &str = "pod-sign-in-waiting";
 const COMPLAINT: &str = "pod-address-complaint";
 const ABOUT_URL: &str = "https://solidproject.org/get_a_pod";
 const FILE_LIMIT_MB: usize = MAX_FILE / (1024 * 1024);
-const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. The server blocked reading here while signed out and outside your pod while signed in. Hidden server-wide rules could still let another person or app read or write here.";
+const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. The server blocked two read checks, one here while signed out and one outside your pod while signed in. Hidden server-wide rules could still let another person or app read or write here.";
 
 #[derive(Debug, PartialEq)]
 pub enum PodAction {
@@ -501,6 +501,10 @@ mod tests {
     bar.run();
     let warning = bar.get_by_label_contains("server-wide rules");
     assert!(warning.value().is_some_and(|text| text.contains("read or write")));
+    let explanation = warning.value().unwrap();
+    for limit in ["read checks", "signed out", "outside your pod", "signed in"] {
+      assert!(explanation.contains(limit), "the two checks should be clear before consent: {limit}");
+    }
     assert!(warning.rect().bottom() < bar.get_by_label("Copy anyway").rect().top());
     bar.get_by_label("Copy anyway").click();
     bar.run();
