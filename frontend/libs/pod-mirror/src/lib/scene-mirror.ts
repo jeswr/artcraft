@@ -603,10 +603,15 @@ export class SceneMirror {
 
   private async decide(job: Job, store: Store, record: SceneRecord | undefined, signal: AbortSignal, download?: Source): Promise<Outcome> {
     const { choice, token } = job;
-    // For unchanged saves the usual listing can verify the read at no extra cost.
+    // Check the usual address first. List after the hosted check so a
+    // restored sibling wins, and reuse that listing to verify unchanged reads.
     const known = record?.copyNumber ?? 0;
-    const cached = !download ? await store.docs.get(await sceneCopyId(token, known), signal) : undefined;
+    const cached = await store.docs.get(await sceneCopyId(token, known), signal);
     if (!this.current(job, signal)) return { kind: 'stopped' };
+    if (download) {
+      const changed = await this.recheckHosted(job, signal);
+      if (changed) return changed;
+    }
     const listed = await store.docs.list(signal).catch(() => null);
     if (!listed?.ok) return listed?.error.kind === 'exposed' ? this.failure(job, listed.error) : this.incomplete(job);
     const copyNumber = await latestCopy(token, store.root, listed.value, known);
@@ -616,9 +621,8 @@ export class SceneMirror {
     if (row?.state === 'damaged') return this.incomplete(job);
     const present = row?.state === 'ok';
     if (!this.current(job, signal)) return { kind: 'stopped' };
-    // Persist the observation before a GET or conditional update can lose
-    // the copy. Retrying this revision must never turn it into a create.
-    if (present && download && (record?.revision !== job.revision || (record?.state === 'left' && !record.kept))) {
+    // A lost read or update must not turn a retry of this revision into a create.
+    if ((present || cached.ok) && download && (record?.revision !== job.revision || (record?.state === 'left' && !record.kept))) {
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
       if (!this.current(job, signal)) return { kind: 'stopped' };
     }
@@ -627,7 +631,7 @@ export class SceneMirror {
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const existing = read.document;
     if ((!existing && present) || (existing && existing.key !== row?.key)) return this.incomplete(job);
-    const verifiedByList = cached?.ok && cached.value === existing && present && sameProjectVersion(row.version, existing.version);
+    const verifiedByList = cached.ok && cached.value === existing && present && sameProjectVersion(row.version, existing.version);
     const own = existing && record?.written?.key === existing.key && sameProjectVersion(record.written.version, existing.version)
       && !Object.hasOwn(existing.content, 'artcraftKept') && await isUntouchedScene(existing.content, existing.description, copyId);
     // A fresh pod read and the same hosted revision can spare a download, never authorize a write.

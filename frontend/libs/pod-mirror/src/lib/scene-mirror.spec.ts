@@ -1446,6 +1446,34 @@ it('uses the number hint to isolate a failed HEAD on a renamed copy beyond the w
   expect((await pod.docs.get(await sceneCopyId('m_1'))).ok).toBe(false);
 });
 
+it.each([[1, false], [1, true], [40, false], [40, true]] as const)('checks for a renamed copy %i restored during the hosted recheck, update=%s', async (number, update) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  if (update) {
+    a.save('m_1', 'Harbour', 'first');
+    await a.settle();
+  }
+  const before = pod.puts();
+  let checks = 0;
+  a.onList = async () => {
+    if (++checks !== 2) return;
+    const localId = await sceneCopyId('m_1', number);
+    const saved = await pod.docs.put({
+      localId, name: 'Dawn', schemaVersion: SCENE_POD_FORMAT, hasPart: [], dateCreated: new Date(), dateModified: new Date(),
+      additionalType: number > 16 ? 'artcraft-scene-copy/' + number : undefined,
+      json: JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId: localId, name: 'Dawn', scene: JSON.parse(sceneJson('restored')) }),
+    });
+    assert.isTrue(saved.ok);
+  };
+  a.save('m_1', 'Harbour', 'next');
+  await a.settle();
+  expect(pod.puts()).toBe(before);
+  expect(a.mirror.summary().problems).toMatchObject([{ reason: 'conflict', podName: 'Dawn' }]);
+  expect((await scenesOn(pod)).map((row) => row.prompt)).toEqual(update ? ['restored', 'first'] : ['restored']);
+  await a.mirror.stop();
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();
@@ -2106,6 +2134,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     hold: undefined as Promise<void> | undefined,
     incomplete: false,
     listings: 0,
+    onList: undefined as (() => Promise<void>) | undefined,
     sameAccount: true,
     /** Scene files hold no scene. */
     broken: false,
@@ -2139,6 +2168,7 @@ function computer(pod: Pod, records = memoryRecords()) {
       records,
       async listScenes() {
         c.listings++;
+        await c.onList?.();
         const scenes = [...hosted.values()];
         await c.hold;
         return c.incomplete ? { scenes: [], complete: false } : { scenes, complete: true };
