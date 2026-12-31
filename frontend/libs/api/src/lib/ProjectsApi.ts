@@ -145,11 +145,9 @@ export class ProjectsApi extends ApiManager {
       results: ProjectMediaFileInfo[];
       pagination?: PaginationInfinite;
     }>({ endpoint, query: { ...query } })
-      .then((response) => ({
-        success: response.success,
-        data: response.results ?? [],
-        pagination: response.pagination,
-      }))
+      .then((response) => Array.isArray(response.results)
+        ? { success: response.success, data: response.results, pagination: response.pagination }
+        : { success: false })
       .catch((err) => {
         return {
           success: false,

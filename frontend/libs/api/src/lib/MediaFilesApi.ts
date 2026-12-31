@@ -302,7 +302,8 @@ export class MediaFilesApi extends ApiManager {
       pagination?: Pagination;
     }>({ endpoint, query: queryWithStrings, signal })
       .then((response) => {
-        let results = response.results ?? [];
+        if (!Array.isArray(response.results)) return { success: false };
+        let results = response.results;
         if (query.user_uploads_only) {
           results = results.filter((file) => file.origin_category === "upload");
         }
