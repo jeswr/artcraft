@@ -169,6 +169,7 @@ export class SceneMirror {
   private readonly problems = new Map<string, { job: Job; detail: SceneProblem; pair?: Pair }>();
   /** Persisted records are evidence of earlier writes, never proof of present copies. */
   private readonly verified = new Set<string>();
+  private readonly writtenHere = new Set<string>();
   private records = new Map<string, SceneRecord>();
   private listed = false;
   private listingIncomplete = false;
@@ -205,6 +206,7 @@ export class SceneMirror {
     this.listed = listed;
     this.records = scenes;
     this.verified.clear();
+    this.writtenHere.clear();
     this.lifecycle = new AbortController();
     this.lastPause = this.o.assets.paused();
     this.lastImport = this.o.assets.importState();
@@ -650,7 +652,7 @@ export class SceneMirror {
       if (record?.kept?.hash === source.hash || (record?.state === 'copied' && record.revision === job.revision)) return { kind: 'missing' };
       // Another computer may already have copied this revision before the
       // artist deleted it. A reader catching up cannot order those events.
-      if (!job.live && record?.state === 'copied' && (record.matchedElsewhere || !record.written)) {
+      if (!job.live && record?.state === 'copied' && !this.writtenHere.has(token)) {
         await this.remember(token, { ...record, state: 'conflict', revision: job.revision });
         return { kind: 'problem', reason: 'copy-changed' };
       }
@@ -664,7 +666,8 @@ export class SceneMirror {
     if (description.schemaVersion === SCENE_POD_FORMAT && (!isScene || !readPodScene(content))) return { kind: 'problem', reason: 'unreadable-copy' };
     if (isScene && await matches(job, existing, copyNumber, hash)) {
       // A match is evidence of presence only. Preserve the last actual writer's validators.
-      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written, matchedElsewhere: !own });
+      if (!own) this.writtenHere.delete(token);
+      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written });
       if (!verifiedByList && !await this.confirmed(job, store.docs, existing, signal)) return { kind: 'waiting' };
       return { kind: 'done', name: sceneName(description.name) };
     }
@@ -765,6 +768,7 @@ export class SceneMirror {
     const hosted = await this.o.listScenes(signal).catch(() => null);
     const latest = hosted?.scenes.find((scene) => scene.token === job.token);
     if (!hosted?.complete || !latest || latest.revision !== saved.revision || latest.title !== job.title) return { kind: 'waiting' };
+    if (this.current(job, signal)) this.writtenHere.add(job.token);
     return { kind: 'done', name: title, ...(kept?.description.schemaVersion === SCENE_POD_FORMAT && { keptBoth: true }) };
   }
 
@@ -845,6 +849,7 @@ export class SceneMirror {
   private onConnectionChanged(): void {
     if (!this.lifecycle) return;
     const connected = this.o.session.isConnected() && (this.o.network?.isOnline() ?? true);
+    this.writtenHere.clear();
     // What is in flight belongs to the connection that went.
     this.lifecycle.abort();
     this.lifecycle = new AbortController();
