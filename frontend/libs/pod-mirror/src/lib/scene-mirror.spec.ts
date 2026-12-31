@@ -1538,6 +1538,42 @@ describe('the boundary of a scene write', () => {
     expect(await scenesOn(pod)).toEqual([]);
   });
 
+  it('does not write against a directory that gained a separate copy after discovery', async () => {
+    const { pod, laptop } = await twoComputers();
+    const list = pod.store.list;
+    pod.store.list = async (signal) => {
+      pod.store.list = list;
+      const checked = await list(signal);
+      const copyId = await sceneCopyId('m_1', 1);
+      await put(pod, copyId, 'Dawn', JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId, name: 'Dawn', scene: JSON.parse(sceneJson('restored')) }), SCENE_POD_FORMAT);
+      return checked;
+    };
+    laptop.save('m_1', 'Harbour', 'new');
+    await laptop.settle();
+    expect((await scenesOn(pod)).map((scene) => scene.prompt)).toEqual(['restored', 'A']);
+    expect(laptop.mirror.summary().problems).toMatchObject([{ reason: 'conflict', podName: 'Dawn' }]);
+  });
+
+  it('respects a deletion after an incomplete recheck of a newly encountered sibling and restart', async () => {
+    const { pod, desktop } = await twoComputers();
+    desktop.mirror.retry('m_1', 'both');
+    await desktop.settle();
+    await removeCopy(pod, 0);
+    const fresh = computer(pod);
+    await fresh.start();
+    let checks = 0;
+    fresh.onList = async () => { if (++checks === 2) fresh.incomplete = true; };
+    fresh.save('m_1', 'Harbour', 'B');
+    await fresh.mirror.idle();
+    await fresh.mirror.stop();
+    await removeCopy(pod, 1);
+    const again = computer(pod, fresh.records);
+    again.host('m_1', 'Harbour', 'B', 'save-1');
+    await again.start();
+    expect(await scenesOn(pod)).toEqual([]);
+    expect(again.mirror.summary().saved).toBe(0);
+  });
+
   it.each([true, false])('waits when a replacement disappears before the response, disconnected=%s', async (disconnect) => {
     const { pod, desktop } = await twoComputers();
     const notices = desktop.told.length;

@@ -145,6 +145,7 @@ interface Source {
 interface Store {
   docs: ProjectDocumentStore;
   root: string;
+  checkedKeys?: ReadonlySet<string>;
 }
 
 /** The store's own limit for a document. */
@@ -608,10 +609,8 @@ export class SceneMirror {
     const known = record?.copyNumber ?? 0;
     const cached = await store.docs.get(await sceneCopyId(token, known), signal);
     if (!this.current(job, signal)) return { kind: 'stopped' };
-    if (download) {
-      const changed = await this.recheckHosted(job, signal);
-      if (changed) return changed;
-    }
+    const changed = download && await this.recheckHosted(job, signal);
+    if (changed && !job.listingIncomplete) return changed;
     const listed = await store.docs.list(signal).catch(() => null);
     if (!listed?.ok) return listed?.error.kind === 'exposed' ? this.failure(job, listed.error) : this.incomplete(job);
     const copyNumber = await latestCopy(token, store.root, listed.value, known);
@@ -626,6 +625,8 @@ export class SceneMirror {
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
       if (!this.current(job, signal)) return { kind: 'stopped' };
     }
+    if (changed) return changed; // An incomplete check can record presence but never authorize a write.
+    store = { ...store, checkedKeys: new Set(listed.value.map((entry) => entry.key)) };
     const read = await this.read(job, store.docs, copyId, signal, known === copyNumber ? cached : undefined);
     if (read.kind !== 'read') return read;
     if (!this.current(job, signal)) return { kind: 'stopped' };
@@ -691,7 +692,7 @@ export class SceneMirror {
     if (isScene) {
       const marked = { ...content, artcraftKept: { action: choice.action, id: crypto.randomUUID() } };
       const result = await this.put(job, store.docs, signal, {
-        localId: copyId, ifMatch: version, json: JSON.stringify(marked), keepDescription: existing.descriptionUrl,
+        localId: copyId, ifMatch: version, json: JSON.stringify(marked), keepDescription: existing.descriptionUrl, checkedKeys: store.checkedKeys,
         name: description.name ?? sceneName(job.title), schemaVersion: SCENE_POD_FORMAT, hasPart: description.hasPart ?? [],
         dateCreated: description.dateCreated ?? new Date(this.o.now()), dateModified: description.dateModified ?? new Date(this.o.now()),
       });
@@ -724,7 +725,7 @@ export class SceneMirror {
       savedAt: now,
     });
     const result = await this.put(job, docs, signal, {
-      localId: copyId, name: document.name, hasPart: document.hasPart, dateCreated: document.createdAt,
+      localId: copyId, name: document.name, hasPart: document.hasPart, dateCreated: document.createdAt, checkedKeys: store.checkedKeys,
       // Old clients preserve this listed hint on rename. Never displace an artist's own type.
       additionalType: copyNumber && replace?.description.additionalType === undefined ? `artcraft-scene-copy/${copyNumber}` : undefined,
       dateModified: document.savedAt, schemaVersion: SCENE_POD_FORMAT, json: document.json, ifMatch: replace?.version,
