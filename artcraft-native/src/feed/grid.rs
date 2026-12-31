@@ -289,7 +289,9 @@ fn item_card(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, cach
   }
   if view.last_viewed == Some(item.token.as_str()) {
     let galley = widgets::caps(ui, "Last viewed", 10.0, theme::medium(), 0.5, theme::fade(Color32::WHITE, 0.8));
-    let badge = Rect::from_min_size(pos2(rect.right() - 8.0 - galley.size().x - 26.0, rect.top() + 8.0), vec2(galley.size().x + 26.0, 18.0));
+    // Below the model name, clear of both the selection mark and the hover actions.
+    let origin = if item.kind == MediaKind::Model { rect.min + vec2(8.0, 36.0) } else { pos2(rect.right() - 8.0 - galley.size().x - 26.0, rect.top() + 8.0) };
+    let badge = Rect::from_min_size(origin, vec2(galley.size().x + 26.0, 18.0));
     let p = ui.painter();
     p.rect_filled(badge, theme::RADIUS, Color32::from_black_alpha(178));
     icons::paint(p, Rect::from_center_size(badge.left_center() + vec2(11.0, 0.0), vec2(11.0, 11.0)), Icon::Eye, theme::fade(Color32::WHITE, 0.8));
@@ -354,9 +356,10 @@ fn visual_face(ui: &mut Ui, view: &FeedView<'_>, rect: Rect, item: &FeedItem, ca
   if item.kind == MediaKind::Model {
     // Many have no picture to know them by. At the top, clear of what shows on hover.
     let inset = if view.selecting { 36.0 } else { 12.0 };
-    edge_fade(ui, rect, 40.0, 153, true);
-    let galley = clamp_lines(ui, &fallback_title(item), 13.0, theme::fade(Color32::WHITE, 0.85), rect.width() - inset - 12.0, 1);
-    ui.painter().galley(pos2(rect.left() + inset, rect.top() + 12.0), galley, Color32::WHITE);
+    let galley = clamp_lines(ui, &fallback_title(item), 13.0, theme::INK_STRONG, rect.width() - inset - 12.0, 1);
+    let title = Rect::from_min_size(pos2(rect.left() + inset, rect.top() + 12.0), galley.size());
+    ui.painter().rect_filled(title.expand2(vec2(5.0, 3.0)), theme::RADIUS, theme::fade(theme::SUNKEN, 0.86));
+    ui.painter().galley(title.min, galley, theme::INK_STRONG);
   }
   if item.kind == MediaKind::Video && !(view.autoplay && item.animated.is_some()) {
     let badge = Rect::from_center_size(rect.center(), vec2(40.0, 40.0));

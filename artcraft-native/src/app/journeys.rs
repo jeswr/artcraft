@@ -219,8 +219,77 @@ fn a_model_gets_a_picture_on_its_card() {
     std::thread::sleep(Duration::from_millis(5));
   };
   assert!(person.app.get_by_label(name).is_focused());
+  // Even a white preview must leave the full title legible.
+  let shapes = &person.app.output().shapes;
+  let (at, title) = shapes
+    .iter()
+    .enumerate()
+    .find_map(|(at, shape)| match &shape.shape {
+      egui::Shape::Text(text) if text.galley.text() == "Title of wedge" => Some((at, text)),
+      _ => None,
+    })
+    .unwrap();
+  let card = person.app.get_by_label(name).rect();
+  let ink = title.visual_bounding_rect();
+  let base = shapes[..at]
+    .iter()
+    .rev()
+    .find_map(|shape| match &shape.shape {
+      egui::Shape::Rect(r) if card.contains_rect(r.rect) && r.rect.contains_rect(ink) => Some(r.fill),
+      _ => None,
+    })
+    .unwrap_or_default();
+  let luminance = |color, background| {
+    let [r, g, b, a] = egui::Rgba::from(color).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b + (1.0 - a) * background
+  };
+  let background = luminance(base, 1.0);
+  let foreground = luminance(title.galley.job.sections[0].format.color, background);
+  assert!((foreground + 0.05) / (background + 0.05) >= 4.5, "the title fades into a bright preview");
   person.click("List view");
   assert_eq!(person.card_picture(name), Some(picture), "the row uses the same picture");
+}
+
+#[test]
+fn a_model_card_still_has_a_readable_name_after_closing_the_viewer() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("glaze", "dimensional", "obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  let name = "Title of glaze, 3D model: a prompt";
+  person.sees("1 item saved. Up to date.");
+  person.sees(name);
+  person.app.state_mut().sidebar_open = false;
+  person.app.set_size(egui::vec2(320.0, 650.0));
+  person.settle();
+  // The test server has no generation catalog. Its temporary notice can cover the first card.
+  person.stops_seeing("Couldn't load");
+  person.settle();
+  person.click(name);
+  assert!(person.app.state().lightbox.is_some());
+  person.sees("Title of glaze. 3D model");
+  person.sees("Download");
+  person.press(egui::Key::Escape);
+  person.stops_seeing("Title of glaze. 3D model");
+  person.app.remove_cursor();
+  person.settle();
+  let card = person.app.get_by_label(name).rect();
+  let words = |label: &str| {
+    person
+      .app
+      .output()
+      .shapes
+      .iter()
+      .find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+        _ => None,
+      })
+      .unwrap_or_else(|| panic!("missing text on model card: {label}"))
+  };
+  let title = words("Title of glaze");
+  let last = words("LAST VIEWED");
+  assert!(card.contains_rect(title) && card.contains_rect(last));
+  assert!(!title.intersects(last), "the badge covers the model name");
 }
 
 /// Models could only be downloaded.
