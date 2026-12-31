@@ -1574,6 +1574,23 @@ describe('the boundary of a scene write', () => {
     expect(again.mirror.summary().saved).toBe(0);
   });
 
+  it('retains a keep decision through a timestamp change, deletion and restart', async () => {
+    const { pod, desktop, laptop } = await twoComputers();
+    await laptop.mirror.stop();
+    desktop.mirror.retry('m_1', 'leave');
+    await desktop.settle();
+    desktop.host('m_1', 'Harbour', 'B', 'same-scene');
+    await desktop.mirror.checkLibrary();
+    await desktop.settle();
+    await desktop.mirror.stop();
+    await removeCopy(pod, 0);
+    const back = computer(pod, desktop.records);
+    back.host('m_1', 'Harbour', 'B', 'unchanged-bytes');
+    await back.start();
+    expect(await scenesOn(pod)).toEqual([]);
+    expect(back.mirror.summary()).toMatchObject({ saved: 0, waiting: 0, problems: [] });
+  });
+
   it.each([true, false])('waits when a replacement disappears before the response, disconnected=%s', async (disconnect) => {
     const { pod, desktop } = await twoComputers();
     const notices = desktop.told.length;

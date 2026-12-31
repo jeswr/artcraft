@@ -621,7 +621,8 @@ export class SceneMirror {
     const present = row?.state === 'ok';
     if (!this.current(job, signal)) return { kind: 'stopped' };
     // A lost read or update must not turn a retry of this revision into a create.
-    if ((present || cached.ok) && download && (record?.revision !== job.revision || (record?.state === 'left' && !record.kept))) {
+    if (download && (present || cached.ok) && record?.kept?.hash !== download.hash
+      && (record?.revision !== job.revision || record?.state === 'left')) {
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
       if (!this.current(job, signal)) return { kind: 'stopped' };
     }
