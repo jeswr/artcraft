@@ -102,7 +102,7 @@ export interface PodStores {
   /** The asset mirror's store. */
   openStore: OpenStore;
   /** A store opener for one copier of project documents. Each copier asks for its own. */
-  documentsOpener(): OpenDocuments;
+  documentsOpener(open?: typeof openProjectDocumentStore): OpenDocuments;
 }
 
 /**
@@ -138,7 +138,7 @@ export function createPodStores(deps: PodStoresDeps): PodStores {
       return { ok: true, store: { ...asPodStorePort(media, storage.root), ensureLibrary: (ensureSignal) => setup.ensureLibrary(media, ensureSignal), refusedSignIn: () => setup.refused } };
     },
 
-    documentsOpener() {
+    documentsOpener(open = openProjectDocumentStore) {
       let had: PodSetup | null = null;
       return async (signal) => {
         const sessionFetch = deps.podFetch();
@@ -146,7 +146,7 @@ export function createPodStores(deps: PodStoresDeps): PodStores {
         const setup = latest && latest !== had && latest.isFor(sessionFetch) ? latest : begin(sessionFetch, deps.allowUnknownExposureFor);
         had = setup;
         const opened = await setup.open(signal);
-        return opened.ok ? setup.documents(opened, signal, deps.allowUnknownExposureFor) : opened;
+        return opened.ok ? setup.documents(opened, signal, deps.allowUnknownExposureFor, open) : opened;
       };
     },
   };
@@ -221,7 +221,7 @@ class PodSetup {
    * The project document store inside the library. It checks the library and its projects container before
    * every write; a container whose exposure cannot be determined is written only when the person confirmed it.
    */
-  async documents({ media, storage, typeIndex, exposure }: OpenedSetup, signal: AbortSignal, allowUnknownExposureFor: PodStoresDeps["allowUnknownExposureFor"]): Promise<OpenDocumentsResult> {
+  async documents({ media, storage, typeIndex, exposure }: OpenedSetup, signal: AbortSignal, allowUnknownExposureFor: PodStoresDeps["allowUnknownExposureFor"], open: typeof openProjectDocumentStore): Promise<OpenDocumentsResult> {
     try {
       let libraryUrl = media.library;
       if (!libraryUrl) {
@@ -230,7 +230,7 @@ class PodSetup {
         libraryUrl = ensured.value.url;
       }
       if (!libraryUrl) return { ok: false, reason: this.refused ? "refused" : "failed" };
-      const documents = openProjectDocumentStore({ storage, typeIndex, exposure, allowUnknownExposureFor, libraryUrl });
+      const documents = open({ storage, typeIndex, exposure, allowUnknownExposureFor, libraryUrl });
       return documents.ok ? { ok: true, store: documents.value, storageRoot: storage.root } : { ok: false, reason: "failed" };
     } catch {
       return this.unanswered(signal);

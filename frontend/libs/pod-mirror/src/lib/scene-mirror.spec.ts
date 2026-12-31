@@ -12,6 +12,7 @@ import { type BoardRestoreDeps, listPodBoards } from './board-restore.js';
 import { BytesError } from './bytes.js';
 import { createMemoryMirrorJournal } from './journal.js';
 import { readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneHash } from './scene-content.js';
+import { openSceneDocumentStore } from './scene-documents.js';
 import { type HostedScene, type SceneCopyFailure, SceneMirror } from './scene-mirror.js';
 import { listPodScenes, openPodScene } from './scene-open.js';
 import { openSceneRecords, type SceneRecord, type SceneRecords } from './scene-records.js';
@@ -1183,6 +1184,34 @@ it('finds a renamed fortieth copy across random gaps, a restart and a second com
   expect((await pod.docs.get(await sceneCopyId('m_2', 40))).ok).toBe(false);
 });
 
+it.each(['both', 'leave'] as const)('leaves the artist’s Turtle tags intact when marking %s', async (action) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  const b = computer(pod);
+  await a.start();
+  await b.start();
+  a.save('m_1', 'Harbour', 'original');
+  await a.settle();
+  const id = await sceneCopyId('m_1');
+  const scene = await pod.docs.get(id);
+  assert.isTrue(scene.ok);
+  const url = scene.value.descriptionUrl;
+  const tag = '<> <http://purl.org/dc/terms/subject> "portfolio" .';
+  const tagged = (await (await pod.storage.read(url)).text()) + '\n' + tag;
+  const { etag } = await pod.storage.write(url, tagged, { contentType: 'text/turtle', ifMatch: scene.value.version.descriptionEtag });
+  b.save('m_1', 'Harbour', 'second');
+  await b.settle();
+  b.mirror.retry('m_1', action);
+  await b.settle();
+  expect(b.mirror.summary().problems).toEqual([]);
+  const kept = await pod.docs.get(id);
+  assert.isTrue(kept.ok);
+  expect(kept.value.content.artcraftKept).toMatchObject({ action });
+  expect(await (await pod.storage.read(url)).text()).toEqual(tagged);
+  expect(kept.value.version.descriptionEtag).toBe(etag);
+  expect(await scenesOn(pod)).toHaveLength(action === 'both' ? 2 : 1);
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();
@@ -1708,13 +1737,17 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
   if (!media.ok) throw new Error('media store');
   const library = await media.value.ensureLibrary({});
   if (!library.ok || !library.value.url) throw new Error('library');
-  const opened = openProjectDocumentStore({ storage, typeIndex, exposure, libraryUrl: library.value.url });
+  const options = { storage, typeIndex, exposure, libraryUrl: library.value.url };
+  const opened = openProjectDocumentStore(options);
+  const mirror = openSceneDocumentStore(options);
+  if (!mirror.ok) throw new Error('scene documents');
   if (!opened.ok) throw new Error('documents');
   const docs = opened.value;
   const before = writes;
   let puts = 0;
   const pod = {
     docs,
+    storage,
     /** Answers every write with this error, as the store reports it. */
     refuse: undefined as MediaStoreError | undefined,
     beforePut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
@@ -1724,12 +1757,12 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
     /** Storage writes since the pod was set up. */
     writes: () => writes - before,
     store: {
-      ...docs,
+      ...mirror.value,
       async put(input): ReturnType<ProjectDocumentStore['put']> {
         puts++;
         await pod.beforePut?.(input);
         if (pod.refuse) return { ok: false, error: pod.refuse };
-        const result = await docs.put(input);
+        const result = await mirror.value.put(input);
         if (result.ok) await pod.afterPut?.(input);
         return result;
       },

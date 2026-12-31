@@ -1,11 +1,12 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { MediaStoreError } from '@jeswr/pod-media-store';
-import type { ProjectDocument, ProjectDocumentStore, ProjectListItem, ProjectSummary, ProjectVersion, PutProjectDocument } from '@jeswr/pod-media-store/documents';
+import type { ProjectDocument, ProjectDocumentStore, ProjectListItem, ProjectSummary, ProjectVersion } from '@jeswr/pod-media-store/documents';
 import { jsonHash } from './board-content.js';
 import { type OpenDocumentsResult, isOutage, sameProjectVersion, withCopyLock } from './board-mirror.js';
 import { BytesError } from './bytes.js';
 import { backoffDelay, podRefusal } from './mirror.js';
 import { buildPodScene, isUntouchedScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneCopyName, sceneHash, sceneName, sceneParts } from './scene-content.js';
+import type { ScenePut } from './scene-documents.js';
 import type { SceneRecord, SceneRecords } from './scene-records.js';
 import type { ImportState, ItemState, NetworkPort, PauseReason, SessionPort } from './types.js';
 
@@ -544,7 +545,7 @@ export class SceneMirror {
   }
 
   /** Revalidate the hosted revision after waiting on the pod. Never replay the old download. */
-  private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: PutProjectDocument): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
+  private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: ScenePut): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const { scenes, complete } = await this.o.listScenes(signal);
     if (!this.current(job, signal)) return { kind: 'stopped' };
@@ -621,7 +622,7 @@ export class SceneMirror {
     if (isScene) {
       const marked = { ...content, artcraftKept: { action: choice.action, id: crypto.randomUUID() } };
       const result = await this.put(job, store.docs, signal, {
-        localId: copyId, ifMatch: version, json: JSON.stringify(marked),
+        localId: copyId, ifMatch: version, json: JSON.stringify(marked), keepDescription: existing.descriptionUrl,
         name: description.name ?? sceneName(job.title), schemaVersion: SCENE_POD_FORMAT, hasPart: description.hasPart ?? [],
         dateCreated: description.dateCreated ?? new Date(this.o.now()), dateModified: description.dateModified ?? new Date(this.o.now()),
       });

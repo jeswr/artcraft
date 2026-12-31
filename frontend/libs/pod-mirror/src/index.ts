@@ -14,6 +14,7 @@ export * from './lib/board-restore.js';
 export * from './lib/board-check.js';
 export * from './lib/scene-content.js';
 export * from './lib/scene-records.js';
+export { openSceneDocumentStore } from './lib/scene-documents.js';
 export * from './lib/scene-mirror.js';
 export * from './lib/scene-open.js';
 export * from './lib/make-thumbnail.js';

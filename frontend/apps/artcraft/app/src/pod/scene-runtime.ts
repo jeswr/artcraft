@@ -1,6 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import { FilterEngineCategories, MediaFilesApi, ProjectsApi, StorytellerApiHostStore } from "@storyteller/api";
-import { createPublicBytesFetcher, type HostedScene, openSceneRecords, type PodMirror, SceneMirror } from "@storyteller/pod-mirror";
+import { createPublicBytesFetcher, type HostedScene, openSceneDocumentStore, openSceneRecords, type PodMirror, SceneMirror } from "@storyteller/pod-mirror";
 import { sceneSavedNotice } from "@storyteller/pod-mirror-ui";
 import type { PodSession } from "@storyteller/pod-session";
 import { browserNetworkPort, sessionPortFor } from "./mirror-ports";
@@ -39,7 +39,7 @@ export async function startSceneMirror({ session, webId, ownerId, username, curr
     listScenes: (signal) => listHostedScenes({ username, ownerId }, signal),
     sameAccount: () => currentUsername() === username && currentHost() === host,
     fetchScene: async (url, maxBytes, signal) => (await fetchBytes(url, { maxBytes, signal })).text(),
-    openDocuments: documentsOpener(),
+    openDocuments: documentsOpener(openSceneDocumentStore),
     assets: {
       stateOf: (token) => mirror.stateOf(token),
       // The assets' wait for a failing pod is theirs: scenes back off by themselves.
