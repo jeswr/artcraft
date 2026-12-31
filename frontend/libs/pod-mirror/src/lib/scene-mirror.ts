@@ -649,6 +649,8 @@ export class SceneMirror {
     });
     const result = await this.put(job, docs, signal, {
       localId: copyId, name: document.name, hasPart: document.hasPart, dateCreated: document.createdAt,
+      // Old clients preserve this listed hint on rename. Never displace an artist's own type.
+      additionalType: copyNumber && replace?.description.additionalType === undefined ? `artcraft-scene-copy/${copyNumber}` : undefined,
       dateModified: document.savedAt, schemaVersion: SCENE_POD_FORMAT, json: document.json, ifMatch: replace?.version,
     });
     if (result.kind !== 'written') return result;
@@ -790,7 +792,7 @@ async function matches(job: Job, document: ProjectDocument, copyNumber: number, 
 }
 
 /** Every matching key extends the search, even if the copy was renamed.
- * A numbered title is only a hint. The key must belong to this scene. */
+ * The description and title only suggest numbers. The key must belong to this scene. */
 async function latestCopy(token: string, root: string, listed: ProjectListItem[], known: number): Promise<number> {
   const keys = new Set(listed.map((item) => item.key));
   if (!keys.size) return known;
@@ -801,6 +803,8 @@ async function latestCopy(token: string, root: string, listed: ProjectListItem[]
   includeAfter(known);
   for (const item of listed) {
     if (item.state !== 'ok') continue;
+    const hint = Number(/^artcraft-scene-copy\/(\d+)$/.exec(item.description.additionalType ?? '')?.[1]);
+    if (Number.isSafeInteger(hint)) numbers.add(hint);
     const number = Number(/\(from ArtCraft (\d+)\)$/.exec(item.description.name ?? '')?.[1]);
     if (Number.isSafeInteger(number)) numbers.add(number);
   }

@@ -6,7 +6,7 @@ import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCreativeAssetStore } from './assets-store.js';
-import { BOARD_POD_FORMAT } from './board-content.js';
+import { BOARD_POD_FORMAT, jsonHash } from './board-content.js';
 import { createMemoryBoardJournal } from './board-journal.js';
 import { type BoardRestoreDeps, listPodBoards } from './board-restore.js';
 import { BytesError } from './bytes.js';
@@ -1135,6 +1135,53 @@ async function removeCopy(pod: Pod, number: number) {
   assert.isTrue(got.ok);
   expect((await pod.docs.delete(id, { ifMatch: got.value.version })).ok).toBe(true);
 }
+
+it('finds a renamed fortieth copy across random gaps, a restart and a second computer', async () => {
+  const pod = await memoryPod();
+  let seed = 873;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  let a = computer(pod);
+  await a.start();
+  for (let i = 1; i < 40; i++) {
+    // The old app wrote only a title and an opaque id. Leave the last title intact.
+    const copyId = await jsonHash(JSON.stringify(['artcraft-scene', 'm_1', i]));
+    const name = i < 39 && random() < 0.6 ? 'Fog ' + i : 'Harbour (from ArtCraft ' + i + ')';
+    await put(pod, copyId, name, JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId, name, scene: JSON.parse(sceneJson(String(i))) }), SCENE_POD_FORMAT);
+    if (i < 39 && (i > 12 || random() < 0.25)) await removeCopy(pod, i);
+    if (i === 20) {
+      a.save('m_1', 'Harbour', 'earlier');
+      await a.settle();
+      await a.mirror.stop();
+      a = computer(pod, a.records);
+      await a.start();
+    }
+  }
+  a.save('m_1', 'Harbour', 'new');
+  await a.settle();
+  a.mirror.retry('m_1', 'both');
+  await a.settle();
+  await removeCopy(pod, 39);
+  const localId = await jsonHash(JSON.stringify(['artcraft-scene', 'm_1', 40]));
+  const copy = await pod.docs.get(localId);
+  assert.isTrue(copy.ok);
+  const { content, version } = copy.value;
+  // A rename by an older client. It knows nothing of extra description fields.
+  const name = 'Dawn';
+  const renamed = await pod.docs.put({ localId, name, ifMatch: version, schemaVersion: SCENE_POD_FORMAT, hasPart: [],
+    json: JSON.stringify({ ...content, name }), dateCreated: new Date(), dateModified: new Date() });
+  assert.isTrue(renamed.ok);
+  const before = await scenesOn(pod);
+  const b = computer(pod);
+  await b.start();
+  b.save('m_1', 'Harbour', 'earlier');
+  await b.settle();
+  expect(b.mirror.summary().problems).toMatchObject([{ reason: 'conflict', podName: name }]);
+  expect(await scenesOn(pod)).toEqual(before);
+  b.save('m_2', 'Harbour', 'another');
+  await b.settle();
+  expect((await pod.docs.get(await sceneCopyId('m_2'))).ok).toBe(true);
+  expect((await pod.docs.get(await sceneCopyId('m_2', 40))).ok).toBe(false);
+});
 
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
