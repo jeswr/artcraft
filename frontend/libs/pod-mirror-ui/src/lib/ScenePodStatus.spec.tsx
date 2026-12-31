@@ -159,3 +159,17 @@ it('does not claim that ArtCraft saved or still lists a removed scene', () => {
   expect(notice.message).toMatch(/Harbour.*no longer/i);
   expect(notice.message).not.toMatch(/saved in ArtCraft|ArtCraft lists|keeps checking/i);
 });
+
+it('identifies which ArtCraft scene would replace a shared pod title in each dialog', async () => {
+  const names = ['Summer', 'Winter'];
+  const { scenes } = show({ problems: names.map((name, i) => ({ token: 'm_' + i, name, podName: 'Harbour', reason: 'conflict' })) });
+  for (const name of names) {
+    fireEvent.click(screen.getByRole('button', { name: SCENE_VERSIONS_TEXT.replace + ': ' + name }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Harbour');
+    expect(dialog.textContent).toContain(name);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  }
+  expect(scenes.retry).not.toHaveBeenCalled();
+});

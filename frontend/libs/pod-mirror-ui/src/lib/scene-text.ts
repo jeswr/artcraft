@@ -71,7 +71,7 @@ export const SCENE_VERSIONS_TEXT = {
   replace: 'Keep the one from ArtCraft',
   leave: 'Keep the one in my pod',
   title: 'Keep the one from ArtCraft?',
-  consequence: (name: string) => `The version of “${name}” in your pod will be replaced. You cannot undo this.`,
+  consequence: (name: string, podName?: string) => `“${name}” from ArtCraft will replace “${podName ?? name}” in your pod. You cannot undo this.`,
   leaveTitle: 'Keep the one in your pod?',
   leaveConsequence: (name: string, podName?: string) =>
     `ArtCraft keeps its version of “${name}” and your pod keeps ${podName ? `“${podName}”` : 'its own'}. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,

@@ -100,7 +100,7 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
         isOpen={asking !== null}
         onClose={() => setAsking(null)}
         title={leaving ? VERSIONS.leaveTitle : VERSIONS.title}
-        message={<p className="text-sm text-base-fg/70">{leaving ? VERSIONS.leaveConsequence(name, podName) : VERSIONS.consequence(podName ?? name)}</p>}
+        message={<p className="text-sm text-base-fg/70">{leaving ? VERSIONS.leaveConsequence(name, podName) : VERSIONS.consequence(name, podName)}</p>}
         primaryActionText={leaving ? VERSIONS.leave : VERSIONS.replace}
         primaryActionIcon={leaving ? CloudIcon : CloudUploadIcon}
         primaryActionBtnClassName={leaving ? undefined : 'bg-red text-white hover:bg-red/90'}
