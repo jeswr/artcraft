@@ -47,6 +47,12 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
   const [question, setAsking] = useState<{ problem: SceneProblem; action: 'replace' | 'leave' } | null>(null);
   // A newer save can have the same name and token. Only the original question is valid.
   const asking = question && summary.problems.includes(question.problem) ? question : null;
+  const opener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (asking || !opener.current) return;
+    (opener.current.isConnected ? opener.current : status.current)?.focus();
+    opener.current = null;
+  }, [asking]);
   // The words stay while the dialog fades out.
   const said = useRef(asking);
   if (asking) said.current = asking;
@@ -81,7 +87,10 @@ function Running({ scenes }: { scenes: SceneCopyView }) {
                       {VERSIONS.both}
                     </Button>
                     {!cannotReplace && (['replace', 'leave'] as const).map((action) => (
-                      <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={() => setAsking({ problem, action })}>
+                      <Button key={action} variant="secondary" aria-label={`${VERSIONS[action]}: ${name}`} onClick={(event) => {
+                        opener.current = event.currentTarget;
+                        setAsking({ problem, action });
+                      }}>
                         {VERSIONS[action]}
                       </Button>
                     ))}

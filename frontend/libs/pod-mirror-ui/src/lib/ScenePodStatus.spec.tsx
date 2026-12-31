@@ -1,5 +1,6 @@
 // AUTHORED-BY Claude Opus 5.6
 import type { SceneMirrorSummary } from '@storyteller/pod-mirror';
+import { Modal } from '@storyteller/ui-modal';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -172,4 +173,22 @@ it('identifies which ArtCraft scene would replace a shared pod title in each dia
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   }
   expect(scenes.retry).not.toHaveBeenCalled();
+});
+
+it('returns Escape to the scene choice without closing Settings underneath', async () => {
+  const user = userEvent.setup();
+  const closeSettings = vi.fn();
+  const summary: SceneMirrorSummary = { ...SUMMARY, problems: [{ token: 'm_first', name: 'Harbour', reason: 'conflict' }] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  render(<Modal title="Settings" isOpen onClose={closeSettings}><ScenePodStatus scenes={scenes} /></Modal>);
+  const opener = await screen.findByRole('button', { name: /^Keep the one from ArtCraft/ });
+  await user.click(opener);
+  await screen.findByRole('dialog', { name: SCENE_VERSIONS_TEXT.title });
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: SCENE_VERSIONS_TEXT.title })).toBeNull());
+  expect(closeSettings).not.toHaveBeenCalled();
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+  expect(scenes.retry).not.toHaveBeenCalled();
+  await user.keyboard('{Escape}');
+  expect(closeSettings).toHaveBeenCalledTimes(1);
 });

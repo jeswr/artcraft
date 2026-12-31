@@ -1069,6 +1069,10 @@ export const Modal = ({
                         document.querySelector(OUTSIDE_SAFE_SELECTOR)
                       ) {
                         e.preventDefault();
+                      } else if (closeOnOutsideClick) {
+                        // onOpenChange closes this layer. The same key must
+                        // not also close the next one at the window.
+                        e.stopPropagation();
                       }
                     }}
                     onInteractOutside={(e) => {
