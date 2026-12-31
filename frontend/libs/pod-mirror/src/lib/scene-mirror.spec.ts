@@ -30,6 +30,23 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('saving a scene', () => {
+  it('checks 40 unchanged scenes within the original request budget', async () => {
+    const pod = await memoryPod();
+    const a = computer(pod);
+    await a.start();
+    for (let i = 0; i < 40; i++) a.save('m_' + i, 'Harbour', String(i));
+    await a.mirror.idle();
+    expect(a.mirror.summary().saved).toBe(40);
+    const reads = pod.reads(), puts = pod.puts(), listings = a.listings, downloads = a.fetched.length;
+    await a.mirror.checkLibrary();
+    await a.mirror.idle();
+    expect(a.mirror.summary()).toMatchObject({ saved: 40, waiting: 0 });
+    expect(pod.reads() - reads).toBeLessThanOrEqual(3520);
+    expect(a.listings - listings).toBe(1);
+    expect(a.fetched).toHaveLength(downloads);
+    expect(pod.puts()).toBe(puts);
+  }, 30_000);
+
   it('puts it on the pod, and a later save replaces the same document', async () => {
     const pod = await memoryPod();
     const a = computer(pod);
@@ -1621,9 +1638,16 @@ async function changePodScene(pod: Pod, token: string, scene: unknown, copyNumbe
 async function memoryPod(exposure: ExposureCheck = async () => 'private') {
   const memory = createMemoryStorage({ protocol: 'solid', root: ROOT });
   let writes = 0;
+  let reads = 0;
   const storage = new Proxy(memory, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
+      if (typeof value === 'function' && ['read', 'head', 'list', 'listAll'].includes(String(key))) {
+        return (...args: unknown[]) => {
+          reads++;
+          return value.apply(target, args);
+        };
+      }
       if (key !== 'write' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
       return (...args: unknown[]) => {
         writes++;
@@ -1649,6 +1673,7 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
     beforePut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
     afterPut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
     puts: () => puts,
+    reads: () => reads,
     /** Storage writes since the pod was set up. */
     writes: () => writes - before,
     store: {
@@ -1712,6 +1737,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     fetched,
     hold: undefined as Promise<void> | undefined,
     incomplete: false,
+    listings: 0,
     sameAccount: true,
     /** Scene files hold no scene. */
     broken: false,
@@ -1744,6 +1770,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     mirror: new SceneMirror({
       records,
       async listScenes() {
+        c.listings++;
         const scenes = [...hosted.values()];
         await c.hold;
         return c.incomplete ? { scenes: [], complete: false } : { scenes, complete: true };
