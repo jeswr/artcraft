@@ -89,14 +89,18 @@ const MAX_PAGES = 200;
  */
 export async function listHostedScenes({ username, ownerId }: { username: string; ownerId: string }, signal: AbortSignal): Promise<{ scenes: HostedScene[]; complete: boolean }> {
   const found = new Map<string, HostedScene>();
-  let foreign = false;
+  let invalidRow = false;
   const add = (row: { token: string; maybe_creator_user?: { user_token: string } | null; maybe_title?: string | null; media_type: string; created_at: string; updated_at: string; media_links: { cdn_url: string } }) => {
     // A RON scene is not one the 3D Stage can open.
     if (row.maybe_creator_user && row.maybe_creator_user.user_token !== ownerId) {
-      foreign = true;
+      invalidRow = true;
       return;
     }
-    if (found.has(row.token) || row.media_type === "scene_ron" || !row.media_links?.cdn_url) return;
+    if (found.has(row.token) || row.media_type === "scene_ron") return;
+    if (!row.token || !row.updated_at || !row.media_links?.cdn_url) {
+      invalidRow = true;
+      return;
+    }
     const createdAt = new Date(row.created_at);
     found.set(row.token, {
       token: row.token,
@@ -107,15 +111,29 @@ export async function listHostedScenes({ username, ownerId }: { username: string
     });
   };
 
+  // Overlap between the two APIs is normal. A repeated row within one
+  // paged walk means we may have skipped a scene as the list changed.
+  const repeated = (rows: readonly { token: string }[], seen: Set<string>) => {
+    for (const { token } of rows) {
+      if (seen.has(token)) return true;
+      seen.add(token);
+    }
+    return false;
+  };
+
   const projects = new ProjectsApi();
   const listProjects = async (): Promise<boolean> => {
+    const cursors = new Set<string>();
+    const seen = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
       const answer = await projects.ListSessionProjects({ filter_project_type: "scene_3d", page_size: PAGE_SIZE, ...(cursor ? { cursor } : {}) });
-      if (!answer.success || !answer.data) return false;
+      if (!answer.success || !answer.data || repeated(answer.data, seen)) return false;
       answer.data.forEach(add);
       const next = answer.pagination?.maybe_next;
-      if (!next || next === cursor) return true;
+      if (!next) return !!answer.pagination;
+      if (cursors.has(next)) return false;
+      cursors.add(next);
       cursor = next;
     }
     return false;
@@ -123,14 +141,27 @@ export async function listHostedScenes({ username, ownerId }: { username: string
 
   const media = new MediaFilesApi();
   const listMedia = async (): Promise<boolean> => {
+    const seen = new Set<string>();
+    let expectedPages: number | undefined;
     for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
       const answer = await media.ListUserMediaFiles(
         { username, page_index: page, page_size: PAGE_SIZE, filter_engine_categories: [FilterEngineCategories.SCENE], include_user_uploads: true },
         { signal },
       );
-      if (!answer.success || !answer.data) return false;
+      if (!answer.success || !answer.data || repeated(answer.data, seen)) return false;
+      // Older responses omit the index. When present, both spellings must
+      // describe the page we requested before its rows can count as observed.
+      const pagination = answer.pagination;
+      if (!pagination || (pagination.current !== undefined && pagination.current !== page)
+        || ("current_page" in pagination && pagination.current_page !== page)) return false;
+      const pages = pagination.total_page_count;
+      if (!Number.isSafeInteger(pages) || pages < 0) return false;
+      if (expectedPages !== undefined && pages !== expectedPages) return false;
+      expectedPages = pages;
+      if (answer.data.length === 0) return page === 0 && pages <= 1;
+      if (page >= pages) return false;
       answer.data.forEach(add);
-      if (answer.data.length === 0 || page + 1 >= (answer.pagination?.total_page_count ?? Infinity)) return true;
+      if (page + 1 === pages) return true;
     }
     return false;
   };
@@ -138,5 +169,5 @@ export async function listHostedScenes({ username, ownerId }: { username: string
   // One after the other: a scene in both lists takes the project list's row every time.
   const projectsRead = await listProjects();
   const mediaRead = await listMedia();
-  return { scenes: [...found.values()], complete: projectsRead && mediaRead && !foreign };
+  return { scenes: [...found.values()], complete: projectsRead && mediaRead && !invalidRow && !signal.aborted };
 }

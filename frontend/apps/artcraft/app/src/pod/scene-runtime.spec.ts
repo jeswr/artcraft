@@ -53,3 +53,57 @@ it.each([
   expect(scenes).toHaveLength(1);
   expect(complete).toBe(false);
 });
+
+it("does not take a repeated project cursor for the end of the list", async () => {
+  world.projects.push(...["m_a", "m_b"].map((token) => ({ success: true, data: [row(token)], pagination: { maybe_next: "stuck" } })));
+  world.media.push({ success: true, data: [], pagination: { total_page_count: 0 } });
+  expect((await list()).complete).toBe(false);
+});
+
+it("waits if the media list stops before its advertised end", async () => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push({ success: true, data: [row("m_a")], pagination: { total_page_count: 3 } }, { success: true, data: [], pagination: { total_page_count: 3 } });
+  expect((await list()).complete).toBe(false);
+});
+
+it("does not trust a page count that shrinks during a walk", async () => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push({ success: true, data: [row("m_a")], pagination: { total_page_count: 3 } }, { success: true, data: [row("m_b")], pagination: { total_page_count: 2 } });
+  expect((await list()).complete).toBe(false);
+});
+
+it("does not turn a scene missing its file link into a website deletion", async () => {
+  world.projects.push({ success: true, data: [row("m_a", { media_links: {} })], pagination: { maybe_next: null } });
+  world.media.push({ success: true, data: [], pagination: { total_page_count: 0 } });
+  expect((await list()).complete).toBe(false);
+});
+
+it("waits when the server repeats the first media page instead of sending the second", async () => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  const first = { success: true, data: [row("m_a")], pagination: { total_page_count: 2 } };
+  world.media.push(first, first);
+  expect((await list()).complete).toBe(false);
+});
+
+it("rejects two different media pages that both claim to be page zero", async () => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push(...["m_a", "m_b"].map((token) => ({ success: true, data: [row(token)], pagination: { current: 0, total_page_count: 2 } })));
+  expect((await list()).complete).toBe(false);
+});
+
+it.each(["current", "current_page"])("checks the %s media page index and preserves only previously checked pages", async (field) => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push(
+    { success: true, data: [row("m_a")], pagination: { [field]: 0, total_page_count: 2 } },
+    { success: true, data: [row("m_b")], pagination: { [field]: 2, total_page_count: 2 } },
+  );
+  const result = await list();
+  expect(result.complete).toBe(false);
+  expect(result.scenes.map(({ token }) => token)).toEqual(["m_a"]);
+});
+
+it("accepts media page zero followed by page one", async () => {
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push(...["m_a", "m_b"].map((token, current) => ({ success: true, data: [row(token)], pagination: { current, total_page_count: 2 } })));
+  expect((await list()).complete).toBe(true);
+});
