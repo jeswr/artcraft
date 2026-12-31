@@ -96,6 +96,7 @@ impl PodPage {
           _ if connected.trouble.is_some() => ("Nothing here yet. When copying resumes, your creations will appear here.", None),
           Activity::Checking | Activity::Opening => ("Checking for saved creations…", None),
           Activity::Copying { .. } => ("Your first items are on their way. They show up here as they arrive.", None),
+          Activity::Idle if connected.skipped > 0 => ("Nothing saved yet. ArtCraft can copy images, videos, audio and 3D models.", (!connected.whole_library).then_some(other::PlaceholderButton::CopyOlder)),
           Activity::Idle if !connected.whole_library => ("Nothing here yet. You can also copy earlier creations from your library.", Some(other::PlaceholderButton::CopyOlder)),
           Activity::Idle => ("Nothing here yet. Your creations will appear here as they arrive.", None),
         };

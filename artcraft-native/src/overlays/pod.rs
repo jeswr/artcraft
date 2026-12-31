@@ -1,6 +1,7 @@
 //! The Solid pod part of Settings: connect a pod, see what is copied, sort out trouble.
 
 use egui::{Rect, Sense, Ui, vec2};
+use solid_pod::library::MAX_FILE;
 
 use crate::backend::pod::{Activity, Connected, Connecting, PodView, Trouble};
 use crate::overlays::account::text_field;
@@ -14,6 +15,7 @@ const WAITING: &str = "pod-sign-in-waiting";
 /// What was wrong with the address when Connect was pressed.
 const COMPLAINT: &str = "pod-address-complaint";
 const ABOUT_URL: &str = "https://solidproject.org/get_a_pod";
+const FILE_LIMIT_MB: usize = MAX_FILE / (1024 * 1024);
 const HIDDEN_RULES: &str = "ArtCraft checked the folder rules. The server blocked reading here while signed out and outside your pod while signed in. Hidden server-wide rules could still let another person or app read or write here.";
 
 #[derive(Debug, PartialEq)]
@@ -43,8 +45,8 @@ pub fn pod_section(ui: &mut Ui, view: &PodView, address: &mut String) -> Option<
       action
     },
     (None, None) => {
-      note(ui, "Keep your own copy of everything you make. A Solid pod is online storage you choose.");
-      note(ui, "ArtCraft copies new creations and their prompts there. Deleting an item from your library can also remove its copy.");
+      note(ui, "A Solid pod is online storage you choose. Keep your own copy of everything you make in supported formats.");
+      note(ui, &format!("ArtCraft saves new files up to {FILE_LIMIT_MB} MB and their prompts. Deleting a library item can also remove its copy."));
       ui.add_space(8.0);
       connect(ui, view.error.as_deref(), address)
     },
@@ -130,7 +132,7 @@ fn remedy_buttons(ui: &mut Ui, icon: Option<Icon>, text: &str, wanted: PodAction
 
 /// Whether there is something the person may want to do about the pod.
 pub fn needs_attention(pod: &Connected) -> bool {
-  pod.trouble.is_some() || pod.server_rules_hidden || pod.failed + pod.undeleted + pod.kept_thumbnails > 0
+  pod.trouble.is_some() || pod.server_rules_hidden || pod.failed + pod.undeleted + pod.kept_thumbnails + pod.skipped > 0
 }
 
 /// The button that helps with what is wrong, if anything is.
@@ -264,7 +266,7 @@ fn status(ui: &mut Ui, pod: &Connected) -> Option<PodAction> {
 
 fn status_details(ui: &mut Ui, pod: &Connected) {
   ui.label(egui::RichText::new(format!("Pod · {}", pod.label)).size(14.0));
-  let color = if pod.trouble.is_some() { theme::BADGE_BETA } else { theme::MUTED };
+  let color = if needs_attention(pod) { theme::BADGE_BETA } else { theme::MUTED };
   announce(&ui.label(egui::RichText::new(status_text(pod)).size(12.5).color(color)));
   if pod.server_rules_hidden && pod.trouble != Some(Trouble::MaybeShared) {
     note(ui, HIDDEN_RULES);
@@ -280,7 +282,7 @@ fn status_details(ui: &mut Ui, pod: &Connected) {
     ui.label(egui::RichText::new(format!("{} you deleted couldn't be removed from your pod yet. ArtCraft keeps trying.", items(pod.undeleted))).size(12.5).color(theme::BADGE_BETA));
   }
   if pod.skipped > 0 {
-    note(ui, &format!("{} not copied: too large, or not a kind of file that goes in a pod library.", items(pod.skipped)));
+    note(ui, &format!("ArtCraft copies supported images, videos, audio and 3D models up to {FILE_LIMIT_MB} MB per file."));
   }
   if !pod.lasting && pod.trouble != Some(Trouble::SignedOut) {
     note(ui, "This sign-in ends when you close ArtCraft, so you'll need to connect again next time.");
@@ -331,7 +333,7 @@ pub fn status_text(pod: &Connected) -> String {
     (None, false, Activity::Checking) => "Checking your pod\u{2026}",
     (None, false, Activity::Copying { done, total }) => return format!("{}Copying {} of {total}\u{2026}", if pod.saved == 0 { String::new() } else { format!("{} saved. ", items(pod.saved)) }, done + 1),
     (None, false, Activity::Idle) if pod.waiting > 0 => "ArtCraft tries again in a while.",
-    (None, false, Activity::Idle) if pod.failed + pod.undeleted + pod.kept_thumbnails > 0 => "",
+    (None, false, Activity::Idle) if pod.failed + pod.undeleted + pod.kept_thumbnails + pod.skipped > 0 => "",
     (None, false, Activity::Idle) if pod.saved == 0 => "New creations will be copied here.",
     (None, false, Activity::Idle) => "Up to date.",
   };
@@ -340,8 +342,8 @@ pub fn status_text(pod: &Connected) -> String {
     1 => "An older thumbnail stayed in your pod because ArtCraft couldn't verify it.",
     _ => "Older thumbnails stayed in your pod because ArtCraft couldn't verify them.",
   };
-  let gap = if now.is_empty() { "" } else { " " };
-  format!("{saved}{now}{gap}{kept}").trim_end().to_owned()
+  let skipped = if pod.skipped > 0 { format!("{} skipped because of file size or type.", items(pod.skipped)) } else { String::new() };
+  [saved.trim_end(), now, kept, &skipped].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -561,6 +563,17 @@ mod tests {
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(harness.state().action, None);
+  }
+
+  #[test]
+  fn a_skipped_first_file_is_not_mistaken_for_an_empty_library() {
+    let pod = Connected { saved: 0, skipped: 1, ..connected() };
+    let line = status_line(&pod);
+    assert!(line.contains("1 item skipped") && line.contains("file size or type"), "{line}");
+    assert!(needs_attention(&pod));
+    let harness = show(PodView { connected: Some(pod), ..PodView::default() }, "");
+    assert!(harness.query_by_label_contains(" MB per file").is_some());
+    assert!(harness.query_by_label("Try again").is_none());
   }
 
   #[test]

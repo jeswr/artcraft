@@ -138,6 +138,22 @@ fn my_pod_fills_while_it_is_open() {
 }
 
 #[test]
+fn a_skipped_file_is_reported_on_the_page_with_the_saved_picture() {
+  let mut person = Person::with_pod();
+  person.world.lock().unwrap().add_file("study", "project", "json", &[]);
+  person.world.lock().unwrap().add_file("sky", "image", "png", &png([64, 85, 154]));
+  person.app.state().backend.pod().nudge();
+  person.click("My pod");
+  person.sees(PICTURE);
+  person.sees("1 item saved.");
+  person.stops_seeing("Copying ");
+  assert!(!person.shows("Up to date"), "the project could not be saved");
+  assert!(person.app.query_all_by_label_contains("1 item skipped").any(|node| node.accesskit_node().role() == Role::Label));
+  assert!(person.shows("file size or type"));
+  assert!(!person.shows("Try again"), "retrying cannot change the format");
+}
+
+#[test]
 fn the_viewer_explains_why_two_identical_items_have_one_pod_copy() {
   let mut person = Person::with_pod();
   for (name, color) in [("sky", [12, 60, 180]), ("dawn", [181, 90, 91]), ("echo", [181, 90, 91])] {
