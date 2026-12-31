@@ -577,14 +577,19 @@ export class SceneMirror {
   }
 
   /** Revalidate the hosted revision after waiting on the pod. Never replay the old download. */
-  private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: ScenePut): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
+  private async recheckHosted(job: Job, signal: AbortSignal): Promise<Outcome | undefined> {
     if (!this.current(job, signal)) return { kind: 'stopped' };
-    const { scenes, complete } = await this.o.listScenes(signal);
+    const { scenes, complete } = await this.o.listScenes(signal).catch(() => ({ scenes: [], complete: false }));
     if (!this.current(job, signal)) return { kind: 'stopped' };
     if (!complete) return this.incomplete(job);
     const latest = scenes.find((scene) => scene.token === job.token);
     if (!latest) return { kind: 'removed' };
     if (latest.revision !== job.revision || latest.title !== job.title) return { kind: 'later', dueAt: this.o.now() };
+  }
+
+  private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: ScenePut): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
+    const changed = await this.recheckHosted(job, signal);
+    if (changed) return changed;
     // A save arriving during put cannot inherit the old answer. An outage
     // can retry it only after rechecking the exact pair in decide().
     const choice = job.choice;
@@ -651,6 +656,8 @@ export class SceneMirror {
     }
 
     const ask = async (): Promise<Outcome> => {
+      const changed = await this.recheckHosted(job, signal);
+      if (changed) return changed;
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
       return { kind: 'problem', reason: 'conflict', pair: { key, version, hash, podSavedAt: podTime(description.dateModified, this.o.now()) },
         ...(isScene ? { podName: sceneName(description.name) } : { cannotReplace: true }) };
@@ -719,6 +726,8 @@ export class SceneMirror {
         if (second.ok && second.value.key === key && second.value.description.schemaVersion === SCENE_POD_FORMAT
           && second.value.content['copyId'] === copyId && readPodScene(second.value.content)
           && !(await matches(job, second.value, copyNumber, source.hash))) {
+          const changed = await this.recheckHosted(job, signal);
+          if (changed) return changed;
           await this.remember(job.token, { ...saved, state: 'conflict' });
           return { kind: 'problem', reason: 'both-unverified', pair: { key, version: second.value.version, hash: source.hash,
             podSavedAt: podTime(second.value.description.dateModified, this.o.now()) }, podName: sceneName(second.value.description.name) };

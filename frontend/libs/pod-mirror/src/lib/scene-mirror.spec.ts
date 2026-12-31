@@ -1461,6 +1461,29 @@ describe('the boundary of a scene write', () => {
     return { pod, laptop, desktop };
   }
 
+  it.each(['reading', 'verifying both'])('withdraws the conflict if deleted on the website while %s', async (when) => {
+    const { pod, desktop } = await twoComputers();
+    if (when === 'reading') {
+      pod.store.get = async (...args) => {
+        desktop.unhost('m_1');
+        return pod.docs.get(...args);
+      };
+      desktop.save('m_1', 'Harbour', 'new');
+    } else {
+      const sibling = await sceneCopyId('m_1', 1);
+      pod.afterPut = async ({ localId }) => {
+        if (localId !== sibling) return;
+        await editOnPod(pod, 'm_1', 'other edit', 1);
+        desktop.unhost('m_1');
+      };
+      desktop.mirror.retry('m_1', 'both');
+    }
+    await desktop.settle();
+    expect(desktop.mirror.summary().problems).toEqual([]);
+    expect(desktop.told.at(-1)).toMatchObject({ problem: 'removed' });
+    expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(when === 'reading' ? ['A'] : ['A', 'other edit']);
+  });
+
   it.each([true, false])('waits when a replacement disappears before the response, disconnected=%s', async (disconnect) => {
     const { pod, desktop } = await twoComputers();
     const notices = desktop.told.length;
