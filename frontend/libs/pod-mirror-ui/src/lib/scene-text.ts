@@ -133,10 +133,13 @@ export function sceneSavedNotice({ name, problem, keptBoth, keptPod }: { name: s
 }
 
 /** How copying scenes is going, or null when there is nothing to say. */
-export function describeScenes({ paused, recheckable, saved, waiting, older }: SceneMirrorSummary): string | null {
+export function describeScenes({ paused, recheckable, saved, waiting, older, checkingName, listingIncomplete }: SceneMirrorSummary): string | null {
   const parts = [
     // Any other pause is the whole library's, and the line above says why.
     recheckable && paused !== null && describePause(paused),
+    listingIncomplete && (checkingName
+      ? `ArtCraft could not check all copies of “${checkingName}”. It will try again.`
+      : 'ArtCraft could not check all your 3D scenes. It will try again.'),
     waiting > 0 && `${count(waiting, '3D scene is', '3D scenes are')} waiting to be saved to your pod.`,
     saved > 0 && `${count(saved, '3D scene', '3D scenes')} saved to your pod.`,
     older > 0 && `${count(older, '3D scene', '3D scenes')} from before you connected ${older === 1 ? 'is' : 'are'} not on your pod. Copying your library adds ${older === 1 ? 'it' : 'them'}.`,

@@ -2,6 +2,7 @@
 import type { ExposureCheck, MediaStoreError } from '@jeswr/pod-media-store';
 import { openProjectDocumentStore, type ProjectDocumentStore, type PutProjectDocument } from '@jeswr/pod-media-store/documents';
 import { createTypeIndex } from '@jeswr/pod-type-index';
+import { StorageError } from '@jeswr/storage-client';
 import { createMemoryStorage } from '@jeswr/storage-client/memory';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1367,6 +1368,84 @@ it('reports the two save times for identifying a conflict without showing pod ad
   expect(JSON.stringify(problem)).not.toContain(ROOT);
 });
 
+it.each(['head', 'read'] as const)('waits only for the scene omitted by the SDK after a failed %s', async (method) => {
+  const pod = await memoryPod();
+  const original = computer(pod);
+  await original.start();
+  original.save('m_1', 'First', 'old');
+  await original.settle();
+  await editOnPod(pod, 'm_1', 'edited');
+  original.save('m_1', 'First', 'new');
+  await original.settle();
+  original.mirror.retry('m_1', 'both');
+  await original.settle();
+  await removeCopy(pod, 0);
+  const copy = await pod.docs.get(await sceneCopyId('m_1', 1));
+  assert.isTrue(copy.ok);
+  pod.missing[method] = method === 'head' ? copy.value.contentUrl : copy.value.descriptionUrl;
+  const fresh = computer(pod);
+  await fresh.start();
+  fresh.save('m_1', 'First', 'new');
+  fresh.save('m_2', 'Second', 'other');
+  await fresh.settle();
+  expect(fresh.mirror.summary()).toMatchObject({ checkingName: 'First', waiting: 1, saved: 1 });
+  pod.missing[method] = '';
+  expect((await scenesOn(pod)).map(({ prompt }) => prompt).sort()).toEqual(['new', 'other']);
+  await fresh.settle(LIST_EVERY);
+  expect(fresh.mirror.summary()).toMatchObject({ saved: 2, waiting: 0 });
+});
+
+it.each(['omitted', 'failed', 'threw'] as const)('reports a temporary incomplete listing (%s) and waits for a complete one', async (how) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  a.save('m_1', 'Harbour', 'one');
+  await a.settle();
+  const puts = pod.puts();
+  pod.store.list = async () => {
+    if (how === 'threw') throw new Error('interrupted');
+    if (how === 'failed') return { ok: false, error: { kind: 'failed', reason: 'storage' } };
+    return { ok: true, value: [] };
+  };
+  a.save('m_1', 'Harbour', 'two');
+  await a.settle();
+  expect(a.mirror.summary()).toMatchObject({ checkingName: 'Harbour', waiting: 1 });
+  expect(pod.puts()).toBe(puts);
+  pod.store.list = pod.docs.list;
+  await a.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([{ name: 'Harbour', prompt: 'two' }]);
+});
+
+it('keeps waiting for an incomplete hosted list without blaming the scene file', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  a.incomplete = true;
+  a.save('m_1', 'Harbour', 'one');
+  await a.settle(HOUR);
+  expect(a.mirror.summary()).toMatchObject({ waiting: 1, checkingName: 'Harbour', problems: [] });
+  expect(pod.puts()).toBe(0);
+  a.incomplete = false;
+  await a.settle(LIST_EVERY);
+  expect(a.mirror.summary().saved).toBe(1);
+});
+
+it('uses the number hint to isolate a failed HEAD on a renamed copy beyond the window', async () => {
+  const pod = await memoryPod();
+  const localId = await sceneCopyId('m_1', 40);
+  const copy = await pod.docs.put({ localId, name: 'Dawn', schemaVersion: SCENE_POD_FORMAT, additionalType: 'artcraft-scene-copy/40',
+    hasPart: [], dateCreated: new Date(), dateModified: new Date(), json: JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId: localId, scene: JSON.parse(sceneJson('old')) }) });
+  assert.isTrue(copy.ok);
+  pod.missing.head = copy.value.contentUrl;
+  const a = computer(pod);
+  await a.start();
+  a.save('m_1', 'First', 'new');
+  a.save('m_2', 'Second', 'other');
+  await a.settle();
+  expect(a.mirror.summary()).toMatchObject({ saved: 1, waiting: 1, checkingName: 'First' });
+  expect((await pod.docs.get(await sceneCopyId('m_1'))).ok).toBe(false);
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();
@@ -1870,12 +1949,16 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
   const memory = createMemoryStorage({ protocol: 'solid', root: ROOT });
   let writes = 0;
   let reads = 0;
+  const missing = { head: '', read: '' };
   const storage = new Proxy(memory, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
       if (typeof value === 'function' && ['read', 'head', 'list', 'listAll'].includes(String(key))) {
         return (...args: unknown[]) => {
           reads++;
+          if ((key === 'read' || key === 'head') && missing[key] === args[0]) {
+            return Promise.reject(new StorageError('not-found', { method: key, url: missing[key] }));
+          }
           return value.apply(target, args);
         };
       }
@@ -1909,6 +1992,7 @@ async function memoryPod(exposure: ExposureCheck = async () => 'private') {
     afterPut: undefined as ((input: PutProjectDocument) => Promise<void>) | undefined,
     puts: () => puts,
     reads: () => reads,
+    missing,
     /** Storage writes since the pod was set up. */
     writes: () => writes - before,
     store: {

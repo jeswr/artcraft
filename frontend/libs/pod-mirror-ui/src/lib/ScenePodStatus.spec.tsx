@@ -258,3 +258,8 @@ it('disambiguates an open dialog when a second scene of that name needs a choice
   fireEvent.click(within(dialog).getByRole('button', { name: /^Keep the one from ArtCraft/ }));
   expect(scenes.retry.mock.calls).toEqual([['m_one', 'replace']]);
 });
+
+it('announces the incomplete scene check without hiding unrelated saves', () => {
+  show({ listingIncomplete: true, checkingName: 'Harbour', waiting: 1, saved: 2 });
+  expect(screen.getByRole('status').textContent).toMatch(/Harbour.*try again.*2 3D scenes saved/i);
+});

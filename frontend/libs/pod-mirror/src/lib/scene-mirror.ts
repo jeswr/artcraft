@@ -77,6 +77,8 @@ export interface SceneMirrorSummary {
   /** Scenes whose copy is on the pod as they are now, as far as this computer knows. */
   saved: number;
   waiting: number;
+  listingIncomplete?: boolean;
+  checkingName?: string;
   /** Scenes older than the connection, which only "Copy my library" copies. */
   older: number;
   /** The same problem object until a new version needs a new decision. */
@@ -127,6 +129,7 @@ interface Job {
   older: boolean;
   revision?: string;
   attempts: number;
+  listingIncomplete?: boolean;
   refusals?: number;
   dueAt: number;
   choice?: Pair & { action: Exclude<SceneRetryAction, 'retry'> };
@@ -167,6 +170,7 @@ export class SceneMirror {
   private readonly verified = new Set<string>();
   private records = new Map<string, SceneRecord>();
   private listed = false;
+  private listingIncomplete = false;
   private recording = Promise.resolve();
   /** What the last complete listing named; null before there was one. */
   private named: ReadonlySet<string> | null = null;
@@ -274,11 +278,14 @@ export class SceneMirror {
       // A scene deleted in ArtCraft is no longer one that "Copy my library" could add.
       if (record.state === 'left' && record.revision !== undefined && !record.kept && (this.named?.has(token) ?? true)) older++;
     }
+    const checking = [...this.jobs.values()].filter((job) => job.listingIncomplete);
     this.cached = {
       version: this.version,
       paused,
       recheckable: paused !== null && paused === this.blocked,
       saved: this.verified.size,
+      listingIncomplete: this.listingIncomplete || checking.length > 0,
+      checkingName: checking.length === 1 ? sceneName(checking[0].title) : undefined,
       waiting: [...this.jobs.values()].filter((job) => !this.held(job)).length,
       older,
       problems: [...this.problems.values()].map(({ detail }) => detail),
@@ -321,8 +328,9 @@ export class SceneMirror {
     const signal = this.lifecycle?.signal;
     if (!signal || !this.sameAccount() || !this.o.session.isConnected() || !(this.o.network?.isOnline() ?? true)) return;
     this.savedMeanwhile.clear();
-    const { scenes, complete } = await this.o.listScenes(signal);
+    const { scenes, complete } = await this.o.listScenes(signal).catch(() => ({ scenes: [], complete: false }));
     if (signal.aborted || !this.sameAccount()) return;
+    this.listingIncomplete = !complete;
     if (complete) {
       this.named = new Set(scenes.map((scene) => scene.token));
       for (const token of new Set([...this.verified, ...this.jobs.keys(), ...this.problems.keys()])) {
@@ -509,6 +517,7 @@ export class SceneMirror {
   private async copy(job: Job, signal: AbortSignal): Promise<Outcome> {
     const store = this.store;
     if (!store) return { kind: 'later' };
+    job.listingIncomplete = false;
     // An unchanged revision can skip the download only after a verified pod read.
     const cached = this.records.get(job.token);
     const checkFirst = !job.live && cached?.state === 'copied' && cached.revision === job.revision;
@@ -538,12 +547,17 @@ export class SceneMirror {
     return !signal.aborted && this.jobs.get(job.token) === job && this.pauseReason() === null;
   }
 
+  private incomplete(job: Job): Outcome {
+    job.listingIncomplete = true;
+    return { kind: 'later' };
+  }
+
   private async hosted(job: Job, signal: AbortSignal): Promise<Outcome | Source> {
     if (!this.current(job, signal)) return { kind: 'stopped' };
     try {
-      const { scenes, complete } = await this.o.listScenes(signal);
+      const { scenes, complete } = await this.o.listScenes(signal).catch(() => ({ scenes: [], complete: false }));
       if (!this.current(job, signal)) return { kind: 'stopped' };
-      if (!complete) throw new BytesError('unavailable');
+      if (!complete) return this.incomplete(job);
       const latest = scenes.find((scene) => scene.token === job.token);
       if (!latest) return { kind: 'removed' };
       job.title = latest.title;
@@ -567,7 +581,7 @@ export class SceneMirror {
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const { scenes, complete } = await this.o.listScenes(signal);
     if (!this.current(job, signal)) return { kind: 'stopped' };
-    if (!complete) return { kind: 'later' };
+    if (!complete) return this.incomplete(job);
     const latest = scenes.find((scene) => scene.token === job.token);
     if (!latest) return { kind: 'removed' };
     if (latest.revision !== job.revision || latest.title !== job.title) return { kind: 'later', dueAt: this.o.now() };
@@ -583,12 +597,14 @@ export class SceneMirror {
 
   private async decide(job: Job, store: Store, record: SceneRecord | undefined, signal: AbortSignal, download?: Source): Promise<Outcome> {
     const { choice, token } = job;
-    const listed = await store.docs.list(signal);
-    if (!listed.ok) return this.failure(job, listed.error);
+    const listed = await store.docs.list(signal).catch(() => null);
+    if (!listed?.ok) return listed?.error.kind === 'exposed' ? this.failure(job, listed.error) : this.incomplete(job);
     const copyNumber = await latestCopy(token, store.root, listed.value, record?.copyNumber ?? 0);
     const copyId = await sceneCopyId(token, copyNumber);
     const keyAtNumber = await jsonHash(JSON.stringify([store.root, copyId]));
-    const present = listed.value.some((row) => row.key === keyAtNumber && row.state === 'ok');
+    const row = listed.value.find((entry) => entry.key === keyAtNumber);
+    if (row?.state === 'damaged') return this.incomplete(job);
+    const present = row?.state === 'ok';
     if (!this.current(job, signal)) return { kind: 'stopped' };
     // Persist the observation before a GET or conditional update can lose
     // the copy. Retrying this revision must never turn it into a create.
@@ -600,7 +616,7 @@ export class SceneMirror {
     if (read.kind !== 'read') return read;
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const existing = read.document;
-    if (!existing && present) return { kind: 'later' };
+    if ((!existing && present) || (existing && existing.key !== row?.key)) return this.incomplete(job);
     const own = existing && record?.written?.key === existing.key && sameProjectVersion(record.written.version, existing.version)
       && !Object.hasOwn(existing.content, 'artcraftKept') && await isUntouchedScene(existing.content, existing.description, copyId);
     // A fresh pod read and the same hosted revision can spare a download, never authorize a write.
@@ -829,7 +845,7 @@ async function matches(job: Job, document: ProjectDocument, copyNumber: number, 
 
 /** Every matching key extends the search, even if the copy was renamed.
  * The description and title only suggest numbers. The key must belong to this scene. */
-async function latestCopy(token: string, root: string, listed: ProjectListItem[], known: number): Promise<number> {
+async function latestCopy(token: string, root: string, listed: (ProjectListItem & { description?: ProjectSummary['description'] })[], known: number): Promise<number> {
   const keys = new Set(listed.map((item) => item.key));
   if (!keys.size) return known;
   const numbers = new Set<number>();
@@ -838,7 +854,7 @@ async function latestCopy(token: string, root: string, listed: ProjectListItem[]
   };
   includeAfter(known);
   for (const item of listed) {
-    if (item.state !== 'ok') continue;
+    if (!item.description) continue;
     const hint = Number(/^artcraft-scene-copy\/(\d+)$/.exec(item.description.additionalType ?? '')?.[1]);
     if (Number.isSafeInteger(hint)) numbers.add(hint);
     const number = Number(/\(from ArtCraft (\d+)\)$/.exec(item.description.name ?? '')?.[1]);

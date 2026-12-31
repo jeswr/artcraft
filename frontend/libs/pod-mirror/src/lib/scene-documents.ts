@@ -27,5 +27,32 @@ export function openSceneDocumentStore(options: ProjectDocumentOptions): ReturnT
     } });
     return marker.ok ? marker.value.put(input) : marker;
   };
-  return { ok: true, value: { ...docs.value, put } };
+  // The SDK omits directory entries whose HEAD or GET returns 404. Keep
+  // their keys so the affected scene waits without blocking other scenes.
+  const list = async (signal?: AbortSignal) => {
+    const missing = new Set<string>();
+    const failed = (url: string, error: unknown): never => {
+      if (error instanceof StorageError && error.code === 'not-found') {
+        const key = storage.protocol === 'solid' && /\/([a-f0-9]{64})\.(?:ttl|json|txn)$/.exec(url)?.[1];
+        if (!key) throw new Error('Incomplete project listing');
+        missing.add(key);
+      }
+      throw error;
+    };
+    const reader = openProjectDocumentStore({ ...options, storage: {
+      ...storage,
+      head: (url, opts) => storage.head(url, opts).catch((error) => failed(url, error)),
+      read: (url, opts) => storage.read(url, opts).catch((error) => failed(url, error)),
+    } });
+    if (!reader.ok) return reader;
+    const result = await reader.value.list(signal);
+    if (result.ok) for (const key of missing) {
+      // A GET may still supply the number hint after a failed HEAD.
+      const check = await docs.value.get({ key }, signal);
+      const row = { key, state: 'damaged' as const, description: check.ok ? check.value.description : undefined };
+      result.value.push(row);
+    }
+    return result;
+  };
+  return { ok: true, value: { ...docs.value, put, list } };
 }
