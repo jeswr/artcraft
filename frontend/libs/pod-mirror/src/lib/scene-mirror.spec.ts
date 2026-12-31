@@ -2219,7 +2219,7 @@ function computer(pod: Pod, records = memoryRecords()) {
     },
     mirror: new SceneMirror({
       records,
-      async listScenes() {
+      async listScenes(): Promise<{ scenes: HostedScene[]; complete: boolean }> {
         c.listings++;
         await c.onList?.();
         const scenes = [...hosted.values()];

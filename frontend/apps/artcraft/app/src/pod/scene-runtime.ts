@@ -89,13 +89,15 @@ const MAX_PAGES = 200;
  */
 export async function listHostedScenes({ username, ownerId }: { username: string; ownerId: string }, signal: AbortSignal): Promise<{ scenes: HostedScene[]; complete: boolean }> {
   const found = new Map<string, HostedScene>();
+  const seen = new Set<string>();
   let invalidRow = false;
   const add = (row: { token: string; maybe_creator_user?: { user_token: string } | null; maybe_title?: string | null; media_type: string; created_at: string; updated_at: string; media_links: { cdn_url: string } }) => {
     // A RON scene is not one the 3D Stage can open.
-    if (row.maybe_creator_user && row.maybe_creator_user.user_token !== ownerId) {
+    if (seen.has(row.token) || (row.maybe_creator_user && row.maybe_creator_user.user_token !== ownerId)) {
       invalidRow = true;
       return;
     }
+    seen.add(row.token);
     if (found.has(row.token) || row.media_type === "scene_ron") return;
     if (!row.token || !row.updated_at || !row.media_links?.cdn_url) {
       invalidRow = true;
@@ -111,24 +113,13 @@ export async function listHostedScenes({ username, ownerId }: { username: string
     });
   };
 
-  // Overlap between the two APIs is normal. A repeated row within one
-  // paged walk means we may have skipped a scene as the list changed.
-  const repeated = (rows: readonly { token: string }[], seen: Set<string>) => {
-    for (const { token } of rows) {
-      if (seen.has(token)) return true;
-      seen.add(token);
-    }
-    return false;
-  };
-
   const projects = new ProjectsApi();
   const listProjects = async (): Promise<boolean> => {
     const cursors = new Set<string>();
-    const seen = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
       const answer = await projects.ListSessionProjects({ filter_project_type: "scene_3d", page_size: PAGE_SIZE, ...(cursor ? { cursor } : {}) });
-      if (!answer.success || !answer.data || repeated(answer.data, seen)) return false;
+      if (!answer.success || !answer.data) return false;
       answer.data.forEach(add);
       const next = answer.pagination?.maybe_next;
       if (!next) return !!answer.pagination;
@@ -141,7 +132,6 @@ export async function listHostedScenes({ username, ownerId }: { username: string
 
   const media = new MediaFilesApi();
   const listMedia = async (): Promise<boolean> => {
-    const seen = new Set<string>();
     let expectedPages: number | undefined;
     const readPage = async (page: number) => {
       const answer = await media.ListUserMediaFiles(
@@ -160,7 +150,7 @@ export async function listHostedScenes({ username, ownerId }: { username: string
     let boundary: string | undefined;
     for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
       const rows = await readPage(page);
-      if (!rows || expectedPages === undefined || repeated(rows, seen)) return false;
+      if (!rows || expectedPages === undefined) return false;
       if (!rows.length) return page === 0 && expectedPages <= 1;
       if (page >= expectedPages) return false;
       // A deletion can pull the next scene onto the previous full page
@@ -175,6 +165,7 @@ export async function listHostedScenes({ username, ownerId }: { username: string
 
   // One after the other: a scene in both lists takes the project list's row every time.
   const projectsRead = await listProjects();
+  seen.clear(); // Repeats across APIs are normal. Within either walk they can indicate a skipped page.
   const mediaRead = await listMedia();
   return { scenes: [...found.values()], complete: projectsRead && mediaRead && !invalidRow && !signal.aborted };
 }
