@@ -683,7 +683,7 @@ impl ArtcraftApp {
         self.prompts.insert(prompt.token.clone(), prompt.maybe_positive_prompt.clone().unwrap_or_default());
         self.prompt_records.insert(prompt.token.clone(), prompt);
       }
-      self.pod_page.feed.apply_items([item]);
+      self.pod_page.feed.add_pod_item(item);
     }
   }
 
@@ -1251,7 +1251,7 @@ mod tests {
 
   #[test]
   fn a_pod_item_is_downloaded_under_its_own_name() {
-    let name = |title: &str, url: &str| own_name_for(&FeedItem { token: "t".into(), kind: MediaKind::Model, title: Some(title.into()), thumbnail: None, full_url: url.into(), created_at: 0, model_id: None, prompt_token: None, batch_token: None, duration_secs: None, animated: None });
+    let name = |title: &str, url: &str| own_name_for(&FeedItem { token: "t".into(), kind: MediaKind::Model, title: Some(title.into()), thumbnail: None, full_url: url.into(), created_at: 0, created_subsec_millis: 0, model_id: None, prompt_token: None, batch_token: None, duration_secs: None, animated: None });
     let file = "pod:https://pod.example/creative-assets/2026/12/abc.obj";
     assert_eq!(name("Stone cube", file).as_deref(), Some("Stone cube.obj"));
     assert_eq!(name("cube.obj", file).as_deref(), Some("cube.obj"));

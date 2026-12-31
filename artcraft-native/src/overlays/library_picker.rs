@@ -265,7 +265,7 @@ mod tests {
 
   fn item(name: &str, kind: MediaKind, created_at: i64) -> FeedItem {
     let token = format!("pod:https://pod.example/{name}");
-    FeedItem { full_url: format!("{token}.png"), token, kind, title: None, thumbnail: None, created_at, model_id: None, prompt_token: None, batch_token: None, duration_secs: None, animated: None }
+    FeedItem { full_url: format!("{token}.png"), token, kind, title: None, thumbnail: None, created_at, created_subsec_millis: 0, model_id: None, prompt_token: None, batch_token: None, duration_secs: None, animated: None }
   }
 
   fn picker() -> LibraryPicker {

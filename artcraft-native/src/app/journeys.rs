@@ -138,6 +138,30 @@ fn my_pod_fills_while_it_is_open() {
 }
 
 #[test]
+fn pictures_made_in_one_second_stay_newest_first_after_signing_in_again() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  for (name, millis, count) in [("early", "120", 1), ("later", "460", 2), ("together", "460", 3), ("last", "910", 4)] {
+    person.world.lock().unwrap().add_at(name, &format!("2026-12-20T00:00:00.{millis}Z"));
+    person.app.state().backend.pod().nudge();
+    person.sees_pictures(count);
+  }
+  person.sees("4 items saved. Up to date.");
+  person.open(PICTURE, 0);
+  assert!(person.shows("Title of last"), "the newest picture should come first");
+  person.press(egui::Key::Escape);
+  let before = person.app.state().pod_page.ordered_tokens();
+  person.sign_in_as("bob");
+  person.stops_seeing(PICTURE);
+  person.sign_in_as("alice");
+  person.sees_pictures(4);
+  assert!(person.app.state().pod_page.ordered_tokens() == before, "reloading the same pictures changed their order");
+  person.open(PICTURE, 3);
+  person.sees("Title of early");
+}
+
+#[test]
 fn a_skipped_file_is_reported_on_the_page_with_the_saved_picture() {
   let mut person = Person::with_pod();
   person.world.lock().unwrap().add_file("study", "project", "json", &[]);

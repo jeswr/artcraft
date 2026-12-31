@@ -108,7 +108,7 @@ impl FeedStore {
           // The finished card takes the pending card's place: date it by the job.
           let created_at = unix_secs(&job.created_at);
           let thumbnail = result.media_links.thumbnail(THUMBNAIL_WIDTH).filter(|_| kind != MediaKind::Audio);
-          self.push_item(FeedItem { token: result.entity_token.clone(), kind, title: None, thumbnail, full_url: result.media_links.cdn_url.clone(), created_at, model_id: model_id.clone(), prompt_token: job.request.maybe_prompt_token.clone(), batch_token: result.maybe_batch_token.clone(), duration_secs: None, animated: result.media_links.animated_preview(ANIMATED_WIDTH) });
+          self.push_item(FeedItem { token: result.entity_token.clone(), kind, title: None, thumbnail, full_url: result.media_links.cdn_url.clone(), created_at, created_subsec_millis: 0, model_id: model_id.clone(), prompt_token: job.request.maybe_prompt_token.clone(), batch_token: result.maybe_batch_token.clone(), duration_secs: None, animated: result.media_links.animated_preview(ANIMATED_WIDTH) });
           if let Some(batch) = &result.maybe_batch_token {
             notices.push(FeedNotice::LoadBatch { job_token: job.job_token.clone(), batch_token: batch.clone() });
           }
@@ -199,14 +199,18 @@ impl FeedStore {
     self.has_more = self.next_page < total_pages;
   }
 
-  /// Adds items of the page being loaded, as they come in.
-  pub fn apply_items(&mut self, items: impl IntoIterator<Item = FeedItem>) {
-    for item in items {
-      self.push_item(item);
+  /// Pod descriptions arrive in parallel. Keep creations from the same second
+  /// in time order, breaking exact ties by the description's stable identity.
+  pub fn add_pod_item(&mut self, item: FeedItem) {
+    if item.token.is_empty() || self.find(&item.token).is_some() {
+      return;
     }
+    let key = (item.created_at, item.created_subsec_millis, &item.token);
+    let at = self.items.partition_point(|other| (other.created_at, other.created_subsec_millis, &other.token) > key);
+    self.items.insert(at, item);
   }
 
-  /// The page whose items came in through [`Self::apply_items`] is complete.
+  /// The page whose items came in through [`Self::add_pod_item`] is complete.
   pub fn finish_page(&mut self, page: u32, has_more: bool) {
     self.loading = false;
     self.next_page = page + 1;
@@ -264,6 +268,7 @@ pub fn feed_item(kind: MediaKind, file: &MediaFile) -> FeedItem {
     thumbnail: file.thumbnail(THUMBNAIL_WIDTH),
     full_url: file.media_links.cdn_url.clone(),
     created_at: unix_secs(&file.created_at),
+    created_subsec_millis: 0,
     model_id: file.maybe_model_type.clone().or_else(|| file.maybe_origin_model_type.clone()),
     prompt_token: file.maybe_prompt_token.clone(),
     batch_token: file.maybe_batch_token.clone(),

@@ -272,7 +272,7 @@ pub(super) fn shelf_item(description: &Description) -> (FeedItem, Option<Prompt>
     });
     prompt.maybe_context_images = Some(sources.collect::<Vec<_>>()).filter(|sources| !sources.is_empty());
   }
-  let item = FeedItem { kind, title: mapping::short_text(details.name.as_deref()), thumbnail: thumbnail.map(address), full_url: address(&description.file.url), created_at: details.created.map_or(0, |created| created.timestamp()), model_id: model, prompt_token: prompt.is_some().then(|| token.clone()), batch_token: None, duration_secs: details.duration.as_deref().and_then(seconds), animated: None, token };
+  let item = FeedItem { kind, title: mapping::short_text(details.name.as_deref()), thumbnail: thumbnail.map(address), full_url: address(&description.file.url), created_at: details.created.map_or(0, |created| created.timestamp()), created_subsec_millis: details.created.map_or(0, |created| created.timestamp_subsec_millis()), model_id: model, prompt_token: prompt.is_some().then(|| token.clone()), batch_token: None, duration_secs: details.duration.as_deref().and_then(seconds), animated: None, token };
   (item, prompt)
 }
 

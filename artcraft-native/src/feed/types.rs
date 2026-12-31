@@ -43,6 +43,8 @@ pub struct FeedItem {
   pub full_url: String,
   /// Unix seconds.
   pub created_at: i64,
+  /// The fraction of that second recorded in a pod description, zero for other feeds.
+  pub created_subsec_millis: u32,
   /// The model that made it (`maybe_model_type`).
   pub model_id: Option<String>,
   pub prompt_token: Option<String>,

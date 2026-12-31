@@ -1097,8 +1097,12 @@ impl World {
   }
 
   pub(crate) fn add_earlier(&mut self, token: &str) {
+    self.add_at(token, "2026-11-10T00:00:00Z");
+  }
+
+  pub(crate) fn add_at(&mut self, token: &str, created: &str) {
     self.add(token, token);
-    self.items.last_mut().unwrap()["created_at"] = json!("2026-11-10T00:00:00Z");
+    self.items.last_mut().unwrap()["created_at"] = json!(created);
   }
 
   pub(crate) fn add_file(&mut self, token: &str, class: &str, kind: &str, bytes: &[u8]) {
