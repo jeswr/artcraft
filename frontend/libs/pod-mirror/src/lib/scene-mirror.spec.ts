@@ -1252,6 +1252,25 @@ it.each([false, true])('does not restore a copy deleted on another computer whil
   expect(await scenesOn(pod)).toMatchObject([{ prompt: 'three' }]);
 });
 
+it.each(['checking', 'paused', 'closing'])('remembers a new save before the first complete hosted list, even while %s', async (when) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  a.incomplete = true;
+  await a.start();
+  if (when === 'paused') a.assets.set({ paused: 'offline' });
+  a.save('m_1', 'New', 'mine');
+  if (when !== 'closing') await a.mirror.idle();
+  await a.mirror.stop();
+  expect(await scenesOn(pod)).toEqual([]);
+
+  const back = computer(pod, a.records);
+  back.host('m_1', 'New', 'mine', 'save-1');
+  back.host('m_2', 'Old', 'predates connection', 'old');
+  await back.start();
+  expect(await scenesOn(pod)).toEqual([{ name: 'New', prompt: 'mine' }]);
+  expect(back.mirror.summary()).toMatchObject({ saved: 1, older: 1 });
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();

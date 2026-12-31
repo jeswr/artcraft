@@ -163,6 +163,7 @@ export class SceneMirror {
   private readonly verified = new Set<string>();
   private records = new Map<string, SceneRecord>();
   private listed = false;
+  private recording = Promise.resolve();
   /** What the last complete listing named; null before there was one. */
   private named: ReadonlySet<string> | null = null;
   private readonly listeners = new Set<() => void>();
@@ -223,6 +224,14 @@ export class SceneMirror {
   sceneSaved({ token, title }: SavedScene): void {
     if (!this.lifecycle || token === '' || !this.sameAccount()) return;
     this.savedMeanwhile.add(token);
+    if (!this.listed) {
+      // Without an observed revision this scene cannot predate connection.
+      // Record that fact even while the copier is paused or closing.
+      this.recording = this.recording.then(async () => withCopyLock(await sceneCopyId(token), async () => {
+        const prior = await this.recordFor(token);
+        if (!prior || (prior.state === 'left' && !prior.kept && !prior.problem)) await this.remember(token, { state: 'left' });
+      })).catch(() => undefined);
+    }
     // A queued save is a wake-up, never a second source of scene bytes.
     this.enqueue({ token, title, choice: this.jobs.get(token)?.choice, live: true, older: false, attempts: 0, dueAt: 0 });
     this.pump();
@@ -287,6 +296,7 @@ export class SceneMirror {
   /** Resolves when nothing is being listed or written. */
   async idle(): Promise<void> {
     while (this.walking || this.working) await (this.walking ?? this.working);
+    await this.recording;
   }
 
   // ---- finding scenes -----------------------------------------------------------------------
