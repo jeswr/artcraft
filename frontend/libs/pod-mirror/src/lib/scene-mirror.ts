@@ -585,6 +585,7 @@ export class SceneMirror {
     const latest = scenes.find((scene) => scene.token === job.token);
     if (!latest) return { kind: 'removed' };
     if (latest.revision !== job.revision || latest.title !== job.title) return { kind: 'later', dueAt: this.o.now() };
+    return undefined;
   }
 
   private async put(job: Job, docs: ProjectDocumentStore, signal: AbortSignal, input: ScenePut): Promise<Outcome | { kind: 'written'; value: ProjectSummary }> {
@@ -602,9 +603,13 @@ export class SceneMirror {
 
   private async decide(job: Job, store: Store, record: SceneRecord | undefined, signal: AbortSignal, download?: Source): Promise<Outcome> {
     const { choice, token } = job;
+    // For unchanged saves the usual listing can verify the read at no extra cost.
+    const known = record?.copyNumber ?? 0;
+    const cached = !download ? await store.docs.get(await sceneCopyId(token, known), signal) : undefined;
+    if (!this.current(job, signal)) return { kind: 'stopped' };
     const listed = await store.docs.list(signal).catch(() => null);
     if (!listed?.ok) return listed?.error.kind === 'exposed' ? this.failure(job, listed.error) : this.incomplete(job);
-    const copyNumber = await latestCopy(token, store.root, listed.value, record?.copyNumber ?? 0);
+    const copyNumber = await latestCopy(token, store.root, listed.value, known);
     const copyId = await sceneCopyId(token, copyNumber);
     const keyAtNumber = await jsonHash(JSON.stringify([store.root, copyId]));
     const row = listed.value.find((entry) => entry.key === keyAtNumber);
@@ -617,17 +622,19 @@ export class SceneMirror {
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
       if (!this.current(job, signal)) return { kind: 'stopped' };
     }
-    const read = await this.read(job, store.docs, copyId, signal);
+    const read = await this.read(job, store.docs, copyId, signal, known === copyNumber ? cached : undefined);
     if (read.kind !== 'read') return read;
     if (!this.current(job, signal)) return { kind: 'stopped' };
     const existing = read.document;
     if ((!existing && present) || (existing && existing.key !== row?.key)) return this.incomplete(job);
+    const verifiedByList = cached?.ok && cached.value === existing && present && sameProjectVersion(row.version, existing.version);
     const own = existing && record?.written?.key === existing.key && sameProjectVersion(record.written.version, existing.version)
       && !Object.hasOwn(existing.content, 'artcraftKept') && await isUntouchedScene(existing.content, existing.description, copyId);
     // A fresh pod read and the same hosted revision can spare a download, never authorize a write.
     if (!download && record?.state === 'copied' && job.revision === record.revision) {
       if (!existing) return { kind: 'missing' };
       if (own && readPodScene(existing.content) && await matches(job, existing, copyNumber, record.hash)) {
+        if (!verifiedByList && !await this.confirmed(job, store.docs, existing, signal)) return { kind: 'waiting' };
         return { kind: 'done', name: sceneName(existing.description.name) };
       }
     }
@@ -652,6 +659,7 @@ export class SceneMirror {
     if (isScene && await matches(job, existing, copyNumber, hash)) {
       // A match is evidence of presence only. Preserve the last actual writer's validators.
       await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written, matchedElsewhere: !own });
+      if (!verifiedByList && !await this.confirmed(job, store.docs, existing, signal)) return { kind: 'waiting' };
       return { kind: 'done', name: sceneName(description.name) };
     }
 
@@ -687,11 +695,17 @@ export class SceneMirror {
       kept = { ...result.value, content: marked };
       if (choice.action === 'leave') {
         await this.remember(token, { state: 'left', copyNumber, revision: job.revision, kept: { hash, version: kept.version } });
-        return { kind: 'kept' };
+        return await this.confirmed(job, store.docs, kept, signal) ? { kind: 'kept' } : { kind: 'waiting' };
       }
     }
     if (choice.action !== 'both') return ask();
     return this.write(job, store, source, copyNumber + 1, signal, undefined, kept);
+  }
+
+  private async confirmed(job: Job, docs: ProjectDocumentStore, expected: ProjectSummary, signal: AbortSignal): Promise<boolean> {
+    if (!this.current(job, signal)) return false;
+    const result = await docs.get({ key: expected.key }, signal).catch(() => null);
+    return this.current(job, signal) && !!result?.ok && result.value.key === expected.key && sameProjectVersion(result.value.version, expected.version);
   }
 
   private async write(job: Job, store: Store, source: Source, copyNumber: number, signal: AbortSignal, replace?: ProjectDocument, kept?: ProjectDocument): Promise<Outcome> {
@@ -748,8 +762,8 @@ export class SceneMirror {
     return { kind: 'done', name: title, ...(kept?.description.schemaVersion === SCENE_POD_FORMAT && { keptBoth: true }) };
   }
 
-  private async read(job: Job, docs: ProjectDocumentStore, copyId: string, signal: AbortSignal): Promise<Outcome | { kind: 'read'; document?: ProjectDocument }> {
-    let found = await docs.get(copyId, signal);
+  private async read(job: Job, docs: ProjectDocumentStore, copyId: string, signal: AbortSignal, cached?: Awaited<ReturnType<ProjectDocumentStore['get']>>): Promise<Outcome | { kind: 'read'; document?: ProjectDocument }> {
+    let found = cached ?? await docs.get(copyId, signal);
     if (!found.ok && found.error.reason === 'description-pending') {
       // A write was cut short, or another window or computer is writing: leave a recent one alone.
       const progress = found.error.lastProgressAt ?? found.error.startedAt;

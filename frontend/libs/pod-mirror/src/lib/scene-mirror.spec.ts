@@ -1484,6 +1484,32 @@ describe('the boundary of a scene write', () => {
     expect((await scenesOn(pod)).map(({ prompt }) => prompt)).toEqual(when === 'reading' ? ['A'] : ['A', 'other edit']);
   });
 
+  it.each(['matching read', 'cached check', 'keep pod'])('does not confirm a copy deleted during the %s response', async (moment) => {
+    const { pod, laptop, desktop } = await twoComputers();
+    const active = moment === 'keep pod' ? desktop : laptop;
+    const notices = active.told.length;
+    if (moment === 'keep pod') {
+      pod.afterPut = async () => {
+        pod.afterPut = undefined;
+        await removeCopy(pod, 0);
+      };
+      desktop.mirror.retry('m_1', 'leave');
+    } else {
+      pod.store.get = async (...args) => {
+        pod.store.get = pod.docs.get;
+        const read = await pod.docs.get(...args);
+        await removeCopy(pod, 0);
+        return read;
+      };
+      if (moment === 'matching read') laptop.save('m_1', 'Harbour', 'A');
+      else await laptop.mirror.checkLibrary();
+    }
+    await active.settle();
+    expect(active.told.slice(notices).some((notice) => notice.problem === null)).toBe(false);
+    expect(active.mirror.summary().saved).toBe(0);
+    expect(await scenesOn(pod)).toEqual([]);
+  });
+
   it.each([true, false])('waits when a replacement disappears before the response, disconnected=%s', async (disconnect) => {
     const { pod, desktop } = await twoComputers();
     const notices = desktop.told.length;
