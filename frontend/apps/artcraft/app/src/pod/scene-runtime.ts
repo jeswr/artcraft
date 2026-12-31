@@ -143,25 +143,32 @@ export async function listHostedScenes({ username, ownerId }: { username: string
   const listMedia = async (): Promise<boolean> => {
     const seen = new Set<string>();
     let expectedPages: number | undefined;
-    for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
+    const readPage = async (page: number) => {
       const answer = await media.ListUserMediaFiles(
         { username, page_index: page, page_size: PAGE_SIZE, filter_engine_categories: [FilterEngineCategories.SCENE], include_user_uploads: true },
         { signal },
       );
-      if (!answer.success || !answer.data || repeated(answer.data, seen)) return false;
-      // Older responses omit the index. When present, both spellings must
-      // describe the page we requested before its rows can count as observed.
       const pagination = answer.pagination;
-      if (!pagination || (pagination.current !== undefined && pagination.current !== page)
-        || ("current_page" in pagination && pagination.current_page !== page)) return false;
+      if (signal.aborted || !answer.success || !answer.data || !pagination) return;
+      if ((pagination.current !== undefined && pagination.current !== page)
+        || ("current_page" in pagination && pagination.current_page !== page)) return;
       const pages = pagination.total_page_count;
-      if (!Number.isSafeInteger(pages) || pages < 0) return false;
-      if (expectedPages !== undefined && pages !== expectedPages) return false;
+      if (!Number.isSafeInteger(pages) || pages < 0 || (expectedPages !== undefined && pages !== expectedPages)) return;
       expectedPages = pages;
-      if (answer.data.length === 0) return page === 0 && pages <= 1;
-      if (page >= pages) return false;
-      answer.data.forEach(add);
-      if (page + 1 === pages) return true;
+      return answer.data;
+    };
+    let boundary: string | undefined;
+    for (let page = 0; page < MAX_PAGES && !signal.aborted; page++) {
+      const rows = await readPage(page);
+      if (!rows || expectedPages === undefined || repeated(rows, seen)) return false;
+      if (!rows.length) return page === 0 && expectedPages <= 1;
+      if (page >= expectedPages) return false;
+      // A deletion can pull the next scene onto the previous full page
+      // without changing the page count. Check its edge before trusting the gap.
+      if (boundary && (await readPage(page - 1))?.[PAGE_SIZE - 1]?.token !== boundary) return false;
+      boundary = rows[PAGE_SIZE - 1]?.token;
+      rows.forEach(add);
+      if (page + 1 === expectedPages) return true;
     }
     return false;
   };

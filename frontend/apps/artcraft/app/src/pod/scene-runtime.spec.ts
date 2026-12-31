@@ -107,3 +107,14 @@ it("accepts media page zero followed by page one", async () => {
   world.media.push(...["m_a", "m_b"].map((token, current) => ({ success: true, data: [row(token)], pagination: { current, total_page_count: 2 } })));
   expect((await list()).complete).toBe(true);
 });
+
+it.each([true, false])("does not retire row 101 when a deletion shifts a full media page, shifted=%s", async (shifted) => {
+  const rows = Array.from({ length: 102 }, (_, i) => row("m_" + (i + 1)));
+  const page = (current: number, rows: unknown[]) => ({ success: true, data: rows.slice(current * 100, (current + 1) * 100), pagination: { current, total_page_count: 2 } });
+  const after = shifted ? rows.slice(1) : rows;
+  world.projects.push({ success: true, data: [], pagination: { maybe_next: null } });
+  world.media.push(page(0, rows), page(1, after), page(0, after));
+  const result = await list();
+  expect(result.complete).toBe(!shifted);
+  if (result.complete) expect(result.scenes.some(({ token }) => token === "m_101")).toBe(true);
+});
