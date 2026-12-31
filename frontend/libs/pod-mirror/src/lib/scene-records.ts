@@ -15,6 +15,8 @@ export interface SceneRecord {
   revision?: string;
   /** The hosted title and scene at revision. Never evidence of a write or of readability. */
   hash?: string;
+  /** The last match was a version this computer did not write. */
+  matchedElsewhere?: boolean;
   /** The document key and both validators returned by this computer's last successful write. */
   written?: { key: string; version: ProjectVersion };
   /** File problems wait for a new revision. An unverified pair needs the person's attention even after a restart. */

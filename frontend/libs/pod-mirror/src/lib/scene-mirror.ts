@@ -586,6 +586,12 @@ export class SceneMirror {
     if (source.kind !== 'source') return source;
     if (!existing) {
       if (record?.kept?.hash === source.hash) return { kind: 'missing' };
+      // Another computer may already have copied this revision before the
+      // artist deleted it. A reader catching up cannot order those events.
+      if (!job.live && record?.state === 'copied' && (record.matchedElsewhere || !record.written)) {
+        await this.remember(token, { ...record, state: 'conflict', revision: job.revision });
+        return { kind: 'problem', reason: 'copy-changed' };
+      }
       if (choice || (record?.state === 'conflict' && record.revision === job.revision)) return { kind: 'problem', reason: 'copy-changed' };
       return this.write(job, store, source, copyNumber, signal);
     }
@@ -596,7 +602,7 @@ export class SceneMirror {
     if (description.schemaVersion === SCENE_POD_FORMAT && (!isScene || !readPodScene(content))) return { kind: 'problem', reason: 'unreadable-copy' };
     if (isScene && await matches(job, existing, copyNumber, hash)) {
       // A match is evidence of presence only. Preserve the last actual writer's validators.
-      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written });
+      await this.remember(token, { state: 'copied', copyNumber, revision: job.revision, hash, written: record?.written, matchedElsewhere: !own });
       return { kind: 'done', name: sceneName(description.name) };
     }
 

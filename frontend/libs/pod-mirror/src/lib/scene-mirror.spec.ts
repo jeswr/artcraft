@@ -1212,6 +1212,46 @@ it.each(['both', 'leave'] as const)('leaves the artist’s Turtle tags intact wh
   expect(await scenesOn(pod)).toHaveLength(action === 'both' ? 2 : 1);
 });
 
+it.each([false, true])('does not restore a copy deleted on another computer while this reader was away, prior write=%s', async (wrote) => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  const b = computer(pod);
+  await a.start();
+  await b.start();
+  if (wrote) {
+    b.host('m_1', 'Harbour', 'zero', 'save-0');
+    await b.mirror.checkLibrary();
+    await b.settle();
+  }
+  a.save('m_1', 'Harbour', 'one');
+  await a.settle();
+  if (wrote) await confirmReplacement(a);
+  b.host('m_1', 'Harbour', 'one', 'save-1');
+  await b.mirror.checkLibrary();
+  await b.settle();
+  expect(b.mirror.summary().saved).toBe(1);
+  await b.mirror.stop();
+
+  a.save('m_1', 'Harbour', 'two');
+  await a.settle();
+  expect(a.mirror.summary().saved).toBe(1);
+  await removeCopy(pod, 0);
+  await a.mirror.checkLibrary();
+  await a.settle();
+  const back = computer(pod, b.records);
+  back.host('m_1', 'Harbour', 'two', 'save-2');
+  await back.start();
+  expect(await scenesOn(pod)).toEqual([]);
+  expect(back.mirror.summary().problems).toMatchObject([{ reason: 'copy-changed' }]);
+  back.mirror.retry('m_1');
+  await back.settle(LIST_EVERY);
+  expect(await scenesOn(pod)).toEqual([]);
+  back.host('m_1', 'Harbour', 'three', 'save-3');
+  await back.mirror.checkLibrary();
+  await back.settle();
+  expect(await scenesOn(pod)).toMatchObject([{ prompt: 'three' }]);
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();
