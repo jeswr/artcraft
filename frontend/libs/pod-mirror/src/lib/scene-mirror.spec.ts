@@ -1349,6 +1349,24 @@ it('does not recreate a deleted scene when a window delivers the same accepted s
   expect(a.mirror.summary().saved).toBe(0);
 });
 
+it('reports the two save times for identifying a conflict without showing pod addresses', async () => {
+  const pod = await memoryPod();
+  const a = computer(pod);
+  await a.start();
+  a.save('m_1', 'Harbour', 'first');
+  await a.settle();
+  await editOnPod(pod, 'm_1', 'other');
+  const got = await pod.docs.get(await sceneCopyId('m_1'));
+  assert.isTrue(got.ok);
+  const hostedSavedAt = Date.now();
+  a.host('m_1', 'Harbour', 'second', new Date(hostedSavedAt).toISOString());
+  await a.mirror.checkLibrary();
+  await a.settle();
+  const problem = a.mirror.summary().problems[0];
+  expect(problem).toMatchObject({ reason: 'conflict', hostedSavedAt, podSavedAt: got.value.description.dateModified?.getTime() });
+  expect(JSON.stringify(problem)).not.toContain(ROOT);
+});
+
 describe('the boundary of a scene write', () => {
   async function twoComputers() {
     const pod = await memoryPod();

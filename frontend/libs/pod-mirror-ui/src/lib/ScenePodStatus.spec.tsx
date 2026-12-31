@@ -192,3 +192,69 @@ it('returns Escape to the scene choice without closing Settings underneath', asy
   await user.keyboard('{Escape}');
   expect(closeSettings).toHaveBeenCalledTimes(1);
 });
+
+it('distinguishes identically titled scenes in the row, accessible actions and confirmation', async () => {
+  const user = userEvent.setup();
+  const problems = ['m_first', 'm_second'].map((token) => ({ token, name: 'Harbour', reason: 'conflict' as const }));
+  const { scenes } = show({ problems });
+  const rows = screen.getAllByRole('listitem');
+  expect(rows[0].textContent).not.toBe(rows[1].textContent);
+  for (const action of [SCENE_VERSIONS_TEXT.both, SCENE_VERSIONS_TEXT.replace, SCENE_VERSIONS_TEXT.leave]) {
+    const labels = rows.map((item) => within(item).getByRole('button', { name: new RegExp('^' + action) }).getAttribute('aria-label'));
+    expect(labels[0]).not.toBe(labels[1]);
+  }
+  const dialogs: string[] = [];
+  for (const [index, row] of rows.entries()) {
+    const button = within(row).getByRole('button', { name: /^Keep the one from ArtCraft/ });
+    button.focus();
+    await user.keyboard('{Enter}');
+    const dialog = screen.getByRole('dialog');
+    dialogs.push(dialog.textContent ?? '');
+    expect(dialog.textContent).toContain('Harbour');
+    expect(dialog.textContent).not.toMatch(/m_first|m_second/);
+    if (index === 0) await user.keyboard('{Escape}');
+    else await user.click(within(dialog).getByRole('button', { name: /^Keep the one from ArtCraft/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    if (index === 0) await waitFor(() => expect(document.activeElement).toBe(button));
+  }
+  expect(dialogs[0]).not.toBe(dialogs[1]);
+  expect(scenes.retry.mock.calls).toEqual([['m_second', 'replace']]);
+});
+
+it('keeps a same-name decision tied to the dates shown when the list changes order', async () => {
+  const user = userEvent.setup();
+  const first = { token: 'm_first', name: 'Harbour', reason: 'conflict' as const, hostedSavedAt: Date.UTC(2025, 3, 10), podSavedAt: Date.UTC(2024, 3, 10) };
+  const second = { ...first, token: 'm_second', hostedSavedAt: Date.UTC(2023, 3, 10), podSavedAt: Date.UTC(2022, 3, 10) };
+  let summary = { ...SUMMARY, problems: [first, second] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  const action = () => screen.getByRole('button', { name: /^Keep the one in my pod.*Harbour.*2023.*2022/ });
+  const label = action().getAttribute('aria-label');
+  expect(action().closest('li')?.textContent).toMatch(/ArtCraft.*2023.*pod.*2022/i);
+  summary = { ...summary, version: 2, problems: [second, first] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(action().getAttribute('aria-label')).toEqual(label);
+  await user.click(action());
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toMatch(/2023.*2022/);
+  expect(dialog.textContent).not.toMatch(/m_first|m_second|2025|2024/);
+  summary = { ...summary, version: 3, problems: [second] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  expect(dialog.textContent).toMatch(/2023.*2022/);
+  await user.click(within(dialog).getByRole('button', { name: /^Keep the one in my pod/ }));
+  expect(scenes.retry.mock.calls).toEqual([['m_second', 'leave']]);
+});
+
+it('disambiguates an open dialog when a second scene of that name needs a choice', () => {
+  const first = { token: 'm_one', name: 'Harbour', reason: 'conflict' as const };
+  let summary = { ...SUMMARY, problems: [first] };
+  const scenes = { summary: () => summary, subscribe: () => () => undefined, retry: vi.fn(), recheck: vi.fn() };
+  const panel = render(<ScenePodStatus scenes={scenes} />);
+  fireEvent.click(screen.getByRole('button', { name: /^Keep the one from ArtCraft/ }));
+  summary = { ...summary, version: 2, problems: [first, { ...first, token: 'm_two' }] };
+  panel.rerender(<ScenePodStatus scenes={scenes} />);
+  const dialog = screen.getByRole('dialog', { name: /scene 1 of 2/i });
+  expect(dialog.textContent).toContain('Harbour');
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Keep the one from ArtCraft/ }));
+  expect(scenes.retry.mock.calls).toEqual([['m_one', 'replace']]);
+});

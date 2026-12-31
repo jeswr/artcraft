@@ -3,6 +3,7 @@ import type { MediaStoreError } from '@jeswr/pod-media-store';
 import type { ProjectDocument, ProjectDocumentStore, ProjectListItem, ProjectSummary, ProjectVersion } from '@jeswr/pod-media-store/documents';
 import { jsonHash } from './board-content.js';
 import { type OpenDocumentsResult, isOutage, sameProjectVersion, withCopyLock } from './board-mirror.js';
+import { podTime } from './board-restore.js';
 import { BytesError } from './bytes.js';
 import { backoffDelay, podRefusal } from './mirror.js';
 import { buildPodScene, isUntouchedScene, readPodScene, SCENE_POD_FORMAT, sceneCopyId, sceneCopyName, sceneHash, sceneName, sceneParts } from './scene-content.js';
@@ -62,6 +63,8 @@ export interface SceneProblem {
   reason: SceneCopyFailure;
   /** A separate copy or a scene renamed on the pod may have a different title. */
   podName?: string;
+  hostedSavedAt?: number;
+  podSavedAt?: number;
   /** The document at the scene's address is not itself a scene. */
   cannotReplace?: true;
 }
@@ -109,6 +112,7 @@ export interface SceneMirrorOptions {
 
 interface Pair {
   key: string;
+  podSavedAt?: number;
   version: ProjectVersion;
   /** The hosted title and scene the person was shown. */
   hash: string;
@@ -457,6 +461,10 @@ export class SceneMirror {
         const { reason, pair, podName, cannotReplace } = outcome;
         const name = sceneName(job.title);
         const detail: SceneProblem = { token: job.token, name, reason: pair ? 'conflict' : reason };
+        if (pair) {
+          detail.hostedSavedAt = job.revision ? podTime(new Date(job.revision), this.o.now()) : undefined;
+          detail.podSavedAt = pair.podSavedAt;
+        }
         if (cannotReplace) detail.cannotReplace = true;
         if (podName && podName !== name) detail.podName = podName;
         this.problems.set(job.token, { job, detail, pair });
@@ -628,7 +636,7 @@ export class SceneMirror {
 
     const ask = async (): Promise<Outcome> => {
       await this.remember(token, { state: 'conflict', copyNumber, revision: job.revision, written: record?.written });
-      return { kind: 'problem', reason: 'conflict', pair: { key, version, hash },
+      return { kind: 'problem', reason: 'conflict', pair: { key, version, hash, podSavedAt: podTime(description.dateModified, this.o.now()) },
         ...(isScene ? { podName: sceneName(description.name) } : { cannotReplace: true }) };
     };
     if (!choice) {
@@ -696,7 +704,8 @@ export class SceneMirror {
           && second.value.content['copyId'] === copyId && readPodScene(second.value.content)
           && !(await matches(job, second.value, copyNumber, source.hash))) {
           await this.remember(job.token, { ...saved, state: 'conflict' });
-          return { kind: 'problem', reason: 'both-unverified', pair: { key, version: second.value.version, hash: source.hash }, podName: sceneName(second.value.description.name) };
+          return { kind: 'problem', reason: 'both-unverified', pair: { key, version: second.value.version, hash: source.hash,
+            podSavedAt: podTime(second.value.description.dateModified, this.o.now()) }, podName: sceneName(second.value.description.name) };
         }
         return { kind: 'problem', reason: 'both-unverified' };
       }

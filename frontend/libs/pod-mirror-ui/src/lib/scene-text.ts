@@ -1,5 +1,5 @@
 // AUTHORED-BY Claude Opus 5.6
-import type { LeftOut, OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary } from '@storyteller/pod-mirror';
+import type { LeftOut, OpenSceneFailure, SceneCopyFailure, SceneMirrorSummary, SceneProblem } from '@storyteller/pod-mirror';
 import { describePause, noAnswerText } from './messages.js';
 
 /** Why opening could not run: the session has ended (`sign-in`) or the code that reads could not load (`code`). */
@@ -77,6 +77,32 @@ export const SCENE_VERSIONS_TEXT = {
     `ArtCraft keeps its version of “${name}” and your pod keeps ${podName ? `“${podName}”` : 'its own'}. If you change it again, ArtCraft asks again. To open the one in your pod, choose “Open from my pod…” in the 3D Stage.`,
   cancel: 'Cancel',
 } as const;
+
+/** Give same-title rows a stable order across refreshes. Show only the dates,
+ * never the token used to break ties when two saves have the same timestamp. */
+export function sceneDistinctions(problems: readonly SceneProblem[]) {
+  const groups = new Map<string, SceneProblem[]>();
+  const distinctions = new Map<SceneProblem, { ordinal: string; dates: string }>();
+  for (const problem of problems) {
+    const group = groups.get(problem.name) ?? [];
+    group.push(problem);
+    groups.set(problem.name, group);
+  }
+  const date = (time: number) => new Date(time).toLocaleString();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => (b.hostedSavedAt ?? 0) - (a.hostedSavedAt ?? 0) || a.token.localeCompare(b.token));
+    group.forEach((problem, i) => {
+      const ordinal = `Scene ${i + 1} of ${group.length}`;
+      const dates = [
+        problem.hostedSavedAt && `Saved in ArtCraft ${date(problem.hostedSavedAt)}`,
+        problem.podSavedAt && `Saved in your pod ${date(problem.podSavedAt)}`,
+      ].filter(Boolean).join(' · ');
+      distinctions.set(problem, { ordinal, dates });
+    });
+  }
+  return distinctions;
+}
 
 const PROBLEMS: Record<SceneCopyFailure, string> = {
   conflict: 'Your pod holds a different version. Open Settings to keep both or choose one',
