@@ -877,6 +877,11 @@ async function matches(job: Job, document: ProjectDocument, copyNumber: number, 
     && (await sceneHash(sceneName(job.title), document.content['scene']).catch(() => null)) === hash;
 }
 
+// A renamed legacy sibling can lose every number hint, including after a failed
+// directory read. Check a bounded gap locally against the listed keys, without
+// sending a request per number. Newer copies also carry their number on the pod.
+const LEGACY_COPY_WINDOW = 64;
+
 /** Every matching key extends the search, even if the copy was renamed.
  * The description and title only suggest numbers. The key must belong to this scene. */
 async function latestCopy(token: string, root: string, listed: (ProjectListItem & { description?: ProjectSummary['description'] })[], known: number): Promise<number> {
@@ -884,7 +889,7 @@ async function latestCopy(token: string, root: string, listed: (ProjectListItem 
   if (!keys.size) return known;
   const numbers = new Set<number>();
   const includeAfter = (n: number) => {
-    for (let offset = 1; offset <= 16; offset++) numbers.add(n + offset);
+    for (let offset = 1; offset <= LEGACY_COPY_WINDOW; offset++) numbers.add(n + offset);
   };
   includeAfter(known);
   for (const item of listed) {

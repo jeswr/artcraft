@@ -1138,6 +1138,36 @@ async function removeCopy(pod: Pod, number: number) {
   expect((await pod.docs.delete(id, { ifMatch: got.value.version })).ok).toBe(true);
 }
 
+it.each(['complete', 'head', 'read'] as const)('finds a lone renamed legacy copy on a fresh computer (listing: %s)', async (listing) => {
+  const pod = await memoryPod();
+  // Before numbered descriptions, a rename could leave only the document key to identify a sibling.
+  const localId = await sceneCopyId('m_1', 40);
+  const name = 'Dawn';
+  const scene = JSON.parse(sceneJson('pod edit'));
+  await put(pod, localId, name, JSON.stringify({ schemaVersion: SCENE_POD_FORMAT, copyId: localId, name, scene }), SCENE_POD_FORMAT);
+  const copy = await pod.docs.get(localId);
+  assert.isTrue(copy.ok);
+  const writes = pod.writes();
+  if (listing !== 'complete') pod.missing[listing] = listing === 'head' ? copy.value.contentUrl : copy.value.descriptionUrl;
+  const fresh = computer(pod);
+  await fresh.start();
+  fresh.save('m_1', 'Harbour', 'hosted edit');
+  await fresh.settle();
+  if (listing !== 'complete') {
+    expect(fresh.mirror.summary()).toMatchObject({ waiting: 1, saved: 0, checkingName: 'Harbour' });
+    expect(pod.writes()).toBe(writes);
+    pod.missing[listing] = '';
+    await fresh.settle(LIST_EVERY);
+  }
+  expect(fresh.mirror.summary().problems).toMatchObject([{ reason: 'conflict', podName: name }]);
+  expect(pod.writes()).toBe(writes);
+  fresh.mirror.retry('m_1', 'both');
+  await fresh.settle();
+  expect(fresh.mirror.summary()).toMatchObject({ saved: 1, problems: [] });
+  expect(await scenesOn(pod)).toEqual([{ name, prompt: 'pod edit' }, { name: 'Harbour (from ArtCraft 41)', prompt: 'hosted edit' }]);
+  expect((await pod.docs.get(await sceneCopyId('m_1', 41))).ok).toBe(true);
+});
+
 it('finds a renamed fortieth copy across random gaps, a restart and a second computer', async () => {
   const pod = await memoryPod();
   let seed = 873;
