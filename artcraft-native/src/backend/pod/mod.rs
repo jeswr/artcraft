@@ -90,7 +90,7 @@ pub enum Activity {
   },
 }
 
-/// Why copying is on hold. Everything not copied yet is remembered.
+/// Problems copying or showing items. Everything not copied yet is remembered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
   Offline,
@@ -105,6 +105,8 @@ pub enum Trouble {
   Failing,
   /// A month folder can't be used. Other folders can still be read and written.
   Month,
+  /// A saved item could not be read back for the open shelf.
+  Listing,
   /// ArtCraft's own servers can't be reached.
   ArtCraft,
 }

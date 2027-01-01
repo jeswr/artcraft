@@ -1226,6 +1226,35 @@ fn a_negative_hosted_deletion_reply_never_authorizes_a_pod_delete() {
 }
 
 #[test]
+fn a_saved_picture_can_be_shown_again_without_copying_it_twice() {
+  let mut person = Person::with_pod();
+  person.click("My pod");
+  person.sees("Nothing here yet");
+  person.world.lock().unwrap().add("first", "one");
+  person.app.state().backend.pod().nudge();
+  person.sees("1 item saved. Up to date.");
+  person.sees_pictures(1);
+
+  // The write succeeds. Only the read of the newly saved description fails.
+  person.world.lock().unwrap().fail("GET", "-stored-description", 503);
+  person.world.lock().unwrap().add("second", "two");
+  person.app.state().backend.pod().nudge();
+  person.sees("2 items saved. Some saved items couldn't be displayed.");
+  assert!(!person.shows("Up to date."));
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 1);
+  let writes = person.world.lock().unwrap().pod_writes();
+  assert!(writes > 0);
+
+  person.world.lock().unwrap().recover();
+  person.click("Try again");
+  person.sees("2 items saved. Up to date.");
+  assert_eq!(person.app.query_all_by_label(PICTURE).count(), 2);
+  assert_eq!(person.world.lock().unwrap().pod_writes(), writes);
+  person.open(PICTURE, 0);
+  person.sees("Title of second");
+}
+
+#[test]
 fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
   let mut person = Person::with_pod();
   person.click("My pod");
@@ -1233,7 +1262,8 @@ fn a_new_arrival_cannot_hide_a_card_that_failed_to_load() {
   person.world.lock().unwrap().fail("GET", "-stored-description", 503);
   person.world.lock().unwrap().add("a", "one");
   person.app.state().backend.pod().nudge();
-  person.sees("1 item saved. Up to date.");
+  person.sees("1 item saved. Some saved items couldn't be displayed.");
+  assert!(!person.shows("Up to date."));
   person.world.lock().unwrap().recover();
   person.world.lock().unwrap().add("b", "two");
   person.app.state().backend.pod().nudge();

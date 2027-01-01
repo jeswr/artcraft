@@ -1123,6 +1123,10 @@ impl World {
     *self.files.iter_mut().find(|(path, _)| path.ends_with(".png")).unwrap().1 = picture;
   }
 
+  pub(crate) fn pod_writes(&self) -> usize {
+    self.requests.iter().filter(|request| request.starts_with("PUT /creative-assets/")).count()
+  }
+
   pub(crate) fn upload_count(&self) -> usize {
     self.uploads.len()
   }

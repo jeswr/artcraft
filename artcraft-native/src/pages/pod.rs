@@ -92,6 +92,7 @@ impl PodPage {
       }
       if self.feed.library_started() && !self.feed.loading && !self.feed.has_more {
         let (text, button) = match connected.activity {
+          _ if connected.trouble == Some(Trouble::Listing) => ("Try again to see your saved creations.", None),
           _ if connected.paused => ("Nothing here yet. Resume copying to save new creations.", None),
           _ if connected.trouble.is_some() => ("Nothing here yet. When copying resumes, your creations will appear here.", None),
           Activity::Checking | Activity::Opening => ("Checking for saved creations…", None),

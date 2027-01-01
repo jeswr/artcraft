@@ -140,7 +140,7 @@ fn way_out(pod: &Connected) -> Option<(Option<Icon>, &'static str, PodAction)> {
   Some(match pod.trouble {
     Some(Trouble::SignedOut | Trouble::Refused) => (Some(Icon::LogIn), "Sign in again", PodAction::Reconnect(pod.address.clone())),
     Some(Trouble::MaybeShared) => (None, "Copy anyway", PodAction::AcceptUnknown),
-    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::Month | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
+    Some(Trouble::Offline | Trouble::Full | Trouble::Shared | Trouble::Failing | Trouble::Month | Trouble::Listing | Trouble::ArtCraft) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None if pod.failed + pod.undeleted > 0 || (pod.waiting > 0 && pod.activity == Activity::Idle && !pod.paused) => (Some(Icon::RotateCw), "Try again", PodAction::TryAgain),
     None => return None,
   })
@@ -327,6 +327,7 @@ pub fn status_text(pod: &Connected) -> String {
     (Some(Trouble::MaybeShared), ..) => "ArtCraft can't tell who can see a folder in your pod. Copy only if you know it's private.",
     (Some(Trouble::Month), ..) => "A month folder isn't accepting files. Copying continues for other months.",
     (Some(Trouble::Failing), ..) => "Your pod answers but isn't storing anything right now. Copying carries on when it does.",
+    (Some(Trouble::Listing), ..) => "Some saved items couldn't be displayed.",
     (Some(Trouble::ArtCraft), ..) => "ArtCraft can't be reached right now. Copying carries on when it's back.",
     (None, true, _) => "Copying is paused.",
     (None, false, Activity::Opening) => "Opening your pod\u{2026}",

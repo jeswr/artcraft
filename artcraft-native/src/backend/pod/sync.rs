@@ -152,6 +152,8 @@ pub(super) struct Worker {
   unlucky: HashSet<YearMonth>,
   /// Items the pod didn't take. They go last, so that they can't hold up the others.
   turned_away: HashSet<String>,
+  /// Descriptions to read again for the open shelf. The copies are already saved.
+  missing_cards: HashSet<Url>,
   /// How many items in a row ArtCraft's servers had trouble with.
   troubles: u8,
 }
@@ -199,7 +201,7 @@ struct Found {
 
 impl Worker {
   pub fn new(inner: Arc<Inner>, epoch: u64) -> Self {
-    Self { inner, epoch, held: None, resting: HashMap::new(), full_until: None, block_for: RECHECK, folders: BTreeMap::new(), unlucky: HashSet::new(), turned_away: HashSet::new(), troubles: 0 }
+    Self { inner, epoch, held: None, resting: HashMap::new(), full_until: None, block_for: RECHECK, folders: BTreeMap::new(), unlucky: HashSet::new(), turned_away: HashSet::new(), missing_cards: HashSet::new(), troubles: 0 }
   }
 
   /// Runs until the connection ends or the session does.
@@ -208,6 +210,7 @@ impl Worker {
     loop {
       let result = self.pass().await;
       let trouble = match &result {
+        Ok(()) if !self.missing_cards.is_empty() => Some(Trouble::Listing),
         Ok(()) => None,
         Err(Halt::Pod(trouble)) => Some(*trouble),
         Err(Halt::ArtCraft) => Some(Trouble::ArtCraft),
@@ -226,7 +229,7 @@ impl Worker {
       }
       self.inner.ctx.request_repaint();
       let wait = match trouble {
-        None | Some(Trouble::Month) => {
+        None | Some(Trouble::Month | Trouble::Listing) => {
           retry = RETRY_FIRST;
           CHECK_EVERY
         },
@@ -253,6 +256,7 @@ impl Worker {
       // That made room.
       self.full_until = None;
     }
+    self.retry_cards(&library).await?;
     if connection.paused {
       return Ok(());
     }
@@ -601,7 +605,7 @@ impl Worker {
       state.arrived.as_ref().and(arrived)
     };
     if let Some(description) = arrived {
-      self.show(library, &description).await;
+      self.show(library, description).await;
     }
     self.inner.ctx.request_repaint();
     halt.map_or(Ok(missed_prompt), Err)
@@ -614,12 +618,47 @@ impl Worker {
     self.resting.insert(token.to_owned(), Rest { until, count: 0, privacy: None });
   }
 
+  /// A new pass, including "Try again", can recover a card without another upload.
+  /// Check the journal first: a copy may have been deleted or still have a twin.
+  async fn retry_cards(&mut self, library: &Library) -> Result<(), Halt> {
+    if self.missing_cards.is_empty() {
+      return Ok(());
+    }
+    let mut missing = std::mem::take(&mut self.missing_cards);
+    let retry: Vec<_> = {
+      let state = self.state()?;
+      if state.arrived.is_none() {
+        return Ok(());
+      }
+      state.copies.of(library.storage())
+        .filter(|copy| copy.state == CopyState::Saved && copy.belongs_to(state.username.as_deref()))
+        .filter_map(|copy| missing.take(&copy.saved.as_ref()?.description))
+        .collect()
+    };
+    for description in retry {
+      if self.state()?.arrived.is_none() {
+        break;
+      }
+      self.show(library, description).await;
+    }
+    Ok(())
+  }
+
   /// Hands a copied item to whoever is looking at the pod.
-  async fn show(&self, library: &Library, description: &Url) {
-    let item = library.read(description).await.ok().map(|description| shelf_item(&description));
-    if let (Some(item), Ok(mut state)) = (item, self.state()) {
-      if let Some(arrived) = &mut state.arrived {
-        arrived.push(item);
+  async fn show(&mut self, library: &Library, description: Url) {
+    let item = library.read(&description).await.map(|description| shelf_item(&description));
+    let Some(mut state) = self.inner.at(self.epoch) else {
+      return;
+    };
+    if let Some(arrived) = &mut state.arrived {
+      match item {
+        Ok(item) => {
+          self.missing_cards.remove(&description);
+          arrived.push(item);
+        },
+        Err(_) => {
+          self.missing_cards.insert(description);
+        },
       }
     }
   }
